@@ -925,10 +925,20 @@ unsafe fn writeback_render_texture(vm_context: *mut c_void, addr: u32, val: &C_R
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
     ctx.write_field_u64_by_index(addr, 0, val.id as u64);
-    let child_1 = pack_texture(vm_context, val.texture);
-    ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
-    let child_2 = pack_texture(vm_context, val.depth);
-    ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
+    let existing_child_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    if existing_child_1 > 0 {
+        writeback_texture(vm_context, existing_child_1, &val.texture);
+    } else {
+        let child_1 = pack_texture(vm_context, val.texture);
+        ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    }
+    let existing_child_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
+    if existing_child_2 > 0 {
+        writeback_texture(vm_context, existing_child_2, &val.depth);
+    } else {
+        let child_2 = pack_texture(vm_context, val.depth);
+        ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
+    }
 }
 
 unsafe fn pack_render_texture(vm_context: *mut c_void, val: C_RenderTexture) -> u32 {
@@ -954,8 +964,13 @@ unsafe fn unpack_render_texture(vm_context: *mut c_void, addr: u32) -> C_RenderT
 unsafe fn writeback_n_patch_info(vm_context: *mut c_void, addr: u32, val: &C_NPatchInfo) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_rectangle(vm_context, val.source);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_rectangle(vm_context, existing_child_0, &val.source);
+    } else {
+        let child_0 = pack_rectangle(vm_context, val.source);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
     ctx.set_field_i32_by_index(addr, 1, val.left as i32);
     ctx.set_field_i32_by_index(addr, 2, val.top as i32);
     ctx.set_field_i32_by_index(addr, 3, val.right as i32);
@@ -993,8 +1008,13 @@ unsafe fn writeback_glyph_info(vm_context: *mut c_void, addr: u32, val: &C_Glyph
     ctx.set_field_i32_by_index(addr, 1, val.offsetX as i32);
     ctx.set_field_i32_by_index(addr, 2, val.offsetY as i32);
     ctx.set_field_i32_by_index(addr, 3, val.advanceX as i32);
-    let child_4 = pack_image(vm_context, val.image);
-    ctx.write_field_u64_by_index(addr, 4, child_4 as u64);
+    let existing_child_4 = ctx.read_field_u64_by_index(addr, 4) as u32;
+    if existing_child_4 > 0 {
+        writeback_image(vm_context, existing_child_4, &val.image);
+    } else {
+        let child_4 = pack_image(vm_context, val.image);
+        ctx.write_field_u64_by_index(addr, 4, child_4 as u64);
+    }
 }
 
 unsafe fn pack_glyph_info(vm_context: *mut c_void, val: C_GlyphInfo) -> u32 {
@@ -1025,8 +1045,13 @@ unsafe fn writeback_font(vm_context: *mut c_void, addr: u32, val: &C_Font) {
     ctx.set_field_i32_by_index(addr, 0, val.baseSize as i32);
     ctx.set_field_i32_by_index(addr, 1, val.glyphCount as i32);
     ctx.set_field_i32_by_index(addr, 2, val.glyphPadding as i32);
-    let child_3 = pack_texture(vm_context, val.texture);
-    ctx.write_field_u64_by_index(addr, 3, child_3 as u64);
+    let existing_child_3 = ctx.read_field_u64_by_index(addr, 3) as u32;
+    if existing_child_3 > 0 {
+        writeback_texture(vm_context, existing_child_3, &val.texture);
+    } else {
+        let child_3 = pack_texture(vm_context, val.texture);
+        ctx.write_field_u64_by_index(addr, 3, child_3 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 4, val.recs as usize as u64);
     ctx.write_field_u64_by_index(addr, 5, val.glyphs as usize as u64);
 }
@@ -1057,12 +1082,27 @@ unsafe fn unpack_font(vm_context: *mut c_void, addr: u32) -> C_Font {
 unsafe fn writeback_camera3d(vm_context: *mut c_void, addr: u32, val: &C_Camera3D) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_vector3(vm_context, val.position);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
-    let child_1 = pack_vector3(vm_context, val.target);
-    ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
-    let child_2 = pack_vector3(vm_context, val.up);
-    ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_vector3(vm_context, existing_child_0, &val.position);
+    } else {
+        let child_0 = pack_vector3(vm_context, val.position);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
+    let existing_child_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    if existing_child_1 > 0 {
+        writeback_vector3(vm_context, existing_child_1, &val.target);
+    } else {
+        let child_1 = pack_vector3(vm_context, val.target);
+        ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    }
+    let existing_child_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
+    if existing_child_2 > 0 {
+        writeback_vector3(vm_context, existing_child_2, &val.up);
+    } else {
+        let child_2 = pack_vector3(vm_context, val.up);
+        ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 3, val.fovy.to_bits() as u64);
     ctx.set_field_i32_by_index(addr, 4, val.projection as i32);
 }
@@ -1092,10 +1132,20 @@ unsafe fn unpack_camera3d(vm_context: *mut c_void, addr: u32) -> C_Camera3D {
 unsafe fn writeback_camera2d(vm_context: *mut c_void, addr: u32, val: &C_Camera2D) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_vector2(vm_context, val.offset);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
-    let child_1 = pack_vector2(vm_context, val.target);
-    ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_vector2(vm_context, existing_child_0, &val.offset);
+    } else {
+        let child_0 = pack_vector2(vm_context, val.offset);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
+    let existing_child_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    if existing_child_1 > 0 {
+        writeback_vector2(vm_context, existing_child_1, &val.target);
+    } else {
+        let child_1 = pack_vector2(vm_context, val.target);
+        ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 2, val.rotation.to_bits() as u64);
     ctx.write_field_u64_by_index(addr, 3, val.zoom.to_bits() as u64);
 }
@@ -1204,10 +1254,20 @@ unsafe fn unpack_shader(vm_context: *mut c_void, addr: u32) -> C_Shader {
 unsafe fn writeback_material_map(vm_context: *mut c_void, addr: u32, val: &C_MaterialMap) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_texture(vm_context, val.texture);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
-    let child_1 = pack_color(vm_context, val.color);
-    ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_texture(vm_context, existing_child_0, &val.texture);
+    } else {
+        let child_0 = pack_texture(vm_context, val.texture);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
+    let existing_child_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    if existing_child_1 > 0 {
+        writeback_color(vm_context, existing_child_1, &val.color);
+    } else {
+        let child_1 = pack_color(vm_context, val.color);
+        ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 2, val.value.to_bits() as u64);
 }
 
@@ -1234,15 +1294,23 @@ unsafe fn unpack_material_map(vm_context: *mut c_void, addr: u32) -> C_MaterialM
 unsafe fn writeback_material(vm_context: *mut c_void, addr: u32, val: &C_Material) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_shader(vm_context, val.shader);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_shader(vm_context, existing_child_0, &val.shader);
+    } else {
+        let child_0 = pack_shader(vm_context, val.shader);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 1, val.maps as usize as u64);
-    let arr_addr_2 = ctx.alloc_array(4, 0);
+    let existing_arr_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
+    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 4 { existing_arr_2 } else { ctx.alloc_array(4, 0) };
     if arr_addr_2 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_2, elem_idx, (val.params[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
+        if existing_arr_2 == 0 {
+            ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
+        }
     }
 }
 
@@ -1276,12 +1344,27 @@ unsafe fn unpack_material(vm_context: *mut c_void, addr: u32) -> C_Material {
 unsafe fn writeback_transform(vm_context: *mut c_void, addr: u32, val: &C_Transform) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_vector3(vm_context, val.translation);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
-    let child_1 = pack_vector4(vm_context, val.rotation);
-    ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
-    let child_2 = pack_vector3(vm_context, val.scale);
-    ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_vector3(vm_context, existing_child_0, &val.translation);
+    } else {
+        let child_0 = pack_vector3(vm_context, val.translation);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
+    let existing_child_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    if existing_child_1 > 0 {
+        writeback_vector4(vm_context, existing_child_1, &val.rotation);
+    } else {
+        let child_1 = pack_vector4(vm_context, val.rotation);
+        ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    }
+    let existing_child_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
+    if existing_child_2 > 0 {
+        writeback_vector3(vm_context, existing_child_2, &val.scale);
+    } else {
+        let child_2 = pack_vector3(vm_context, val.scale);
+        ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
+    }
 }
 
 unsafe fn pack_transform(vm_context: *mut c_void, val: C_Transform) -> u32 {
@@ -1376,15 +1459,25 @@ unsafe fn unpack_model_skeleton(vm_context: *mut c_void, addr: u32) -> C_ModelSk
 unsafe fn writeback_model(vm_context: *mut c_void, addr: u32, val: &C_Model) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_matrix(vm_context, val.transform);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_matrix(vm_context, existing_child_0, &val.transform);
+    } else {
+        let child_0 = pack_matrix(vm_context, val.transform);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
     ctx.set_field_i32_by_index(addr, 1, val.meshCount as i32);
     ctx.set_field_i32_by_index(addr, 2, val.materialCount as i32);
     ctx.write_field_u64_by_index(addr, 3, val.meshes as usize as u64);
     ctx.write_field_u64_by_index(addr, 4, val.materials as usize as u64);
     ctx.write_field_u64_by_index(addr, 5, val.meshMaterial as usize as u64);
-    let child_6 = pack_model_skeleton(vm_context, val.skeleton);
-    ctx.write_field_u64_by_index(addr, 6, child_6 as u64);
+    let existing_child_6 = ctx.read_field_u64_by_index(addr, 6) as u32;
+    if existing_child_6 > 0 {
+        writeback_model_skeleton(vm_context, existing_child_6, &val.skeleton);
+    } else {
+        let child_6 = pack_model_skeleton(vm_context, val.skeleton);
+        ctx.write_field_u64_by_index(addr, 6, child_6 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 7, val.currentPose as usize as u64);
     ctx.write_field_u64_by_index(addr, 8, val.boneMatrices as usize as u64);
 }
@@ -1463,10 +1556,20 @@ unsafe fn unpack_model_animation(vm_context: *mut c_void, addr: u32) -> C_ModelA
 unsafe fn writeback_ray(vm_context: *mut c_void, addr: u32, val: &C_Ray) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_vector3(vm_context, val.position);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
-    let child_1 = pack_vector3(vm_context, val.direction);
-    ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_vector3(vm_context, existing_child_0, &val.position);
+    } else {
+        let child_0 = pack_vector3(vm_context, val.position);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
+    let existing_child_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    if existing_child_1 > 0 {
+        writeback_vector3(vm_context, existing_child_1, &val.direction);
+    } else {
+        let child_1 = pack_vector3(vm_context, val.direction);
+        ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    }
 }
 
 unsafe fn pack_ray(vm_context: *mut c_void, val: C_Ray) -> u32 {
@@ -1493,10 +1596,20 @@ unsafe fn writeback_ray_collision(vm_context: *mut c_void, addr: u32, val: &C_Ra
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
     ctx.set_field_i32_by_index(addr, 0, if val.hit { 1 } else { 0 });
     ctx.write_field_u64_by_index(addr, 1, val.distance.to_bits() as u64);
-    let child_2 = pack_vector3(vm_context, val.point);
-    ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
-    let child_3 = pack_vector3(vm_context, val.normal);
-    ctx.write_field_u64_by_index(addr, 3, child_3 as u64);
+    let existing_child_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
+    if existing_child_2 > 0 {
+        writeback_vector3(vm_context, existing_child_2, &val.point);
+    } else {
+        let child_2 = pack_vector3(vm_context, val.point);
+        ctx.write_field_u64_by_index(addr, 2, child_2 as u64);
+    }
+    let existing_child_3 = ctx.read_field_u64_by_index(addr, 3) as u32;
+    if existing_child_3 > 0 {
+        writeback_vector3(vm_context, existing_child_3, &val.normal);
+    } else {
+        let child_3 = pack_vector3(vm_context, val.normal);
+        ctx.write_field_u64_by_index(addr, 3, child_3 as u64);
+    }
 }
 
 unsafe fn pack_ray_collision(vm_context: *mut c_void, val: C_RayCollision) -> u32 {
@@ -1523,10 +1636,20 @@ unsafe fn unpack_ray_collision(vm_context: *mut c_void, addr: u32) -> C_RayColli
 unsafe fn writeback_bounding_box(vm_context: *mut c_void, addr: u32, val: &C_BoundingBox) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_vector3(vm_context, val.min);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
-    let child_1 = pack_vector3(vm_context, val.max);
-    ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_vector3(vm_context, existing_child_0, &val.min);
+    } else {
+        let child_0 = pack_vector3(vm_context, val.min);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
+    let existing_child_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    if existing_child_1 > 0 {
+        writeback_vector3(vm_context, existing_child_1, &val.max);
+    } else {
+        let child_1 = pack_vector3(vm_context, val.max);
+        ctx.write_field_u64_by_index(addr, 1, child_1 as u64);
+    }
 }
 
 unsafe fn pack_bounding_box(vm_context: *mut c_void, val: C_BoundingBox) -> u32 {
@@ -1615,8 +1738,13 @@ unsafe fn unpack_audio_stream(vm_context: *mut c_void, addr: u32) -> C_AudioStre
 unsafe fn writeback_sound(vm_context: *mut c_void, addr: u32, val: &C_Sound) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_audio_stream(vm_context, val.stream);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_audio_stream(vm_context, existing_child_0, &val.stream);
+    } else {
+        let child_0 = pack_audio_stream(vm_context, val.stream);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 1, val.frameCount as u64);
 }
 
@@ -1642,8 +1770,13 @@ unsafe fn unpack_sound(vm_context: *mut c_void, addr: u32) -> C_Sound {
 unsafe fn writeback_music(vm_context: *mut c_void, addr: u32, val: &C_Music) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let child_0 = pack_audio_stream(vm_context, val.stream);
-    ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    let existing_child_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    if existing_child_0 > 0 {
+        writeback_audio_stream(vm_context, existing_child_0, &val.stream);
+    } else {
+        let child_0 = pack_audio_stream(vm_context, val.stream);
+        ctx.write_field_u64_by_index(addr, 0, child_0 as u64);
+    }
     ctx.write_field_u64_by_index(addr, 1, val.frameCount as u64);
     ctx.set_field_i32_by_index(addr, 2, if val.looping { 1 } else { 0 });
     ctx.set_field_i32_by_index(addr, 3, val.ctxType as i32);
@@ -1682,19 +1815,25 @@ unsafe fn writeback_vr_device_info(vm_context: *mut c_void, addr: u32, val: &C_V
     ctx.write_field_u64_by_index(addr, 4, val.eyeToScreenDistance.to_bits() as u64);
     ctx.write_field_u64_by_index(addr, 5, val.lensSeparationDistance.to_bits() as u64);
     ctx.write_field_u64_by_index(addr, 6, val.interpupillaryDistance.to_bits() as u64);
-    let arr_addr_7 = ctx.alloc_array(4, 0);
+    let existing_arr_7 = ctx.read_field_u64_by_index(addr, 7) as u32;
+    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 4 { existing_arr_7 } else { ctx.alloc_array(4, 0) };
     if arr_addr_7 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_7, elem_idx, (val.lensDistortionValues[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
+        if existing_arr_7 == 0 {
+            ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
+        }
     }
-    let arr_addr_8 = ctx.alloc_array(4, 0);
+    let existing_arr_8 = ctx.read_field_u64_by_index(addr, 8) as u32;
+    let arr_addr_8 = if existing_arr_8 > 0 && ctx.array_len(existing_arr_8) == 4 { existing_arr_8 } else { ctx.alloc_array(4, 0) };
     if arr_addr_8 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_8, elem_idx, (val.chromaAbCorrection[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 8, arr_addr_8 as u64);
+        if existing_arr_8 == 0 {
+            ctx.write_field_u64_by_index(addr, 8, arr_addr_8 as u64);
+        }
     }
 }
 
@@ -1741,63 +1880,97 @@ unsafe fn unpack_vr_device_info(vm_context: *mut c_void, addr: u32) -> C_VrDevic
 unsafe fn writeback_vr_stereo_config(vm_context: *mut c_void, addr: u32, val: &C_VrStereoConfig) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let arr_addr_0 = ctx.alloc_array(2, 0);
+    let existing_arr_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 2 { existing_arr_0 } else { ctx.alloc_array(2, 0) };
     if arr_addr_0 != 0 {
         for elem_idx in 0..2u32 {
-            let child_addr = pack_matrix(vm_context, val.projection[elem_idx as usize]);
-            ctx.array_set_u64(arr_addr_0, elem_idx, child_addr as u64);
+            let existing_child = ctx.array_get_u64(arr_addr_0, elem_idx) as u32;
+            if existing_child > 0 {
+                writeback_matrix(vm_context, existing_child, &val.projection[elem_idx as usize]);
+            } else {
+                let child_addr = pack_matrix(vm_context, val.projection[elem_idx as usize]);
+                ctx.array_set_u64(arr_addr_0, elem_idx, child_addr as u64);
+            }
         }
-        ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
+        if existing_arr_0 == 0 {
+            ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
+        }
     }
-    let arr_addr_1 = ctx.alloc_array(2, 0);
+    let existing_arr_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
+    let arr_addr_1 = if existing_arr_1 > 0 && ctx.array_len(existing_arr_1) == 2 { existing_arr_1 } else { ctx.alloc_array(2, 0) };
     if arr_addr_1 != 0 {
         for elem_idx in 0..2u32 {
-            let child_addr = pack_matrix(vm_context, val.viewOffset[elem_idx as usize]);
-            ctx.array_set_u64(arr_addr_1, elem_idx, child_addr as u64);
+            let existing_child = ctx.array_get_u64(arr_addr_1, elem_idx) as u32;
+            if existing_child > 0 {
+                writeback_matrix(vm_context, existing_child, &val.viewOffset[elem_idx as usize]);
+            } else {
+                let child_addr = pack_matrix(vm_context, val.viewOffset[elem_idx as usize]);
+                ctx.array_set_u64(arr_addr_1, elem_idx, child_addr as u64);
+            }
         }
-        ctx.write_field_u64_by_index(addr, 1, arr_addr_1 as u64);
+        if existing_arr_1 == 0 {
+            ctx.write_field_u64_by_index(addr, 1, arr_addr_1 as u64);
+        }
     }
-    let arr_addr_2 = ctx.alloc_array(2, 0);
+    let existing_arr_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
+    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 2 { existing_arr_2 } else { ctx.alloc_array(2, 0) };
     if arr_addr_2 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_2, elem_idx, (val.leftLensCenter[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
+        if existing_arr_2 == 0 {
+            ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
+        }
     }
-    let arr_addr_3 = ctx.alloc_array(2, 0);
+    let existing_arr_3 = ctx.read_field_u64_by_index(addr, 3) as u32;
+    let arr_addr_3 = if existing_arr_3 > 0 && ctx.array_len(existing_arr_3) == 2 { existing_arr_3 } else { ctx.alloc_array(2, 0) };
     if arr_addr_3 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_3, elem_idx, (val.rightLensCenter[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 3, arr_addr_3 as u64);
+        if existing_arr_3 == 0 {
+            ctx.write_field_u64_by_index(addr, 3, arr_addr_3 as u64);
+        }
     }
-    let arr_addr_4 = ctx.alloc_array(2, 0);
+    let existing_arr_4 = ctx.read_field_u64_by_index(addr, 4) as u32;
+    let arr_addr_4 = if existing_arr_4 > 0 && ctx.array_len(existing_arr_4) == 2 { existing_arr_4 } else { ctx.alloc_array(2, 0) };
     if arr_addr_4 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_4, elem_idx, (val.leftScreenCenter[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 4, arr_addr_4 as u64);
+        if existing_arr_4 == 0 {
+            ctx.write_field_u64_by_index(addr, 4, arr_addr_4 as u64);
+        }
     }
-    let arr_addr_5 = ctx.alloc_array(2, 0);
+    let existing_arr_5 = ctx.read_field_u64_by_index(addr, 5) as u32;
+    let arr_addr_5 = if existing_arr_5 > 0 && ctx.array_len(existing_arr_5) == 2 { existing_arr_5 } else { ctx.alloc_array(2, 0) };
     if arr_addr_5 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_5, elem_idx, (val.rightScreenCenter[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 5, arr_addr_5 as u64);
+        if existing_arr_5 == 0 {
+            ctx.write_field_u64_by_index(addr, 5, arr_addr_5 as u64);
+        }
     }
-    let arr_addr_6 = ctx.alloc_array(2, 0);
+    let existing_arr_6 = ctx.read_field_u64_by_index(addr, 6) as u32;
+    let arr_addr_6 = if existing_arr_6 > 0 && ctx.array_len(existing_arr_6) == 2 { existing_arr_6 } else { ctx.alloc_array(2, 0) };
     if arr_addr_6 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_6, elem_idx, (val.scale[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 6, arr_addr_6 as u64);
+        if existing_arr_6 == 0 {
+            ctx.write_field_u64_by_index(addr, 6, arr_addr_6 as u64);
+        }
     }
-    let arr_addr_7 = ctx.alloc_array(2, 0);
+    let existing_arr_7 = ctx.read_field_u64_by_index(addr, 7) as u32;
+    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 2 { existing_arr_7 } else { ctx.alloc_array(2, 0) };
     if arr_addr_7 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_7, elem_idx, (val.scaleIn[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
+        if existing_arr_7 == 0 {
+            ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
+        }
     }
 }
 
@@ -1913,12 +2086,15 @@ unsafe fn writeback_automation_event(vm_context: *mut c_void, addr: u32, val: &C
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
     ctx.write_field_u64_by_index(addr, 0, val.frame as u64);
     ctx.write_field_u64_by_index(addr, 1, val.r#type as u64);
-    let arr_addr_2 = ctx.alloc_array(4, 0);
+    let existing_arr_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
+    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 4 { existing_arr_2 } else { ctx.alloc_array(4, 0) };
     if arr_addr_2 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_2, elem_idx, val.params[elem_idx as usize] as u64);
         }
-        ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
+        if existing_arr_2 == 0 {
+            ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
+        }
     }
 }
 
@@ -1987,12 +2163,15 @@ unsafe fn writeback_rl_vertex_buffer(vm_context: *mut c_void, addr: u32, val: &C
     ctx.write_field_u64_by_index(addr, 4, val.colors as usize as u64);
     ctx.write_field_u64_by_index(addr, 5, val.indices as usize as u64);
     ctx.write_field_u64_by_index(addr, 6, val.vaoId as u64);
-    let arr_addr_7 = ctx.alloc_array(5, 0);
+    let existing_arr_7 = ctx.read_field_u64_by_index(addr, 7) as u32;
+    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 5 { existing_arr_7 } else { ctx.alloc_array(5, 0) };
     if arr_addr_7 != 0 {
         for elem_idx in 0..5u32 {
             ctx.array_set_u64(arr_addr_7, elem_idx, val.vboId[elem_idx as usize] as u64);
         }
-        ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
+        if existing_arr_7 == 0 {
+            ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
+        }
     }
 }
 
@@ -2095,12 +2274,15 @@ unsafe fn unpack_rl_render_batch(vm_context: *mut c_void, addr: u32) -> C_rlRend
 unsafe fn writeback_float3(vm_context: *mut c_void, addr: u32, val: &C_float3) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let arr_addr_0 = ctx.alloc_array(3, 0);
+    let existing_arr_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 3 { existing_arr_0 } else { ctx.alloc_array(3, 0) };
     if arr_addr_0 != 0 {
         for elem_idx in 0..3u32 {
             ctx.array_set_u64(arr_addr_0, elem_idx, (val.v[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
+        if existing_arr_0 == 0 {
+            ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
+        }
     }
 }
 
@@ -2132,12 +2314,15 @@ unsafe fn unpack_float3(vm_context: *mut c_void, addr: u32) -> C_float3 {
 unsafe fn writeback_float16(vm_context: *mut c_void, addr: u32, val: &C_float16) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
-    let arr_addr_0 = ctx.alloc_array(16, 0);
+    let existing_arr_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
+    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 16 { existing_arr_0 } else { ctx.alloc_array(16, 0) };
     if arr_addr_0 != 0 {
         for elem_idx in 0..16u32 {
             ctx.array_set_u64(arr_addr_0, elem_idx, (val.v[elem_idx as usize] as f64).to_bits());
         }
-        ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
+        if existing_arr_0 == 0 {
+            ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
+        }
     }
 }
 
