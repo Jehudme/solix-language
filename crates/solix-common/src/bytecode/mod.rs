@@ -8,6 +8,7 @@ pub mod function;
 pub mod instruction;
 pub mod manifest;
 pub mod opcodes;
+pub mod symbols;
 
 pub use binary::{
     BinaryProgram, ConstantPool, ConstantPoolValue, FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, MAGIC,
@@ -24,3 +25,9 @@ pub use manifest::{
     extract_api_manifest,
 };
 pub use opcodes::OpCode;
+pub use symbols::{
+    CTOR_SYMBOL, DTOR_SYMBOL, EXTERNAL_HASH_PREFIX_LEN, INIT_SYMBOL, LAMBDA_PREFIX, OP_PREFIX,
+    is_ctor_symbol, is_dtor_symbol, is_init_symbol, is_module_synthetic_symbol, lambda_member_name,
+    mangle_external_symbol, op_member_name, parse_hashed_symbol_prefix, qualify_with_package,
+    sha256_prefix_16, split_signature_parameters, strip_hashed_symbol_prefixes,
+};
