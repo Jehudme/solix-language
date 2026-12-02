@@ -194,6 +194,12 @@ def generate_project(
         dependencies_block = "\n".join(dependency_lines)
 
     default_release_platform = "universal" if no_native else "all"
+    release_target_line = (
+        "    kind: library" if is_library else f"    entrypoint: {main_entry}"
+    )
+    debug_target_line = (
+        "    kind: library" if is_library else f"    entrypoint: {main_entry}"
+    )
 
     manifest_content = f"""configuration:
   name: {project_name}
@@ -204,7 +210,7 @@ def generate_project(
 
 profiles:
   release:
-    entrypoint: {main_entry}
+{release_target_line}
     optimization_level: 3
     platforms:
       - {default_release_platform}
@@ -212,7 +218,7 @@ profiles:
       - src{dependencies_block}
 
   debug:
-    entrypoint: {main_entry}
+{debug_target_line}
     optimization_level: 0
     platforms:
       - host

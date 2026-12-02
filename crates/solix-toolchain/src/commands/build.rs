@@ -312,6 +312,22 @@ fn execute_declarative_build(
         has_explicit_cli_target,
     )?;
 
+    if let Some(ref kind_arg) = args.kind {
+        let parsed_kind = solix_common::TargetKind::parse_str(kind_arg).ok_or_else(|| {
+            anyhow::anyhow!("Invalid target kind '{kind_arg}': expected 'executable' or 'library'")
+        })?;
+        resolved_profile.apply_target_kind_defaults(parsed_kind);
+    }
+    if args.embed_ast {
+        resolved_profile.embed_ast = true;
+    } else if args.no_embed_ast {
+        resolved_profile.embed_ast = false;
+    }
+    if args.strip_dead_code {
+        resolved_profile.strip_dead_code = true;
+    } else if args.no_strip_dead_code {
+        resolved_profile.strip_dead_code = false;
+    }
     if let Some(ref jit_arg) = args.jit {
         resolved_profile.jit_mode = solix_common::JitMode::parse_str(jit_arg).ok_or_else(|| {
             anyhow::anyhow!("Invalid JIT mode '{jit_arg}': expected 'off', 'tiered', or 'eager'")
@@ -354,6 +370,7 @@ fn execute_declarative_build(
     let mut minimal_profiles = std::collections::BTreeMap::new();
     let packaged_profile = solix_common::project::ProfileConfig {
         entrypoint: resolved_profile.entrypoint.clone(),
+        kind: Some(resolved_profile.kind),
         dependencies: resolved_profile.dependencies.clone(),
         dynamic_libraries: resolved_profile.dynamic_libraries.clone(),
         ..Default::default()
@@ -2167,6 +2184,11 @@ fn compile_solix_project_sources(
             force: false,
             no_verify: !resolved_profile.verify_checksum,
             jit: None,
+            kind: None,
+            embed_ast: false,
+            no_embed_ast: false,
+            strip_dead_code: false,
+            no_strip_dead_code: false,
             disasm: resolved_profile.emit_disassembly,
         },
         Some(resolved_profile),

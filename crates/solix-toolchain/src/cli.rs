@@ -224,6 +224,26 @@ pub struct BuildArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Explicit compilation target kind ('executable' or 'library')
+    #[arg(long, value_parser = ["executable", "library"])]
+    pub kind: Option<String>,
+
+    /// Embed serialized export AST metadata (SLXAST01) so this binary can be imported
+    #[arg(long, conflicts_with = "no_embed_ast")]
+    pub embed_ast: bool,
+
+    /// Omit serialized export AST metadata (SLXAST01) from the compiled binary
+    #[arg(long, conflicts_with = "embed_ast")]
+    pub no_embed_ast: bool,
+
+    /// Prune unreachable declarations prior to bytecode emission (requires a valid entrypoint)
+    #[arg(long, conflicts_with = "no_strip_dead_code")]
+    pub strip_dead_code: bool,
+
+    /// Disable pre-emission AST dead-code pruning
+    #[arg(long, conflicts_with = "strip_dead_code")]
+    pub no_strip_dead_code: bool,
+
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
@@ -361,6 +381,26 @@ pub struct CompileSourceArgs {
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
 
+    /// Explicit compilation target kind ('executable' or 'library')
+    #[arg(long, value_parser = ["executable", "library"])]
+    pub kind: Option<String>,
+
+    /// Embed serialized export AST metadata (SLXAST01) so this binary can be imported
+    #[arg(long, conflicts_with = "no_embed_ast")]
+    pub embed_ast: bool,
+
+    /// Omit serialized export AST metadata (SLXAST01) from the compiled binary
+    #[arg(long, conflicts_with = "embed_ast")]
+    pub no_embed_ast: bool,
+
+    /// Prune unreachable declarations prior to bytecode emission (requires a valid entrypoint)
+    #[arg(long, conflicts_with = "no_strip_dead_code")]
+    pub strip_dead_code: bool,
+
+    /// Disable pre-emission AST dead-code pruning
+    #[arg(long, conflicts_with = "strip_dead_code")]
+    pub no_strip_dead_code: bool,
+
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
@@ -416,6 +456,26 @@ pub struct CompilePackageArgs {
     /// Stamp Cranelift JIT compilation mode (`off`, `tiered`, `eager`) into compiled functions
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Explicit compilation target kind ('executable' or 'library')
+    #[arg(long, value_parser = ["executable", "library"])]
+    pub kind: Option<String>,
+
+    /// Embed serialized export AST metadata (SLXAST01) so this binary can be imported
+    #[arg(long, conflicts_with = "no_embed_ast")]
+    pub embed_ast: bool,
+
+    /// Omit serialized export AST metadata (SLXAST01) from the compiled binary
+    #[arg(long, conflicts_with = "embed_ast")]
+    pub no_embed_ast: bool,
+
+    /// Prune unreachable declarations prior to bytecode emission (requires a valid entrypoint)
+    #[arg(long, conflicts_with = "no_strip_dead_code")]
+    pub strip_dead_code: bool,
+
+    /// Disable pre-emission AST dead-code pruning
+    #[arg(long, conflicts_with = "strip_dead_code")]
+    pub no_strip_dead_code: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -529,6 +589,26 @@ pub struct CompileArgs {
     /// Stamp Cranelift JIT compilation mode (`off`, `tiered`, `eager`) into compiled functions
     #[arg(long, value_parser = ["off", "tiered", "eager"])]
     pub jit: Option<String>,
+
+    /// Explicit compilation target kind ('executable' or 'library')
+    #[arg(long, value_parser = ["executable", "library"])]
+    pub kind: Option<String>,
+
+    /// Embed serialized export AST metadata (SLXAST01) so this binary can be imported
+    #[arg(long, conflicts_with = "no_embed_ast")]
+    pub embed_ast: bool,
+
+    /// Omit serialized export AST metadata (SLXAST01) from the compiled binary
+    #[arg(long, conflicts_with = "embed_ast")]
+    pub no_embed_ast: bool,
+
+    /// Prune unreachable declarations prior to bytecode emission (requires a valid entrypoint)
+    #[arg(long, conflicts_with = "no_strip_dead_code")]
+    pub strip_dead_code: bool,
+
+    /// Disable pre-emission AST dead-code pruning
+    #[arg(long, conflicts_with = "strip_dead_code")]
+    pub no_strip_dead_code: bool,
 
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
@@ -1134,7 +1214,7 @@ pub struct ListArgs {
     #[arg(long)]
     pub profile: Option<String>,
 
-    /// Filter packages by container kind (binaries, package)
+    /// Filter packages by container kind (binaries, package) or target kind (executable, library)
     #[arg(short, long)]
     pub kind: Option<String>,
 

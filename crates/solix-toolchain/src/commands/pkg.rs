@@ -197,6 +197,7 @@ pub(crate) fn install_package_artifact_with_options(
             name: package_name.to_string(),
             version: package_version.to_string(),
             kind: "binaries".to_string(),
+            target_kind: program.target_kind(),
             build_profile: effective_profile.to_string(),
             sha256: computed_sha256,
             size_bytes: file_size,
@@ -328,6 +329,11 @@ pub(crate) fn install_package_artifact_with_options(
             );
         }
 
+        let mut primary_target_kind = inspection
+            .binaries
+            .first()
+            .map(|(_, binary)| binary.target_kind());
+
         let record_platforms = if !manifest.supported_platforms.is_empty() {
             manifest.supported_platforms.clone()
         } else if !manifest.native_library_checksums.is_empty() {
@@ -359,10 +365,21 @@ pub(crate) fn install_package_artifact_with_options(
             vec!["universal".to_string()]
         };
 
+        let resolved_target_kind = primary_target_kind
+            .take()
+            .or_else(|| {
+                manifest
+                    .resolve_profile(effective_profile)
+                    .ok()
+                    .map(|resolved| resolved.kind)
+            })
+            .unwrap_or_default();
+
         let record = PackageRecord {
             name: package_name.to_string(),
             version: package_version.to_string(),
             kind: "package".to_string(),
+            target_kind: resolved_target_kind,
             build_profile: effective_profile.to_string(),
             sha256: computed_sha256,
             size_bytes: file_size,
@@ -437,6 +454,11 @@ pub fn execute_install_package(args: InstallPackageArgs) -> Result<()> {
             check_env: false,
             target: None,
             jit: None,
+            kind: None,
+            embed_ast: false,
+            no_embed_ast: false,
+            strip_dead_code: false,
+            no_strip_dead_code: false,
             disasm: false,
         })?;
 
@@ -552,6 +574,7 @@ pub fn execute_install_binaries(args: InstallBinariesArgs) -> Result<()> {
             "0.1.0".to_string()
         },
         kind: "binaries".to_string(),
+        target_kind: program.target_kind(),
         build_profile: args.resolved_profile().to_string(),
         sha256: computed_sha256,
         size_bytes: file_size,
@@ -645,6 +668,11 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
             check_env: false,
             target: None,
             jit: None,
+            kind: None,
+            embed_ast: false,
+            no_embed_ast: false,
+            strip_dead_code: false,
+            no_strip_dead_code: false,
             disasm: false,
         })?;
 
@@ -1046,15 +1074,21 @@ pub fn execute_list(args: ListArgs) -> Result<()> {
     }
 
     if let Some(ref kind_filter) = args.kind {
-        let normalized_filter = if kind_filter.eq_ignore_ascii_case("binaries")
-            || kind_filter.eq_ignore_ascii_case("slxb")
-        {
-            "binaries"
+        if let Some(parsed_target_kind) = solix_common::TargetKind::parse_str(kind_filter) {
+            filtered_packages
+                .retain(|package_record| package_record.target_kind == parsed_target_kind);
         } else {
-            "package"
-        };
-        filtered_packages
-            .retain(|package_record| package_record.kind.eq_ignore_ascii_case(normalized_filter));
+            let normalized_filter = if kind_filter.eq_ignore_ascii_case("binaries")
+                || kind_filter.eq_ignore_ascii_case("slxb")
+            {
+                "binaries"
+            } else {
+                "package"
+            };
+            filtered_packages.retain(|package_record| {
+                package_record.kind.eq_ignore_ascii_case(normalized_filter)
+            });
+        }
     }
 
     match args.sort.to_ascii_lowercase().as_str() {
@@ -1104,13 +1138,21 @@ pub fn execute_list(args: ListArgs) -> Result<()> {
         } else {
             let _ = writeln!(
                 output_content,
-                "{:<16} {:<10} {:<8} {:<8} {:<28} {:<10} {:<20} {:<15} SOURCE",
-                "NAME", "VERSION", "KIND", "PROFILE", "PLATFORMS", "SIZE", "INSTALLED AT", "SHA256"
+                "{:<16} {:<10} {:<8} {:<11} {:<8} {:<28} {:<10} {:<20} {:<15} SOURCE",
+                "NAME",
+                "VERSION",
+                "KIND",
+                "TARGET",
+                "PROFILE",
+                "PLATFORMS",
+                "SIZE",
+                "INSTALLED AT",
+                "SHA256"
             );
             let _ = writeln!(
                 output_content,
-                "{:-<16} {:-<10} {:-<8} {:-<8} {:-<28} {:-<10} {:-<20} {:-<15} {:-<20}",
-                "", "", "", "", "", "", "", "", ""
+                "{:-<16} {:-<10} {:-<8} {:-<11} {:-<8} {:-<28} {:-<10} {:-<20} {:-<15} {:-<20}",
+                "", "", "", "", "", "", "", "", "", ""
             );
             for package in &filtered_packages {
                 let short_sha256 = if package.sha256.len() >= 12 {
@@ -1136,10 +1178,11 @@ pub fn execute_list(args: ListArgs) -> Result<()> {
 
                 let _ = writeln!(
                     output_content,
-                    "{:<16} {:<10} {:<8} {:<8} {:<28} {:<10} {:<20} {:<15} {}",
+                    "{:<16} {:<10} {:<8} {:<11} {:<8} {:<28} {:<10} {:<20} {:<15} {}",
                     package.name,
                     package.version,
                     package.kind,
+                    package.target_kind,
                     package.build_profile,
                     platforms_display,
                     size_display,
