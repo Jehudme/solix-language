@@ -764,10 +764,7 @@ impl RuntimeContext {
             }
 
             let has_references = !func.reference_registers.is_empty();
-            let is_debug_profile = loaded_binaries
-                .get(binary_id)
-                .is_some_and(|binary| binary.is_debug_profile);
-            let has_debug_symbols = is_debug_profile && !func.source_map.is_empty();
+            let has_debug_symbols = !func.source_map.is_empty();
             let logical_inst_len = func.instructions.len();
             let (trivial_leaf_kind, trivial_leaf_param, trivial_leaf_imm) =
                 classify_trivial_leaf(func, has_references, has_debug_symbols, native_fn.is_some());

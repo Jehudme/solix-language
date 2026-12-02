@@ -55,7 +55,7 @@ The official Solix Visual Studio Code extension (`editors/vscode`) provides firs
 
 ## 3. Interactive Debugging (DAP 2.0)
 
-The Solix extension features native zero-config `F5` interactive debugging powered by the integrated Solix Debug Adapter (`solix dap`).
+The Solix extension features native zero-config `F5` interactive debugging powered by the integrated Solix Debug Adapter (`solix dap`), loading the compiled `.slxp` package built for the active workspace profile with deterministic interpreter hooks (`JitMode::Off`).
 
 ### 3.1 Integrated Terminal DAP Execution (`solix dap --port <port>`)
 When launching a debug session from VS Code, the extension spawns `solix dap --port <ephemeral_port>` inside a dedicated VS Code Integrated Terminal titled `"Solix Debug"`.
