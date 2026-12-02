@@ -101,6 +101,19 @@ Each function opens with a metadata header, followed by `.source_id`, optional `
 | `static_base` | Base offset applied to global/static slot accesses for this module when statically linked. |
 | `.handlers:` | Zero-cost exception table mapping protected `[try_start..try_end)` PC spans to `catch` type symbols, catch register (`reg: rK`), target handler `@PC`, and optional `finally: @PC`. |
 
+### 3.1 Canonical Package & `@`-Prefixed Special Symbols
+
+Every intra-binary definition is canonicalized with `"::"` package qualification (`<pkg>::...`), and compiler-generated or special members use reserved `@`-prefixed leaf names so user methods named `constructor`, `destructor`, `init`, etc. cannot collide:
+
+| Construct | Canonical Bytecode Symbol |
+|---|---|
+| Module static initializer | `<pkg>::@init` |
+| Real constructor | `<pkg>::Class::@ctor(<params>)` or `<pkg>::Class::@ctor/0` |
+| Destructor | `<pkg>::Class::@dtor` |
+| Overloaded operator | `<pkg>::Class::@op_<token>` (e.g., `Vector2::@op_+`) |
+| Synthesized lambda / closure | `<pkg>::@lambda_<id>` |
+| External content-addressed call | `<dep_pkg>#<sha256_16>::<Member>(<params>)` |
+
 ---
 
 ## 4. Reading Instruction Operands

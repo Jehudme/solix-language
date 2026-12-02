@@ -524,8 +524,11 @@ impl GenericBlueprintRegistry {
                         .collect();
                     let constructor_symbol = SymbolEntry {
                         id: SymbolId(0),
-                        name: "constructor".to_string(),
-                        fully_qualified_name: format!("{mangled_name}::constructor"),
+                        name: solix_common::CTOR_SYMBOL.to_string(),
+                        fully_qualified_name: format!(
+                            "{mangled_name}::{}",
+                            solix_common::CTOR_SYMBOL
+                        ),
                         source_id: blueprint.source_id,
                         span: constructor_decl.span,
                         modifiers: constructor_decl.modifiers.clone(),
@@ -543,8 +546,11 @@ impl GenericBlueprintRegistry {
                 ClassMember::Destructor(destructor_decl) => {
                     let destructor_symbol = SymbolEntry {
                         id: SymbolId(0),
-                        name: "destructor".to_string(),
-                        fully_qualified_name: format!("{mangled_name}::destructor"),
+                        name: solix_common::DTOR_SYMBOL.to_string(),
+                        fully_qualified_name: format!(
+                            "{mangled_name}::{}",
+                            solix_common::DTOR_SYMBOL
+                        ),
                         source_id: blueprint.source_id,
                         span: destructor_decl.span,
                         modifiers: Vec::new(),
@@ -572,11 +578,12 @@ impl GenericBlueprintRegistry {
                             }
                         })
                         .collect();
-                    let op_str = operator_decl.operator_token.as_static_str();
+                    let op_name =
+                        solix_common::op_member_name(operator_decl.operator_token.as_static_str());
                     let operator_symbol = SymbolEntry {
                         id: SymbolId(0),
-                        name: format!("operator_{op_str}"),
-                        fully_qualified_name: format!("{mangled_name}::operator_{op_str}"),
+                        name: op_name.clone(),
+                        fully_qualified_name: format!("{mangled_name}::{op_name}"),
                         source_id: blueprint.source_id,
                         span: operator_decl.span,
                         modifiers: operator_decl.modifiers.clone(),

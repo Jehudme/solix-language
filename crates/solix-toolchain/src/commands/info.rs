@@ -232,6 +232,7 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
                         "embed_ast": program.has_export_ast(),
                         "build_profile": program.build_profile,
                         "sha256": program.compute_sha256(),
+                        "sha256_prefix_16": program.sha256_prefix_16(),
                         "functions_count": program.functions.len(),
                         "classes_count": program.classes.len(),
                         "static_space_size": program.static_space_size,
@@ -329,6 +330,12 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
             "source_directory": source_directory,
             "exported_symbols_count": total_exported_symbols,
             "sha256": computed_sha256,
+            "sha256_prefix_16": solix_common::sha256_prefix_16(&computed_sha256),
+            "symbol_identity": (!program.package_name.is_empty()).then(|| format!(
+                "{}#{}",
+                program.package_name.trim().replace('.', "::"),
+                solix_common::sha256_prefix_16(&computed_sha256)
+            )),
             "package_name": program.package_name,
             "package_version": program.package_version,
             "description": program.package_description,
@@ -514,6 +521,14 @@ fn format_info_summary(
         "File Size:        {formatted_file_size} ({file_size_bytes} bytes)"
     );
     let _ = writeln!(out, "SHA-256:          {sha256_digest}");
+    if !program.package_name.is_empty() {
+        let normalized_pkg = program.package_name.trim().replace('.', "::");
+        let _ = writeln!(
+            out,
+            "Symbol Identity:  {normalized_pkg}#{}",
+            solix_common::sha256_prefix_16(sha256_digest)
+        );
+    }
 
     let pkg_name = if program.package_name.is_empty() {
         "<unnamed>"

@@ -232,7 +232,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     return false;
                 }
             }
-            if symbol_entry.name == "constructor" || symbol_entry.name == "destructor" {
+            if symbol_entry.name == solix_common::CTOR_SYMBOL
+                || symbol_entry.name == solix_common::DTOR_SYMBOL
+            {
                 return true;
             }
         }
@@ -258,7 +260,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             {
                 for &child_id in &class_entry.members {
                     if let Some(child_entry) = self.symbol_table.get_symbol(child_id)
-                        && (child_entry.name == "operator_==" || child_entry.name == "operator_!=")
+                        && (child_entry.name == "@op_==" || child_entry.name == "@op_!=")
                     {
                         return true;
                     }
@@ -502,7 +504,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                             ref symbol_name, ..
                         } = left_type
                         {
-                            let op_name = format!("operator_{}", operator.as_static_str());
+                            let op_name = solix_common::op_member_name(operator.as_static_str());
                             if let Some(class_id) = self
                                 .symbol_table
                                 .resolve_symbol(self.source_id, symbol_name)
@@ -568,7 +570,8 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 ref symbol_name, ..
                             } = left_type
                         {
-                            let operator_name = format!("operator_{}", operator.as_static_str());
+                            let operator_name =
+                                solix_common::op_member_name(operator.as_static_str());
                             if let Some(class_id) = self
                                 .symbol_table
                                 .resolve_symbol(self.source_id, symbol_name)
@@ -618,7 +621,8 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                             ref symbol_name, ..
                         } = left_type
                         {
-                            let operator_name = format!("operator_{}", operator.as_static_str());
+                            let operator_name =
+                                solix_common::op_member_name(operator.as_static_str());
                             if let Some(class_id) = self
                                 .symbol_table
                                 .resolve_symbol(self.source_id, symbol_name)
@@ -1632,7 +1636,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         .iter()
                         .filter_map(|&mid| {
                             self.symbol_table.get_symbol(mid).and_then(|sym_entry| {
-                                if sym_entry.name == "constructor" {
+                                if sym_entry.name == solix_common::CTOR_SYMBOL {
                                     Some(mid)
                                 } else {
                                     None
@@ -3236,7 +3240,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 if let Some(base_entry) = self.symbol_table.get_symbol(base_class_id) {
                     for &member_id in &base_entry.members {
                         if let Some(member_entry) = self.symbol_table.get_symbol(member_id)
-                            && member_entry.name == "constructor"
+                            && member_entry.name == solix_common::CTOR_SYMBOL
                             && let Type::FunctionPointer {
                                 ref parameter_types,
                                 ..

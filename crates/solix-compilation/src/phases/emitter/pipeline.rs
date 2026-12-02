@@ -13,10 +13,11 @@ use crate::phases::binder::type_resolver::resolve_type_annotation;
 use crate::phases::emitter::constant_pool::ConstantPoolBuilder;
 use crate::phases::emitter::control_flow::LoopContext;
 use crate::phases::emitter::emitter::Emitter;
+use crate::phases::emitter::external_mangler::ExternalSymbolMangler;
 use crate::phases::emitter::object_model::compile_class_layout;
 use crate::phases::emitter::register_allocator::RegisterAllocator;
 use crate::phases::emitter::static_layout::{
-    StaticLayout, StaticVariableDecl, synthesize_module_init,
+    StaticLayout, StaticVariableDecl, synthesize_module_init_with_options,
 };
 use crate::phases::lexing::TokenKind;
 use crate::phases::parser::statements::declarations::{
@@ -27,14 +28,163 @@ use crate::phases::parser::statements::expressions::{Expression, LiteralValue};
 use crate::phases::parser::statements::types::TypeAnnotation;
 use crate::phases::parser::statements::{ProgramAst, Statement};
 use solix_common::bytecode::{
-    BinaryProgram, CompiledFunction, DeclarationModifier, ExportManifest, ExportedClass,
-    ExportedEnum, ExportedField, ExportedFunction, ExportedGenericTemplate, ExportedParameter,
-    ExportedStatic, Instruction, OpCode,
+    BinaryProgram, CTOR_SYMBOL, CompiledFunction, DTOR_SYMBOL, DeclarationModifier, ExportManifest,
+    ExportedClass, ExportedEnum, ExportedField, ExportedFunction, ExportedGenericTemplate,
+    ExportedParameter, ExportedStatic, INIT_SYMBOL, Instruction, OpCode, op_member_name,
+    qualify_with_package,
 };
 use solix_common::diagnostics::EmissionError;
 use solix_common::span::Span;
 use solix_common::types::{PrimitiveKind, Type};
 use std::collections::{HashMap, HashSet};
+
+/// Shared read-only compilation tables threaded through every `Emitter` constructed by `pipeline`.
+struct PipelineEmitEnv<'ctx> {
+    root_package: &'ctx str,
+    sources: &'ctx [String],
+    class_layouts: &'ctx HashMap<String, ClassLayout>,
+    function_ids: &'ctx HashMap<String, u32>,
+    direct_method_targets: &'ctx HashMap<(u32, usize), u32>,
+    resolved_call_targets: &'ctx HashMap<Span, u32>,
+    enum_variants: &'ctx HashMap<String, u32>,
+    static_layout: &'ctx StaticLayout,
+    node_types: &'ctx HashMap<Span, Type>,
+    external_mangler: &'ctx ExternalSymbolMangler,
+    import_aliases_by_source: &'ctx HashMap<u16, HashMap<String, String>>,
+}
+
+impl<'ctx> PipelineEmitEnv<'ctx> {
+    fn configure_emitter<'func>(
+        &'ctx self,
+        function: &'func mut CompiledFunction,
+        allocator: &'func mut RegisterAllocator,
+        pool: &'func mut ConstantPoolBuilder,
+        synthesized_lambdas: &'func mut Vec<CompiledFunction>,
+        enclosing_class: Option<&str>,
+        package_override: Option<&str>,
+    ) -> Emitter<'func>
+    where
+        'ctx: 'func,
+    {
+        let function_source_id = function.source_id;
+        let mut emitter = Emitter::new(function, allocator, pool)
+            .with_sources(self.sources)
+            .with_class_layouts(self.class_layouts)
+            .with_function_ids(self.function_ids)
+            .with_direct_method_targets(self.direct_method_targets)
+            .with_resolved_call_targets(self.resolved_call_targets)
+            .with_enum_variants(self.enum_variants)
+            .with_static_layout(self.static_layout)
+            .with_node_types(self.node_types)
+            .with_synthesized_functions(synthesized_lambdas)
+            .with_external_mangler(self.external_mangler);
+        if let Some(aliases) = self.import_aliases_by_source.get(&function_source_id) {
+            emitter = emitter.with_import_aliases(aliases);
+        }
+        if let Some(cls) = enclosing_class.filter(|name| !name.is_empty()) {
+            emitter = emitter.with_enclosing_class(cls);
+        }
+        let active_package = package_override
+            .filter(|pkg| !pkg.is_empty())
+            .unwrap_or(self.root_package);
+        if !active_package.is_empty() {
+            emitter = emitter.with_package_prefix(active_package);
+        }
+        emitter
+    }
+}
+
+fn effective_source_package(ast: &ProgramAst, source_code: &str, root_package: &str) -> String {
+    if let Some(package_stmt) = &ast.package {
+        let joined = package_stmt
+            .path
+            .iter()
+            .map(|span| get_span_text(*span, source_code))
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>()
+            .join("::");
+        if !joined.is_empty() {
+            return joined;
+        }
+    }
+    root_package.to_string()
+}
+
+fn collect_local_symbol_names(context: &CompilationContext, root_package: &str) -> HashSet<String> {
+    let mut local_symbols = HashSet::new();
+    for (source_idx, ast_opt) in context.ast.iter().enumerate() {
+        let Ok(source_id) = u16::try_from(source_idx) else {
+            break;
+        };
+        if context.is_external_source(source_id) {
+            continue;
+        }
+        let Some(ast) = ast_opt else {
+            continue;
+        };
+        let Some(code) = context.sources.get(source_idx) else {
+            continue;
+        };
+        let file_pkg = effective_source_package(ast, code, root_package);
+        for decl in &ast.declarations {
+            match decl {
+                Declaration::Class(cls) if !cls.modifiers.contains(&Modifier::Extern) => {
+                    let cls_name = get_span_text(cls.name_span, code);
+                    let decl_ns = extract_namespace_path(&cls.namespace_path, code);
+                    let eff_pkg = compute_effective_package(&file_pkg, &decl_ns);
+                    let qual_cls = qualify_with_package(&eff_pkg, cls_name);
+                    local_symbols.insert(cls_name.to_string());
+                    local_symbols.insert(qual_cls.clone());
+                    for member in &cls.members {
+                        match member {
+                            ClassMember::Field(field) => {
+                                let fname = get_span_text(field.name_span, code);
+                                local_symbols.insert(format!("{cls_name}::{fname}"));
+                                local_symbols.insert(format!("{qual_cls}::{fname}"));
+                            }
+                            ClassMember::Method(method) => {
+                                let mname = get_span_text(method.name_span, code);
+                                local_symbols.insert(format!("{cls_name}::{mname}"));
+                                local_symbols.insert(format!("{qual_cls}::{mname}"));
+                            }
+                            ClassMember::Constructor(_) => {
+                                local_symbols.insert(format!("{cls_name}::{CTOR_SYMBOL}"));
+                                local_symbols.insert(format!("{qual_cls}::{CTOR_SYMBOL}"));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Declaration::Interface(iface) if !iface.modifiers.contains(&Modifier::Extern) => {
+                    let iface_name = get_span_text(iface.name_span, code);
+                    local_symbols.insert(iface_name.to_string());
+                    local_symbols.insert(qualify_with_package(&file_pkg, iface_name));
+                }
+                Declaration::Enum(enum_decl)
+                    if !enum_decl.modifiers.contains(&Modifier::Extern) =>
+                {
+                    let enum_name = get_span_text(enum_decl.name_span, code);
+                    local_symbols.insert(enum_name.to_string());
+                    local_symbols.insert(qualify_with_package(&file_pkg, enum_name));
+                }
+                Declaration::Method(method) if !method.modifiers.contains(&Modifier::Extern) => {
+                    let mname = get_span_text(method.name_span, code);
+                    let decl_ns = extract_namespace_path(&method.namespace_path, code);
+                    let eff_pkg = compute_effective_package(&file_pkg, &decl_ns);
+                    local_symbols.insert(mname.to_string());
+                    local_symbols.insert(qualify_with_package(&eff_pkg, mname));
+                }
+                Declaration::Field(field) if !field.modifiers.contains(&Modifier::Extern) => {
+                    let fname = get_span_text(field.name_span, code);
+                    local_symbols.insert(fname.to_string());
+                    local_symbols.insert(qualify_with_package(&file_pkg, fname));
+                }
+                _ => {}
+            }
+        }
+    }
+    local_symbols
+}
 
 /// Emitted artifacts container capturing per-source function metadata and the final binary program.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,16 +309,34 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     let sources_count = context.sources.len();
     let mut functions_by_source: Vec<Vec<CompiledFunction>> = vec![Vec::new(); sources_count];
     let mut synthesized_lambdas: Vec<CompiledFunction> = Vec::new();
+    let root_package = context.options.package_name.trim().replace('.', "::");
+    let local_symbol_names = collect_local_symbol_names(context, &root_package);
+    let external_mangler = ExternalSymbolMangler::from_dependencies(
+        &context.options.dependency_binaries,
+        local_symbol_names,
+    );
 
     // 1. Collect static fields across all compilation units
     let mut static_decls = Vec::new();
     for ast in context.ast.iter().flatten() {
-        collect_static_declarations(ast, &context.sources, &mut static_decls);
+        collect_static_declarations(ast, &context.sources, &root_package, &mut static_decls);
     }
 
     let mut static_layout = StaticLayout::new();
     for decl in &static_decls {
-        static_layout.assign_static(&decl.symbol);
+        let slot = static_layout.assign_static(&decl.symbol);
+        if let Some((_, short_suffix)) = decl.symbol.rsplit_once("::") {
+            let dot_variant = decl.symbol.replace("::", ".");
+            static_layout.alias_slot(dot_variant, slot);
+            let segment_count = decl.symbol.split("::").count();
+            if segment_count >= 3 {
+                let parts: Vec<&str> = decl.symbol.split("::").collect();
+                let class_field = format!("{}::{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+                static_layout.alias_slot(class_field, slot);
+            } else {
+                static_layout.alias_slot(short_suffix, slot);
+            }
+        }
     }
 
     let mut pool = ConstantPoolBuilder::new();
@@ -210,7 +378,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .unwrap_or_default();
 
     let mut function_ids: HashMap<String, u32> = HashMap::new();
-    function_ids.insert("@init".to_string(), 0);
+    let init_symbol = if root_package.is_empty() {
+        INIT_SYMBOL.to_string()
+    } else {
+        qualify_with_package(&root_package, INIT_SYMBOL)
+    };
+    function_ids.insert(init_symbol, 0);
+    function_ids.insert(INIT_SYMBOL.to_string(), 0);
     let mut next_func_id = 1u32;
 
     let mut generic_invocations: HashMap<(String, String), Vec<String>> = HashMap::new();
@@ -223,6 +397,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         index_function_symbols(
             ast,
             &context.sources,
+            &root_package,
             &mut function_ids,
             &mut next_func_id,
             &generic_invocations,
@@ -269,7 +444,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .unwrap_or_default();
 
     // 3. Synthesize Module Static Initializer (@init - Function ID 0)
-    let init_func = synthesize_module_init(
+    let init_func = synthesize_module_init_with_options(
         &static_decls,
         &static_layout,
         &mut pool,
@@ -277,6 +452,8 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         Some(&context.sources),
         Some(&function_ids),
         Some(&class_layouts),
+        (!root_package.is_empty()).then_some(root_package.as_str()),
+        Some(&external_mangler),
     )?;
 
     let mut enum_variants: HashMap<String, u32> = HashMap::new();
@@ -284,6 +461,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         let source_index = ast.source_id as usize;
         if source_index < context.sources.len() {
             let code = &context.sources[source_index];
+            let file_pkg = effective_source_package(ast, code, &root_package);
             for declaration in &ast.declarations {
                 match declaration {
                     Declaration::Enum(enum_decl) => {
@@ -300,6 +478,19 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                             }
                             let full_symbol = format!("{enum_name}::{variant_name}");
                             enum_variants.insert(full_symbol, current_variant_value as u32);
+                            if !file_pkg.is_empty() {
+                                enum_variants.insert(
+                                    format!("{file_pkg}::{enum_name}::{variant_name}"),
+                                    current_variant_value as u32,
+                                );
+                                enum_variants.insert(
+                                    format!(
+                                        "{}.{enum_name}::{variant_name}",
+                                        file_pkg.replace("::", ".")
+                                    ),
+                                    current_variant_value as u32,
+                                );
+                            }
                         }
                     }
                     Declaration::Class(class_decl) => {
@@ -329,6 +520,14 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                         format!("{enum_name}::{variant_name}"),
                                         current_variant_value as u32,
                                     );
+                                    if !file_pkg.is_empty() {
+                                        enum_variants.insert(
+                                            format!(
+                                                "{file_pkg}::{class_name}::{enum_name}::{variant_name}"
+                                            ),
+                                            current_variant_value as u32,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -339,6 +538,63 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         }
     }
 
+    let mut import_aliases_by_source: HashMap<u16, HashMap<String, String>> = HashMap::new();
+    for source_id in 0..sources_count as u16 {
+        if context.is_external_source(source_id) {
+            continue;
+        }
+        if let Some(Some(ast)) = context.ast.get(source_id as usize)
+            && let Some(source_code) = context.sources.get(source_id as usize)
+        {
+            let mut file_aliases = HashMap::new();
+            for import_stmt in &ast.imports {
+                if import_stmt.is_wildcard || import_stmt.path.len() < 2 {
+                    continue;
+                }
+                let full_path: String = import_stmt
+                    .path
+                    .iter()
+                    .map(|span| get_span_text(*span, source_code))
+                    .filter(|seg| !seg.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if full_path.is_empty() {
+                    continue;
+                }
+                if let Some(alias_span) = import_stmt.alias {
+                    let alias_name = get_span_text(alias_span, source_code);
+                    if !alias_name.is_empty() {
+                        file_aliases.insert(alias_name.to_string(), full_path);
+                    }
+                } else if let Some(last_span) = import_stmt.path.last() {
+                    let leaf_name = get_span_text(*last_span, source_code);
+                    if !leaf_name.is_empty() {
+                        file_aliases
+                            .entry(leaf_name.to_string())
+                            .or_insert(full_path);
+                    }
+                }
+            }
+            if !file_aliases.is_empty() {
+                import_aliases_by_source.insert(source_id, file_aliases);
+            }
+        }
+    }
+
+    let emit_env = PipelineEmitEnv {
+        root_package: &root_package,
+        sources: &context.sources,
+        class_layouts: &class_layouts,
+        function_ids: &function_ids,
+        direct_method_targets: &direct_method_targets,
+        resolved_call_targets: &resolved_call_targets,
+        enum_variants: &enum_variants,
+        static_layout: &static_layout,
+        node_types: &node_types,
+        external_mangler: &external_mangler,
+        import_aliases_by_source: &import_aliases_by_source,
+    };
+
     // 4. Compile functions for each source file
     for source_id in 0..sources_count as u16 {
         if let Some(ast) = context
@@ -348,14 +604,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         {
             compile_source_functions(
                 ast,
-                &context.sources,
-                &class_layouts,
-                &function_ids,
-                &direct_method_targets,
-                &resolved_call_targets,
-                &enum_variants,
-                &static_layout,
-                &node_types,
+                &emit_env,
                 &mut pool,
                 &mut functions_by_source[source_id as usize],
                 &mut synthesized_lambdas,
@@ -370,14 +619,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
             compile_monomorphized_class_functions(
                 mono_cls,
                 &artifacts.symbol_table,
-                &context.sources,
-                &class_layouts,
-                &function_ids,
-                &direct_method_targets,
-                &resolved_call_targets,
-                &enum_variants,
-                &static_layout,
-                &node_types,
+                &emit_env,
                 &mut pool,
                 &mut monomorphized_functions,
                 &mut synthesized_lambdas,
@@ -396,23 +638,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
             if let Some(ast) = ast_opt
                 && let Some(source_text) = context.sources.get(source_index)
             {
-                let package_prefix = if let Some(package_stmt) = &ast.package {
-                    package_stmt
-                        .path
-                        .iter()
-                        .map(|seg| get_span_text(*seg, source_text))
-                        .filter(|seg| !seg.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("::")
-                } else {
-                    String::new()
-                };
+                let package_prefix = effective_source_package(ast, source_text, &root_package);
                 for decl in &ast.declarations {
                     if let Declaration::Class(cls) = decl {
                         let cls_name = get_span_text(cls.name_span, source_text);
                         surviving.insert(cls_name.to_string());
                         if !package_prefix.is_empty() {
-                            surviving.insert(format!("{package_prefix}::{cls_name}"));
+                            surviving.insert(qualify_with_package(&package_prefix, cls_name));
                         }
                     }
                 }
@@ -501,19 +733,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         }
         if let Some(ast) = ast_opt {
             let code = &context.sources[source_index];
-            let current_package_prefix = if let Some(package_statement) = &ast.package {
-                let mut segments = Vec::new();
-                for span in &package_statement.path {
-                    let start_index = span.start as usize;
-                    let end_index = span.end as usize;
-                    if end_index <= code.len() {
-                        segments.push(&code[start_index..end_index]);
-                    }
-                }
-                segments.join("::")
-            } else {
-                String::new()
-            };
+            let current_package_prefix = effective_source_package(ast, code, &root_package);
 
             for decl in &ast.declarations {
                 match decl {
@@ -522,11 +742,11 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                             continue;
                         }
                         let cls_name = get_span_text(cls.name_span, code);
-                        let qualified_class_symbol = if current_package_prefix.is_empty() {
-                            cls_name.to_string()
-                        } else {
-                            format!("{current_package_prefix}::{cls_name}")
-                        };
+                        let decl_namespace = extract_namespace_path(&cls.namespace_path, code);
+                        let effective_class_package =
+                            compute_effective_package(&current_package_prefix, &decl_namespace);
+                        let qualified_class_symbol =
+                            qualify_with_package(&effective_class_package, cls_name);
                         if !cls.generic_params.is_empty() {
                             let template_src = get_span_text(cls.span, code).to_string();
                             let param_names = cls
@@ -546,9 +766,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                             let mut methods = Vec::new();
 
                             let layout_opt = context.binding_artifacts.as_ref().and_then(|ba| {
-                                ba.layouts
-                                    .values()
-                                    .find(|layout| layout.class_name == cls_name)
+                                ba.layouts.values().find(|layout| {
+                                    layout.class_name == qualified_class_symbol
+                                        || layout.class_name == cls_name
+                                })
                             });
 
                             for member in &cls.members {
@@ -612,7 +833,8 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                             continue;
                                         }
 
-                                        let full_sym = format!("{cls_name}::{method_name}");
+                                        let full_sym =
+                                            format!("{qualified_class_symbol}::{method_name}");
                                         let ret_type = resolve_type_annotation(
                                             ast.source_id,
                                             code,
@@ -656,7 +878,9 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                     }
                                     ClassMember::Constructor(ctor) => {
                                         let arity = ctor.parameters.len();
-                                        let full_sym = format!("{cls_name}::constructor/{arity}");
+                                        let full_sym = format!(
+                                            "{qualified_class_symbol}::{CTOR_SYMBOL}/{arity}"
+                                        );
                                         let params = ctor
                                             .parameters
                                             .iter()
@@ -682,7 +906,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                             .collect();
                                         methods.push(ExportedFunction {
                                             symbol: full_sym,
-                                            simple_name: "constructor".to_string(),
+                                            simple_name: CTOR_SYMBOL.to_string(),
                                             modifiers: mods,
                                             parameters: params,
                                             return_type: Type::Primitive(PrimitiveKind::Void),
@@ -701,9 +925,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                         let operator_text =
                                             get_span_text(operator_declaration.operator_span, code)
                                                 .to_string();
+                                        let op_name = op_member_name(&operator_text);
                                         let arity = operator_declaration.parameters.len();
                                         let full_sym =
-                                            format!("{cls_name}::operator{operator_text}/{arity}");
+                                            format!("{qualified_class_symbol}::{op_name}/{arity}");
                                         let ret_type = resolve_type_annotation(
                                             ast.source_id,
                                             code,
@@ -736,7 +961,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                             .collect();
                                         methods.push(ExportedFunction {
                                             symbol: full_sym,
-                                            simple_name: format!("operator{operator_text}"),
+                                            simple_name: op_name,
                                             modifiers: mods,
                                             parameters: params,
                                             return_type: ret_type,
@@ -844,17 +1069,20 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                             &field_declaration.field_type,
                             sym_table,
                         );
-                        let slot = static_layout.lookup_slot(&var_name).unwrap_or(0);
-                        let mods = field_declaration
-                            .modifiers
-                            .iter()
-                            .filter_map(|&modifier| to_decl_modifier(modifier))
-                            .collect();
                         let qualified_static_symbol = if current_package_prefix.is_empty() {
                             var_name.clone()
                         } else {
                             format!("{current_package_prefix}::{var_name}")
                         };
+                        let slot = static_layout
+                            .lookup_slot(&qualified_static_symbol)
+                            .or_else(|| static_layout.lookup_slot(&var_name))
+                            .unwrap_or(0);
+                        let mods = field_declaration
+                            .modifiers
+                            .iter()
+                            .filter_map(|&modifier| to_decl_modifier(modifier))
+                            .collect();
                         exported_statics.push(ExportedStatic {
                             symbol: qualified_static_symbol,
                             name: var_name,
@@ -1171,6 +1399,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
 fn collect_static_declarations(
     ast: &ProgramAst,
     sources: &[String],
+    root_package: &str,
     decls: &mut Vec<StaticVariableDecl>,
 ) {
     let src_idx = ast.source_id as usize;
@@ -1178,6 +1407,7 @@ fn collect_static_declarations(
         return;
     }
     let code = &sources[src_idx];
+    let file_pkg = effective_source_package(ast, code, root_package);
 
     for decl in &ast.declarations {
         match decl {
@@ -1186,6 +1416,9 @@ fn collect_static_declarations(
                     continue;
                 }
                 let cls_name = get_span_text(cls.name_span, code);
+                let decl_ns = extract_namespace_path(&cls.namespace_path, code);
+                let eff_pkg = compute_effective_package(&file_pkg, &decl_ns);
+                let qualified_cls = qualify_with_package(&eff_pkg, cls_name);
                 for member in &cls.members {
                     if let ClassMember::Field(field) = member
                         && !field.modifiers.contains(&Modifier::Extern)
@@ -1193,7 +1426,7 @@ fn collect_static_declarations(
                             || field.modifiers.contains(&Modifier::Const))
                     {
                         let field_name = get_span_text(field.name_span, code);
-                        let full_sym = format!("{cls_name}::{field_name}");
+                        let full_sym = format!("{qualified_cls}::{field_name}");
                         decls.push(StaticVariableDecl {
                             symbol: full_sym,
                             span: field.span,
@@ -1207,8 +1440,9 @@ fn collect_static_declarations(
                     continue;
                 }
                 let field_name = get_span_text(field.name_span, code);
+                let full_sym = qualify_with_package(&file_pkg, field_name);
                 decls.push(StaticVariableDecl {
-                    symbol: field_name.to_string(),
+                    symbol: full_sym,
                     span: field.span,
                     initializer: field.initializer.clone(),
                 });
@@ -1528,6 +1762,7 @@ fn collect_generic_calls_in_ast(
 fn index_function_symbols(
     ast: &ProgramAst,
     sources: &[String],
+    root_package: &str,
     function_ids: &mut HashMap<String, u32>,
     next_func_id: &mut u32,
     generic_invocations: &HashMap<(String, String), Vec<String>>,
@@ -1538,17 +1773,7 @@ fn index_function_symbols(
     }
     let source_code = &sources[source_index];
 
-    let raw_file_package = ast
-        .package
-        .as_ref()
-        .map(|pkg| {
-            pkg.path
-                .iter()
-                .map(|span| get_span_text(*span, source_code))
-                .collect::<Vec<_>>()
-                .join("::")
-        })
-        .unwrap_or_default();
+    let raw_file_package = effective_source_package(ast, source_code, root_package);
 
     for declaration in &ast.declarations {
         if let Declaration::Method(method_declaration) = declaration {
@@ -1684,60 +1909,51 @@ fn index_function_symbols(
                         .map(|parameter| get_span_text(parameter.param_type.span(), source_code))
                         .collect::<Vec<_>>()
                         .join(",");
-                    let full_sym_mangled = if param_sig.is_empty() {
-                        format!("{class_name}::constructor")
-                    } else {
-                        format!("{class_name}::constructor({param_sig})")
-                    };
-                    let full_sym_arity = format!("{class_name}::constructor/{arity}");
-                    let full_sym = format!("{class_name}::constructor");
                     let func_id = *next_func_id;
                     *next_func_id += 1;
-                    function_ids.insert(full_sym_mangled.clone(), func_id);
-                    function_ids
-                        .entry(full_sym_arity.clone())
-                        .or_insert(func_id);
-                    function_ids.entry(full_sym.clone()).or_insert(func_id);
+                    insert_member_function_keys(
+                        function_ids,
+                        class_name,
+                        CTOR_SYMBOL,
+                        &param_sig,
+                        arity,
+                        func_id,
+                    );
 
                     if !effective_package.is_empty() {
-                        let qualified_sym_mangled = if param_sig.is_empty() {
-                            format!("{qualified_class_name}::constructor")
-                        } else {
-                            format!("{qualified_class_name}::constructor({param_sig})")
-                        };
-                        let qualified_sym_arity =
-                            format!("{qualified_class_name}::constructor/{arity}");
-                        let qualified_sym = format!("{qualified_class_name}::constructor");
-                        function_ids.insert(qualified_sym_mangled, func_id);
-                        function_ids.entry(qualified_sym_arity).or_insert(func_id);
-                        function_ids.entry(qualified_sym).or_insert(func_id);
-
-                        let dot_sym_mangled = if param_sig.is_empty() {
-                            format!("{dot_class_name}::constructor")
-                        } else {
-                            format!("{dot_class_name}::constructor({param_sig})")
-                        };
-                        let dot_sym_arity = format!("{dot_class_name}::constructor/{arity}");
-                        let dot_sym = format!("{dot_class_name}::constructor");
-                        function_ids.insert(dot_sym_mangled, func_id);
-                        function_ids.entry(dot_sym_arity).or_insert(func_id);
-                        function_ids.entry(dot_sym).or_insert(func_id);
+                        insert_member_function_keys(
+                            function_ids,
+                            &qualified_class_name,
+                            CTOR_SYMBOL,
+                            &param_sig,
+                            arity,
+                            func_id,
+                        );
+                        insert_member_function_keys(
+                            function_ids,
+                            &dot_class_name,
+                            CTOR_SYMBOL,
+                            &param_sig,
+                            arity,
+                            func_id,
+                        );
                     }
                 }
                 ClassMember::Destructor(_) => {
-                    let full_sym = format!("{class_name}::~destructor");
+                    let full_sym = format!("{class_name}::{DTOR_SYMBOL}");
                     let func_id = *next_func_id;
                     *next_func_id += 1;
                     function_ids.insert(full_sym, func_id);
                     if !effective_package.is_empty() {
-                        let qualified_sym = format!("{qualified_class_name}::~destructor");
-                        let dot_sym = format!("{dot_class_name}::~destructor");
+                        let qualified_sym = format!("{qualified_class_name}::{DTOR_SYMBOL}");
+                        let dot_sym = format!("{dot_class_name}::{DTOR_SYMBOL}");
                         function_ids.insert(qualified_sym, func_id);
                         function_ids.insert(dot_sym, func_id);
                     }
                 }
                 ClassMember::Operator(operator_declaration) => {
-                    let op_str = operator_declaration.operator_token.as_static_str();
+                    let op_name =
+                        op_member_name(operator_declaration.operator_token.as_static_str());
                     let param_sig = operator_declaration
                         .parameters
                         .iter()
@@ -1745,17 +1961,17 @@ fn index_function_symbols(
                         .collect::<Vec<_>>()
                         .join(",");
                     let full_sym = if param_sig.is_empty() {
-                        format!("{class_name}::operator_{op_str}")
+                        format!("{class_name}::{op_name}")
                     } else {
-                        format!("{class_name}::operator_{op_str}({param_sig})")
+                        format!("{class_name}::{op_name}({param_sig})")
                     };
-                    let unsuffixed_sym = format!("{class_name}::operator_{op_str}");
+                    let unsuffixed_sym = format!("{class_name}::{op_name}");
                     let func_id = *next_func_id;
                     *next_func_id += 1;
                     function_ids.insert(full_sym, func_id);
                     function_ids.entry(unsuffixed_sym).or_insert(func_id);
                     if !effective_package.is_empty() {
-                        let qualified_sym = format!("{qualified_class_name}::operator_{op_str}");
+                        let qualified_sym = format!("{qualified_class_name}::{op_name}");
                         let qualified_sym_mangled = if param_sig.is_empty() {
                             qualified_sym.clone()
                         } else {
@@ -1764,7 +1980,7 @@ fn index_function_symbols(
                         function_ids.insert(qualified_sym_mangled, func_id);
                         function_ids.entry(qualified_sym).or_insert(func_id);
 
-                        let dot_sym = format!("{dot_class_name}::operator_{op_str}");
+                        let dot_sym = format!("{dot_class_name}::{op_name}");
                         let dot_sym_mangled = if param_sig.is_empty() {
                             dot_sym.clone()
                         } else {
@@ -1783,20 +1999,20 @@ fn index_function_symbols(
             .iter()
             .any(|member| matches!(member, ClassMember::Constructor(_)));
         if !has_explicit_ctor {
-            let full_sym_arity = format!("{class_name}::constructor/0");
-            let full_sym = format!("{class_name}::constructor");
+            let full_sym_arity = format!("{class_name}::{CTOR_SYMBOL}/0");
+            let full_sym = format!("{class_name}::{CTOR_SYMBOL}");
             let func_id = *next_func_id;
             *next_func_id += 1;
             function_ids.insert(full_sym_arity, func_id);
             function_ids.entry(full_sym).or_insert(func_id);
             if !effective_package.is_empty() {
-                let qualified_sym_arity = format!("{qualified_class_name}::constructor/0");
-                let qualified_sym = format!("{qualified_class_name}::constructor");
+                let qualified_sym_arity = format!("{qualified_class_name}::{CTOR_SYMBOL}/0");
+                let qualified_sym = format!("{qualified_class_name}::{CTOR_SYMBOL}");
                 function_ids.insert(qualified_sym_arity, func_id);
                 function_ids.entry(qualified_sym).or_insert(func_id);
 
-                let dot_sym_arity = format!("{dot_class_name}::constructor/0");
-                let dot_sym = format!("{dot_class_name}::constructor");
+                let dot_sym_arity = format!("{dot_class_name}::{CTOR_SYMBOL}/0");
+                let dot_sym = format!("{dot_class_name}::{CTOR_SYMBOL}");
                 function_ids.insert(dot_sym_arity, func_id);
                 function_ids.entry(dot_sym).or_insert(func_id);
             }
@@ -1804,39 +2020,20 @@ fn index_function_symbols(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compile_source_functions(
     ast: &ProgramAst,
-    sources: &[String],
-    class_layouts: &HashMap<String, ClassLayout>,
-    function_ids: &HashMap<String, u32>,
-    direct_method_targets: &HashMap<(u32, usize), u32>,
-    resolved_call_targets: &HashMap<Span, u32>,
-    enum_variants: &HashMap<String, u32>,
-    static_layout: &StaticLayout,
-    node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
+    env: &PipelineEmitEnv<'_>,
     pool: &mut ConstantPoolBuilder,
     output: &mut Vec<CompiledFunction>,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
     generic_invocations: &HashMap<(String, String), Vec<String>>,
 ) -> Result<(), EmissionError> {
     let src_idx = ast.source_id as usize;
-    if src_idx >= sources.len() {
+    if src_idx >= env.sources.len() {
         return Ok(());
     }
-    let code = &sources[src_idx];
-
-    let raw_file_package = ast
-        .package
-        .as_ref()
-        .map(|pkg| {
-            pkg.path
-                .iter()
-                .map(|span| get_span_text(*span, code))
-                .collect::<Vec<_>>()
-                .join("::")
-        })
-        .unwrap_or_default();
+    let code = &env.sources[src_idx];
+    let raw_file_package = effective_source_package(ast, code, env.root_package);
 
     for decl in &ast.declarations {
         if let Declaration::Method(method_decl) = decl {
@@ -1846,24 +2043,14 @@ fn compile_source_functions(
             let name = get_span_text(method_decl.name_span, code).to_string();
             let decl_namespace = extract_namespace_path(&method_decl.namespace_path, code);
             let effective_package = compute_effective_package(&raw_file_package, &decl_namespace);
-            let symbol_name = if effective_package.is_empty() {
-                name.clone()
-            } else {
-                format!("{effective_package}::{name}")
-            };
+            let symbol_name = qualify_with_package(&effective_package, &name);
             let func = compile_single_method(
                 &symbol_name,
                 ast.source_id,
                 method_decl,
                 false,
-                sources,
-                class_layouts,
-                function_ids,
-                direct_method_targets,
-                resolved_call_targets,
-                enum_variants,
-                static_layout,
-                node_types,
+                Some(effective_package.as_str()),
+                env,
                 pool,
                 synthesized_lambdas,
             )?;
@@ -1874,24 +2061,15 @@ fn compile_source_functions(
                     generic_invocations.get(&(String::new(), name.clone()))
             {
                 for args_str in specialization_args {
-                    let specialized_sym = if effective_package.is_empty() {
-                        format!("{name}<{args_str}>")
-                    } else {
-                        format!("{effective_package}::{name}<{args_str}>")
-                    };
+                    let specialized_sym =
+                        qualify_with_package(&effective_package, &format!("{name}<{args_str}>"));
                     let func = compile_single_method(
                         &specialized_sym,
                         ast.source_id,
                         method_decl,
                         false,
-                        sources,
-                        class_layouts,
-                        function_ids,
-                        direct_method_targets,
-                        resolved_call_targets,
-                        enum_variants,
-                        static_layout,
-                        node_types,
+                        Some(effective_package.as_str()),
+                        env,
                         pool,
                         synthesized_lambdas,
                     )?;
@@ -1906,6 +2084,9 @@ fn compile_source_functions(
             continue;
         }
         let cls_name = get_span_text(cls.name_span, code);
+        let decl_namespace = extract_namespace_path(&cls.namespace_path, code);
+        let effective_package = compute_effective_package(&raw_file_package, &decl_namespace);
+        let qualified_cls_name = qualify_with_package(&effective_package, cls_name);
         for member in &cls.members {
             match member {
                 ClassMember::Method(method_decl) => {
@@ -1920,9 +2101,9 @@ fn compile_source_functions(
                         .collect::<Vec<_>>()
                         .join(",");
                     let full_sym = if param_sig.is_empty() {
-                        format!("{cls_name}::{method_name}")
+                        format!("{qualified_cls_name}::{method_name}")
                     } else {
-                        format!("{cls_name}::{method_name}({param_sig})")
+                        format!("{qualified_cls_name}::{method_name}({param_sig})")
                     };
                     let is_instance = !method_decl.modifiers.contains(&Modifier::Static);
                     let func = compile_single_method(
@@ -1930,14 +2111,8 @@ fn compile_source_functions(
                         ast.source_id,
                         method_decl,
                         is_instance,
-                        sources,
-                        class_layouts,
-                        function_ids,
-                        direct_method_targets,
-                        resolved_call_targets,
-                        enum_variants,
-                        static_layout,
-                        node_types,
+                        Some(effective_package.as_str()),
+                        env,
                         pool,
                         synthesized_lambdas,
                     )?;
@@ -1948,20 +2123,15 @@ fn compile_source_functions(
                             .get(&(cls_name.to_string(), method_name.to_string()))
                     {
                         for args_str in specialization_args {
-                            let specialized_sym = format!("{cls_name}::{method_name}<{args_str}>");
+                            let specialized_sym =
+                                format!("{qualified_cls_name}::{method_name}<{args_str}>");
                             let func = compile_single_method(
                                 &specialized_sym,
                                 ast.source_id,
                                 method_decl,
                                 is_instance,
-                                sources,
-                                class_layouts,
-                                function_ids,
-                                direct_method_targets,
-                                resolved_call_targets,
-                                enum_variants,
-                                static_layout,
-                                node_types,
+                                Some(effective_package.as_str()),
+                                env,
                                 pool,
                                 synthesized_lambdas,
                             )?;
@@ -1980,61 +2150,43 @@ fn compile_source_functions(
                         .collect::<Vec<_>>()
                         .join(",");
                     let full_sym = if param_sig.is_empty() {
-                        format!("{cls_name}::constructor")
+                        format!("{qualified_cls_name}::{CTOR_SYMBOL}")
                     } else {
-                        format!("{cls_name}::constructor({param_sig})")
+                        format!("{qualified_cls_name}::{CTOR_SYMBOL}({param_sig})")
                     };
                     let func = compile_constructor(
                         &full_sym,
                         ast.source_id,
                         ctor,
-                        sources,
-                        class_layouts,
-                        function_ids,
-                        direct_method_targets,
-                        resolved_call_targets,
-                        enum_variants,
-                        static_layout,
-                        node_types,
+                        Some(effective_package.as_str()),
+                        env,
                         pool,
                         synthesized_lambdas,
                     )?;
                     output.push(func);
                 }
                 ClassMember::Destructor(dtor) => {
-                    let full_sym = format!("{cls_name}::~destructor");
+                    let full_sym = format!("{qualified_cls_name}::{DTOR_SYMBOL}");
                     let func = compile_destructor(
                         &full_sym,
                         ast.source_id,
                         dtor,
-                        sources,
-                        class_layouts,
-                        function_ids,
-                        direct_method_targets,
-                        resolved_call_targets,
-                        enum_variants,
-                        static_layout,
-                        node_types,
+                        Some(effective_package.as_str()),
+                        env,
                         pool,
                         synthesized_lambdas,
                     )?;
                     output.push(func);
                 }
                 ClassMember::Operator(op) => {
-                    let op_str = op.operator_token.as_static_str();
-                    let full_sym = format!("{cls_name}::operator_{op_str}");
+                    let op_name = op_member_name(op.operator_token.as_static_str());
+                    let full_sym = format!("{qualified_cls_name}::{op_name}");
                     let func = compile_operator(
                         &full_sym,
                         ast.source_id,
                         op,
-                        sources,
-                        class_layouts,
-                        function_ids,
-                        direct_method_targets,
-                        resolved_call_targets,
-                        enum_variants,
-                        static_layout,
-                        node_types,
+                        Some(effective_package.as_str()),
+                        env,
                         pool,
                         synthesized_lambdas,
                     )?;
@@ -2049,19 +2201,13 @@ fn compile_source_functions(
             .iter()
             .any(|member| matches!(member, ClassMember::Constructor(_)));
         if !has_explicit_ctor {
-            let full_sym = format!("{cls_name}::constructor");
+            let full_sym = format!("{qualified_cls_name}::{CTOR_SYMBOL}");
             let func = compile_default_constructor(
                 &full_sym,
                 ast.source_id,
                 cls,
-                sources,
-                class_layouts,
-                function_ids,
-                direct_method_targets,
-                resolved_call_targets,
-                enum_variants,
-                static_layout,
-                node_types,
+                Some(effective_package.as_str()),
+                env,
                 pool,
                 synthesized_lambdas,
             )?;
@@ -2210,17 +2356,13 @@ fn compile_single_method(
     source_id: u16,
     method_decl: &MethodDeclaration,
     is_instance: bool,
-    sources: &[String],
-    class_layouts: &HashMap<String, ClassLayout>,
-    function_ids: &HashMap<String, u32>,
-    direct_method_targets: &HashMap<(u32, usize), u32>,
-    resolved_call_targets: &HashMap<Span, u32>,
-    enum_variants: &HashMap<String, u32>,
-    static_layout: &StaticLayout,
-    node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
+    package_override: Option<&str>,
+    env: &PipelineEmitEnv<'_>,
     pool: &mut ConstantPoolBuilder,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
+    let sources = env.sources;
+    let node_types = env.node_types;
     let param_offset = if is_instance { 1 } else { 0 };
     let param_count = (param_offset + method_decl.parameters.len()) as u16;
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
@@ -2285,21 +2427,15 @@ fn compile_single_method(
 
     if let Some(body) = &method_decl.body {
         let cls_name = extract_class_name_from_method_symbol(symbol);
-        let mut emitter = Emitter::new(&mut func, &mut allocator, pool)
-            .with_sources(sources)
-            .with_class_layouts(class_layouts)
-            .with_function_ids(function_ids)
-            .with_direct_method_targets(direct_method_targets)
-            .with_resolved_call_targets(resolved_call_targets)
-            .with_enum_variants(enum_variants)
-            .with_static_layout(static_layout)
-            .with_node_types(node_types)
-            .with_synthesized_functions(synthesized_lambdas);
+        let mut emitter = env.configure_emitter(
+            &mut func,
+            &mut allocator,
+            pool,
+            synthesized_lambdas,
+            Some(cls_name),
+            package_override,
+        );
         emitter.populate_reassigned_locals_from_block(body);
-
-        if !cls_name.is_empty() {
-            emitter = emitter.with_enclosing_class(cls_name);
-        }
 
         let mut loop_stack = Vec::<LoopContext>::new();
         emitter.emit_block_statement(body, &mut loop_stack)?;
@@ -2351,17 +2487,14 @@ fn compile_constructor(
     symbol: &str,
     source_id: u16,
     ctor: &ConstructorDeclaration,
-    sources: &[String],
-    class_layouts: &HashMap<String, ClassLayout>,
-    function_ids: &HashMap<String, u32>,
-    direct_method_targets: &HashMap<(u32, usize), u32>,
-    resolved_call_targets: &HashMap<Span, u32>,
-    enum_variants: &HashMap<String, u32>,
-    static_layout: &StaticLayout,
-    node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
+    package_override: Option<&str>,
+    env: &PipelineEmitEnv<'_>,
     pool: &mut ConstantPoolBuilder,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
+    let sources = env.sources;
+    let node_types = env.node_types;
+    let class_layouts = env.class_layouts;
     let param_count = (1 + ctor.parameters.len()) as u16; // this is r0
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
     func.is_public = ctor.modifiers.contains(&Modifier::Public)
@@ -2389,17 +2522,14 @@ fn compile_constructor(
 
     {
         let cls_name = extract_class_name_from_method_symbol(symbol);
-        let mut emitter = Emitter::new(&mut func, &mut allocator, pool)
-            .with_sources(sources)
-            .with_class_layouts(class_layouts)
-            .with_function_ids(function_ids)
-            .with_direct_method_targets(direct_method_targets)
-            .with_resolved_call_targets(resolved_call_targets)
-            .with_enum_variants(enum_variants)
-            .with_static_layout(static_layout)
-            .with_node_types(node_types)
-            .with_synthesized_functions(synthesized_lambdas)
-            .with_enclosing_class(cls_name);
+        let mut emitter = env.configure_emitter(
+            &mut func,
+            &mut allocator,
+            pool,
+            synthesized_lambdas,
+            Some(cls_name),
+            package_override,
+        );
         emitter.populate_reassigned_locals_from_block(&ctor.body);
 
         let mut loop_stack = Vec::<LoopContext>::new();
@@ -2420,7 +2550,7 @@ fn compile_constructor(
                 let simple_base = extract_simple_class_name(base_name);
                 if let Some(super_func_id) = emitter.resolve_typed_function_id(
                     &[base_name.as_str(), simple_base.as_str()],
-                    "constructor",
+                    CTOR_SYMBOL,
                     super_args,
                     ctor.span,
                     true,
@@ -2475,17 +2605,14 @@ fn compile_default_constructor(
     symbol: &str,
     source_id: u16,
     cls: &ClassDeclaration,
-    sources: &[String],
-    class_layouts: &HashMap<String, ClassLayout>,
-    function_ids: &HashMap<String, u32>,
-    direct_method_targets: &HashMap<(u32, usize), u32>,
-    resolved_call_targets: &HashMap<Span, u32>,
-    enum_variants: &HashMap<String, u32>,
-    static_layout: &StaticLayout,
-    node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
+    package_override: Option<&str>,
+    env: &PipelineEmitEnv<'_>,
     pool: &mut ConstantPoolBuilder,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
+    let sources = env.sources;
+    let class_layouts = env.class_layouts;
+    let function_ids = env.function_ids;
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, 1, 0);
     func.is_public = cls.modifiers.contains(&Modifier::Public)
         || (!cls.modifiers.contains(&Modifier::Private)
@@ -2499,17 +2626,14 @@ fn compile_default_constructor(
 
     {
         let cls_name = extract_class_name_from_method_symbol(symbol);
-        let mut emitter = Emitter::new(&mut func, &mut allocator, pool)
-            .with_sources(sources)
-            .with_class_layouts(class_layouts)
-            .with_function_ids(function_ids)
-            .with_direct_method_targets(direct_method_targets)
-            .with_resolved_call_targets(resolved_call_targets)
-            .with_enum_variants(enum_variants)
-            .with_static_layout(static_layout)
-            .with_node_types(node_types)
-            .with_synthesized_functions(synthesized_lambdas)
-            .with_enclosing_class(cls_name);
+        let mut emitter = env.configure_emitter(
+            &mut func,
+            &mut allocator,
+            pool,
+            synthesized_lambdas,
+            Some(cls_name),
+            package_override,
+        );
 
         let simple_cls = extract_simple_class_name(cls_name);
         if let Some(layout) = class_layouts
@@ -2522,10 +2646,10 @@ fn compile_default_constructor(
         {
             let base_name = &base_cls.class_name;
             let simple_base = extract_simple_class_name(base_name);
-            let super_sym_zero = format!("{base_name}::constructor/0");
-            let super_sym_simple_zero = format!("{simple_base}::constructor/0");
-            let super_sym = format!("{base_name}::constructor");
-            let super_sym_simple = format!("{simple_base}::constructor");
+            let super_sym_zero = format!("{base_name}::{CTOR_SYMBOL}/0");
+            let super_sym_simple_zero = format!("{simple_base}::{CTOR_SYMBOL}/0");
+            let super_sym = format!("{base_name}::{CTOR_SYMBOL}");
+            let super_sym_simple = format!("{simple_base}::{CTOR_SYMBOL}");
             if let Some(&super_func_id) = function_ids
                 .get(&super_sym_zero)
                 .or_else(|| function_ids.get(&super_sym_simple_zero))
@@ -2612,8 +2736,8 @@ fn resolve_destructor_id_by_name<'layout, KeyType>(
         }
         let class_name = &current.class_name;
         let simple = extract_simple_class_name(class_name);
-        let dtor_sym = format!("{class_name}::~destructor");
-        let dtor_sym_simple = format!("{simple}::~destructor");
+        let dtor_sym = format!("{class_name}::{DTOR_SYMBOL}");
+        let dtor_sym_simple = format!("{simple}::{DTOR_SYMBOL}");
         if let Some(&dtor_id) = function_ids
             .get(&dtor_sym)
             .or_else(|| function_ids.get(&dtor_sym_simple))
@@ -2642,17 +2766,13 @@ fn compile_destructor(
     symbol: &str,
     source_id: u16,
     dtor: &DestructorDeclaration,
-    sources: &[String],
-    class_layouts: &HashMap<String, ClassLayout>,
-    function_ids: &HashMap<String, u32>,
-    direct_method_targets: &HashMap<(u32, usize), u32>,
-    resolved_call_targets: &HashMap<Span, u32>,
-    enum_variants: &HashMap<String, u32>,
-    static_layout: &StaticLayout,
-    node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
+    package_override: Option<&str>,
+    env: &PipelineEmitEnv<'_>,
     pool: &mut ConstantPoolBuilder,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
+    let class_layouts = env.class_layouts;
+    let function_ids = env.function_ids;
     let param_count = 1; // this is r0
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
     func.is_public = false;
@@ -2665,17 +2785,14 @@ fn compile_destructor(
 
     {
         let cls_name = extract_class_name_from_method_symbol(symbol);
-        let mut emitter = Emitter::new(&mut func, &mut allocator, pool)
-            .with_sources(sources)
-            .with_class_layouts(class_layouts)
-            .with_function_ids(function_ids)
-            .with_direct_method_targets(direct_method_targets)
-            .with_resolved_call_targets(resolved_call_targets)
-            .with_enum_variants(enum_variants)
-            .with_static_layout(static_layout)
-            .with_node_types(node_types)
-            .with_synthesized_functions(synthesized_lambdas)
-            .with_enclosing_class(cls_name);
+        let mut emitter = env.configure_emitter(
+            &mut func,
+            &mut allocator,
+            pool,
+            synthesized_lambdas,
+            Some(cls_name),
+            package_override,
+        );
         emitter.populate_reassigned_locals_from_block(&dtor.body);
 
         let mut loop_stack = Vec::<LoopContext>::new();
@@ -2734,17 +2851,13 @@ fn compile_operator(
     symbol: &str,
     source_id: u16,
     op: &OperatorDeclaration,
-    sources: &[String],
-    class_layouts: &HashMap<String, ClassLayout>,
-    function_ids: &HashMap<String, u32>,
-    direct_method_targets: &HashMap<(u32, usize), u32>,
-    resolved_call_targets: &HashMap<Span, u32>,
-    enum_variants: &HashMap<String, u32>,
-    static_layout: &StaticLayout,
-    node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
+    package_override: Option<&str>,
+    env: &PipelineEmitEnv<'_>,
     pool: &mut ConstantPoolBuilder,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
+    let sources = env.sources;
+    let node_types = env.node_types;
     let param_count = (1 + op.parameters.len()) as u16;
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
     func.is_public = op.modifiers.contains(&Modifier::Public)
@@ -2773,17 +2886,14 @@ fn compile_operator(
 
     {
         let cls_name = extract_class_name_from_method_symbol(symbol);
-        let mut emitter = Emitter::new(&mut func, &mut allocator, pool)
-            .with_sources(sources)
-            .with_class_layouts(class_layouts)
-            .with_function_ids(function_ids)
-            .with_direct_method_targets(direct_method_targets)
-            .with_resolved_call_targets(resolved_call_targets)
-            .with_enum_variants(enum_variants)
-            .with_static_layout(static_layout)
-            .with_node_types(node_types)
-            .with_synthesized_functions(synthesized_lambdas)
-            .with_enclosing_class(cls_name);
+        let mut emitter = env.configure_emitter(
+            &mut func,
+            &mut allocator,
+            pool,
+            synthesized_lambdas,
+            Some(cls_name),
+            package_override,
+        );
         emitter.populate_reassigned_locals_from_block(&op.body);
 
         let mut loop_stack = Vec::<LoopContext>::new();
@@ -2890,19 +3000,19 @@ fn index_monomorphized_class_symbols(
                     .collect::<Vec<_>>()
                     .join(",");
                 let full_sym_mangled = if param_sig.is_empty() {
-                    format!("{mangled_name}::constructor")
+                    format!("{mangled_name}::{CTOR_SYMBOL}")
                 } else {
-                    format!("{mangled_name}::constructor({param_sig})")
+                    format!("{mangled_name}::{CTOR_SYMBOL}({param_sig})")
                 };
                 let simple_sym_mangled = if param_sig.is_empty() {
-                    format!("{simple_name}::constructor")
+                    format!("{simple_name}::{CTOR_SYMBOL}")
                 } else {
-                    format!("{simple_name}::constructor({param_sig})")
+                    format!("{simple_name}::{CTOR_SYMBOL}({param_sig})")
                 };
-                let full_sym_arity = format!("{mangled_name}::constructor/{arity}");
-                let simple_sym_arity = format!("{simple_name}::constructor/{arity}");
-                let full_sym = format!("{mangled_name}::constructor");
-                let simple_sym = format!("{simple_name}::constructor");
+                let full_sym_arity = format!("{mangled_name}::{CTOR_SYMBOL}/{arity}");
+                let simple_sym_arity = format!("{simple_name}::{CTOR_SYMBOL}/{arity}");
+                let full_sym = format!("{mangled_name}::{CTOR_SYMBOL}");
+                let simple_sym = format!("{simple_name}::{CTOR_SYMBOL}");
                 let func_id = *next_func_id;
                 *next_func_id += 1;
                 function_ids.insert(full_sym_mangled, func_id);
@@ -2913,15 +3023,15 @@ fn index_monomorphized_class_symbols(
                 function_ids.entry(simple_sym).or_insert(func_id);
             }
             ClassMember::Destructor(_) => {
-                let full_sym = format!("{mangled_name}::~destructor");
-                let simple_sym = format!("{simple_name}::~destructor");
+                let full_sym = format!("{mangled_name}::{DTOR_SYMBOL}");
+                let simple_sym = format!("{simple_name}::{DTOR_SYMBOL}");
                 let func_id = *next_func_id;
                 *next_func_id += 1;
                 function_ids.insert(full_sym, func_id);
                 function_ids.insert(simple_sym, func_id);
             }
             ClassMember::Operator(op) => {
-                let op_str = op.operator_token.as_static_str();
+                let op_name = op_member_name(op.operator_token.as_static_str());
                 let param_sig = op
                     .parameters
                     .iter()
@@ -2929,24 +3039,24 @@ fn index_monomorphized_class_symbols(
                     .collect::<Vec<_>>()
                     .join(",");
                 let full_sym = if param_sig.is_empty() {
-                    format!("{mangled_name}::operator_{op_str}")
+                    format!("{mangled_name}::{op_name}")
                 } else {
-                    format!("{mangled_name}::operator_{op_str}({param_sig})")
+                    format!("{mangled_name}::{op_name}({param_sig})")
                 };
                 let simple_sym = if param_sig.is_empty() {
-                    format!("{simple_name}::operator_{op_str}")
+                    format!("{simple_name}::{op_name}")
                 } else {
-                    format!("{simple_name}::operator_{op_str}({param_sig})")
+                    format!("{simple_name}::{op_name}({param_sig})")
                 };
                 let func_id = *next_func_id;
                 *next_func_id += 1;
                 function_ids.insert(full_sym, func_id);
                 function_ids.insert(simple_sym, func_id);
                 function_ids
-                    .entry(format!("{mangled_name}::operator_{op_str}"))
+                    .entry(format!("{mangled_name}::{op_name}"))
                     .or_insert(func_id);
                 function_ids
-                    .entry(format!("{simple_name}::operator_{op_str}"))
+                    .entry(format!("{simple_name}::{op_name}"))
                     .or_insert(func_id);
             }
             _ => {}
@@ -2954,22 +3064,15 @@ fn index_monomorphized_class_symbols(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compile_monomorphized_class_functions(
     mono_cls: &ClassDeclaration,
     symbol_table: &SymbolTable,
-    sources: &[String],
-    class_layouts: &HashMap<String, ClassLayout>,
-    function_ids: &HashMap<String, u32>,
-    direct_method_targets: &HashMap<(u32, usize), u32>,
-    resolved_call_targets: &HashMap<Span, u32>,
-    enum_variants: &HashMap<String, u32>,
-    static_layout: &StaticLayout,
-    node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
+    env: &PipelineEmitEnv<'_>,
     pool: &mut ConstantPoolBuilder,
     output: &mut Vec<CompiledFunction>,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<(), EmissionError> {
+    let sources = env.sources;
     let cls_id = mono_cls.resolved_symbol_id.map(SymbolId);
     let mangled_name = cls_id
         .and_then(|id| symbol_table.get_symbol(id))
@@ -2988,6 +3091,10 @@ fn compile_monomorphized_class_functions(
         .get(source_id as usize)
         .map(|source_text| source_text.as_str())
         .unwrap_or("");
+    let pkg_override = mangled_name
+        .split('<')
+        .next()
+        .and_then(|base| base.rsplit_once("::").map(|(pkg, _)| pkg));
 
     for member in &mono_cls.members {
         match member {
@@ -3010,72 +3117,48 @@ fn compile_monomorphized_class_functions(
                     source_id,
                     method_decl,
                     is_instance,
-                    sources,
-                    class_layouts,
-                    function_ids,
-                    direct_method_targets,
-                    resolved_call_targets,
-                    enum_variants,
-                    static_layout,
-                    node_types,
+                    pkg_override,
+                    env,
                     pool,
                     synthesized_lambdas,
                 )?;
                 output.push(func);
             }
             ClassMember::Constructor(ctor) => {
-                let full_sym = format!("{mangled_name}::constructor");
+                let full_sym = format!("{mangled_name}::{CTOR_SYMBOL}");
                 let func = compile_constructor(
                     &full_sym,
                     source_id,
                     ctor,
-                    sources,
-                    class_layouts,
-                    function_ids,
-                    direct_method_targets,
-                    resolved_call_targets,
-                    enum_variants,
-                    static_layout,
-                    node_types,
+                    pkg_override,
+                    env,
                     pool,
                     synthesized_lambdas,
                 )?;
                 output.push(func);
             }
             ClassMember::Destructor(dtor) => {
-                let full_sym = format!("{mangled_name}::~destructor");
+                let full_sym = format!("{mangled_name}::{DTOR_SYMBOL}");
                 let func = compile_destructor(
                     &full_sym,
                     source_id,
                     dtor,
-                    sources,
-                    class_layouts,
-                    function_ids,
-                    direct_method_targets,
-                    resolved_call_targets,
-                    enum_variants,
-                    static_layout,
-                    node_types,
+                    pkg_override,
+                    env,
                     pool,
                     synthesized_lambdas,
                 )?;
                 output.push(func);
             }
             ClassMember::Operator(op) => {
-                let op_str = op.operator_token.as_static_str();
-                let full_sym = format!("{mangled_name}::operator_{op_str}");
+                let op_name = op_member_name(op.operator_token.as_static_str());
+                let full_sym = format!("{mangled_name}::{op_name}");
                 let func = compile_operator(
                     &full_sym,
                     source_id,
                     op,
-                    sources,
-                    class_layouts,
-                    function_ids,
-                    direct_method_targets,
-                    resolved_call_targets,
-                    enum_variants,
-                    static_layout,
-                    node_types,
+                    pkg_override,
+                    env,
                     pool,
                     synthesized_lambdas,
                 )?;

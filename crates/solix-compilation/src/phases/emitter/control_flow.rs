@@ -660,8 +660,8 @@ impl<'ctx> Emitter<'ctx> {
                             symbol_name,
                             &simple_class_name.to_string(),
                         ] {
-                            operator_eq_candidates.push(format!("{prefix}::operator_=="));
-                            operator_ne_candidates.push(format!("{prefix}::operator_!="));
+                            operator_eq_candidates.push(format!("{prefix}::@op_=="));
+                            operator_ne_candidates.push(format!("{prefix}::@op_!="));
                         }
 
                         let equal_function_id = self.function_ids.and_then(|ids| {

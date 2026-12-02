@@ -57,6 +57,15 @@ pub fn bind_context(
     let sources_count = context.sources.len();
 
     let mut symbol_table = SymbolTable::with_sources_count(sources_count);
+    let normalized_root_package = context.options.package_name.trim().replace('.', "::");
+    symbol_table.root_package = normalized_root_package.clone();
+    symbol_table.external_source_ids = context.external_source_ids.clone();
+    if !normalized_root_package.is_empty() {
+        crate::phases::binder::passes::pass1_symbol_discovery::register_known_package(
+            &mut symbol_table,
+            &normalized_root_package,
+        );
+    }
     for dependency_name in context.dependencies_map.keys() {
         crate::phases::binder::passes::pass1_symbol_discovery::register_known_package(
             &mut symbol_table,

@@ -714,3 +714,80 @@ fn test_target_kind_and_export_ast_slxb_flags_roundtrip() {
     assert_eq!(TargetKind::parse_str("library"), Some(TargetKind::Library));
     assert_eq!(TargetKind::parse_str("invalid_kind"), None);
 }
+
+#[test]
+fn test_content_sha256_cached_on_from_bytes_and_symbol_helpers() {
+    use solix_common::bytecode::{
+        CTOR_SYMBOL, DTOR_SYMBOL, INIT_SYMBOL, is_ctor_symbol, is_dtor_symbol, is_init_symbol,
+        is_module_synthetic_symbol, lambda_member_name, mangle_external_symbol, op_member_name,
+        parse_hashed_symbol_prefix, qualify_with_package, sha256_prefix_16,
+        strip_hashed_symbol_prefixes,
+    };
+
+    let mut prog = BinaryProgram::new();
+    prog.package_name = "raylib".to_string();
+    prog.functions
+        .push(CompiledFunction::new("raylib::@init", 0, 0, 1));
+    assert!(prog.content_sha256.is_empty());
+
+    let raw_bytes = prog.to_bytes();
+    let expected_sha = solix_common::hash::sha256_hex(&raw_bytes);
+
+    let full_decoded = BinaryProgram::from_bytes(&raw_bytes).expect("decode full SLXB");
+    assert_eq!(full_decoded.content_sha256, expected_sha);
+    assert_eq!(full_decoded.compute_sha256(), expected_sha);
+    assert_eq!(full_decoded.sha256_prefix_16(), &expected_sha[..16]);
+
+    let manifest_decoded =
+        BinaryProgram::from_bytes_manifest_only(&raw_bytes).expect("decode manifest-only SLXB");
+    assert_eq!(manifest_decoded.content_sha256, expected_sha);
+    assert_eq!(manifest_decoded.compute_sha256(), expected_sha);
+
+    // 1-bit tamper changes raw bytes -> content_sha256 immediately diverges without re-serialization
+    let mut tampered = raw_bytes.clone();
+    let tail_index = tampered.len() - 1;
+    tampered[tail_index] ^= 0x01;
+    if let Ok(tampered_decoded) = BinaryProgram::from_bytes(&tampered) {
+        assert_ne!(tampered_decoded.content_sha256, expected_sha);
+    }
+
+    // Canonical symbol helpers
+    assert_eq!(INIT_SYMBOL, "@init");
+    assert_eq!(CTOR_SYMBOL, "@ctor");
+    assert_eq!(DTOR_SYMBOL, "@dtor");
+    assert_eq!(op_member_name("+"), "@op_+");
+    assert_eq!(lambda_member_name(3), "@lambda_3");
+    assert_eq!(
+        sha256_prefix_16("7d02e19a01bc44e2ffffffff"),
+        "7d02e19a01bc44e2"
+    );
+
+    assert!(is_init_symbol("@init"));
+    assert!(is_init_symbol("pong::@init"));
+    assert!(is_init_symbol("pong#7d02e19a01bc44e2::@init"));
+    assert!(is_ctor_symbol("raylib::Camera3D::@ctor"));
+    assert!(!is_ctor_symbol("raylib::Camera3D::constructor"));
+    assert!(is_dtor_symbol("raylib::Camera3D::@dtor"));
+    assert!(is_module_synthetic_symbol("pong::@lambda_0"));
+    assert!(!is_module_synthetic_symbol("pong::Camera3D::@ctor"));
+
+    assert_eq!(
+        qualify_with_package("pong", "Main::main"),
+        "pong::Main::main"
+    );
+    assert_eq!(
+        mangle_external_symbol("raylib", "7d02e19a01bc44e2", "raylib::BeginDrawing/0"),
+        "raylib#7d02e19a01bc44e2::BeginDrawing/0"
+    );
+    assert_eq!(
+        parse_hashed_symbol_prefix("raylib#7d02e19a01bc44e2::Camera3D::@ctor"),
+        Some(("raylib", "7d02e19a01bc44e2", "Camera3D::@ctor"))
+    );
+    assert_eq!(parse_hashed_symbol_prefix("raylib#short::Camera3D"), None);
+    assert_eq!(
+        strip_hashed_symbol_prefixes(
+            "raylib#7d02e19a01bc44e2::Camera3D::@ctor(raylib#7d02e19a01bc44e2::Vector3,float32)"
+        ),
+        "raylib::Camera3D::@ctor(raylib::Vector3,float32)"
+    );
+}

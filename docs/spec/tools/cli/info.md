@@ -80,10 +80,10 @@ License:          Apache-2.0
 ### 2. Binary Container (`.slxb`) Inspection
 
 When inspecting a standalone `.slxb` container:
-- Displays package metadata, build profile, static storage size, total function count, class definitions, and SHA-256 digest.
+- Displays package metadata, build profile, static storage size, total function count, class definitions, SHA-256 digest, and the content-addressed `Symbol Identity` (`<package>::...#<sha256_prefix_16>`).
 - `--api`: Emits reconstructed public API interface source code.
 - `--disasm`: Disassembles virtual machine instructions.
-- `--json`: Emits raw JSON manifest.
+- `--json`: Emits raw JSON manifest (including `sha256_prefix_16` and `symbol_identity`).
 
 ```bash
 solix info build/release/math_utils.slxb

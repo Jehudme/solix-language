@@ -105,8 +105,14 @@ pub fn execute_pass1_symbol_discovery(
     let mut accumulated_errors: Vec<(u16, BindingError)> = Vec::new();
     let mut raw_aliases = Vec::new();
 
-    // 0. Pre-register all package prefixes across all source files
+    let normalized_root = symbol_table.root_package.trim().replace('.', "::");
+
+    // 0. Pre-register all package prefixes across all source files and enforce root-package ownership
     for (source_index, ast_option) in source_asts.iter().enumerate() {
+        let Ok(source_id) = u16::try_from(source_index) else {
+            break;
+        };
+        let is_external_source = symbol_table.external_source_ids.contains(&source_id);
         let source_text = source_texts
             .get(source_index)
             .map(|text| text.as_str())
@@ -128,8 +134,32 @@ pub fn execute_pass1_symbol_discovery(
                 })
                 .collect();
             let full_prefix = segments.join("::");
+            if !is_external_source
+                && !normalized_root.is_empty()
+                && !full_prefix.is_empty()
+                && full_prefix != normalized_root
+                && !full_prefix.starts_with(&format!("{normalized_root}::"))
+            {
+                accumulated_errors.push((
+                    source_id,
+                    BindingError::PackageOwnershipMismatch {
+                        declared_package: full_prefix.clone(),
+                        root_package: normalized_root.clone(),
+                        span: package_statement.span.to_source_span(),
+                    },
+                ));
+            }
             register_known_package(symbol_table, &full_prefix);
             for segment in segments {
+                if !segment.is_empty() {
+                    symbol_table
+                        .package_namespace_segments
+                        .insert(segment.to_string());
+                }
+            }
+        } else if !is_external_source && !normalized_root.is_empty() {
+            register_known_package(symbol_table, &normalized_root);
+            for segment in normalized_root.split("::") {
                 if !segment.is_empty() {
                     symbol_table
                         .package_namespace_segments
@@ -143,6 +173,7 @@ pub fn execute_pass1_symbol_discovery(
         let Ok(source_id) = u16::try_from(source_index) else {
             break;
         };
+        let is_external_source = symbol_table.external_source_ids.contains(&source_id);
         let source_text = source_texts
             .get(source_index)
             .map(|text| text.as_str())
@@ -153,8 +184,12 @@ pub fn execute_pass1_symbol_discovery(
             None => continue,
         };
 
-        // 1. Process package statement
-        let mut package_prefix = String::new();
+        // 1. Process package statement (defaulting local sources to root_package when omitted)
+        let mut package_prefix = if !is_external_source && !normalized_root.is_empty() {
+            normalized_root.clone()
+        } else {
+            String::new()
+        };
         if let Some(package_statement) = &program_ast.package {
             let segments: Vec<&str> = package_statement
                 .path

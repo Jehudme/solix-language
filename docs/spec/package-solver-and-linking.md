@@ -99,16 +99,18 @@ Language tooling (`solix-lsp`) leverages `ModuleSolver::list_packages()` and cac
 
 ---
 
-## 5. Dual-Mode Linking (`SOLIX_LINK_MODE`)
+## 5. Dual-Mode Linking (`SOLIX_LINK_MODE`) & Content-Addressed Symbol Authentication
+
+Solix computes each dependency container's SHA-256 digest once on decode (`BinaryProgram::from_bytes` caches `content_sha256`), combining integrity verification and namespace isolation into a single mechanism: external references (`CallExtern`, `AllocObjectExtern`, `GetStaticGlobal`, `SetStaticGlobal`) are content-addressed as `<pkg>#<sha256_16>::...` (the first 16 hex characters of the dependency's SHA-256). Unqualified local/internal symbols use `<pkg>::...` without embedding hashes inside every binary's own bytecode. Passing `--no-verify` disables strict SHA-256 matching and allows requested hash prefixes to bind against substituted compatible binaries.
 
 Solix supports two complementary binary linking strategies:
 
 1. **Dynamic Linking (`--link dynamic`, default):**
-   * Dependencies are resolved at runtime via the local package store (`~/.solix/packages`).
+   * Dependencies are resolved at runtime via the local package store (`~/.solix/packages`) and registered in `RuntimeContext` under both `<pkg>#<sha256_16>::...` and canonical scopes.
    * Compiled `.slxb` and `.slxp` packages only bundle project-local bytecode and native extensions.
 
 2. **Static Linking (`--link static`):**
-   * Transitive bytecode dependencies are merged into a single consolidated binary payload via demand-driven reachability (`StaticLinker`): only dependency functions, static globals, and classes actually referenced by reachable instructions, reachable field/base/interface graphs, or reachable Solix/FFI function signatures (`parameter_types` / `return_type`) are imported, omitting unused library classes while preserving native FFI `solix_vm_get_class_vtable_id` compatibility.
+   * Transitive bytecode dependencies are authenticated against their `<pkg>#<sha256_16>` prefixes and merged into a single consolidated binary payload via demand-driven reachability (`StaticLinker`): only dependency functions, static globals, and classes actually referenced by reachable instructions, reachable field/base/interface graphs, or reachable Solix/FFI function signatures (`parameter_types` / `return_type`) are imported, omitting unused library classes while preserving native FFI `solix_vm_get_class_vtable_id` compatibility.
    * When `strip_dead_code` is enabled (default for `kind: executable` with `optimization_level >= 2`), an AST dead-code pruning pass (`ast_dce`) removes unreachable local functions/classes prior to bytecode emission (and fails with `E0310` if no valid entrypoint exists).
    * Attempting to `import` a binary compiled without embedded export AST metadata (`FLAG_HAS_EXPORT_AST` clear and empty `exported_ast_bytes`) fails at dependency resolution with `E0325`.
    * Controlled via the `SOLIX_LINK_MODE=static` environment variable, `static: true` / `link: static` in `manifest.yaml`, or the `--link static` / `--static` CLI compilation flag.

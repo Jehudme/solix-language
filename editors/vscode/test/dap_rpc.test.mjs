@@ -236,7 +236,7 @@ async function executeDapSession(targetProgramPath, mainSourcePath, workspaceRoo
         });
         const originPoint = variablesResponse.variables.find(variable => variable.name === 'origin_point');
         assert.ok(originPoint, 'origin_point must be in locals');
-        assert.match(originPoint.value, /^Point@0x[0-9A-Fa-f]+/, 'origin_point value must format as Point@0x...');
+        assert.match(originPoint.value, /^(?:[\w]+::)*Point@0x[0-9A-Fa-f]+/, 'origin_point value must format as [pkg::]Point@0x...');
         assert.strictEqual(originPoint.type, 'Point');
         assert.ok(originPoint.variablesReference > 0, 'origin_point must have child variablesReference');
 

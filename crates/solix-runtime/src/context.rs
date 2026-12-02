@@ -37,6 +37,13 @@ pub struct LoadedBinary {
     pub is_debug_profile: bool,
     /// Canonical source files registered with this binary.
     pub source_files: Vec<String>,
+    /// Normalized root package name owning this binary (empty if unnamed).
+    pub package_name: String,
+    /// Full 64-character lowercase SHA-256 hex digest computed once on load.
+    pub sha256: String,
+    /// Accepted 16-character SHA-256 prefixes for content-addressed symbol matching
+    /// (always contains `&sha256[..16]`; also contains requested aliases under `--no-verify`).
+    pub accepted_hash16_prefixes: Vec<String>,
 }
 
 /// Pre-computed runtime metadata for a compiled function to eliminate per-call lookups.
@@ -160,10 +167,50 @@ impl RuntimeContext {
             } else {
                 format!("{}@{}", binary.package_name, binary.package_version)
             };
+            let normalized_pkg = binary.package_name.trim().replace('.', "::");
+            let full_sha256 = binary.compute_sha256();
+            let actual_hash16 = solix_common::sha256_prefix_16(&full_sha256).to_string();
+            let mut accepted_hash16_prefixes = Vec::new();
+            if !actual_hash16.is_empty() {
+                accepted_hash16_prefixes.push(actual_hash16.clone());
+            }
+            if !options.verify_checksums && !normalized_pkg.is_empty() {
+                for other_binary in &options.binaries {
+                    for dep_req in &other_binary.export_manifest.dependencies {
+                        let req_pkg = dep_req.name.trim().replace('.', "::");
+                        if req_pkg == normalized_pkg && !dep_req.sha256.is_empty() {
+                            let alias_hash16 =
+                                solix_common::sha256_prefix_16(&dep_req.sha256).to_string();
+                            if !alias_hash16.is_empty()
+                                && !accepted_hash16_prefixes.contains(&alias_hash16)
+                            {
+                                accepted_hash16_prefixes.push(alias_hash16);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let dedup_symbol_key = |raw_symbol: &str| -> String {
+                if !normalized_pkg.is_empty()
+                    && !actual_hash16.is_empty()
+                    && (raw_symbol == normalized_pkg
+                        || raw_symbol.starts_with(&format!("{normalized_pkg}::")))
+                {
+                    solix_common::mangle_external_symbol(
+                        &normalized_pkg,
+                        &actual_hash16,
+                        raw_symbol,
+                    )
+                } else {
+                    raw_symbol.to_string()
+                }
+            };
 
             // Check duplicate static symbols across modules
             for (static_symbol, _) in &binary.static_symbols_map {
-                if let Some(first_module) = defined_statics.get(static_symbol) {
+                let dedup_key = dedup_symbol_key(static_symbol);
+                if let Some(first_module) = defined_statics.get(&dedup_key) {
                     if first_module != &binary_label {
                         return Err(RuntimeError::DuplicateSymbolDefinition {
                             kind: "static variable".to_string(),
@@ -173,7 +220,7 @@ impl RuntimeContext {
                         });
                     }
                 } else {
-                    defined_statics.insert(static_symbol.clone(), binary_label.clone());
+                    defined_statics.insert(dedup_key, binary_label.clone());
                 }
             }
 
@@ -187,7 +234,8 @@ impl RuntimeContext {
                         || template_name.ends_with(&format!("::{}", class.symbol))
                 });
                 if !is_generic_instantiation && !is_generic_template {
-                    if let Some(first_module) = defined_classes.get(&class.symbol) {
+                    let dedup_key = dedup_symbol_key(&class.symbol);
+                    if let Some(first_module) = defined_classes.get(&dedup_key) {
                         if first_module != &binary_label {
                             return Err(RuntimeError::DuplicateSymbolDefinition {
                                 kind: "class".to_string(),
@@ -197,15 +245,14 @@ impl RuntimeContext {
                             });
                         }
                     } else {
-                        defined_classes.insert(class.symbol.clone(), binary_label.clone());
+                        defined_classes.insert(dedup_key, binary_label.clone());
                     }
                 }
             }
 
             // Check duplicate functions across modules
             for func in &binary.functions {
-                let is_synthetic = func.symbol.starts_with('@')
-                    || func.symbol.starts_with("__static_init")
+                let is_synthetic = solix_common::is_module_synthetic_symbol(&func.symbol)
                     || func.symbol.starts_with("<lambda_");
                 let is_generic_instantiation =
                     func.symbol.contains('<') && func.symbol.contains('>');
@@ -220,7 +267,8 @@ impl RuntimeContext {
                                 && func.symbol.split("::").next() == Some(template_name.as_str()))
                     });
                 if !is_synthetic && !is_generic_instantiation && !is_generic_template {
-                    if let Some(first_module) = defined_functions.get(&func.symbol) {
+                    let dedup_key = dedup_symbol_key(&func.symbol);
+                    if let Some(first_module) = defined_functions.get(&dedup_key) {
                         if first_module != &binary_label {
                             return Err(RuntimeError::DuplicateSymbolDefinition {
                                 kind: "function".to_string(),
@@ -230,7 +278,7 @@ impl RuntimeContext {
                             });
                         }
                     } else {
-                        defined_functions.insert(func.symbol.clone(), binary_label.clone());
+                        defined_functions.insert(dedup_key, binary_label.clone());
                     }
                 }
             }
@@ -240,7 +288,7 @@ impl RuntimeContext {
             let vtable_offset = current_vtable_offset;
             let func_count = binary.functions.len();
 
-            let loaded_unit = LoadedBinary {
+            let mut loaded_unit = LoadedBinary {
                 binary_id: binary_idx,
                 static_base_offset: stat_offset,
                 function_id_offset: func_offset,
@@ -248,16 +296,26 @@ impl RuntimeContext {
                 entry_point_id: binary.entry_point_id,
                 entry_point_symbol: binary.entry_point_symbol.clone(),
                 constant_pool: binary.constant_pool.clone(),
-                classes: binary.classes.clone(),
+                classes: Vec::with_capacity(binary.classes.len()),
                 function_count: func_count,
                 is_debug_profile: binary.build_profile == "debug",
                 source_files: binary.source_files.clone(),
+                package_name: normalized_pkg.clone(),
+                sha256: full_sha256,
+                accepted_hash16_prefixes: accepted_hash16_prefixes.clone(),
             };
 
             // Register static symbols
             for (symbol, local_slot) in &binary.static_symbols_map {
                 let global_slot = stat_offset + *local_slot;
                 symbol_to_static_slot.insert(symbol.clone(), global_slot);
+                if !normalized_pkg.is_empty() {
+                    for hash16 in &accepted_hash16_prefixes {
+                        let hashed_static =
+                            solix_common::mangle_external_symbol(&normalized_pkg, hash16, symbol);
+                        symbol_to_static_slot.insert(hashed_static, global_slot);
+                    }
+                }
                 let simple = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
                 if simple != symbol {
                     symbol_to_static_slot
@@ -333,10 +391,22 @@ impl RuntimeContext {
                     })?;
                 }
 
-                symbol_to_vtable_id.insert(
-                    relocated_class.symbol.clone(),
-                    (relocated_class.vtable_id, relocated_class.instance_size),
-                );
+                symbol_to_vtable_id
+                    .entry(relocated_class.symbol.clone())
+                    .or_insert((relocated_class.vtable_id, relocated_class.instance_size));
+                if !normalized_pkg.is_empty() {
+                    for hash16 in &accepted_hash16_prefixes {
+                        let hashed_cls = solix_common::mangle_external_symbol(
+                            &normalized_pkg,
+                            hash16,
+                            &relocated_class.symbol,
+                        );
+                        symbol_to_vtable_id.insert(
+                            hashed_cls,
+                            (relocated_class.vtable_id, relocated_class.instance_size),
+                        );
+                    }
+                }
                 let simple = relocated_class
                     .symbol
                     .rsplit(['.', ':'])
@@ -348,13 +418,13 @@ impl RuntimeContext {
                         .or_insert((relocated_class.vtable_id, relocated_class.instance_size));
                 }
 
+                loaded_unit.classes.push(relocated_class.clone());
                 all_classes.push(relocated_class);
             }
 
             // Register functions and relocate static base offset + instructions
             for (local_index, compiled_function) in binary.functions.iter().enumerate() {
                 let global_function_id = func_offset + local_index as u32;
-                symbol_to_function_id.insert(compiled_function.symbol.clone(), global_function_id);
                 let clean_symbol = compiled_function
                     .symbol
                     .split('(')
@@ -363,14 +433,19 @@ impl RuntimeContext {
                 let has_param_sig = clean_symbol != compiled_function.symbol;
                 if has_param_sig {
                     symbol_to_function_id
+                        .entry(compiled_function.symbol.clone())
+                        .or_insert(global_function_id);
+                    symbol_to_function_id
                         .entry(clean_symbol.to_string())
+                        .or_insert(global_function_id);
+                } else {
+                    symbol_to_function_id
+                        .entry(compiled_function.symbol.clone())
                         .or_insert(global_function_id);
                 }
 
-                let is_constructor = clean_symbol.ends_with("::constructor")
-                    || clean_symbol.ends_with(".constructor");
-                let is_destructor = clean_symbol.ends_with("::~destructor")
-                    || clean_symbol.ends_with(".~destructor");
+                let is_constructor = solix_common::is_ctor_symbol(clean_symbol);
+                let is_destructor = solix_common::is_dtor_symbol(clean_symbol);
                 let arity_for_call = if is_constructor {
                     compiled_function.param_count.saturating_sub(1)
                 } else {
@@ -378,58 +453,91 @@ impl RuntimeContext {
                 };
 
                 if !is_destructor {
-                    symbol_to_function_id.insert(
-                        format!("{clean_symbol}/{arity_for_call}"),
-                        global_function_id,
-                    );
+                    symbol_to_function_id
+                        .entry(format!("{clean_symbol}/{arity_for_call}"))
+                        .or_insert(global_function_id);
                     if arity_for_call == 0 && !has_param_sig {
                         symbol_to_function_id
-                            .insert(format!("{clean_symbol}()"), global_function_id);
+                            .entry(format!("{clean_symbol}()"))
+                            .or_insert(global_function_id);
                     }
                 }
 
-                if !binary.package_name.is_empty() {
-                    let package_colon =
-                        format!("{}::{}", binary.package_name, compiled_function.symbol);
-                    let package_dot =
-                        format!("{}.{}", binary.package_name, compiled_function.symbol);
-                    if has_param_sig {
-                        symbol_to_function_id.insert(package_colon, global_function_id);
-                        symbol_to_function_id.insert(package_dot, global_function_id);
-                    } else {
-                        symbol_to_function_id
-                            .entry(package_colon)
-                            .or_insert(global_function_id);
-                        symbol_to_function_id
-                            .entry(package_dot)
-                            .or_insert(global_function_id);
+                if !normalized_pkg.is_empty() {
+                    let pkg_qualified_full = solix_common::qualify_with_package(
+                        &normalized_pkg,
+                        &compiled_function.symbol,
+                    );
+                    let pkg_qualified_clean =
+                        solix_common::qualify_with_package(&normalized_pkg, clean_symbol);
+                    let dot_pkg = normalized_pkg.replace("::", ".");
+                    let pkg_dot_full = format!(
+                        "{dot_pkg}.{}",
+                        pkg_qualified_full
+                            .strip_prefix(&format!("{normalized_pkg}::"))
+                            .unwrap_or(&compiled_function.symbol)
+                    );
+                    let pkg_dot_clean = format!(
+                        "{dot_pkg}.{}",
+                        pkg_qualified_clean
+                            .strip_prefix(&format!("{normalized_pkg}::"))
+                            .unwrap_or(clean_symbol)
+                    );
+
+                    for hash16 in &accepted_hash16_prefixes {
+                        let hashed_full = solix_common::mangle_external_symbol(
+                            &normalized_pkg,
+                            hash16,
+                            &pkg_qualified_full,
+                        );
+                        let hashed_clean = solix_common::mangle_external_symbol(
+                            &normalized_pkg,
+                            hash16,
+                            &pkg_qualified_clean,
+                        );
+                        if has_param_sig {
+                            symbol_to_function_id.insert(hashed_full, global_function_id);
+                            symbol_to_function_id
+                                .entry(hashed_clean.clone())
+                                .or_insert(global_function_id);
+                        } else {
+                            symbol_to_function_id
+                                .entry(hashed_full)
+                                .or_insert(global_function_id);
+                        }
+                        if !is_destructor {
+                            symbol_to_function_id.insert(
+                                format!("{hashed_clean}/{arity_for_call}"),
+                                global_function_id,
+                            );
+                            if arity_for_call == 0 && !has_param_sig {
+                                symbol_to_function_id
+                                    .insert(format!("{hashed_clean}()"), global_function_id);
+                            }
+                        }
                     }
 
-                    let package_clean_colon = format!("{}::{}", binary.package_name, clean_symbol);
-                    let package_clean_dot = format!("{}.{}", binary.package_name, clean_symbol);
-                    if has_param_sig {
-                        symbol_to_function_id
-                            .entry(package_clean_colon.clone())
-                            .or_insert(global_function_id);
-                        symbol_to_function_id
-                            .entry(package_clean_dot.clone())
-                            .or_insert(global_function_id);
-                    }
+                    symbol_to_function_id
+                        .entry(pkg_qualified_full)
+                        .or_insert(global_function_id);
+                    symbol_to_function_id
+                        .entry(pkg_dot_full)
+                        .or_insert(global_function_id);
 
                     if !is_destructor {
-                        symbol_to_function_id.insert(
-                            format!("{package_clean_colon}/{arity_for_call}"),
-                            global_function_id,
-                        );
-                        symbol_to_function_id.insert(
-                            format!("{package_clean_dot}/{arity_for_call}"),
-                            global_function_id,
-                        );
+                        symbol_to_function_id
+                            .entry(format!("{pkg_qualified_clean}/{arity_for_call}"))
+                            .or_insert(global_function_id);
+                        symbol_to_function_id
+                            .entry(format!("{pkg_dot_clean}/{arity_for_call}"))
+                            .or_insert(global_function_id);
                         if arity_for_call == 0 && !has_param_sig {
                             symbol_to_function_id
-                                .insert(format!("{package_clean_colon}()"), global_function_id);
+                                .entry(format!("{pkg_qualified_clean}()"))
+                                .or_insert(global_function_id);
                             symbol_to_function_id
-                                .insert(format!("{package_clean_dot}()"), global_function_id);
+                                .entry(format!("{pkg_dot_clean}()"))
+                                .or_insert(global_function_id);
                         }
                     }
                 }
@@ -439,8 +547,8 @@ impl RuntimeContext {
                     .next()
                     .unwrap_or(clean_symbol);
                 if simple_symbol != clean_symbol
-                    && simple_symbol != "constructor"
-                    && !simple_symbol.starts_with('~')
+                    && simple_symbol != solix_common::CTOR_SYMBOL
+                    && simple_symbol != solix_common::DTOR_SYMBOL
                 {
                     symbol_to_function_id
                         .entry(simple_symbol.to_string())
@@ -589,9 +697,7 @@ impl RuntimeContext {
                 }
 
                 // Detect @init functions
-                if compiled_function.symbol.ends_with("@init")
-                    || compiled_function.symbol.ends_with("::@init")
-                {
+                if solix_common::is_init_symbol(&compiled_function.symbol) {
                     init_function_ids.push(global_function_id);
                 }
 
@@ -735,23 +841,7 @@ impl RuntimeContext {
                 .get(binary_id)
                 .map_or(0, |binary_unit| binary_unit.function_id_offset);
 
-            let clean_symbol = func.symbol.split('(').next().unwrap_or(&func.symbol);
-            let simple_symbol = clean_symbol
-                .rsplit(['.', ':'])
-                .next()
-                .unwrap_or(clean_symbol);
-            let has_qualifier = clean_symbol.contains("::");
-            let mut native_fn = native_registry
-                .get(&func.symbol)
-                .copied()
-                .or_else(|| native_registry.get(clean_symbol).copied())
-                .or_else(|| {
-                    if !has_qualifier {
-                        native_registry.get(simple_symbol).copied()
-                    } else {
-                        None
-                    }
-                });
+            let mut native_fn = native_registry.resolve_symbol(&func.symbol, false);
 
             // If not found in native_registry, probe loaded shared libraries directly for fallback symbols
             if native_fn.is_none() && !shared_libraries.is_empty() {
@@ -1037,6 +1127,9 @@ impl RuntimeContext {
         if let Some(&slot) = self.symbol_to_static_slot.get(symbol) {
             return Some(slot);
         }
+        if solix_common::parse_hashed_symbol_prefix(symbol).is_some() {
+            return None;
+        }
         let simple = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
         if let Some(&slot) = self.symbol_to_static_slot.get(simple) {
             return Some(slot);
@@ -1049,6 +1142,27 @@ impl RuntimeContext {
         None
     }
 
+    fn function_matches_hashed_scope(
+        &self,
+        func_idx: usize,
+        hashed_scope: Option<(&str, &str, &str)>,
+    ) -> bool {
+        let Some((req_pkg, req_hash16, _)) = hashed_scope else {
+            return true;
+        };
+        let Some(meta) = self.function_meta.get(func_idx) else {
+            return false;
+        };
+        let Some(binary) = self.loaded_binaries.get(meta.binary_id) else {
+            return false;
+        };
+        binary.package_name == req_pkg
+            && binary
+                .accepted_hash16_prefixes
+                .iter()
+                .any(|prefix| prefix == req_hash16)
+    }
+
     /// Resolves a function's global function ID by its fully qualified or simple symbol name.
     #[must_use]
     pub fn resolve_function_symbol(&self, symbol: &str) -> Option<u32> {
@@ -1056,36 +1170,44 @@ impl RuntimeContext {
             return Some(found_id);
         }
 
+        let hashed_scope = solix_common::parse_hashed_symbol_prefix(symbol);
+
         // 1. Parameter-signature-aware resolution when `(params)` is present.
         if let Some((base_symbol, sig_part)) = symbol.split_once('(') {
             let full_sig = format!("({sig_part}");
-            let normalized_base = base_symbol.replace('.', "::");
+            let normalized_sig = solix_common::strip_hashed_symbol_prefixes(&full_sig);
+            let normalized_base =
+                solix_common::strip_hashed_symbol_prefixes(base_symbol).replace('.', "::");
             let params_inner = sig_part.strip_suffix(')').unwrap_or(sig_part).trim();
-            let param_list: Vec<&str> = if params_inner.is_empty() {
-                Vec::new()
-            } else {
-                params_inner.split(',').map(str::trim).collect()
-            };
+            let param_list = solix_common::split_signature_parameters(params_inner);
             let call_arity = param_list.len();
 
             if call_arity == 0
+                && let Some(&found_id) = self.symbol_to_function_id.get(&format!("{base_symbol}/0"))
+            {
+                return Some(found_id);
+            }
+            if call_arity == 0
+                && hashed_scope.is_none()
                 && let Some(&found_id) = self
                     .symbol_to_function_id
-                    .get(&format!("{base_symbol}/0"))
-                    .or_else(|| {
-                        self.symbol_to_function_id
-                            .get(&format!("{normalized_base}/0"))
-                    })
+                    .get(&format!("{normalized_base}/0"))
             {
                 return Some(found_id);
             }
 
             // Exact normalized signature match across registered functions (deterministic order).
             for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
                 let func_sym = func.symbol.replace('.', "::");
                 let Some((cand_base, cand_sig_rest)) = func_sym.split_once('(') else {
-                    if call_arity == 0 && normalized_base.ends_with(&func_sym) {
-                        let is_ctor = func_sym.ends_with("::constructor");
+                    if call_arity == 0
+                        && (cand_base_matches(&func_sym, &normalized_base)
+                            || normalized_base.ends_with(&func_sym))
+                    {
+                        let is_ctor = solix_common::is_ctor_symbol(&func_sym);
                         let fn_arity = if is_ctor {
                             func.param_count.saturating_sub(1) as usize
                         } else {
@@ -1098,10 +1220,8 @@ impl RuntimeContext {
                     continue;
                 };
                 let cand_sig = format!("({cand_sig_rest}");
-                if cand_sig == full_sig
-                    && (cand_base == normalized_base
-                        || normalized_base.ends_with(&format!("::{cand_base}"))
-                        || cand_base.ends_with(&format!("::{normalized_base}")))
+                if (cand_sig == full_sig || cand_sig == normalized_sig)
+                    && cand_base_matches(cand_base, &normalized_base)
                 {
                     return Some(func_idx as u32);
                 }
@@ -1109,25 +1229,21 @@ impl RuntimeContext {
 
             // Numeric-widening / compatible signature match for matching arity.
             for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
                 let func_sym = func.symbol.replace('.', "::");
                 let Some((cand_base, cand_sig_rest)) = func_sym.split_once('(') else {
                     continue;
                 };
-                if !(cand_base == normalized_base
-                    || normalized_base.ends_with(&format!("::{cand_base}"))
-                    || cand_base.ends_with(&format!("::{normalized_base}")))
-                {
+                if !cand_base_matches(cand_base, &normalized_base) {
                     continue;
                 }
                 let cand_inner = cand_sig_rest
                     .strip_suffix(')')
                     .unwrap_or(cand_sig_rest)
                     .trim();
-                let cand_params: Vec<&str> = if cand_inner.is_empty() {
-                    Vec::new()
-                } else {
-                    cand_inner.split(',').map(str::trim).collect()
-                };
+                let cand_params = solix_common::split_signature_parameters(cand_inner);
                 if cand_params.len() == param_list.len()
                     && param_list
                         .iter()
@@ -1140,16 +1256,22 @@ impl RuntimeContext {
                 }
             }
 
-            // Fallback to arity match.
+            // Fallback to arity match (strictly scoped when hashed).
             if let Some(&found_id) = self
                 .symbol_to_function_id
                 .get(&format!("{base_symbol}/{call_arity}"))
-                .or_else(|| {
-                    self.symbol_to_function_id
-                        .get(&format!("{normalized_base}/{call_arity}"))
-                })
             {
                 return Some(found_id);
+            }
+            if hashed_scope.is_none()
+                && let Some(&found_id) = self
+                    .symbol_to_function_id
+                    .get(&format!("{normalized_base}/{call_arity}"))
+            {
+                return Some(found_id);
+            }
+            if hashed_scope.is_some() {
+                return None;
             }
         }
 
@@ -1157,34 +1279,41 @@ impl RuntimeContext {
         if let Some((base_symbol, arity_str)) = symbol.rsplit_once('/')
             && let Ok(call_arity) = arity_str.parse::<usize>()
         {
-            let normalized_base = base_symbol.replace('.', "::");
+            let normalized_base =
+                solix_common::strip_hashed_symbol_prefixes(base_symbol).replace('.', "::");
             for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
                 let func_sym = func.symbol.replace('.', "::");
                 let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
-                let is_ctor = cand_base.ends_with("::constructor");
+                let is_ctor = solix_common::is_ctor_symbol(cand_base);
                 let fn_arity = if is_ctor {
                     func.param_count.saturating_sub(1) as usize
                 } else {
                     func.param_count as usize
                 };
-                if fn_arity == call_arity
-                    && (cand_base == normalized_base
-                        || normalized_base.ends_with(&format!("::{cand_base}"))
-                        || cand_base.ends_with(&format!("::{normalized_base}")))
-                {
+                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
                     return Some(func_idx as u32);
                 }
             }
             if let Some(&found_id) = self.symbol_to_function_id.get(base_symbol) {
                 return Some(found_id);
             }
+            if hashed_scope.is_some() {
+                return None;
+            }
             let simple_base = base_symbol.rsplit(['.', ':']).next().unwrap_or(base_symbol);
-            if simple_base != "constructor"
-                && !simple_base.starts_with('~')
+            if simple_base != solix_common::CTOR_SYMBOL
+                && simple_base != solix_common::DTOR_SYMBOL
                 && let Some(&found_id) = self.symbol_to_function_id.get(simple_base)
             {
                 return Some(found_id);
             }
+        }
+
+        if hashed_scope.is_some() {
+            return None;
         }
 
         let clean_symbol = symbol.split(['(', '/']).next().unwrap_or(symbol);
@@ -1195,8 +1324,8 @@ impl RuntimeContext {
             .rsplit(['.', ':'])
             .next()
             .unwrap_or(clean_symbol);
-        if simple_clean != "constructor"
-            && !simple_clean.starts_with('~')
+        if simple_clean != solix_common::CTOR_SYMBOL
+            && simple_clean != solix_common::DTOR_SYMBOL
             && let Some(&found_id) = self.symbol_to_function_id.get(simple_clean)
         {
             return Some(found_id);
@@ -1209,8 +1338,10 @@ impl RuntimeContext {
             if candidate_clean == clean_symbol || candidate_clean.ends_with(clean_symbol) {
                 return Some(found_id);
             }
-            if clean_symbol.ends_with("::constructor") {
-                let class_prefix = clean_symbol.strip_suffix("::constructor").unwrap_or("");
+            if clean_symbol.ends_with(&format!("::{}", solix_common::CTOR_SYMBOL)) {
+                let class_prefix = clean_symbol
+                    .strip_suffix(&format!("::{}", solix_common::CTOR_SYMBOL))
+                    .unwrap_or("");
                 let constructor_alias = format!("{class_prefix}::{class_prefix}");
                 if candidate_clean == constructor_alias
                     || candidate_clean.ends_with(&constructor_alias)
@@ -1221,7 +1352,7 @@ impl RuntimeContext {
             if let Some((class_prefix, method_name)) = clean_symbol.rsplit_once("::")
                 && method_name == class_prefix
             {
-                let constructor_alias = format!("{class_prefix}::constructor");
+                let constructor_alias = format!("{class_prefix}::{}", solix_common::CTOR_SYMBOL);
                 if candidate_clean == constructor_alias
                     || candidate_clean.ends_with(&constructor_alias)
                 {
@@ -1233,13 +1364,19 @@ impl RuntimeContext {
     }
 
     fn is_signature_type_compatible(arg_ty: &str, param_ty: &str) -> bool {
-        let arg_simple = arg_ty.rsplit(['.', ':']).next().unwrap_or(arg_ty).trim();
-        let param_simple = param_ty
+        let stripped_arg = solix_common::strip_hashed_symbol_prefixes(arg_ty);
+        let stripped_param = solix_common::strip_hashed_symbol_prefixes(param_ty);
+        let arg_simple = stripped_arg
             .rsplit(['.', ':'])
             .next()
-            .unwrap_or(param_ty)
+            .unwrap_or(&stripped_arg)
             .trim();
-        if arg_simple == param_simple {
+        let param_simple = stripped_param
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(&stripped_param)
+            .trim();
+        if stripped_arg.trim() == stripped_param.trim() || arg_simple == param_simple {
             return true;
         }
         matches!(
@@ -1260,6 +1397,9 @@ impl RuntimeContext {
     pub fn resolve_vtable_info(&self, symbol: &str) -> Option<(u32, usize)> {
         if let Some(&info) = self.symbol_to_vtable_id.get(symbol) {
             return Some(info);
+        }
+        if solix_common::parse_hashed_symbol_prefix(symbol).is_some() {
+            return None;
         }
         let simple = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
         if let Some(&info) = self.symbol_to_vtable_id.get(simple) {
@@ -1289,6 +1429,12 @@ impl RuntimeContext {
             .get(binary_id)
             .map(|binary| &binary.constant_pool)
     }
+}
+
+fn cand_base_matches(cand_base: &str, normalized_base: &str) -> bool {
+    cand_base == normalized_base
+        || normalized_base.ends_with(&format!("::{cand_base}"))
+        || cand_base.ends_with(&format!("::{normalized_base}"))
 }
 
 fn verify_and_resolve_runtime_dependencies(

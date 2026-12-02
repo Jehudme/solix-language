@@ -2727,16 +2727,7 @@ impl VirtualMachine {
         let caller_func_id = caller_frame.function_id;
         let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
 
-        let clean_sym = sym_str.split('(').next().unwrap_or(&sym_str);
-        let mangled_sym = clean_sym.replace("::", "_");
-        let simple_sym = clean_sym.rsplit(['.', ':']).next().unwrap_or(clean_sym);
-        let native_candidate = self
-            .native_registry
-            .get(&sym_str)
-            .or_else(|| self.native_registry.get(clean_sym))
-            .or_else(|| self.native_registry.get(&mangled_sym))
-            .or_else(|| self.native_registry.get(simple_sym))
-            .copied();
+        let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
 
         if let Some(native_fn) = native_candidate {
             let call_result =
@@ -2822,12 +2813,7 @@ impl VirtualMachine {
         let caller_func_id = caller_frame.function_id;
         let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
 
-        let clean_extern_sym = sym_str.split(['(', '/']).next().unwrap_or(&sym_str);
-        if let Some(&native_fn) = self
-            .native_registry
-            .get(&sym_str)
-            .or_else(|| self.native_registry.get(clean_extern_sym))
-        {
+        if let Some(native_fn) = self.native_registry.resolve_symbol(&sym_str, false) {
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
             let target_base = self.current_frame()?.register_base as usize;
@@ -2851,28 +2837,14 @@ impl VirtualMachine {
         );
         self.patch_instruction(caller_func_id, caller_pc, quickened);
 
-        if let Some(func) = self.context.get_function(global_id) {
-            let clean_sym = func.symbol.split('(').next().unwrap_or(&func.symbol);
-            let simple_sym = clean_sym.rsplit(['.', ':']).next().unwrap_or(clean_sym);
-            let has_qualifier = clean_sym.contains("::");
-            if let Some(&native_fn) = self
-                .native_registry
-                .get(&func.symbol)
-                .or_else(|| self.native_registry.get(clean_sym))
-                .or_else(|| {
-                    if !has_qualifier {
-                        self.native_registry.get(simple_sym)
-                    } else {
-                        None
-                    }
-                })
-            {
-                let call_result =
-                    self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
-                let target_base = self.current_frame()?.register_base as usize;
-                self.register_stack[target_base + caller_dst as usize] = call_result;
-                return Ok(());
-            }
+        if let Some(func) = self.context.get_function(global_id)
+            && let Some(native_fn) = self.native_registry.resolve_symbol(&func.symbol, false)
+        {
+            let call_result =
+                self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
+            let target_base = self.current_frame()?.register_base as usize;
+            self.register_stack[target_base + caller_dst as usize] = call_result;
+            return Ok(());
         }
 
         self.push_frame_window(global_id, caller_dst, caller_arg_start, arg_count)
@@ -3749,16 +3721,7 @@ impl VirtualMachine {
         let sym_str = self
             .resolve_constant_pool_symbol(binary_id, sym_idx)?
             .to_owned();
-        let clean_sym = sym_str.split('(').next().unwrap_or(&sym_str);
-        let mangled_sym = clean_sym.replace("::", "_");
-        let simple_sym = clean_sym.rsplit(['.', ':']).next().unwrap_or(clean_sym);
-        let native_candidate = self
-            .native_registry
-            .get(&sym_str)
-            .or_else(|| self.native_registry.get(clean_sym))
-            .or_else(|| self.native_registry.get(&mangled_sym))
-            .or_else(|| self.native_registry.get(simple_sym))
-            .copied();
+        let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
 
         if let Some(native_fn) = native_candidate {
             let call_result = self.invoke_native_callback_fast(native_fn, arg_start, arg_count)?;

@@ -160,6 +160,13 @@ pub(crate) fn execute_compile_source_with_resolved(
         bail!("No Solix source files (*.slx) found to compile");
     }
 
+    let mut read_sources = Vec::with_capacity(resolved_sources.len());
+    for source_path in &resolved_sources {
+        let code = fs::read_to_string(source_path)
+            .with_context(|| format!("Failed to read source file '{}'", source_path.display()))?;
+        read_sources.push((source_path.display().to_string(), code));
+    }
+
     // 2b. Attempt to discover parent manifest if within a Solix project
     let parent_manifest = resolved_sources
         .first()
@@ -170,18 +177,21 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     // 3. Resolve package name, linking mode, and output destination
     let link_mode = args.resolved_link_mode();
+    let fallback_stem = resolved_sources
+        .first()
+        .and_then(|path| path.file_stem())
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("app");
     let package_name = args.name.unwrap_or_else(|| {
         if let Some(ref manifest) = parent_manifest
             && !manifest.configuration.name.is_empty()
         {
             manifest.configuration.name.clone()
         } else {
-            resolved_sources
-                .first()
-                .and_then(|path| path.file_stem())
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("app")
-                .to_string()
+            solix_common::infer_root_package_from_sources(
+                read_sources.iter().map(|(_, code)| code.as_str()),
+                fallback_stem,
+            )
         }
     });
 
@@ -328,10 +338,8 @@ pub(crate) fn execute_compile_source_with_resolved(
         args.disasm || effective_resolved_profile.is_some_and(|resolved| resolved.emit_disassembly);
 
     // 5. Register user source files
-    for source_path in &resolved_sources {
-        let code = fs::read_to_string(source_path)
-            .with_context(|| format!("Failed to read source file '{}'", source_path.display()))?;
-        options = options.with_source(source_path.display().to_string(), code);
+    for (source_path, code) in read_sources {
+        options = options.with_source(source_path, code);
     }
 
     // 5b. Register explicit source dependencies passed via --deps-source

@@ -60,6 +60,12 @@ impl StaticLayout {
     pub fn lookup_slot(&self, symbol: &str) -> Option<u32> {
         self.symbol_to_slot.get(symbol).copied()
     }
+
+    /// Registers an additional lookup alias pointing to an already assigned static slot
+    /// without adding a duplicate entry to `static_symbols_map`.
+    pub fn alias_slot(&mut self, alias: impl Into<String>, slot: u32) {
+        self.symbol_to_slot.entry(alias.into()).or_insert(slot);
+    }
 }
 
 fn collect_expr_symbol_references(
@@ -222,7 +228,43 @@ pub fn synthesize_module_init(
     function_ids: Option<&HashMap<String, u32>>,
     class_layouts: Option<&HashMap<String, ClassLayout>>,
 ) -> Result<CompiledFunction, EmissionError> {
-    let mut init_func = CompiledFunction::new("@init", 0, 0, 0);
+    synthesize_module_init_with_options(
+        variables,
+        layout,
+        pool,
+        node_types,
+        sources,
+        function_ids,
+        class_layouts,
+        None,
+        None,
+    )
+}
+
+/// Synthesizes the module static initializer function (`<pkg>::@init` or `@init`) with package
+/// qualification and external dependency mangling support.
+///
+/// # Errors
+/// Returns `EmissionError` if expression evaluation exceeds register or pool limits.
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_module_init_with_options(
+    variables: &[StaticVariableDecl],
+    layout: &StaticLayout,
+    pool: &mut ConstantPoolBuilder,
+    node_types: Option<&HashMap<Span, Type>>,
+    sources: Option<&[String]>,
+    function_ids: Option<&HashMap<String, u32>>,
+    class_layouts: Option<&HashMap<String, ClassLayout>>,
+    package_prefix: Option<&str>,
+    external_mangler: Option<&crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
+) -> Result<CompiledFunction, EmissionError> {
+    let init_symbol = package_prefix
+        .filter(|prefix| !prefix.trim().is_empty())
+        .map_or_else(
+            || solix_common::INIT_SYMBOL.to_string(),
+            |prefix| solix_common::qualify_with_package(prefix, solix_common::INIT_SYMBOL),
+        );
+    let mut init_func = CompiledFunction::new(init_symbol, 0, 0, 0);
     let mut allocator = RegisterAllocator::new(0);
 
     {
@@ -239,6 +281,12 @@ pub fn synthesize_module_init(
         }
         if let Some(layouts) = class_layouts {
             emitter = emitter.with_class_layouts(layouts);
+        }
+        if let Some(prefix) = package_prefix.filter(|value| !value.trim().is_empty()) {
+            emitter = emitter.with_package_prefix(prefix);
+        }
+        if let Some(mangler) = external_mangler {
+            emitter = emitter.with_external_mangler(mangler);
         }
 
         let sorted_variables = topologically_sort_static_variables(variables, sources);

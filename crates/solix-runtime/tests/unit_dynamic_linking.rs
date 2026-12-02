@@ -201,15 +201,15 @@ fn test_resolve_function_symbol_distinguishes_external_overloads_by_arity_and_pa
     lib_bin.package_name = "gfx".to_string();
 
     // Index 0: 0-arg constructor stored without parens (as emitted by pipeline.rs)
-    let ctor_zero = CompiledFunction::new("Vec3::constructor", 0, 1, 2);
+    let ctor_zero = CompiledFunction::new("Vec3::@ctor", 0, 1, 2);
     // Index 1: 3-arg float64 constructor
-    let ctor_f64 = CompiledFunction::new("Vec3::constructor(float64,float64,float64)", 0, 4, 5);
+    let ctor_f64 = CompiledFunction::new("Vec3::@ctor(float64,float64,float64)", 0, 4, 5);
     // Index 2: 3-arg int32 constructor (registered last!)
-    let ctor_i32 = CompiledFunction::new("Vec3::constructor(int32,int32,int32)", 0, 4, 5);
+    let ctor_i32 = CompiledFunction::new("Vec3::@ctor(int32,int32,int32)", 0, 4, 5);
     // Index 3: 0-arg Camera constructor stored without parens
-    let cam_zero = CompiledFunction::new("Cam::constructor", 0, 1, 2);
+    let cam_zero = CompiledFunction::new("Cam::@ctor", 0, 1, 2);
     // Index 4: 5-arg Camera constructor (registered last!)
-    let cam_five = CompiledFunction::new("Cam::constructor(Vec3,Vec3,Vec3,float32,int32)", 0, 6, 7);
+    let cam_five = CompiledFunction::new("Cam::@ctor(Vec3,Vec3,Vec3,float32,int32)", 0, 6, 7);
 
     lib_bin.functions.push(ctor_zero);
     lib_bin.functions.push(ctor_f64);
@@ -221,27 +221,27 @@ fn test_resolve_function_symbol_distinguishes_external_overloads_by_arity_and_pa
     let context = RuntimeContext::new(options).expect("Context construction failed");
 
     assert_eq!(
-        context.resolve_function_symbol("gfx::Vec3::constructor/0"),
+        context.resolve_function_symbol("gfx::Vec3::@ctor/0"),
         Some(0)
     );
     assert_eq!(
-        context.resolve_function_symbol("gfx::Vec3::constructor()"),
+        context.resolve_function_symbol("gfx::Vec3::@ctor()"),
         Some(0)
     );
     assert_eq!(
-        context.resolve_function_symbol("gfx::Vec3::constructor(float64,float64,float64)"),
+        context.resolve_function_symbol("gfx::Vec3::@ctor(float64,float64,float64)"),
         Some(1)
     );
     assert_eq!(
-        context.resolve_function_symbol("gfx::Vec3::constructor(int32,int32,int32)"),
+        context.resolve_function_symbol("gfx::Vec3::@ctor(int32,int32,int32)"),
         Some(2)
     );
     assert_eq!(
-        context.resolve_function_symbol("gfx::Cam::constructor/0"),
+        context.resolve_function_symbol("gfx::Cam::@ctor/0"),
         Some(3)
     );
     assert_eq!(
-        context.resolve_function_symbol("gfx::Cam::constructor(Vec3,Vec3,Vec3,float32,int32)"),
+        context.resolve_function_symbol("gfx::Cam::@ctor(Vec3,Vec3,Vec3,float32,int32)"),
         Some(4)
     );
 }
@@ -388,4 +388,106 @@ fn test_mixed_profile_per_function_jit_mode_and_runtime_override() {
             "--jit eager runtime override must compile Main::cold_helper (JitMode::Off) and rel_lib::hot_compute"
         );
     }
+}
+
+#[test]
+fn test_issue_391_runtime_checksum_tamper_rejection_and_no_verify_bypass() {
+    use solix_runtime::exceptions::{RuntimeError, RuntimeErrorCode};
+
+    let mut trusted_dep = BinaryProgram::new();
+    trusted_dep.package_name = "dep_auth".to_string();
+    trusted_dep.package_version = "1.0.0".to_string();
+    trusted_dep.set_target_kind(solix_common::TargetKind::Library);
+    let mut dep_fn = CompiledFunction::new("dep_auth::get_val", 0, 0, 1);
+    dep_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 77));
+    dep_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    trusted_dep.functions.push(dep_fn);
+    let trusted_bytes = trusted_dep.to_bytes();
+    let trusted_decoded = BinaryProgram::from_bytes(&trusted_bytes).expect("decode trusted dep");
+    let trusted_hash16 = trusted_decoded.sha256_prefix_16();
+
+    // Rebuild a mutated dependency (representing 1-bit or payload tamper) with different SHA-256.
+    let mut tampered_dep = BinaryProgram::new();
+    tampered_dep.package_name = "dep_auth".to_string();
+    tampered_dep.package_version = "1.0.0".to_string();
+    tampered_dep.set_target_kind(solix_common::TargetKind::Library);
+    let mut tampered_fn = CompiledFunction::new("dep_auth::get_val", 0, 0, 1);
+    tampered_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 666));
+    tampered_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    tampered_dep.functions.push(tampered_fn);
+    let tampered_bytes = tampered_dep.to_bytes();
+    let tampered_decoded = BinaryProgram::from_bytes(&tampered_bytes).expect("decode tampered dep");
+    assert_ne!(
+        trusted_decoded.compute_sha256(),
+        tampered_decoded.compute_sha256()
+    );
+
+    // Consumer binary requesting trusted_hash16 explicitly via content-addressed CallExtern.
+    let mut app_bin = BinaryProgram::new();
+    app_bin.package_name = "consumer_auth".to_string();
+    app_bin.export_manifest.dependencies.push(
+        solix_common::solver::DependencyRequirement::new(
+            "dep_auth",
+            solix_common::solver::PackageVersion::new(1, 0, 0),
+        )
+        .with_sha256(trusted_decoded.compute_sha256()),
+    );
+    let extern_sym = format!("dep_auth#{trusted_hash16}::get_val/0");
+    let sym_idx = app_bin
+        .constant_pool
+        .add_string(&extern_sym)
+        .expect("cpool");
+    let mut main_fn = CompiledFunction::new("consumer_auth::main", 0, 0, 2);
+    main_fn.instructions.push(Instruction::format_call(
+        OpCode::CallExtern,
+        0,
+        sym_idx,
+        0,
+        0,
+    ));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    app_bin.functions.push(main_fn);
+    app_bin.entry_point_id = Some(0);
+
+    // 1. Negative: strict verification rejects hash mismatch with DependencyError (R0025 / R0020).
+    let strict_err = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_verify_checksums(true)
+            .with_binary(tampered_decoded.clone())
+            .with_binary(app_bin.clone()),
+    )
+    .expect_err("Strict runtime checksum verification must reject tampered dependency");
+    assert_eq!(
+        strict_err.error_code(),
+        RuntimeErrorCode::DependencyError,
+        "Expected DependencyError on checksum mismatch, got: {strict_err:?}"
+    );
+    assert!(
+        matches!(strict_err, RuntimeError::DependencyError { ref reason } if reason.contains("Dependency checksum mismatch")),
+        "Expected Dependency checksum mismatch reason, got: {strict_err:?}"
+    );
+
+    // 2. Positive: `--no-verify` allows alias registration & resolves tampered dependency cleanly.
+    let relaxed_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_verify_checksums(false)
+            .with_binary(tampered_decoded)
+            .with_binary(app_bin),
+    )
+    .expect("--no-verify must bypass dependency checksum enforcement");
+    let mut relaxed_vm = VirtualMachine::new(relaxed_ctx);
+    assert_eq!(
+        relaxed_vm.run().expect("run under --no-verify"),
+        Value::I32(666)
+    );
 }

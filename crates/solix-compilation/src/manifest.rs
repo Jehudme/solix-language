@@ -144,12 +144,13 @@ pub fn manifest_to_source(manifest_json: &str) -> Result<(String, String), serde
             if method.is_constructor {
                 out.push_str(&format!("{}(", cls.name));
             } else if method.is_operator {
-                let operator_name = if method.simple_name.starts_with("operator") {
-                    method.simple_name.clone()
-                } else {
-                    format!("operator{}", method.simple_name)
-                };
-                out.push_str(&format!("{} {operator_name}(", method.return_type));
+                let operator_token = method
+                    .simple_name
+                    .strip_prefix(solix_common::OP_PREFIX)
+                    .or_else(|| method.simple_name.strip_prefix("operator_"))
+                    .or_else(|| method.simple_name.strip_prefix("operator"))
+                    .unwrap_or(&method.simple_name);
+                out.push_str(&format!("{} operator{operator_token}(", method.return_type));
             } else {
                 out.push_str(&format!("{} {}(", method.return_type, method.simple_name));
             }

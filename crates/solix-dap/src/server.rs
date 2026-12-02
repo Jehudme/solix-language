@@ -1231,32 +1231,56 @@ pub fn setup_runtime_for_target(
             .and_then(|stem| stem.to_str())
             .unwrap_or("app");
 
-        let mut compilation_options = CompilationOptions::new()
-            .with_profile(solix_compilation::BuildProfile::Debug)
-            .with_package_metadata(file_stem, "0.1.0", "")
-            .with_solver(solver)
-            .with_source(target_path.display().to_string(), source_content);
-
+        let mut collected_sources = vec![(target_path.display().to_string(), source_content)];
+        let project_root = find_enclosing_project_root(target_path);
         // If part of an enclosing project, add sibling source files from src/
-        if let Some(project_root) = find_enclosing_project_root(target_path) {
-            let src_directory = project_root.join("src");
-            if src_directory.is_dir() {
-                if let Ok(read_dir) = fs::read_dir(src_directory) {
-                    for entry_result in read_dir.flatten() {
-                        let sibling_path = entry_result.path();
-                        if sibling_path != target_path
-                            && sibling_path.extension().and_then(|ext| ext.to_str()) == Some("slx")
-                        {
-                            if let Ok(sibling_content) = fs::read_to_string(&sibling_path) {
-                                compilation_options = compilation_options.with_source(
-                                    sibling_path.display().to_string(),
-                                    sibling_content,
-                                );
-                            }
-                        }
+        if let Some(ref root_dir) = project_root {
+            let src_directory = root_dir.join("src");
+            if src_directory.is_dir()
+                && let Ok(read_dir) = fs::read_dir(src_directory)
+            {
+                for entry_result in read_dir.flatten() {
+                    let sibling_path = entry_result.path();
+                    if sibling_path != target_path
+                        && sibling_path.extension().and_then(|ext| ext.to_str()) == Some("slx")
+                        && let Ok(sibling_content) = fs::read_to_string(&sibling_path)
+                    {
+                        collected_sources
+                            .push((sibling_path.display().to_string(), sibling_content));
                     }
                 }
             }
+        }
+
+        let manifest_package = project_root
+            .as_ref()
+            .and_then(|root_dir| solix_common::project::find_manifest_path(root_dir))
+            .and_then(|manifest_path| {
+                solix_common::project::ProjectManifest::from_file(&manifest_path).ok()
+            })
+            .filter(|manifest| !manifest.configuration.name.is_empty());
+
+        let package_name = if let Some(ref manifest) = manifest_package {
+            manifest.configuration.name.clone()
+        } else {
+            solix_common::infer_root_package_from_sources(
+                collected_sources
+                    .iter()
+                    .map(|(_, content)| content.as_str()),
+                file_stem,
+            )
+        };
+        let package_version = manifest_package
+            .as_ref()
+            .filter(|manifest| !manifest.configuration.version.is_empty())
+            .map_or("0.1.0", |manifest| manifest.configuration.version.as_str());
+
+        let mut compilation_options = CompilationOptions::new()
+            .with_profile(solix_compilation::BuildProfile::Debug)
+            .with_package_metadata(&package_name, package_version, "")
+            .with_solver(solver);
+        for (source_name, content) in collected_sources {
+            compilation_options = compilation_options.with_source(source_name, content);
         }
 
         let mut pipeline = CompilationPipeline::standard();

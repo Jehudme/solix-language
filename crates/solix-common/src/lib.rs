@@ -13,11 +13,15 @@ pub mod tokens;
 pub mod types;
 
 pub use bytecode::{
-    BinaryProgram, CompiledClass, CompiledFunction, ConstantPool, ConstantPoolValue,
-    DeclarationModifier, ExceptionHandlerEntry, ExportManifest, ExportedClass, ExportedField,
-    ExportedFunction, ExportedGenericTemplate, ExportedParameter, ExportedStatic,
-    FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, Instruction, JitMode, OpCode, SourceMapEntry,
-    TargetKind, extract_api_manifest,
+    BinaryProgram, CTOR_SYMBOL, CompiledClass, CompiledFunction, ConstantPool, ConstantPoolValue,
+    DTOR_SYMBOL, DeclarationModifier, EXTERNAL_HASH_PREFIX_LEN, ExceptionHandlerEntry,
+    ExportManifest, ExportedClass, ExportedField, ExportedFunction, ExportedGenericTemplate,
+    ExportedParameter, ExportedStatic, FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, INIT_SYMBOL,
+    Instruction, JitMode, LAMBDA_PREFIX, OP_PREFIX, OpCode, SourceMapEntry, TargetKind,
+    extract_api_manifest, infer_root_package_from_sources, is_ctor_symbol, is_dtor_symbol,
+    is_init_symbol, is_module_synthetic_symbol, lambda_member_name, mangle_external_symbol,
+    op_member_name, parse_hashed_symbol_prefix, qualify_with_package, sha256_prefix_16,
+    split_signature_parameters, strip_hashed_symbol_prefixes,
 };
 pub use cache::{
     CachedPackageMeta, FilesystemPackageCache, InMemoryPackageCache, NoopPackageCache,

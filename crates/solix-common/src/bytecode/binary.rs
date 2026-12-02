@@ -188,6 +188,9 @@ pub struct BinaryProgram {
     /// Canonical source file paths indexed by `source_id`.
     #[serde(default)]
     pub source_files: Vec<String>,
+    /// Cryptographic SHA-256 digest computed in a single pass when deserializing raw SLXB bytes.
+    #[serde(skip)]
+    pub content_sha256: String,
 }
 
 impl Default for BinaryProgram {
@@ -222,13 +225,30 @@ impl BinaryProgram {
             exported_ast_bytes: Vec::new(),
             export_manifest: ExportManifest::default(),
             source_files: Vec::new(),
+            content_sha256: String::new(),
         }
     }
 
-    /// Computes the canonical 64-character lowercase hexadecimal SHA-256 digest of this binary container.
+    /// Returns the cached single-pass SHA-256 digest when available, otherwise computes it from serialized bytes.
     #[must_use]
     pub fn compute_sha256(&self) -> String {
+        if !self.content_sha256.is_empty() {
+            return self.content_sha256.clone();
+        }
         crate::hash::sha256_hex(&self.to_bytes())
+    }
+
+    /// Recomputes the 64-character lowercase hexadecimal SHA-256 digest directly from `self.to_bytes()`.
+    #[must_use]
+    pub fn compute_fresh_sha256(&self) -> String {
+        crate::hash::sha256_hex(&self.to_bytes())
+    }
+
+    /// Returns the 16-character content-addressed SHA-256 prefix for external symbol disambiguation.
+    #[must_use]
+    pub fn sha256_prefix_16(&self) -> String {
+        let digest = self.compute_sha256();
+        crate::bytecode::symbols::sha256_prefix_16(&digest).to_string()
     }
 
     /// Returns the explicit target kind recorded in the SLXB header flags.
@@ -559,6 +579,7 @@ impl BinaryProgram {
     /// # Errors
     /// Returns `EmissionError` if the byte slice is truncated, corrupted, or incompatible.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, EmissionError> {
+        let content_sha256 = crate::hash::sha256_hex(bytes);
         let mut reader = ByteReader::new(bytes);
 
         // 1. Header
@@ -935,6 +956,7 @@ impl BinaryProgram {
             exported_ast_bytes,
             export_manifest,
             source_files,
+            content_sha256,
         };
         if binary.source_files.is_empty() {
             binary.source_files = binary.export_manifest.source_files.clone();
@@ -950,6 +972,7 @@ impl BinaryProgram {
     /// # Errors
     /// Returns `EmissionError` if the byte slice is truncated, corrupted, or incompatible.
     pub fn from_bytes_manifest_only(bytes: &[u8]) -> Result<Self, EmissionError> {
+        let content_sha256 = crate::hash::sha256_hex(bytes);
         let mut reader = ByteReader::new(bytes);
 
         // 1. Header
@@ -1151,6 +1174,7 @@ impl BinaryProgram {
             exported_ast_bytes,
             export_manifest,
             source_files,
+            content_sha256,
         })
     }
 }

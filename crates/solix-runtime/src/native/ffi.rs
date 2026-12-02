@@ -368,22 +368,42 @@ impl std::fmt::Debug for LoadedSharedLibrary {
     }
 }
 
+fn collect_c_symbol_candidates(
+    symbol_name: &str,
+    include_bare_unqualified_when_qualified: bool,
+) -> Vec<String> {
+    let clean_symbol = symbol_name.split('(').next().unwrap_or(symbol_name);
+    let unhashed_str = solix_common::strip_hashed_symbol_prefixes(clean_symbol);
+    let unhashed = unhashed_str.as_str();
+    let mangled = unhashed.replace("::", "_");
+    let mut candidates = Vec::new();
+    let mut push_unique = |candidate: &str| {
+        if !candidate.is_empty() && !candidates.iter().any(|existing| existing == candidate) {
+            candidates.push(candidate.to_string());
+        }
+    };
+    push_unique(clean_symbol);
+    push_unique(unhashed);
+    push_unique(&mangled);
+    if let Some(last_sep) = unhashed.rfind("::")
+        && let Some(prev_sep) = unhashed[..last_sep].rfind("::")
+    {
+        let tail = &unhashed[prev_sep + 2..];
+        push_unique(tail);
+        push_unique(&tail.replace("::", "_"));
+    }
+    if include_bare_unqualified_when_qualified || !unhashed.contains([':', '.']) {
+        let unqualified = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
+        push_unique(unqualified);
+    }
+    candidates
+}
+
 impl LoadedSharedLibrary {
-    /// Probes this library for a symbol by its canonical, mangled, or unqualified name.
+    /// Probes this library for a symbol by its canonical, unhashed, mangled, class-tail, or unqualified name.
     #[must_use]
     pub fn get_symbol(&self, symbol_name: &str) -> Option<NativeCFunctionPtr> {
-        let clean_symbol = symbol_name.split('(').next().unwrap_or(symbol_name);
-        let mangled = clean_symbol.replace("::", "_");
-        let unqualified = clean_symbol
-            .rsplit(['.', ':'])
-            .next()
-            .unwrap_or(clean_symbol);
-        let candidates = if clean_symbol.contains([':', '.']) {
-            vec![clean_symbol, &mangled]
-        } else {
-            vec![clean_symbol, &mangled, unqualified]
-        };
-        for candidate in candidates {
+        for candidate in collect_c_symbol_candidates(symbol_name, false) {
             let null_terminated = format!("{candidate}\0");
             unsafe {
                 if let Ok(symbol_handle) =
@@ -519,11 +539,7 @@ impl SharedLibraryLoader {
     /// Probes loaded libraries for a direct symbol matching `symbol_name` or its mangled alternatives.
     #[must_use]
     pub fn resolve_direct_symbol(&self, symbol_name: &str) -> Option<NativeCFunctionPtr> {
-        let clean_symbol = symbol_name.split('(').next().unwrap_or(symbol_name);
-        let mangled_underscore = clean_symbol.replace("::", "_");
-        let unqualified_symbol = clean_symbol.rsplit("::").next().unwrap_or(clean_symbol);
-
-        let candidate_names = [clean_symbol, &mangled_underscore, unqualified_symbol];
+        let candidate_names = collect_c_symbol_candidates(symbol_name, true);
 
         for library in &self.loaded_libraries {
             for candidate in &candidate_names {
@@ -1666,6 +1682,23 @@ pub unsafe extern "C" fn solix_vm_get_class_vtable_id(
         Ok(valid_name) => valid_name,
         Err(_) => return 0,
     };
+    let active_binary_id = vm_instance
+        .current_frame()
+        .ok()
+        .map(|frame| frame.binary_id as usize);
+    if let Some(binary_id) = active_binary_id
+        && let Some(loaded_binary) = vm_instance.context.loaded_binaries.get(binary_id)
+    {
+        for class_descriptor in &loaded_binary.classes {
+            if class_descriptor.symbol == class_name
+                || class_descriptor
+                    .symbol
+                    .ends_with(&format!("::{class_name}"))
+            {
+                return class_descriptor.vtable_id;
+            }
+        }
+    }
     for class_descriptor in &vm_instance.context.all_classes {
         if class_descriptor.symbol == class_name
             || class_descriptor

@@ -87,6 +87,56 @@ impl NativeRegistry {
         self.functions.get(symbol)
     }
 
+    /// Resolves a registered host or C callback using exact, unhashed,
+    /// underscore-mangled, class-qualified tail (`Class::method` / `Class_method`),
+    /// and (when unqualified or `allow_unqualified_fallback` is true) simple names.
+    #[must_use]
+    pub fn resolve_symbol(
+        &self,
+        symbol: &str,
+        allow_unqualified_fallback: bool,
+    ) -> Option<NativeCallback> {
+        if let Some(callback) = self.functions.get(symbol) {
+            return Some(*callback);
+        }
+        let clean = symbol.split(['(', '/']).next().unwrap_or(symbol);
+        if let Some(callback) = self.functions.get(clean) {
+            return Some(*callback);
+        }
+
+        let unhashed_str = solix_common::strip_hashed_symbol_prefixes(clean);
+        let unhashed = unhashed_str.as_str();
+        if unhashed != clean
+            && let Some(callback) = self.functions.get(unhashed)
+        {
+            return Some(*callback);
+        }
+
+        let mangled = unhashed.replace("::", "_");
+        if let Some(callback) = self.functions.get(&mangled) {
+            return Some(*callback);
+        }
+
+        if let Some(tail) = two_segment_tail(unhashed) {
+            if let Some(callback) = self.functions.get(tail) {
+                return Some(*callback);
+            }
+            let tail_mangled = tail.replace("::", "_");
+            if let Some(callback) = self.functions.get(&tail_mangled) {
+                return Some(*callback);
+            }
+        }
+
+        if allow_unqualified_fallback || !unhashed.contains("::") {
+            let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
+            if let Some(callback) = self.functions.get(simple) {
+                return Some(*callback);
+            }
+        }
+
+        None
+    }
+
     /// Creates a registry pre-populated with standard built-in functions.
     #[must_use]
     pub fn with_builtins() -> Self {
@@ -94,4 +144,11 @@ impl NativeRegistry {
         crate::native::builtins::register_all_builtins(&mut registry);
         registry
     }
+}
+
+fn two_segment_tail(qualified: &str) -> Option<&str> {
+    let last_sep = qualified.rfind("::")?;
+    let prefix = &qualified[..last_sep];
+    let prev_sep = prefix.rfind("::")?;
+    Some(&qualified[prev_sep + 2..])
 }

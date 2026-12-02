@@ -89,10 +89,10 @@ impl CompilationPhase for BytecodeOptimizerPhase {
                 && candidate.param_count > 0
                 && !candidate.instructions.is_empty()
                 && candidate.instructions.len() <= 8
-                && (candidate.symbol.contains("::constructor")
+                && (solix_common::is_ctor_symbol(&candidate.symbol)
                     || (allow_arith_inline
                         && candidate.reference_registers.is_empty()
-                        && !candidate.symbol.starts_with('@')
+                        && !solix_common::is_module_synthetic_symbol(&candidate.symbol)
                         && candidate.symbol != "main"
                         && !candidate.symbol.ends_with("::main")))
             {
@@ -1880,7 +1880,7 @@ fn elide_fresh_null_set_fields(function: &mut CompiledFunction) {
         return;
     }
     let critical_targets = collect_critical_targets(function);
-    let is_ctor = function.symbol.contains("::constructor");
+    let is_ctor = solix_common::is_ctor_symbol(&function.symbol);
     let mut fresh_zero_regs = RegisterBitSet::new(function.num_registers as usize);
     let mut block_null_regs = RegisterBitSet::new(function.num_registers as usize);
     if is_ctor {
@@ -2128,7 +2128,7 @@ fn build_leaf_inline_candidates(
             {
                 return None;
             }
-            if candidate.symbol.contains("::constructor") {
+            if solix_common::is_ctor_symbol(&candidate.symbol) {
                 let body_ok = candidate
                     .instructions
                     .iter()
