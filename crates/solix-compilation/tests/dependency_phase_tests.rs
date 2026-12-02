@@ -708,3 +708,319 @@ public class Main {
         solix_runtime::value::Value::I32(42)
     );
 }
+
+#[test]
+fn test_issue_395_transitive_visibility_chain_break_and_reexport() {
+    let leaf_bin = create_dummy_library_binary("leaf", "1.0.0", Vec::new(), "leaf_compute");
+
+    // mid_private imports leaf privately (default); public chain to leaf is broken.
+    let mid_private_bin = create_dummy_library_binary(
+        "mid_private",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("leaf", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Private),
+        ],
+        "mid_priv_call",
+    );
+
+    // mid_public imports leaf publicly; unbroken public chain propagates leaf to consumers.
+    let mid_public_bin = create_dummy_library_binary(
+        "mid_public",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("leaf", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "mid_pub_call",
+    );
+
+    let mut solver = InMemoryModuleSolver::new();
+    solver.add_package(SolvedPackage::new(
+        "leaf",
+        PackageVersion::new(1, 0, 0),
+        leaf_bin,
+    ));
+    solver.add_package(SolvedPackage::new(
+        "mid_private",
+        PackageVersion::new(1, 0, 0),
+        mid_private_bin,
+    ));
+    solver.add_package(SolvedPackage::new(
+        "mid_public",
+        PackageVersion::new(1, 0, 0),
+        mid_public_bin,
+    ));
+    let solver_arc = Arc::new(solver);
+
+    // 1. Positive: depending on mid_private mounts leaf for linker, keeps visible_packages clean.
+    let ok_priv_src = r#"
+import mid_private.*;
+public class App {
+    public static int32 main() {
+        return mid_priv_call(3, 4);
+    }
+}
+"#;
+    let mut ok_priv_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("ok_priv.slx", ok_priv_src)
+            .with_dependency_spec(DependencyRequirement::new(
+                "mid_private",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(solver_arc.clone()),
+    );
+    ok_priv_ctx
+        .execute()
+        .expect("mid_private direct usage must succeed");
+    assert!(ok_priv_ctx.visible_packages.contains_key("mid_private"));
+    assert!(
+        !ok_priv_ctx.visible_packages.contains_key("leaf"),
+        "private transitive dependency leaf must stay hidden from consumer visible_packages"
+    );
+    assert!(
+        ok_priv_ctx
+            .options
+            .dependency_binaries
+            .iter()
+            .any(|bin| bin.package_name == "leaf"),
+        "private transitive binary must remain mounted for static linking"
+    );
+
+    // 2. Negative: consumer importing broken-chain transitive leaf must fail with E0201.
+    let broken_import_src = r#"
+import mid_private.*;
+import leaf.*;
+public class App {
+    public static int32 main() {
+        return leaf_compute(1, 2);
+    }
+}
+"#;
+    let mut broken_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("broken_import.slx", broken_import_src)
+            .with_dependency_spec(DependencyRequirement::new(
+                "mid_private",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(solver_arc.clone()),
+    );
+    let broken_errs = broken_ctx
+        .execute()
+        .expect_err("importing broken-chain private transitive package must fail");
+    assert!(
+        broken_errs.iter().any(|diag| diag.error_code() == "E0201"),
+        "Expected E0201 CannotResolveImport for hidden transitive dep, got: {broken_errs:?}"
+    );
+
+    // 3. Positive: unbroken public chain through mid_public exposes leaf directly to consumer.
+    let reexported_src = r#"
+import mid_public.*;
+import leaf.*;
+public class App {
+    public static int32 main() {
+        return mid_pub_call(1, 2) + leaf_compute(3, 4);
+    }
+}
+"#;
+    let mut reexported_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("reexported.slx", reexported_src)
+            .with_dependency_spec(DependencyRequirement::new(
+                "mid_public",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(solver_arc),
+    );
+    reexported_ctx
+        .execute()
+        .expect("unbroken public chain must expose leaf cleanly");
+    assert!(reexported_ctx.visible_packages.contains_key("leaf"));
+}
+
+#[test]
+fn test_issue_395_pre_compile_visible_package_conflict_e0327() {
+    // Even with identical version "1.0.0", two differing content SHA-256 digests claiming
+    // the same visible package name in the pre-compile dictionary must fail with E0327.
+    let shared_build_alpha = create_dummy_library_binary("shared", "1.0.0", Vec::new(), "alpha_fn");
+    let shared_build_beta = create_dummy_library_binary("shared", "1.0.0", Vec::new(), "beta_fn");
+    let hash_alpha = shared_build_alpha.compute_sha256();
+    let hash_beta = shared_build_beta.compute_sha256();
+    assert_ne!(hash_alpha, hash_beta);
+
+    let bridge_bin = create_dummy_library_binary(
+        "bridge",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("shared", PackageVersion::new(1, 0, 0))
+                .with_sha256(hash_beta.clone())
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "bridge_fn",
+    );
+
+    let mut solver = InMemoryModuleSolver::new();
+    solver.add_package(SolvedPackage::new(
+        "shared",
+        PackageVersion::new(1, 0, 0),
+        shared_build_alpha,
+    ));
+    solver.add_package(SolvedPackage::new(
+        "shared",
+        PackageVersion::new(1, 0, 0),
+        shared_build_beta,
+    ));
+    solver.add_package(SolvedPackage::new(
+        "bridge",
+        PackageVersion::new(1, 0, 0),
+        bridge_bin,
+    ));
+
+    let consumer_src = r#"
+import shared.*;
+import bridge.*;
+public class App {
+    public static int32 main() {
+        return 0;
+    }
+}
+"#;
+    let mut ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("main.slx", consumer_src)
+            .with_dependency_spec(
+                DependencyRequirement::new("shared", PackageVersion::new(1, 0, 0))
+                    .with_sha256(hash_alpha),
+            )
+            .with_dependency_spec(DependencyRequirement::new(
+                "bridge",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(Arc::new(solver)),
+    );
+    let errs = ctx
+        .execute()
+        .expect_err("two differing SHA-256 hashes claiming visible 'shared' must fail E0327");
+    assert!(
+        errs.iter().any(|diag| diag.error_code() == "E0327"),
+        "Expected exact error code E0327 VisiblePackageConflict, got: {errs:?}"
+    );
+}
+
+#[test]
+fn test_issue_395_library_private_dependency_type_leak_e0328() {
+    let secret_source = r#"
+package secret_mod;
+public class SecretToken {
+    public int32 code;
+    public SecretToken(int32 initial_code) {
+        this.code = initial_code;
+    }
+}
+"#;
+    let mut secret_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("secret_mod", "1.0.0", "Secret token package")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_source("secret.slx", secret_source),
+    );
+    secret_ctx.execute().expect("compile secret_mod");
+    let secret_prog = secret_ctx
+        .emission_artifacts
+        .expect("secret artifacts")
+        .program;
+    let secret_sha256 = secret_prog.compute_sha256();
+
+    let mut solver = InMemoryModuleSolver::new();
+    solver.add_package(SolvedPackage::new(
+        "secret_mod",
+        PackageVersion::new(1, 0, 0),
+        secret_prog,
+    ));
+    let solver_arc = Arc::new(solver);
+
+    // 1. Negative: TargetKind::Library exposing SecretToken in a public method triggers E0328.
+    let leaky_lib_source = r#"
+package wrapper_lib;
+import secret_mod.SecretToken;
+
+public class Gate {
+    public static SecretToken issue_token() {
+        return new SecretToken(7);
+    }
+}
+"#;
+    let mut leaky_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("wrapper_lib", "1.0.0", "Leaky wrapper")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("secret_mod", PackageVersion::new(1, 0, 0))
+                    .with_sha256(secret_sha256.clone())
+                    .with_visibility(solix_common::DependencyVisibility::Private),
+            )
+            .with_solver(solver_arc.clone())
+            .with_source("leaky.slx", leaky_lib_source),
+    );
+    let leak_errs = leaky_ctx
+        .execute()
+        .expect_err("library exposing private dependency type in public API must fail E0328");
+    assert!(
+        leak_errs.iter().any(|diag| diag.error_code() == "E0328"),
+        "Expected exact error code E0328 PrivateDependencyTypeLeak, got: {leak_errs:?}"
+    );
+
+    // 2. Positive A: encapsulating SecretToken solely in private members compiles cleanly.
+    let encapsulated_lib_source = r#"
+package wrapper_lib;
+import secret_mod.SecretToken;
+
+public class Gate {
+    private SecretToken hidden;
+    public Gate() {
+        this.hidden = new SecretToken(9);
+    }
+    public int32 read_code() {
+        return this.hidden.code;
+    }
+}
+"#;
+    let mut enc_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("wrapper_lib", "1.0.0", "Encapsulated wrapper")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("secret_mod", PackageVersion::new(1, 0, 0))
+                    .with_sha256(secret_sha256.clone())
+                    .with_visibility(solix_common::DependencyVisibility::Private),
+            )
+            .with_solver(solver_arc.clone())
+            .with_source("encapsulated.slx", encapsulated_lib_source),
+    );
+    enc_ctx
+        .execute()
+        .expect("library using private dependency privately must compile cleanly");
+
+    // 3. Positive B: elevating dependency to `visibility: public` allows public API re-export cleanly.
+    let mut pub_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("wrapper_lib", "1.0.0", "Publicly re-exporting wrapper")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("secret_mod", PackageVersion::new(1, 0, 0))
+                    .with_sha256(secret_sha256)
+                    .with_visibility(solix_common::DependencyVisibility::Public),
+            )
+            .with_solver(solver_arc)
+            .with_source("public_reexport.slx", leaky_lib_source),
+    );
+    pub_ctx
+        .execute()
+        .expect("library marking dependency visibility=public must re-export SecretToken cleanly");
+}

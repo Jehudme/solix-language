@@ -820,3 +820,79 @@ fn test_manifest_only_decoding_and_cache_mtime_fast_path() {
         .expect("get cached binary after modification");
     assert!(miss.is_none(), "modified archive must invalidate cache");
 }
+
+#[test]
+fn test_dependency_requirement_visibility_suffix_and_sha256_solver() {
+    use solix_common::DependencyVisibility;
+    use solix_common::bytecode::{CompiledFunction, Instruction, OpCode};
+
+    let default_req = DependencyRequirement::parse("core@1.2.3").expect("default parse");
+    assert_eq!(default_req.visibility, DependencyVisibility::Private);
+    assert_eq!(default_req.to_string(), "core@1.2.3");
+
+    let public_req = DependencyRequirement::parse("core@1.2.3:public").expect("public suffix");
+    assert_eq!(public_req.visibility, DependencyVisibility::Public);
+    assert_eq!(public_req.to_string(), "core@1.2.3:public");
+
+    let explicit_private =
+        DependencyRequirement::parse("core-debug@1.2.3:private").expect("private suffix");
+    assert_eq!(explicit_private.visibility, DependencyVisibility::Private);
+    assert_eq!(explicit_private.profile.as_deref(), Some("debug"));
+    assert_eq!(explicit_private.to_string(), "core-debug@1.2.3");
+
+    let profile_and_public =
+        DependencyRequirement::parse("core@1.2.3:debug:public").expect("profile plus public");
+    assert_eq!(profile_and_public.profile.as_deref(), Some("debug"));
+    assert_eq!(profile_and_public.visibility, DependencyVisibility::Public);
+
+    assert_eq!(DependencyVisibility::parse_str("internal"), None);
+    assert_eq!(
+        DependencyVisibility::parse_str("PUBLIC"),
+        Some(DependencyVisibility::Public)
+    );
+    assert!(
+        DependencyRequirement::parse("core@1.2.3@bad").is_err(),
+        "malformed requirement must fail parsing"
+    );
+
+    let make_build = |ret_val: u32| {
+        let mut prog = BinaryProgram::new();
+        prog.package_name = "core".to_string();
+        prog.package_version = "1.0.0".to_string();
+        let mut func = CompiledFunction::new("core::Core::val", 0, 0, 1);
+        func.instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 0, ret_val));
+        func.instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+        prog.functions.push(func);
+        prog
+    };
+
+    let build_first = make_build(101);
+    let build_second = make_build(202);
+    let hash_first = build_first.compute_sha256();
+    let hash_second = build_second.compute_sha256();
+    assert_ne!(hash_first, hash_second);
+
+    let mut solver = InMemoryModuleSolver::new();
+    solver.add_package(SolvedPackage::new(
+        "core",
+        PackageVersion::new(1, 0, 0),
+        build_first,
+    ));
+    solver.add_package(SolvedPackage::new(
+        "core",
+        PackageVersion::new(1, 0, 0),
+        build_second,
+    ));
+
+    let matched_first = solver
+        .resolve_by_sha256("core", PackageVersion::new(1, 0, 0), &hash_first)
+        .expect("resolve first build by sha256");
+    assert_eq!(matched_first.program.compute_sha256(), hash_first);
+
+    let matched_second = solver
+        .resolve_by_sha256("core", PackageVersion::new(1, 0, 0), &hash_second)
+        .expect("resolve second build by sha256");
+    assert_eq!(matched_second.program.compute_sha256(), hash_second);
+}

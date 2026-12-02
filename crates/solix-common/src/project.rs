@@ -3473,4 +3473,73 @@ profiles:
             invalid_err.to_string().contains("driver") || invalid_err.to_string().contains("kind")
         );
     }
+
+    #[test]
+    fn test_dependency_visibility_defaults_and_manifest_roundtrip() {
+        let yaml_default_visibility = r#"configuration:
+  name: vis_demo
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: Main::main
+    dependencies:
+      helper:
+        version: "1.0.0"
+      public_api:
+        version: "2.1.0"
+        visibility: public
+"#;
+        let manifest =
+            ProjectManifest::from_yaml_str(yaml_default_visibility).expect("parse manifest");
+        let release = manifest.resolve_profile("release").expect("release");
+        assert_eq!(
+            release.dependencies["helper"].visibility,
+            crate::solver::DependencyVisibility::Private
+        );
+        assert_eq!(
+            release.dependencies["public_api"].visibility,
+            crate::solver::DependencyVisibility::Public
+        );
+
+        let serialized = serde_saphyr::to_string(&release.dependencies).expect("serialize deps");
+        assert!(
+            serialized.contains("visibility: public"),
+            "public visibility must serialize explicitly:\n{serialized}"
+        );
+        let helper_section = serialized
+            .split("public_api:")
+            .next()
+            .expect("helper section");
+        assert!(
+            !helper_section.contains("visibility:"),
+            "private visibility must be omitted from YAML when default:\n{helper_section}"
+        );
+
+        let resolved_pub = ResolvedDependency {
+            package_name: "public_api".to_string(),
+            version: release.dependencies["public_api"].version.clone(),
+            build_profile: release.dependencies["public_api"].profile.clone(),
+            visibility: release.dependencies["public_api"].visibility,
+        };
+        let req = resolved_pub
+            .to_requirement()
+            .expect("convert ResolvedDependency");
+        assert_eq!(req.visibility, crate::solver::DependencyVisibility::Public);
+
+        let bad_visibility_yaml = r#"configuration:
+  name: bad_vis
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: Main::main
+    dependencies:
+      helper:
+        version: "1.0.0"
+        visibility: internal
+"#;
+        assert!(
+            ProjectManifest::from_yaml_str(bad_visibility_yaml).is_err(),
+            "unknown visibility variant must be rejected"
+        );
+    }
 }

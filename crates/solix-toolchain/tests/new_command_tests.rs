@@ -802,3 +802,81 @@ fn test_solix_add_writes_exact_semver_matching_solver_when_installed() {
         .expect("DependencyRequirement::parse must accept version written by solix add");
     assert_eq!(parsed.version, solix_common::PackageVersion::new(1, 2, 3));
 }
+
+#[test]
+fn test_solix_add_visibility_flag_writes_public_and_defaults_private() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let store_dir = tempfile::tempdir().expect("store_dir");
+
+    let pkg_dir = store_dir.path().join("util_pkg-release@1.0.0");
+    fs::create_dir_all(&pkg_dir).expect("create pkg dir");
+    let mut util_prog = solix_common::bytecode::BinaryProgram::new();
+    util_prog.package_name = "util_pkg".to_string();
+    util_prog.build_profile = "release".to_string();
+    fs::write(pkg_dir.join("util_pkg.slxb"), util_prog.to_bytes()).expect("write slxb");
+
+    let priv_dir = store_dir.path().join("priv_pkg-release@1.0.0");
+    fs::create_dir_all(&priv_dir).expect("create priv dir");
+    let mut priv_prog = solix_common::bytecode::BinaryProgram::new();
+    priv_prog.package_name = "priv_pkg".to_string();
+    priv_prog.build_profile = "release".to_string();
+    fs::write(priv_dir.join("priv_pkg.slxb"), priv_prog.to_bytes()).expect("write slxb");
+
+    solix_toolchain::execute_init(solix_toolchain::InitArgs {
+        path: temp_dir.path().to_path_buf(),
+        name: Some("lib_consumer".to_string()),
+        force: false,
+    })
+    .expect("execute_init");
+
+    // Default private visibility omits explicit visibility field in manifest.yaml
+    solix_toolchain::execute_add(solix_toolchain::AddArgs {
+        package: "priv_pkg".to_string(),
+        path: temp_dir.path().to_path_buf(),
+        dep_profile: "release".to_string(),
+        visibility: "private".to_string(),
+        pkg_dir: Some(store_dir.path().to_path_buf()),
+    })
+    .expect("execute_add private");
+
+    // Public visibility writes visibility: public into manifest.yaml
+    solix_toolchain::execute_add(solix_toolchain::AddArgs {
+        package: "util_pkg".to_string(),
+        path: temp_dir.path().to_path_buf(),
+        dep_profile: "release".to_string(),
+        visibility: "public".to_string(),
+        pkg_dir: Some(store_dir.path().to_path_buf()),
+    })
+    .expect("execute_add public");
+
+    let manifest_raw =
+        fs::read_to_string(temp_dir.path().join("manifest.yaml")).expect("read manifest.yaml");
+    assert!(
+        manifest_raw.contains("visibility: public"),
+        "solix add --visibility public must serialize visibility: public:\n{manifest_raw}"
+    );
+    let manifest =
+        solix_common::project::ProjectManifest::from_yaml_str(&manifest_raw).expect("parse");
+    let release = manifest.resolve_profile("release").expect("release");
+    assert_eq!(
+        release.dependencies["priv_pkg"].visibility,
+        solix_common::DependencyVisibility::Private
+    );
+    assert_eq!(
+        release.dependencies["util_pkg"].visibility,
+        solix_common::DependencyVisibility::Public
+    );
+
+    // Negative: invalid visibility value rejected cleanly
+    assert!(
+        solix_toolchain::execute_add(solix_toolchain::AddArgs {
+            package: "util_pkg".to_string(),
+            path: temp_dir.path().to_path_buf(),
+            dep_profile: "release".to_string(),
+            visibility: "internal".to_string(),
+            pkg_dir: Some(store_dir.path().to_path_buf()),
+        })
+        .is_err(),
+        "invalid visibility string must fail solix add"
+    );
+}
