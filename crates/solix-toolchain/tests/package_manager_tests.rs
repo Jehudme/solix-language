@@ -46,6 +46,8 @@ public class MathUtils {
         "1.0.0",
         "--description",
         "Mathematical utilities",
+        "--kind",
+        "library",
         "-o",
         math_binary.to_str().expect("valid path"),
     ])
@@ -110,6 +112,8 @@ public class Window {
         "raylib",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         raylib_v100_binary.to_str().expect("valid path"),
     ])
@@ -156,6 +160,8 @@ entrypoint = "Window::init"
         "raylib",
         "--version",
         "1.2.0",
+        "--kind",
+        "library",
         "-o",
         raylib_v120_binary.to_str().expect("valid path"),
     ])
@@ -307,6 +313,8 @@ public class Physics {
         "1.0.0",
         "--profile",
         "debug",
+        "--kind",
+        "library",
         "-o",
         debug_binary.to_str().expect("valid path"),
     ])
@@ -324,6 +332,8 @@ public class Physics {
         "1.0.0",
         "--profile",
         "release",
+        "--kind",
+        "library",
         "-o",
         release_binary.to_str().expect("valid path"),
     ])
@@ -432,6 +442,8 @@ fn test_list_output_file_redirection() {
         "util",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         util_binary.to_str().expect("valid path"),
         "--pkg-dir",
@@ -1185,6 +1197,8 @@ public class AlphaService {
         "alpha",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         alpha_binary.to_str().expect("valid path"),
     ])
@@ -1224,6 +1238,8 @@ public class AlphaUtils {
         "alpha-utils",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         utils_binary.to_str().expect("valid path"),
     ])

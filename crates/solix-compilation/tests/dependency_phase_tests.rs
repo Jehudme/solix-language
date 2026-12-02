@@ -59,7 +59,10 @@ fn create_dummy_library_binary(
         source_files: Vec::new(),
         api_header: String::new(),
         exported_ast_bytes: Vec::new(),
+        target_kind: solix_common::TargetKind::Library,
     };
+    program.set_target_kind(solix_common::TargetKind::Library);
+    program.set_has_export_ast(true);
     program
 }
 
@@ -407,5 +410,72 @@ class Main {
         external_ast.declarations.len(),
         2,
         "Unreferenced UnusedMesh and unused_helper should be pruned, keeping UsedColor and make_color"
+    );
+}
+
+#[test]
+fn test_negative_import_executable_without_export_ast_fails_e0325() {
+    let exe_code = r#"
+package closed_app;
+
+public class Main {
+    public static int32 main() {
+        return 7;
+    }
+}
+"#;
+    let mut exe_context = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("closed_app", "1.0.0", "Executable without AST")
+            .with_target_kind(solix_common::TargetKind::Executable)
+            .with_emit_export_metadata(false)
+            .with_source("closed_app.slx", exe_code),
+    );
+    exe_context
+        .execute()
+        .expect("Compiling executable with main must succeed");
+    let exe_program = exe_context
+        .emission_artifacts
+        .expect("Executable artifacts")
+        .program;
+    assert_eq!(
+        exe_program.target_kind(),
+        solix_common::TargetKind::Executable
+    );
+    assert!(!exe_program.has_export_ast());
+
+    let mut solver = InMemoryModuleSolver::new();
+    solver.add_package(SolvedPackage::new(
+        "closed_app",
+        PackageVersion::new(1, 0, 0),
+        exe_program,
+    ));
+
+    let consumer_code = r#"
+import closed_app.*;
+
+public class Main {
+    public static int32 main() {
+        return 0;
+    }
+}
+"#;
+    let mut consumer_context = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("consumer.slx", consumer_code)
+            .with_target_kind(solix_common::TargetKind::Executable)
+            .with_emit_export_metadata(false)
+            .with_dependency_spec(DependencyRequirement::new(
+                "closed_app",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(Arc::new(solver)),
+    );
+    let diagnostics = consumer_context
+        .execute()
+        .expect_err("Importing executable without export AST must fail with E0325");
+    assert!(
+        diagnostics.iter().any(|diag| diag.error_code() == "E0325"),
+        "Expected E0325 DependencyMissingExportedAst, got: {diagnostics:?}"
     );
 }

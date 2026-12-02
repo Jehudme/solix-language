@@ -837,6 +837,8 @@ public class Math {
         "math",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         math_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -1250,6 +1252,7 @@ configuration:
 
 profiles:
   release:
+    kind: library
     optimization_level: 3
     inline_threshold: 0
     debug_symbols: false
@@ -1722,15 +1725,15 @@ fn test_merge_bundled_packages_script_unifies_all_platforms_and_checksums() {
         fs::write(
             stage_dir.join("manifest.yaml"),
             format!(
-                "configuration:\n  name: demo\n  version: \"1.0.0\"\nprofiles:\n  release:\n    sources:\n      - src\nsupported_platforms:\n- {plat_id}\nnative_library_checksums:\n  \"bin/{triple}/{lib_filename}\": \"0000\"\n"
+                "configuration:\n  name: demo\n  version: \"1.0.0\"\nprofiles:\n  release:\n    kind: library\n    sources:\n      - src\nsupported_platforms:\n- {plat_id}\nnative_library_checksums:\n  \"bin/{triple}/{lib_filename}\": \"0000\"\n"
             ),
         )
         .expect("write serde-saphyr-formatted manifest.yaml");
-        fs::write(
-            bin_dir.join("demo.slxb"),
-            solix_common::BinaryProgram::new().to_bytes(),
-        )
-        .expect("write bytecode");
+        let mut demo_prog = solix_common::BinaryProgram::new();
+        demo_prog.package_name = "demo".to_string();
+        demo_prog.set_target_kind(solix_common::TargetKind::Library);
+        demo_prog.set_has_export_ast(true);
+        fs::write(bin_dir.join("demo.slxb"), demo_prog.to_bytes()).expect("write bytecode");
         fs::write(stage_dir.join("bin").join(lib_filename), b"unqualified_dup")
             .expect("write unqualified dup");
         fs::write(target_bin_dir.join(lib_filename), lib_payload).expect("write target lib");
@@ -3571,6 +3574,11 @@ profiles:
         check_env: true,
         target: None,
         jit: None,
+        kind: None,
+        embed_ast: false,
+        no_embed_ast: false,
+        strip_dead_code: false,
+        no_strip_dead_code: false,
         disasm: false,
     });
     assert!(
@@ -3597,6 +3605,7 @@ fn test_slim_slxp_archive_no_duplicate_slxb_and_minimal_manifest() {
   version: "0.1.0"
 profiles:
   release:
+    kind: library
     entrypoint: Helper::val
     optimization_level: 3
     platforms:

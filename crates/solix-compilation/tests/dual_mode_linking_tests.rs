@@ -16,6 +16,8 @@ fn test_static_linking_relocates_external_function_and_rewrites_to_call_direct()
     // 1. Build a dependency binary with a reachable function and an unreachable dead function
     let mut dependency_binary = BinaryProgram::new();
     dependency_binary.package_name = "math_lib".to_string();
+    dependency_binary.set_target_kind(solix_common::TargetKind::Library);
+    dependency_binary.set_has_export_ast(true);
 
     // Reachable function: math_lib::add(a, b) -> a + b
     let mut add_function = CompiledFunction::new("math_lib::add", 2, 0, 4);
@@ -179,6 +181,8 @@ public int32 main() {
 fn test_static_linking_relocates_call_symbol_with_high_constant_pool_index() {
     let mut dependency_binary = BinaryProgram::new();
     dependency_binary.package_name = "native_mod".to_string();
+    dependency_binary.set_target_kind(solix_common::TargetKind::Library);
+    dependency_binary.set_has_export_ast(true);
 
     // Pad dependency constant pool with unrelated constants so the symbol string sits at a
     // high index exceeding the consumer binary's constant pool length.
@@ -581,6 +585,8 @@ fn test_static_linking_relocates_f64_imm_constant_pool_indices() {
     // functions whose constant pool is larger than the consumer binary's constant pool.
     let mut dependency_binary = BinaryProgram::new();
     dependency_binary.package_name = "f64_imm_lib".to_string();
+    dependency_binary.set_target_kind(solix_common::TargetKind::Library);
+    dependency_binary.set_has_export_ast(true);
 
     for padding_idx in 0..40 {
         dependency_binary
@@ -672,4 +678,286 @@ public int32 main() {
     let static_result = static_vm.run().expect("Static execution must succeed");
     // ((2.0 + 10.5) - 2.5) * 4.0 = 40.0 -> 40
     assert_eq!(static_result, Value::I32(40));
+}
+
+#[test]
+fn test_target_kind_guardrails_ast_dce_and_demand_driven_static_linker() {
+    // 1. Negative: Executable without entrypoint fails with E0310
+    let no_entry_src = r#"
+public class Helper {
+    public static int32 value() {
+        return 11;
+    }
+}
+"#;
+    let mut exe_missing_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_target_kind(solix_common::TargetKind::Executable)
+            .with_emit_export_metadata(false)
+            .with_source("no_entry.slx", no_entry_src),
+    );
+    let exe_err = exe_missing_ctx
+        .execute()
+        .expect_err("Executable without entrypoint must fail");
+    assert!(
+        exe_err.iter().any(|diag| diag.error_code() == "E0310"),
+        "Expected E0310 for missing entrypoint on executable, got: {exe_err:?}"
+    );
+
+    // 2. Negative: Library with strip_dead_code: true and no entrypoint also fails with E0310
+    let mut lib_stripped_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_strip_dead_code(true)
+            .with_source("lib_strip.slx", no_entry_src),
+    );
+    let strip_err = lib_stripped_ctx
+        .execute()
+        .expect_err("strip_dead_code without entrypoint must fail");
+    assert!(
+        strip_err.iter().any(|diag| diag.error_code() == "E0310"),
+        "Expected E0310 when strip_dead_code is true without entrypoint, got: {strip_err:?}"
+    );
+
+    // 3. Positive: Library compiles cleanly without entrypoint; runnable library with entrypoint executes
+    let mut lib_ok_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_strip_dead_code(false)
+            .with_emit_export_metadata(true)
+            .with_source("lib_ok.slx", no_entry_src),
+    );
+    lib_ok_ctx
+        .execute()
+        .expect("Library without entrypoint must compile cleanly");
+    let lib_ok_prog = &lib_ok_ctx
+        .emission_artifacts
+        .as_ref()
+        .expect("artifacts")
+        .program;
+    assert_eq!(lib_ok_prog.target_kind(), solix_common::TargetKind::Library);
+    assert!(lib_ok_prog.has_export_ast());
+
+    let runnable_lib_src = r#"
+public int32 library_api(int32 input_val) {
+    return input_val + 1;
+}
+
+public class Main {
+    public static int32 main() {
+        return library_api(41);
+    }
+}
+"#;
+    let mut runnable_lib_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_strip_dead_code(false)
+            .with_emit_export_metadata(true)
+            .with_source("runnable_lib.slx", runnable_lib_src),
+    );
+    runnable_lib_ctx
+        .execute()
+        .expect("Library with entrypoint must compile");
+    let runnable_lib_prog = runnable_lib_ctx
+        .emission_artifacts
+        .expect("runnable lib artifacts")
+        .program;
+    assert_eq!(
+        runnable_lib_prog.target_kind(),
+        solix_common::TargetKind::Library
+    );
+    assert!(runnable_lib_prog.entry_point_id.is_some());
+    let mut lib_vm = VirtualMachine::new(
+        RuntimeContext::new(RuntimeOptions::new().with_binary(runnable_lib_prog))
+            .expect("runtime init"),
+    );
+    assert_eq!(
+        lib_vm.run().expect("runnable library executes"),
+        Value::I32(42)
+    );
+
+    // 4. Positive: AST dead-code pruning strips unreachable functions, classes, and non-virtual methods
+    let dce_src = r#"
+public int32 live_helper(int32 number) {
+    return number + 5;
+}
+
+public int32 dead_top_level_helper() {
+    return 999;
+}
+
+public class DeadUnusedClass {
+    public static int32 secret_method() {
+        return 777;
+    }
+}
+
+public class Main {
+    public static int32 dead_method() {
+        return 888;
+    }
+
+    public static int32 main() {
+        return live_helper(10);
+    }
+}
+"#;
+    let mut dce_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_profile(BuildProfile::Release)
+            .with_target_kind(solix_common::TargetKind::Executable)
+            .with_strip_dead_code(true)
+            .with_emit_export_metadata(true)
+            .with_source("dce.slx", dce_src),
+    );
+    dce_ctx.execute().expect("AST DCE build must succeed");
+    let dce_prog = &dce_ctx
+        .emission_artifacts
+        .as_ref()
+        .expect("artifacts")
+        .program;
+    assert!(
+        !dce_prog
+            .functions
+            .iter()
+            .any(|func| func.symbol.contains("dead_top_level_helper")
+                || func.symbol.contains("dead_method")
+                || func.symbol.contains("secret_method")),
+        "AST DCE must remove dead functions/methods, got: {:?}",
+        dce_prog
+            .functions
+            .iter()
+            .map(|func| &func.symbol)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !dce_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.contains("DeadUnusedClass")),
+        "AST DCE must remove unreferenced DeadUnusedClass"
+    );
+    assert!(
+        !dce_prog
+            .export_manifest
+            .api_header
+            .contains("dead_top_level_helper"),
+        "Pruned declarations must not appear in serialized API header"
+    );
+
+    // 5. Positive: StaticLinker tree-shakes unused dependency classes while preserving FFI struct params + transitive field classes
+    let dep_src = r#"
+package ffi_sdk;
+
+public class InnerVec2 {
+    public float32 x_coord;
+    public float32 y_coord;
+    public InnerVec2(float32 init_x, float32 init_y) {
+        this.x_coord = init_x;
+        this.y_coord = init_y;
+    }
+}
+
+public class UsedCamera {
+    public InnerVec2 target;
+    public int32 zoom;
+    public UsedCamera(InnerVec2 init_target, int32 init_zoom) {
+        this.target = init_target;
+        this.zoom = init_zoom;
+    }
+}
+
+public class UnusedBigResource {
+    public int32 payload;
+    public UnusedBigResource() {
+        this.payload = 123;
+    }
+}
+
+public int32 read_camera_zoom(UsedCamera camera) {
+    return camera.zoom;
+}
+"#;
+    let mut sdk_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("ffi_sdk", "1.0.0", "SDK")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_source("ffi_sdk.slx", dep_src),
+    );
+    sdk_ctx.execute().expect("SDK library compilation");
+    let sdk_program = sdk_ctx.emission_artifacts.expect("sdk artifacts").program;
+
+    let app_src = r#"
+import ffi_sdk.*;
+
+public class Main {
+    public static int32 main() {
+        UsedCamera cam = null;
+        return 7;
+    }
+}
+"#;
+    // Call read_camera_zoom only indirectly through signature or direct call taking null UsedCamera:
+    let app_calling_sdk_src = r#"
+import ffi_sdk.*;
+
+public class Main {
+    public static int32 helper(UsedCamera cam) {
+        if (cam == null) {
+            return 9;
+        }
+        return read_camera_zoom(cam);
+    }
+
+    public static int32 main() {
+        UsedCamera cam = null;
+        return Main::helper(cam);
+    }
+}
+"#;
+    let _ = app_src;
+    let mut static_app_opts = CompilationOptions::new()
+        .with_profile(BuildProfile::Release)
+        .with_target_kind(solix_common::TargetKind::Executable)
+        .with_strip_dead_code(true)
+        .with_emit_export_metadata(false)
+        .with_link_mode(LinkMode::Static)
+        .with_source("app.slx", app_calling_sdk_src);
+    static_app_opts.dependency_binaries.push(sdk_program);
+    let mut static_app_ctx = CompilationContext::new(static_app_opts);
+    static_app_ctx
+        .execute()
+        .expect("Static executable build must succeed");
+    let linked_prog = static_app_ctx
+        .emission_artifacts
+        .expect("app artifacts")
+        .program;
+    assert!(
+        linked_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("UsedCamera")),
+        "StaticLinker must import UsedCamera"
+    );
+    assert!(
+        linked_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("InnerVec2")),
+        "StaticLinker must import transitive field class InnerVec2"
+    );
+    assert!(
+        !linked_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("UnusedBigResource")),
+        "StaticLinker must tree-shake UnusedBigResource, got classes: {:?}",
+        linked_prog
+            .classes
+            .iter()
+            .map(|cls| &cls.symbol)
+            .collect::<Vec<_>>()
+    );
 }
