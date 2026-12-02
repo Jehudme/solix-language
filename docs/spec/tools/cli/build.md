@@ -34,6 +34,8 @@ solix build [path] [options]
 | `--force` | `-f` | Flag | `false` | Overwrites existing installed package when paired with `--install`. |
 | `--check-env` | `--verify-only` | Flag | `false` | Runs Phase 0 pre-flight environment and toolchain verification without compiling or packaging. |
 | `--target <triple>` | | String | `None` | Compiles native projects for one or more comma-separated target triples or `"host"` (also reads `SOLIX_TARGET_TRIPLE`). |
+| `--jit <mode>` | | String | Profile default | Overrides compile-time per-function Cranelift JIT mode (`off`, `tiered`, or `eager`). |
+| `--disasm` | | Flag | Profile default | Forces emission of `<name>.slxasm` bytecode disassembly alongside the built package. |
 
 ---
 

@@ -493,7 +493,8 @@ pub(crate) fn try_invoke_jit(
     caller_arg_start: usize,
     arg_count: usize,
 ) -> Option<Result<(), VmTrap>> {
-    if vm.jit_mode == JitMode::Off || arg_count > 4 {
+    let func_jit_mode = vm.effective_jit_mode(func_id);
+    if func_jit_mode == JitMode::Off || arg_count > 4 {
         return None;
     }
     let idx = func_id as usize;
@@ -509,7 +510,7 @@ pub(crate) fn try_invoke_jit(
             return None;
         }
         slot.call_count = slot.call_count.saturating_add(1);
-        let trigger = match vm.jit_mode {
+        let trigger = match func_jit_mode {
             JitMode::Off => false,
             JitMode::Eager => true,
             JitMode::Tiered => slot.has_loop || slot.call_count >= 50,
@@ -607,11 +608,14 @@ pub(crate) fn try_run_entry_jit(
     vm: &mut VirtualMachine,
     target_depth: usize,
 ) -> Option<Result<(), VmTrap>> {
-    if vm.jit_mode == JitMode::Off || vm.call_frames.len() != target_depth + 1 {
+    if vm.call_frames.len() != target_depth + 1 {
         return None;
     }
     let frame = *vm.call_frames.last()?;
     let func_id = frame.function_id;
+    if vm.effective_jit_mode(func_id) == JitMode::Off {
+        return None;
+    }
     let arg_count = vm.context.all_functions.get(func_id as usize)?.param_count as usize;
     let caller_arg_start = frame.register_base as usize;
     let res = try_invoke_jit(vm, func_id, u16::MAX, caller_arg_start, arg_count)?;
@@ -836,7 +840,7 @@ unsafe fn dispatch_func_from_jit_slow(
     out_ptr: *mut u64,
     ret_type_code: u32,
 ) -> u8 {
-    if vm.jit_mode != JitMode::Off
+    if vm.effective_jit_mode(func_id) != JitMode::Off
         && count <= 4
         && let Some(jit_res) = try_invoke_jit(vm, func_id, u16::MAX, arg_start, count)
     {
@@ -974,6 +978,7 @@ unsafe extern "C" fn rt_call_interface_slow(
 #[inline(always)]
 fn resolve_jit_target_ptr(vm: &mut VirtualMachine, func_id: u32, arg_count: usize) -> *const u8 {
     let idx = func_id as usize;
+    let func_jit_mode = vm.effective_jit_mode(func_id);
     let should_compile = {
         let Some(engine) = vm.jit_engine.as_mut() else {
             return std::ptr::null();
@@ -995,8 +1000,11 @@ fn resolve_jit_target_ptr(vm: &mut VirtualMachine, func_id: u32, arg_count: usiz
         if slot.state == JitCompileState::Unsupported {
             return std::ptr::null();
         }
+        if func_jit_mode == JitMode::Off {
+            return std::ptr::null();
+        }
         slot.call_count = slot.call_count.saturating_add(1);
-        match vm.jit_mode {
+        match func_jit_mode {
             JitMode::Off => false,
             JitMode::Eager => true,
             JitMode::Tiered => slot.has_loop || slot.call_count >= 50,

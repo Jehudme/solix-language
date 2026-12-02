@@ -2731,6 +2731,86 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             _ => target_type.clone(),
         }
     }
+
+    fn is_valid_statement_expression(expr: &Expression) -> bool {
+        match expr {
+            Expression::MethodCall { .. }
+            | Expression::Assignment { .. }
+            | Expression::NewInstance { .. }
+            | Expression::ArrayCreation { .. }
+            | Expression::Block { .. } => true,
+            Expression::Unary { operator, .. } => {
+                matches!(
+                    operator,
+                    TokenKind::OperatorIncrement | TokenKind::OperatorDecrement
+                )
+            }
+            Expression::Ternary {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                Self::is_valid_statement_expression(then_branch)
+                    && Self::is_valid_statement_expression(else_branch)
+            }
+            _ => false,
+        }
+    }
+
+    fn format_callable_statement_hint(
+        &self,
+        expr: &Expression,
+        evaluated_type: &Type,
+    ) -> Option<String> {
+        let is_callable_type = matches!(evaluated_type, Type::FunctionPointer { .. });
+        match expr {
+            Expression::Identifier { span } => {
+                let is_callable_symbol = self
+                    .resolved_symbols
+                    .get(span)
+                    .and_then(|sym_id| self.symbol_table.get_symbol(*sym_id))
+                    .is_some_and(|entry| matches!(entry.symbol_type, Type::FunctionPointer { .. }));
+                if is_callable_type || is_callable_symbol {
+                    let ident = self.extract_span_text(*span);
+                    if !ident.is_empty() {
+                        return Some(format!(
+                            "Function '{ident}' is referenced as a statement without being called; did you mean '{ident}()'?"
+                        ));
+                    }
+                }
+                None
+            }
+            Expression::MemberAccess {
+                span, member_span, ..
+            } => {
+                let is_callable_symbol = self
+                    .resolved_symbols
+                    .get(member_span)
+                    .and_then(|sym_id| self.symbol_table.get_symbol(*sym_id))
+                    .is_some_and(|entry| matches!(entry.symbol_type, Type::FunctionPointer { .. }));
+                if is_callable_type || is_callable_symbol {
+                    let target_text = self.extract_span_text(*span);
+                    if !target_text.is_empty() {
+                        return Some(format!(
+                            "Function '{target_text}' is referenced as a statement without being called; did you mean '{target_text}()'?"
+                        ));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn extract_span_text(&self, span: Span) -> &str {
+        let start = span.start as usize;
+        let end = span.end as usize;
+        if start <= end && end <= self.source_text.len() {
+            &self.source_text[start..end]
+        } else {
+            ""
+        }
+    }
 }
 
 impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
@@ -4120,7 +4200,22 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     }
 
     fn visit_expression_statement(&mut self, node: &ExpressionStatement) {
-        self.evaluate_expression_type(&node.expression);
+        let evaluated_type = self.evaluate_expression_type(&node.expression);
+        if evaluated_type == Type::Error {
+            return;
+        }
+        if !Self::is_valid_statement_expression(&node.expression) {
+            let message = self
+                .format_callable_statement_hint(&node.expression, &evaluated_type)
+                .unwrap_or_else(|| {
+                    "Expression has no side effects and cannot be used as a standalone statement"
+                        .to_string()
+                });
+            self.errors.push(BindingError::InvalidExpressionStatement {
+                message,
+                span: node.expression.span().to_source_span(),
+            });
+        }
     }
 
     fn visit_assert_statement(&mut self, node: &AssertStatement) {

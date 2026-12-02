@@ -169,3 +169,42 @@ fn test_cross_module_static_get_global() {
     assert_eq!(inst.opcode(0).unwrap(), OpCode::GetStaticGlobal);
     assert_eq!(inst.dst(), dst);
 }
+
+#[test]
+fn test_negative_function_pointer_identifier_never_emits_get_static_global() {
+    use solix_common::diagnostics::EmissionError;
+    use solix_common::types::{PrimitiveKind, Type};
+    use std::collections::HashMap;
+
+    let layout = StaticLayout::new();
+    let mut func = CompiledFunction::new("test_extern_fn_ref()", 0, 0, 0);
+    let mut allocator = RegisterAllocator::new(0);
+    let mut pool = ConstantPoolBuilder::new();
+    let sources = vec!["InitAudioDevice".to_string()];
+
+    let fn_span = make_span(0, 15);
+    let mut node_types = HashMap::new();
+    node_types.insert(
+        fn_span,
+        Type::FunctionPointer {
+            parameter_types: vec![],
+            return_type: Box::new(Type::Primitive(PrimitiveKind::Void)),
+        },
+    );
+
+    let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
+        .with_sources(&sources)
+        .with_static_layout(&layout)
+        .with_node_types(&node_types);
+
+    let expr_fn = Expression::Identifier { span: fn_span };
+    let emit_result = emitter.emit_expression(&expr_fn, None);
+    assert!(
+        matches!(emit_result, Err(EmissionError::SymbolNotFound { ref symbol }) if symbol == "InitAudioDevice"),
+        "Expected SymbolNotFound for external function reference, got: {emit_result:?}"
+    );
+    assert!(
+        emitter.function.instructions.is_empty(),
+        "External function identifier must never emit GetStaticGlobal"
+    );
+}

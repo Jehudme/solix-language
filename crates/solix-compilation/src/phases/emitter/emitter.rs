@@ -524,6 +524,14 @@ impl<'ctx> Emitter<'ctx> {
                         Some(*span),
                     );
                     Ok(dst)
+                } else if self
+                    .node_types
+                    .and_then(|types| types.get(span))
+                    .is_some_and(|resolved_type| {
+                        matches!(resolved_type, Type::FunctionPointer { .. })
+                    })
+                {
+                    Err(EmissionError::SymbolNotFound { symbol: name })
                 } else {
                     let const_idx = self.pool.add_string(&name)?;
                     let dst = self.resolve_dst(target_reg)?;
@@ -705,6 +713,14 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_b(OpCode::GetStatic, 0, dst, slot),
                         Some(*span),
                     );
+                } else if self
+                    .node_types
+                    .and_then(|types| types.get(span))
+                    .is_some_and(|resolved_type| {
+                        matches!(resolved_type, Type::FunctionPointer { .. })
+                    })
+                {
+                    return Err(EmissionError::SymbolNotFound { symbol: full_sym });
                 } else {
                     let const_idx = self.pool.add_string(&full_sym)?;
                     self.emit_instruction(

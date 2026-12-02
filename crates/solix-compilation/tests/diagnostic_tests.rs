@@ -160,6 +160,14 @@ fn test_diagnostics_have_no_debug_leaks_and_unique_codes() {
         .error_code(),
         "E0323"
     );
+    assert_eq!(
+        BindingError::InvalidExpressionStatement {
+            message: "Function 'InitAudioDevice' is referenced as a statement without being called; did you mean 'InitAudioDevice()'?".to_string(),
+            span: dummy_span,
+        }
+        .error_code(),
+        "E0324"
+    );
 
     let sample_variants: Vec<(&'static str, &'static str)> = vec![
         (
@@ -257,6 +265,14 @@ fn test_diagnostics_have_no_debug_leaks_and_unique_codes() {
             "BindingError::InexhaustiveEnumSwitch",
             BindingError::InexhaustiveEnumSwitch {
                 enum_name: "E".to_string(),
+                span: dummy_span,
+            }
+            .error_code(),
+        ),
+        (
+            "BindingError::InvalidExpressionStatement",
+            BindingError::InvalidExpressionStatement {
+                message: "expr".to_string(),
                 span: dummy_span,
             }
             .error_code(),

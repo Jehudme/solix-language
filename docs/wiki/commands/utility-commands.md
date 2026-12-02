@@ -25,7 +25,7 @@ Type-check a project without emitting bytecode (`solix check`) or compile and ex
 
 ```bash
 solix check [path] [--profile <name>] [--pkg-dir <dir>] [--no-verify]
-solix test [path] [--profile <name>] [--filter <pattern>] [--pkg-dir <dir>] [--no-verify]
+solix test [path] [--profile <name>] [--filter <pattern>] [--pkg-dir <dir>] [--jit <mode>] [--no-verify]
 ```
 Defaults: `--profile` defaults to `debug` for `solix check` and `test` for `solix test`.
 

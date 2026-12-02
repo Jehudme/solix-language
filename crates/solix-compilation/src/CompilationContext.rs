@@ -101,10 +101,12 @@ pub struct CompilationOptions {
     pub entry_point: Option<String>,
     /// Linking mode for dependencies and executable emission (`dynamic` or `static`).
     pub link_mode: LinkMode,
-    /// Whether to enforce cryptographic SHA-256 checksum verification on dependencies (default true; false when --no-verify).
+    /// Whether to enforce cryptographic SHA-256 checksum verification (and hash embedding when dynamic) on dependencies (default true; false when --no-verify).
     pub verify_checksums: bool,
-    /// Whether to compute and embed dependency SHA-256 hashes in compiled output for runtime verification (skipped automatically in static link mode).
-    pub embed_dependency_hashes: bool,
+    /// Whether to emit source maps and local variable debug metadata into compiled binaries.
+    pub debug_symbols: bool,
+    /// Compile-time JIT policy stamped onto emitted functions (`Off`, `Tiered`, or `Eager`).
+    pub jit_mode: solix_common::JitMode,
     /// Whether to generate and serialize exported API header AST bytes and per-source disassembly snapshots (default true; false for direct `solix run`).
     pub emit_export_metadata: bool,
     /// Declared dynamic shared library dependencies required by this compilation.
@@ -139,7 +141,8 @@ impl CompilationOptions {
             entry_point: None,
             link_mode: LinkMode::Dynamic,
             verify_checksums: true,
-            embed_dependency_hashes: true,
+            debug_symbols: true,
+            jit_mode: solix_common::JitMode::Tiered,
             emit_export_metadata: true,
             dynamic_libraries: Vec::new(),
             implicit_link_dependency_binaries: true,
@@ -181,10 +184,17 @@ impl CompilationOptions {
         self
     }
 
-    /// Sets whether to compute and embed dependency SHA-256 hashes for runtime verification.
+    /// Sets whether to retain debug line maps and local variable tables in emitted bytecode.
     #[must_use]
-    pub fn with_embed_dependency_hashes(mut self, embed: bool) -> Self {
-        self.embed_dependency_hashes = embed;
+    pub fn with_debug_symbols(mut self, enabled: bool) -> Self {
+        self.debug_symbols = enabled;
+        self
+    }
+
+    /// Sets the compile-time JIT execution policy stamped onto emitted functions.
+    #[must_use]
+    pub fn with_jit_mode(mut self, jit_mode: solix_common::JitMode) -> Self {
+        self.jit_mode = jit_mode;
         self
     }
 
@@ -203,10 +213,14 @@ impl CompilationOptions {
             BuildProfile::Debug | BuildProfile::Test => {
                 self.inline_threshold = 0;
                 self.bytecode_optimization = false;
+                self.debug_symbols = true;
+                self.jit_mode = solix_common::JitMode::Off;
             }
             BuildProfile::Release => {
                 self.inline_threshold = 8;
                 self.bytecode_optimization = true;
+                self.debug_symbols = false;
+                self.jit_mode = solix_common::JitMode::Tiered;
             }
         }
         self

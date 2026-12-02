@@ -31,6 +31,8 @@ pub fn execute_check(args: CheckArgs) -> Result<i32> {
         time: false,
         metrics: None,
         no_verify: args.no_verify,
+        jit: None,
+        disasm: false,
     };
     execute_compile_package(compile_args)?;
     Ok(0)
@@ -84,6 +86,8 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         force: true,
         check_env: false,
         target: None,
+        jit: args.jit.clone(),
+        disasm: false,
     })?;
 
     let package_name = &manifest.configuration.name;
@@ -152,6 +156,18 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
     let mut passed_count = 0usize;
     let mut failed_count = 0usize;
 
+    let jit_override = args
+        .jit
+        .as_deref()
+        .map(|jit_str| {
+            solix_common::JitMode::parse_str(jit_str).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid JIT mode '{jit_str}': expected 'off', 'tiered', or 'eager'"
+                )
+            })
+        })
+        .transpose()?;
+
     for (func_id, func_name) in &test_candidates {
         let mut runtime_options = RuntimeOptions::new()
             .with_heap_size(32 * 1024 * 1024)
@@ -160,6 +176,7 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
             .with_native_function("print", builtin_print)
             .with_native_function("Console::println", builtin_println)
             .with_native_function("Console::print", builtin_print)
+            .with_jit_override(jit_override)
             .with_verify_checksums(!args.no_verify);
 
         for native_lib in &loaded_archive.native_libraries {
@@ -233,7 +250,7 @@ pub fn execute_init(args: InitArgs) -> Result<()> {
     let solix_version = crate::assets::default_bundled_solix_version();
 
     let manifest_text = format!(
-        "vars:\n  sources: &sources\n    - src\n  dependencies: &dependencies\n    solix:\n      version: \"{solix_version}\"\n      profile: release\n\nconfiguration:\n  name: {project_name}\n  version: \"0.1.0\"\n  description: \"A Solix project\"\n  license: \"Apache-2.0\"\n  authors: []\n\nprofiles:\n  release:\n    entrypoint: Main::main\n    optimization_level: 3\n    inline_threshold: 16\n    debug_symbols: false\n    static: true\n    sources: *sources\n    platforms:\n      - all\n    dependencies: *dependencies\n\n  debug:\n    entrypoint: Main::main\n    optimization_level: 0\n    inline_threshold: 8\n    debug_symbols: true\n    static: false\n    sources: *sources\n    platforms:\n      - host\n    dependencies: *dependencies\n"
+        "vars:\n  sources: &sources\n    - src\n  dependencies: &dependencies\n    solix:\n      version: \"{solix_version}\"\n      profile: release\n\nconfiguration:\n  name: {project_name}\n  version: \"0.1.0\"\n  description: \"A Solix project\"\n  license: \"Apache-2.0\"\n  authors: []\n\nprofiles:\n  release:\n    entrypoint: Main::main\n    optimization_level: 3\n    sources: *sources\n    platforms:\n      - all\n    dependencies: *dependencies\n\n  debug:\n    entrypoint: Main::main\n    optimization_level: 0\n    sources: *sources\n    platforms:\n      - host\n    dependencies: *dependencies\n"
     );
 
     let manifest_path = target_dir.join("manifest.yaml");

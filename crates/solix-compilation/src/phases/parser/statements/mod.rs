@@ -94,8 +94,6 @@ pub struct ProgramAst {
     pub aliases: Vec<AliasStatement>,
     /// Top-level type and member declarations (classes, interfaces, enums, functions).
     pub declarations: Vec<Declaration>,
-    /// Top-level executable statements (for script-style execution or top-level logic).
-    pub root_statements: Vec<Statement>,
 }
 
 impl ProgramAst {
@@ -109,7 +107,6 @@ impl ProgramAst {
             imports: Vec::new(),
             aliases: Vec::new(),
             declarations: Vec::new(),
-            root_statements: Vec::new(),
         }
     }
 }

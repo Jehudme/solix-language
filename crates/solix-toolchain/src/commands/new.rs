@@ -419,9 +419,6 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     }
     lines.extend([
         "    optimization_level: 3".to_string(),
-        "    inline_threshold: 16".to_string(),
-        "    debug_symbols: false".to_string(),
-        "    static: true".to_string(),
         "    sources: *sources".to_string(),
         "    platforms:".to_string(),
         if spec.native_key.is_some() {
@@ -448,9 +445,6 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     }
     lines.extend([
         "    optimization_level: 0".to_string(),
-        "    inline_threshold: 8".to_string(),
-        "    debug_symbols: true".to_string(),
-        "    static: false".to_string(),
         "    sources: *sources".to_string(),
         "    platforms:".to_string(),
         "      - host".to_string(),
@@ -471,9 +465,6 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     lines.extend([
         format!("    entrypoint: {}", spec.test_entry),
         "    optimization_level: 0".to_string(),
-        "    inline_threshold: 8".to_string(),
-        "    debug_symbols: true".to_string(),
-        "    static: false".to_string(),
         "    sources:".to_string(),
         "      - src".to_string(),
         "      - tests".to_string(),

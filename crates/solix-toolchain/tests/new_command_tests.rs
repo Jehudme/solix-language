@@ -108,6 +108,13 @@ fn test_solix_new_default_application() {
         "manifest.yaml must use vars: YAML anchors"
     );
     assert!(
+        !raw_manifest.contains("inline_threshold:")
+            && !raw_manifest.contains("debug_symbols:")
+            && !raw_manifest.contains("static:")
+            && !raw_manifest.contains(": null"),
+        "solix new manifest.yaml must omit optimization-derived settings and nulls:\n{raw_manifest}"
+    );
+    assert!(
         !target_project_directory
             .join("natives")
             .join("sample_application_bridge")
@@ -160,6 +167,7 @@ fn test_solix_new_default_application() {
             filter: None,
             pkg_dir: None,
             no_verify: true,
+            jit: None,
         })
         .expect("execute_test on freestanding project"),
         0
@@ -185,6 +193,8 @@ fn test_solix_new_default_application() {
         force: false,
         check_env: false,
         target: None,
+        jit: None,
+        disasm: false,
     };
     let build_result = execute_build(build_arguments);
     assert!(

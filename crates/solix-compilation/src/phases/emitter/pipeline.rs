@@ -1001,26 +1001,32 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .collect();
 
     for compiled_function in &mut program.functions {
-        let source_index = compiled_function.source_id as usize;
-        if let Some(line_starting_offsets) = line_offsets_by_source.get(source_index) {
-            for source_entry in &mut compiled_function.source_map {
-                let token_start_offset = source_entry.span.start as usize;
-                let found_line_index =
-                    match line_starting_offsets.binary_search(&token_start_offset) {
-                        Ok(exact_line) => exact_line,
-                        Err(insertion_point) => insertion_point.saturating_sub(1),
-                    };
-                source_entry.line = (found_line_index + 1) as u32;
-                source_entry.column = (token_start_offset
-                    .saturating_sub(line_starting_offsets[found_line_index])
-                    + 1) as u32;
+        compiled_function.jit_mode = context.options.jit_mode;
+        if context.options.debug_symbols {
+            let source_index = compiled_function.source_id as usize;
+            if let Some(line_starting_offsets) = line_offsets_by_source.get(source_index) {
+                for source_entry in &mut compiled_function.source_map {
+                    let token_start_offset = source_entry.span.start as usize;
+                    let found_line_index =
+                        match line_starting_offsets.binary_search(&token_start_offset) {
+                            Ok(exact_line) => exact_line,
+                            Err(insertion_point) => insertion_point.saturating_sub(1),
+                        };
+                    source_entry.line = (found_line_index + 1) as u32;
+                    source_entry.column = (token_start_offset
+                        .saturating_sub(line_starting_offsets[found_line_index])
+                        + 1) as u32;
+                }
             }
-        }
 
-        for local_debug_entry in &mut compiled_function.local_variables {
-            if local_debug_entry.end_pc == u32::MAX {
-                local_debug_entry.end_pc = compiled_function.instructions.len() as u32;
+            for local_debug_entry in &mut compiled_function.local_variables {
+                if local_debug_entry.end_pc == u32::MAX {
+                    local_debug_entry.end_pc = compiled_function.instructions.len() as u32;
+                }
             }
+        } else {
+            compiled_function.source_map.clear();
+            compiled_function.local_variables.clear();
         }
     }
 
@@ -1713,13 +1719,6 @@ fn index_function_symbols(
             }
         }
     }
-
-    if !ast.root_statements.is_empty() {
-        let entry_sym = format!("<entry_{}>", ast.source_id);
-        let func_id = *next_func_id;
-        *next_func_id += 1;
-        function_ids.insert(entry_sym, func_id);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1985,50 +1984,6 @@ fn compile_source_functions(
             )?;
             output.push(func);
         }
-    }
-
-    if !ast.root_statements.is_empty() {
-        let entry_sym = format!("<entry_{}>", ast.source_id);
-        let mut func = CompiledFunction::new(entry_sym, ast.source_id, 0, 0);
-        func.is_public = false;
-        func.return_type = solix_common::types::Type::Primitive(PrimitiveKind::Void);
-        func.parameter_types = Vec::new();
-        let mut allocator = RegisterAllocator::new(0);
-        allocator.enter_scope();
-
-        {
-            let mut emitter = Emitter::new(&mut func, &mut allocator, pool)
-                .with_sources(sources)
-                .with_class_layouts(class_layouts)
-                .with_function_ids(function_ids)
-                .with_direct_method_targets(direct_method_targets)
-                .with_resolved_call_targets(resolved_call_targets)
-                .with_resolved_call_targets(resolved_call_targets)
-                .with_enum_variants(enum_variants)
-                .with_static_layout(static_layout)
-                .with_node_types(node_types)
-                .with_synthesized_functions(synthesized_lambdas);
-            emitter.populate_reassigned_locals_from_statements(&ast.root_statements);
-
-            let mut loop_stack = Vec::<LoopContext>::new();
-            for stmt in &ast.root_statements {
-                emitter.emit_statement(stmt, &mut loop_stack)?;
-            }
-
-            let has_return = emitter
-                .function
-                .instructions
-                .last()
-                .and_then(|inst| inst.opcode(0).ok())
-                .is_some_and(|op| matches!(op, OpCode::Return | OpCode::ReturnValue));
-
-            if !has_return {
-                emitter.emit_instruction(Instruction::format_a(OpCode::Return, 0, 0, 0, 0), None);
-            }
-        }
-
-        func.num_registers = allocator.peak_registers();
-        output.push(func);
     }
 
     Ok(())

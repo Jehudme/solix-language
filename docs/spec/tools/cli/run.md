@@ -39,7 +39,7 @@ solix run <binaries...> [options] [-- [guest_args...]]
 | `--cycle-budget-us <us>` | | Integer | None | Optional per-pause microsecond time budget for incremental cycle collection steps. |
 | `--verbose` | `-v` | Flag | `false` | Prints VM execution statistics and memory report upon process completion. |
 | `--safe` | | Flag | `false` | Executes in safe mode with defensive invariant validation and strict bounds checking. |
-| `--jit <mode>` | | String | `"tiered"` | Controls the Cranelift JIT compiler (`tiered`, `eager`, or `off`). Target-gated at compile time via `solix-runtime`'s `jit` feature (`default = ["jit"]`), automatically disabled on `wasm32` and non-`x86_64`/`aarch64` targets. |
+| `--jit <mode>` | | String | `None` (per-function) | Global Cranelift JIT mode override (`off`, `tiered`, or `eager`); when omitted, each function executes according to its compiled `SLXB` v1.1 `JitMode`. Target-gated at compile time via `solix-runtime`'s `jit` feature (`default = ["jit"]`), automatically disabled on `wasm32` and non-`x86_64`/`aarch64` targets. |
 | `--metrics [<format>]` | | Optional String | None (`text` if flag only) | Prints runtime execution telemetry and memory statistics formatted as `text` or `json` (enables per-instruction telemetry tracking via `RuntimeOptions::with_metrics_tracking(true)`, includes `jit_compiled_functions` and `jit_compile_time_ns`, and reports guest-only `active_guest_objects()` leaks excluding immortal constant-pool strings). |
 | `--no-verify` | | Flag | `false` | Bypasses dependency and native library cryptographic SHA-256 checksum verification (visible alias `--ignore-checksum`). |
 | `--pkg-dir <dir>` | | Path | `~/.solix/packages` | Root directory override for resolving package dependencies. |
@@ -78,7 +78,7 @@ When given a package container, the runtime:
    - Explicit `--entry <symbol>` override on the CLI (validating symbol existence, throwing `[E0301]` on missing entrypoint).
    - Explicit `--profile <profile>` (or package spec profile such as `pkg:test`), resolving `profiles.<profile>.entrypoint` from the bundled manifest.
    - The compiled entry point recorded in the root `binaries.slxb` container (`entry_point_id` / `entry_point`), so packages built with `--test` or custom profiles execute their built entrypoint without extra CLI flags.
-   - Fallback to `profiles.<build_profile>.entrypoint` or `profiles.release.entrypoint` when no entry point is embedded in the binary.
+   - Fallback to `profiles.<build_profile>.entrypoint` or `profiles.release.entrypoint` when no entry point is embedded in the binary. If neither an explicit entrypoint nor `Main::main` exists, execution fails immediately with `[R0008]` (`RuntimeError::EntryPointNotFound`).
 5. Invokes the entry point in the VM.
 
 ```bash

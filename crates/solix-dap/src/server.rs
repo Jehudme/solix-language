@@ -32,7 +32,7 @@ use solix_runtime::memory::BlockTag;
 use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::value::Value;
 use solix_runtime::vm::debug::DebugSignal;
-use solix_runtime::{OutputSink, RuntimeContext, RuntimeOptions, VirtualMachine};
+use solix_runtime::{JitMode, OutputSink, RuntimeContext, RuntimeOptions, VirtualMachine};
 
 use crate::controller::DapController;
 use crate::evaluator::evaluate_expression_in_frame;
@@ -164,9 +164,23 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                     }
 
                     // Prepare entry point
-                    if let Some(entry_id) = created_vm.context.entry_point_function_id {
-                        let _ = created_vm.push_frame(entry_id, 0, &[]);
-                    }
+                    let Some(entry_id) = created_vm.context.entry_point_function_id else {
+                        let missing_symbol = created_vm
+                            .context
+                            .options
+                            .entry_point
+                            .clone()
+                            .unwrap_or_else(|| "Main::main".to_string());
+                        let err = solix_runtime::RuntimeError::EntryPointNotFound {
+                            symbol: missing_symbol,
+                        };
+                        server.respond(request.error(&format!(
+                            "Launch failed: [{}] {err}",
+                            err.error_code().code_str()
+                        )))?;
+                        continue;
+                    };
+                    let _ = created_vm.push_frame(entry_id, 0, &[]);
 
                     // Re-resolve any breakpoints registered before launch
                     for line_breakpoint in &mut controller.line_breakpoints {
@@ -1172,7 +1186,7 @@ fn find_enclosing_project_root(target_path: &Path) -> Option<PathBuf> {
 }
 
 /// Sets up binary programs and runtime options for the given launch target.
-fn setup_runtime_for_target(
+pub fn setup_runtime_for_target(
     target_path: &Path,
     pending_console_outputs: Arc<Mutex<Vec<String>>>,
     is_tcp_terminal_mode: bool,
@@ -1183,6 +1197,7 @@ fn setup_runtime_for_target(
     let mut runtime_options = RuntimeOptions::new()
         .with_heap_size(32 * 1024 * 1024)
         .with_max_call_stack_depth(1024)
+        .with_jit_mode(JitMode::Off)
         .with_solver(solver.clone())
         .with_native_function("println", builtin_println)
         .with_native_function("print", builtin_print)
@@ -1263,7 +1278,7 @@ fn setup_runtime_for_target(
             .take()
             .ok_or_else(|| anyhow::anyhow!("Bytecode emission phase produced no artifacts"))?;
         runtime_options = runtime_options.with_binary(artifacts.program);
-    } else if extension.eq_ignore_ascii_case("slxarc") {
+    } else if extension.eq_ignore_ascii_case("slxp") || extension.eq_ignore_ascii_case("slxarc") {
         let scoped_temp = tempfile::Builder::new().prefix("solix_dap_").tempdir()?;
         let loaded_archive = SlxarcArchive::extract_and_load(target_path, scoped_temp.path())?;
         session_temp_dir = Some(scoped_temp);
@@ -1280,6 +1295,11 @@ fn setup_runtime_for_target(
         let binary_bytes = fs::read(target_path)?;
         let program = BinaryProgram::from_bytes(&binary_bytes)?;
         runtime_options = runtime_options.with_binary(program);
+    } else {
+        anyhow::bail!(
+            "Unsupported DAP debug target '{}' (expected .slx, .slxb, .slxarc, or .slxp)",
+            target_path.display()
+        );
     }
 
     Ok((runtime_options, session_temp_dir))

@@ -245,3 +245,147 @@ fn test_resolve_function_symbol_distinguishes_external_overloads_by_arity_and_pa
         Some(4)
     );
 }
+
+#[test]
+fn test_mixed_profile_per_function_jit_mode_and_runtime_override() {
+    use solix_common::bytecode::JitMode;
+
+    let build_mixed_binaries = || -> (BinaryProgram, BinaryProgram) {
+        // Release library function with JitMode::Tiered and a backward branch (has_loop = true)
+        let mut lib_bin = BinaryProgram::new();
+        lib_bin.package_name = "rel_lib".to_string();
+        let mut lib_hot = CompiledFunction::new("rel_lib::hot_compute", 0, 0, 2);
+        lib_hot.is_public = true;
+        lib_hot.jit_mode = JitMode::Tiered;
+        // pc 0: r0 = false; pc 1: if r0 jump -1 (never taken, flags has_loop); pc 2: r1 = 42; pc 3: return r1
+        lib_hot
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadBool, 0, 0, 0));
+        lib_hot
+            .instructions
+            .push(Instruction::format_c(OpCode::JumpIfTrue, 0, 0, -1));
+        lib_hot
+            .instructions
+            .push(Instruction::format_b_signed(OpCode::LoadI32, 0, 1, 42));
+        lib_hot
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+        lib_bin.functions.push(lib_hot);
+
+        // Debug app entrypoint with JitMode::Off calling rel_lib::hot_compute AND a local Off helper
+        let mut app_bin = BinaryProgram::new();
+        app_bin.package_name = "dbg_app".to_string();
+        let sym_idx = app_bin
+            .constant_pool
+            .add_string("rel_lib::hot_compute")
+            .unwrap();
+
+        let mut main_fn = CompiledFunction::new("Main::main", 0, 0, 2);
+        main_fn.is_public = true;
+        main_fn.jit_mode = JitMode::Off;
+        main_fn.instructions.push(Instruction::format_call(
+            OpCode::CallExtern,
+            0,
+            sym_idx,
+            0,
+            0,
+        ));
+        main_fn
+            .instructions
+            .push(Instruction::format_call(OpCode::CallDirect, 1, 1, 0, 0));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 1));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+        let mut helper_fn = CompiledFunction::new("Main::cold_helper", 0, 0, 1);
+        helper_fn.is_public = true;
+        helper_fn.jit_mode = JitMode::Off;
+        helper_fn
+            .instructions
+            .push(Instruction::format_b_signed(OpCode::LoadI32, 0, 0, 8));
+        helper_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+        app_bin.functions.push(main_fn);
+        app_bin.functions.push(helper_fn);
+        app_bin.entry_point_id = Some(0);
+        (lib_bin, app_bin)
+    };
+
+    // 1. Default RuntimeOptions (jit_mode == None): Call #1 quickens CallExtern -> CallDirect;
+    // Call #2 executes rel_lib::hot_compute via JIT (1) while debug Off caller + helper stay in interpreter.
+    let (lib_bin, app_bin) = build_mixed_binaries();
+    let per_fn_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_metrics_tracking(true)
+            .with_binary(lib_bin)
+            .with_binary(app_bin),
+    )
+    .expect("construct mixed context");
+    let mut per_fn_vm = VirtualMachine::new(per_fn_ctx);
+    assert_eq!(per_fn_vm.run().expect("run mixed jit #1"), Value::I32(50));
+    assert_eq!(
+        per_fn_vm
+            .invoke_entry("Main::main", &[])
+            .expect("run mixed jit #2"),
+        Value::I32(50)
+    );
+    if cfg!(feature = "jit") && (cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64")) {
+        assert_eq!(
+            per_fn_vm.telemetry().jit_compiled_functions,
+            1,
+            "only release Tiered function should JIT-compile while debug Off caller and helper stay interpreted"
+        );
+    }
+
+    // 2. Runtime --jit off override: forces all functions (including Tiered library) to interpreter (0 compiled)
+    let (lib_bin, app_bin) = build_mixed_binaries();
+    let off_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_metrics_tracking(true)
+            .with_jit_mode(JitMode::Off)
+            .with_binary(lib_bin)
+            .with_binary(app_bin),
+    )
+    .expect("construct jit-off override context");
+    let mut off_vm = VirtualMachine::new(off_ctx);
+    assert_eq!(off_vm.run().expect("run jit off #1"), Value::I32(50));
+    assert_eq!(
+        off_vm
+            .invoke_entry("Main::main", &[])
+            .expect("run jit off #2"),
+        Value::I32(50)
+    );
+    assert_eq!(off_vm.telemetry().jit_compiled_functions, 0);
+
+    // 3. Runtime --jit eager override: overrides JitMode::Off on Main::cold_helper and compiles rel_lib::hot_compute on 1st call
+    //    (Main::main itself contains unquickened CallExtern so JIT skips only Main::main as unsupported)
+    let (lib_bin, app_bin) = build_mixed_binaries();
+    let eager_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_metrics_tracking(true)
+            .with_jit_mode(JitMode::Eager)
+            .with_binary(lib_bin)
+            .with_binary(app_bin),
+    )
+    .expect("construct jit-eager override context");
+    let mut eager_vm = VirtualMachine::new(eager_ctx);
+    assert_eq!(eager_vm.run().expect("run jit eager main"), Value::I32(50));
+    assert_eq!(
+        eager_vm
+            .invoke_entry("rel_lib::hot_compute", &[])
+            .expect("run jit eager lib"),
+        Value::I32(42)
+    );
+    if cfg!(feature = "jit") && (cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64")) {
+        assert_eq!(
+            eager_vm.telemetry().jit_compiled_functions,
+            2,
+            "--jit eager runtime override must compile Main::cold_helper (JitMode::Off) and rel_lib::hot_compute"
+        );
+    }
+}

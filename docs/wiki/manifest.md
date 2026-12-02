@@ -31,15 +31,10 @@ profiles:
   release:
     entrypoint: Main::main
     optimization_level: 3
-    inline_threshold: 16
-    debug_symbols: false
-    static: true
-    link: static
     sources: *src_dirs
     platforms: *desktop_targets
     pre_compile:
       - cmake --version
-    post_compile: []
     natives:
       renderer_bridge:
         profile: release
@@ -54,10 +49,6 @@ profiles:
   debug:
     entrypoint: Main::main
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
-    link: dynamic
     sources: *src_dirs
     platforms:
       - host
@@ -72,9 +63,6 @@ profiles:
   test:
     entrypoint: TestRunner::test
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
     sources:
       - src
       - tests
@@ -116,22 +104,21 @@ Because `manifest.yaml` uses standard YAML 1.2 parsing (`serde-saphyr`), you can
 
 Every profile under `profiles.<profile_name>` is **strictly self-contained**:
 * **Zero inheritance:** `inherits` is rejected with a manifest validation error.
-* Built-in profile names (`release`, `debug`, `test`) receive curated defaults for omitted fields; any custom profile name (such as `cmake_backend` or `rust_backend`) uses the `debug` baseline (`entrypoint: "Main::main"`, `sources: ["src"]`, `platforms: ["host"]`).
+* Omitting `optimization_level` in a declared profile defaults to `0`, and omitted compiler/linker options (`inline_threshold`, `debug_symbols`, `static`, `emit_disassembly`, `jit_mode`, `verify_checksum`) are derived from `optimization_level` (`0..=3`) unless explicitly specified.
+* Built-in profile names (`release`, `debug`, `test`) receive curated structural defaults for `entrypoint`, `sources`, and `platforms`; any custom profile name (such as `cmake_backend` or `rust_backend`) uses the `debug` baseline (`entrypoint: "Main::main"`, `sources: ["src"]`, `platforms: ["host"]`).
 
 #### Profile Fields Reference
 
-| Field | Type | `release` Default | `debug` Default | `test` Default | Description |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `entrypoint` | String | `"Main::main"` | `"Main::main"` | `"TestRunner::test"` | Canonical `Class::method` entrypoint symbol |
-| `optimization_level` | Integer (`0..=3`) | `3` | `0` | `0` | Compiler optimizer level (alias: `opt_level`) |
-| `inline_threshold` | Integer | `16` | `8` | `8` | Max statement count for AST inlining |
-| `debug_symbols` | Boolean | `false` | `true` | `true` | Emits line tables and debug symbols in `.slxb` |
-| `static` | Boolean | `true` | `false` | `false` | Relocates dependencies statically |
-| `link` | `"dynamic"` \| `"static"` | `"static"` | `"dynamic"` | `"dynamic"` | Dependency link mode override |
-| `emit_disassembly` | Boolean | `false` | `false` | `false` | Emits `.slxasm` disassembly artifacts |
-| `warnings_as_errors` | Boolean | `false` | `false` | `false` | Promotes compiler warnings to hard errors |
-| `verify_checksum` | Boolean | `false` (static) / `true` (dynamic) | `false` | `false` | Enforces SHA-256 verification on dependencies (bypassed on static, debug, and test profiles for speed; enforced on dynamic release) |
-| `memory_limit_mb` | Integer | `None` | `None` | `None` | Optional runtime heap cap in MiB |
+| Field | Type | Default / Derivation | Description |
+| :--- | :--- | :--- | :--- |
+| `entrypoint` | String | `"Main::main"` (`"TestRunner::test"` for `test`) | Canonical `Class::method` entrypoint symbol |
+| `optimization_level` | Integer (`0..=3`) | `0` | Compiler optimizer level (alias: `opt_level`), driving derived defaults unless overridden |
+| `inline_threshold` | Integer | `0` / `4` / `8` / `16` (`opt 0..=3`) | Max statement count for AST inlining |
+| `debug_symbols` | Boolean | `true` (`opt <= 1`) / `false` (`opt >= 2`) | Emits line tables and debug symbols in `.slxb` |
+| `static` | Boolean | `false` (`opt <= 1`) / `true` (`opt >= 2`) | Relocates dependencies statically |
+| `emit_disassembly` | Boolean | `true` (`opt == 0`) / `false` (`opt >= 1`) | Writes `.slxasm` disassembly artifacts alongside `.slxb` |
+| `jit_mode` | `"off"` \| `"tiered"` \| `"eager"` | `"off"` (`opt == 0`) / `"tiered"` (`opt >= 1`) | Per-function Cranelift JIT mode stamped into `.slxb` v1.1 |
+| `verify_checksum` | Boolean | `opt >= 2 && !static` | Validates and embeds SHA-256 dependency checksums (automatically bypassed when `static: true`) |
 | `sources` | List of Strings | `["src"]` | `["src"]` | `["src", "tests"]` | Directories scanned recursively for `.slx` files |
 | `platforms` | List of Strings | `["all"]` | `["host"]` | `["host"]` | Target OS tokens, `<os>-<arch>` pairs, or Rust triples |
 | `pre_compile` | List of Strings | `[]` | `[]` | `[]` | Commands executed sequentially before native & Solix compilation |

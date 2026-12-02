@@ -219,6 +219,14 @@ pub struct BuildArgs {
     /// Compile native artifacts for a single Rust target triple or 'host'
     #[arg(long)]
     pub target: Option<String>,
+
+    /// Override Cranelift JIT compilation mode (`off`, `tiered`, `eager`)
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
+
+    /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
+    #[arg(long)]
+    pub disasm: bool,
 }
 
 impl BuildArgs {
@@ -348,6 +356,14 @@ pub struct CompileSourceArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Stamp Cranelift JIT compilation mode (`off`, `tiered`, `eager`) into compiled functions
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
+
+    /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
+    #[arg(long)]
+    pub disasm: bool,
 }
 
 impl CompileSourceArgs {
@@ -396,6 +412,14 @@ pub struct CompilePackageArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Stamp Cranelift JIT compilation mode (`off`, `tiered`, `eager`) into compiled functions
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
+
+    /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
+    #[arg(long)]
+    pub disasm: bool,
 }
 
 /// Arguments for `solix compile`.
@@ -501,6 +525,14 @@ pub struct CompileArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Stamp Cranelift JIT compilation mode (`off`, `tiered`, `eager`) into compiled functions
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
+
+    /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
+    #[arg(long)]
+    pub disasm: bool,
 }
 
 impl CompileArgs {
@@ -588,9 +620,9 @@ pub struct RunPackageArgs {
     #[arg(long)]
     pub safe: bool,
 
-    /// JIT compilation mode (`off`, `tiered`, `eager`) [default: `tiered`]
-    #[arg(long, default_value = "tiered", value_parser = ["off", "tiered", "eager"])]
-    pub jit: String,
+    /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`); defaults to per-function binary metadata
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
 
     /// Print execution telemetry and memory statistics
     #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "text", value_parser = ["text", "json"])]
@@ -694,6 +726,10 @@ pub struct RunSourceArgs {
     #[arg(long)]
     pub safe: bool,
 
+    /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`); defaults to per-function binary metadata
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
+
     /// Print execution telemetry
     #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "text", value_parser = ["text", "json"])]
     pub metrics: Option<String>,
@@ -793,9 +829,9 @@ pub struct RunArgs {
     #[arg(long)]
     pub safe: bool,
 
-    /// JIT compilation mode (`off`, `tiered`, `eager`) [default: `tiered`]
-    #[arg(long, default_value = "tiered", value_parser = ["off", "tiered", "eager"])]
-    pub jit: String,
+    /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`); defaults to per-function binary metadata
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
 
     /// Print execution telemetry and memory statistics
     #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "text", value_parser = ["text", "json"])]
@@ -1388,6 +1424,10 @@ pub struct TestArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Global Cranelift JIT mode override (`off`, `tiered`, `eager`)
+    #[arg(long, value_parser = ["off", "tiered", "eager"])]
+    pub jit: Option<String>,
 }
 
 /// Arguments for `solix init`.

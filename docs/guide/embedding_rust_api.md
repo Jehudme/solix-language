@@ -61,8 +61,9 @@ The `solix_compilation::CompilationContext::CompilationOptions` structure contro
 | `solver` | `Option<Arc<dyn ModuleSolver>>` | `None` | Pluggable module solver for retrieving transitive dependencies. |
 | `entry_point` | `Option<String>` | `None` | Optional explicit entry point function symbol (defaults to `"main"`). |
 | `link_mode` | `LinkMode` | `LinkMode::Dynamic` | Linking strategy: `LinkMode::Dynamic` (external linking) or `LinkMode::Static` (monolithic binary). |
-| `verify_checksums` | `bool` | `true` | Enforces cryptographic SHA-256 checksum validation on external modules. |
-| `embed_dependency_hashes` | `bool` | `false` | Embeds dependency cryptographic hashes into the emitted binary header. |
+| `verify_checksums` | `bool` | `true` | Enforces cryptographic SHA-256 checksum validation (and embeds dependency hashes for dynamic builds) on external modules. |
+| `debug_symbols` | `bool` | `false` (`Release`) / `true` (`Debug`/`Test`) | Retains function source line maps and local variable debug info in `.slxb`. |
+| `jit_mode` | `JitMode` | `JitMode::Tiered` (`Release`) / `JitMode::Off` (`Debug`/`Test`) | Stamps default per-function Cranelift `JitMode` onto compiled functions. |
 | `emit_export_metadata` | `bool` | `true` | Serializes public API AST headers and disassembly maps for external consumption. |
 
 ### Builder Methods for `CompilationOptions`
@@ -91,7 +92,7 @@ The `solix_runtime::RuntimeOptions` structure configures the virtual memory capa
 | :--- | :--- | :--- | :--- |
 | `heap_size` | `usize` | `64 * 1024 * 1024` (64 MB) | Capacity of the byte-addressed dynamic virtual heap in bytes. |
 | `max_call_stack_depth` | `usize` | `65_536` | Maximum call recursion depth before triggering a stack overflow error (`R0003`). |
-| `jit_mode` | `JitMode` | `JitMode::Tiered` | Cranelift JIT mode: `JitMode::Off` (interpreter only), `JitMode::Tiered` (hot functions + loops), or `JitMode::Eager` (all functions on 1st call). |
+| `jit_mode` | `Option<JitMode>` | `None` | Optional global Cranelift JIT override (`Some(JitMode::Off | Tiered | Eager)`); `None` respects each function's compiled `SLXB` v1.1 `JitMode`. |
 | `safe_mode` | `bool` | `false` | When `true`, enforces strict defensive bounds checking; when `false`, runs on the fast dispatch engine. |
 | `track_metrics` | `bool` | `true` | Records instruction counts, JIT compile timings, and heap allocations into `VmTelemetry`. |
 | `sandboxed` | `bool` | `false` | Restricts guest program access to native host libraries and system APIs. |

@@ -42,7 +42,7 @@ If any phase encounters one or more diagnostic errors, subsequent phases halt im
   - Employs recursive descent parsing with operator-precedence climbing for nested binary expressions.
   - Constructs discrete AST declaration nodes (classes, interfaces, enums, fields, constructors, methods), decoding `\xHH` and `\u{H...}` escapes uniformly.
   - Parses structured control flow statements (`while`, `for`, `if`, `switch`, `try-catch-finally`).
-  - Supports module statements (`package`, `import`, `extern import`, `alias`).
+  - Supports module statements (`package`, `import`, `extern import`, `alias`) and strictly rejects loose top-level executable statements (`InvalidTopLevelToken` [`E0195`]), with no implicit script entrypoint synthesis.
   - Recovers across malformed class members and control-flow typos (`E0158`) with stack-allocated fuzzy matching invoked only after confirming a trailing block `{ ... }` (zero heap allocations on valid call statements), parallelizes across pending files (`>= 4` sources) via `rayon` with deterministic `source_id`-ordered diagnostics, and halts with diagnostic parsing errors if syntax is malformed.
 
 ### 2.3. Semantic Analysis & Type Binding (`Binder`)
@@ -80,6 +80,7 @@ If any phase encounters one or more diagnostic errors, subsequent phases halt im
   - Performs whole-program reachability analysis and static linking (`--link static`): relocates constant pool references (`LoadConst`, `LoadF64`, `AddF64Imm`, `SubF64Imm`, `MulF64Imm`, `CallExtern`, `CallSymbol`, `AllocObjectExtern`, `GetStaticGlobal`, `SetStaticGlobal`), remaps `CallDirect` / `TailCallDirect` / `PackClosure`, imports dependency classes with collision-free vtable IDs and arity-matched constructor overloads, preserves all dependency class descriptors for runtime native FFI reflection (`solix_vm_get_class_vtable_id`), merges dependency static spaces and `@init` initializers, and preserves exported library functions when compiling library containers without an executable entrypoint.
   - Preserves namespace-qualified class identifiers during method and constructor emission: extracts enclosing class paths using reverse delimiter splitting (`rsplit_once("::")`) rather than truncating to root package segments, ensuring precise class layout resolution, field offset binding, and conflict-free overload registration.
   - Resolves overloaded static methods, constructors, and `super(...)` constructor calls accurately across polymorphic and `null`-literal arguments: `build_sym_to_func_map` matches spaced and compact `format_simple_type_name` signatures prior to unsuffixed fallbacks, `resolve_typed_function_id` queries binder-resolved call targets (`resolved_call_targets`) and arity-qualified keys (`/{arity}`) on concrete classes, and `resolve_method_dispatch` preserves nested generic parameters when selecting instance vtable slots.
+  - Guards `Expression::Identifier` and static `MemberAccess` emission against unresolved external function references: when `node_types` resolves an uninvoked symbol to `Type::FunctionPointer`, emission fails explicitly with `EmissionError::SymbolNotFound` rather than falling back to `OpCode::GetStaticGlobal` (paired with binder `InvalidExpressionStatement` [`E0324`] rejection of non-side-effecting expression statements).
   - Pre-evaluates enum declarations and collects variant values using signed 64-bit integer tracking with wrapping increments, safely accommodating negative explicit values and auto-increment sequences without arithmetic overflow.
 
 ### 2.6. Binary Packaging & Serialization
@@ -87,7 +88,8 @@ If any phase encounters one or more diagnostic errors, subsequent phases halt im
 - **Output**: Binary file on disk (`.slxb` or `.slxp`).
 - **Responsibilities**:
   - Serializes magic headers (`SLXB` / `SLXC`), schema versions, and dependency manifests, and provides `BinaryProgram::from_bytes_manifest_only` to decode Sections 6/7 without allocating Sections 2–5.
-  - Bundles compiled bytecode, metadata symbol exports, and native bridge declarations, skipping redundant SHA-256 dependency hashing when `embed_hashes` is disabled or `LinkMode::Static` embeds dependencies directly.
+  - Stamps each emitted `CompiledFunction` with `options.jit_mode` (`Off`, `Tiered`, or `Eager`), strips `source_map` / `local_variables` when `options.debug_symbols` is `false`, and optionally emits `.slxasm` register VM disassembly via `disassemble_program`.
+  - Bundles compiled bytecode (`SLXB` v1.1), metadata symbol exports, and native bridge declarations, skipping redundant SHA-256 dependency hashing when `verify_checksums` is disabled or `LinkMode::Static` embeds dependencies directly.
 
 ### 2.7. Runtime Engine Execution (`solix-vm`)
 - **Input**: Serialized bytecode buffer.

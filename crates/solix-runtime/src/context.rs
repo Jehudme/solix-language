@@ -64,6 +64,8 @@ pub struct FunctionRuntimeMeta {
     pub has_references: bool,
     /// Whether this function has debug symbols (source map and/or local variables).
     pub has_debug_symbols: bool,
+    /// Per-function JIT execution policy compiled into this function.
+    pub jit_mode: crate::options::JitMode,
 }
 
 /// Central virtual machine execution context coordinating memory, loaded binaries, and symbols.
@@ -204,7 +206,6 @@ impl RuntimeContext {
             for func in &binary.functions {
                 let is_synthetic = func.symbol.starts_with('@')
                     || func.symbol.starts_with("__static_init")
-                    || func.symbol.starts_with("<entry_")
                     || func.symbol.starts_with("<lambda_");
                 let is_generic_instantiation =
                     func.symbol.contains('<') && func.symbol.contains('>');
@@ -764,10 +765,7 @@ impl RuntimeContext {
             }
 
             let has_references = !func.reference_registers.is_empty();
-            let is_debug_profile = loaded_binaries
-                .get(binary_id)
-                .is_some_and(|binary| binary.is_debug_profile);
-            let has_debug_symbols = is_debug_profile && !func.source_map.is_empty();
+            let has_debug_symbols = !func.source_map.is_empty();
             let logical_inst_len = func.instructions.len();
             let (trivial_leaf_kind, trivial_leaf_param, trivial_leaf_imm) =
                 classify_trivial_leaf(func, has_references, has_debug_symbols, native_fn.is_some());
@@ -784,6 +782,7 @@ impl RuntimeContext {
                 trivial_leaf_imm,
                 has_references,
                 has_debug_symbols,
+                jit_mode: func.jit_mode,
             });
         }
 

@@ -206,9 +206,6 @@ profiles:
   release:
     entrypoint: {main_entry}
     optimization_level: 3
-    inline_threshold: 16
-    debug_symbols: false
-    static: true
     platforms:
       - {default_release_platform}
     sources:
@@ -217,9 +214,6 @@ profiles:
   debug:
     entrypoint: {main_entry}
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
     platforms:
       - host
     sources:
@@ -228,9 +222,6 @@ profiles:
   test:
     entrypoint: {test_entry}
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
     platforms:
       - host
     sources:

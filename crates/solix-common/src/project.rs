@@ -260,13 +260,13 @@ pub struct ProjectConfiguration {
     #[serde(default = "default_project_version")]
     pub version: String,
     /// Brief description of the project purpose and functionality.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Software distribution license identifier (e.g., `"Apache-2.0"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     /// List of project authors and contributors.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
     /// Optional legacy entrypoint retained for backwards compatibility.
     #[serde(default, skip_serializing)]
@@ -281,25 +281,25 @@ pub type ProjectInfo = ProjectConfiguration;
 #[serde(deny_unknown_fields)]
 pub struct NativeTargetConfig {
     /// Relative path to native project root (defaults to `natives/<key>`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Native build optimization profile (`"debug"` or `"release"`; defaults to parent Solix profile).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Target OS platform names (`"linux"`, `"windows"`, `"macos"`, `"all"`, `"host"`, or explicit triples).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<String>>,
     /// Extra flags forwarded directly to CMake (`-D...`) or Cargo (`--features ...`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
     /// Explicit native build strategy (e.g. `"host"`, `"zigbuild"`, `"docker"`, `"container"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy: Option<String>,
     /// Whether to force containerized execution via Docker (cross / dockcross).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<bool>,
     /// Optional custom Docker container image override.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_image: Option<String>,
 }
 
@@ -321,58 +321,57 @@ impl NativeTargetConfig {
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     /// Optional canonical entrypoint method symbol (e.g. `"Main::main"`, `"TestRunner::test"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
-    /// Optimization level: 0..=3.
-    #[serde(default, alias = "opt_level")]
+    /// Optimization level: 0..=3 (defaults to 0 when omitted).
+    #[serde(default, alias = "opt_level", skip_serializing_if = "Option::is_none")]
     pub optimization_level: Option<u8>,
-    /// Inlining threshold statement limit.
-    #[serde(default)]
+    /// Inlining threshold statement limit override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_threshold: Option<usize>,
-    /// Whether to generate debug line numbers and symbol information.
-    #[serde(default)]
+    /// Override whether to generate debug line numbers and symbol information.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug_symbols: Option<bool>,
-    /// Whether to link statically (`true`) or dynamically (`false`).
-    #[serde(default, rename = "static")]
+    /// Override whether to link statically (`true`) or dynamically (`false`).
+    #[serde(default, rename = "static", skip_serializing_if = "Option::is_none")]
     pub is_static: Option<bool>,
-    /// Explicit linking mode: `"dynamic"` or `"static"`.
-    #[serde(default)]
-    pub link: Option<String>,
-    /// Whether to emit VM disassembly alongside the binary.
-    #[serde(default)]
+    /// Override whether to emit VM disassembly (`.slxasm`) alongside the binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emit_disassembly: Option<bool>,
-    /// Whether warnings should be treated as fatal compilation errors.
-    #[serde(default)]
-    pub warnings_as_errors: Option<bool>,
-    /// Verify cryptographic checksums of packages.
-    #[serde(default)]
+    /// Compile-time per-function JIT compilation mode override (`off`, `tiered`, `eager`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jit_mode: Option<crate::bytecode::JitMode>,
+    /// Verify cryptographic checksums of dynamic dependencies (also embeds hashes when enabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_checksum: Option<bool>,
-    /// Custom maximum memory limit in megabytes.
-    #[serde(default)]
-    pub memory_limit_mb: Option<usize>,
     /// List of directory paths (recursive) relative to project root containing `.slx` sources.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<String>>,
     /// Target platform constraints for this profile (e.g. `["all"]`, `["host"]`, `["linux", "windows", "macos"]`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<String>>,
     /// Commands executed sequentially before native and Solix compilation.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pre_compile: Vec<String>,
     /// Commands executed sequentially after archive packaging.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub post_compile: Vec<String>,
-    /// Whether runtime dependency SHA-256 hashes are computed and embedded in compiled binaries.
-    #[serde(default)]
-    pub embed_hashes: Option<bool>,
     /// Removed inheritance property retained for helpful diagnostic error reporting.
     #[serde(default, skip_serializing)]
     pub inherits: Option<serde_json::Value>,
     /// Profile-scoped dependencies mapped as `name => specification`.
-    #[serde(default, deserialize_with = "deserialize_profile_dependencies")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_profile_dependencies",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
     pub dependencies: std::collections::BTreeMap<String, DependencySpec>,
     /// Profile-scoped native subprojects mapped as `name => native_config`.
-    #[serde(default, deserialize_with = "deserialize_profile_natives")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_profile_natives",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
     pub natives: std::collections::BTreeMap<String, NativeTargetConfig>,
     /// Declared dynamic shared library dependencies required by this profile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -397,18 +396,14 @@ pub struct ResolvedProfile {
     pub debug_symbols: bool,
     /// Whether static linking is enabled.
     pub is_static: bool,
-    /// Whether human-readable VM disassembly is emitted.
+    /// Whether human-readable VM disassembly (`.slxasm`) is emitted.
     pub emit_disassembly: bool,
-    /// Whether warnings are treated as fatal errors.
-    pub warnings_as_errors: bool,
-    /// Verify cryptographic checksums.
+    /// Compile-time JIT mode stamped on emitted functions (`off`, `tiered`, `eager`).
+    pub jit_mode: crate::bytecode::JitMode,
+    /// Whether bytecode peephole optimization passes are enabled (`opt_level >= 1`).
+    pub bytecode_optimization: bool,
+    /// Verify cryptographic checksums (and embed dependency hashes when `!is_static`).
     pub verify_checksum: bool,
-    /// Whether runtime dependency SHA-256 hashes are computed and embedded into compiled output.
-    pub embed_hashes: bool,
-    /// Dynamic or static link mode string.
-    pub link: String,
-    /// Maximum virtual heap allocation limit in megabytes.
-    pub memory_limit_mb: Option<usize>,
     /// Recursive source directories to compile.
     pub sources: Vec<String>,
     /// Resolved target platform specifiers for this profile.
@@ -428,10 +423,32 @@ pub struct ResolvedProfile {
 }
 
 impl ResolvedProfile {
+    /// Applies derived compiler defaults from `optimization_level` (`0..=3`).
+    pub fn apply_optimization_defaults(&mut self, opt_level: u8) {
+        let clamped_level = opt_level.min(3);
+        self.opt_level = clamped_level;
+        self.inline_threshold = match clamped_level {
+            0 => 0,
+            1 => 4,
+            2 => 8,
+            _ => 16,
+        };
+        self.debug_symbols = clamped_level <= 1;
+        self.is_static = clamped_level >= 2;
+        self.emit_disassembly = clamped_level == 0;
+        self.jit_mode = if clamped_level == 0 {
+            crate::bytecode::JitMode::Off
+        } else {
+            crate::bytecode::JitMode::Tiered
+        };
+        self.bytecode_optimization = clamped_level >= 1;
+        self.verify_checksum = clamped_level >= 2 && !self.is_static;
+    }
+
     /// Creates the standard default baseline profile for release builds.
     #[must_use]
     pub fn default_release_baseline() -> Self {
-        Self {
+        let mut baseline = Self {
             name: "release".to_string(),
             entrypoint: Some("Main::main".to_string()),
             opt_level: 3,
@@ -439,11 +456,9 @@ impl ResolvedProfile {
             debug_symbols: false,
             is_static: true,
             emit_disassembly: false,
-            warnings_as_errors: false,
+            jit_mode: crate::bytecode::JitMode::Tiered,
+            bytecode_optimization: true,
             verify_checksum: false,
-            embed_hashes: false,
-            link: "static".to_string(),
-            memory_limit_mb: None,
             sources: vec!["src".to_string()],
             platforms: vec!["all".to_string()],
             dynamic_libraries: Vec::new(),
@@ -452,25 +467,25 @@ impl ResolvedProfile {
             post_compile: Vec::new(),
             dependencies: std::collections::BTreeMap::new(),
             natives: std::collections::BTreeMap::new(),
-        }
+        };
+        baseline.apply_optimization_defaults(3);
+        baseline
     }
 
     /// Creates the standard default baseline profile for debug or custom builds.
     #[must_use]
     pub fn default_debug_baseline(profile_name: &str) -> Self {
-        Self {
+        let mut baseline = Self {
             name: profile_name.to_string(),
             entrypoint: Some("Main::main".to_string()),
             opt_level: 0,
-            inline_threshold: 8,
+            inline_threshold: 0,
             debug_symbols: true,
             is_static: false,
-            emit_disassembly: false,
-            warnings_as_errors: false,
+            emit_disassembly: true,
+            jit_mode: crate::bytecode::JitMode::Off,
+            bytecode_optimization: false,
             verify_checksum: false,
-            embed_hashes: false,
-            link: "dynamic".to_string(),
-            memory_limit_mb: None,
             sources: vec!["src".to_string()],
             platforms: vec!["host".to_string()],
             dynamic_libraries: Vec::new(),
@@ -479,34 +494,18 @@ impl ResolvedProfile {
             post_compile: Vec::new(),
             dependencies: std::collections::BTreeMap::new(),
             natives: std::collections::BTreeMap::new(),
-        }
+        };
+        baseline.apply_optimization_defaults(0);
+        baseline
     }
 
     /// Creates the standard default baseline profile for test builds.
     #[must_use]
     pub fn default_test_baseline() -> Self {
-        Self {
-            name: "test".to_string(),
-            entrypoint: Some("TestRunner::test".to_string()),
-            opt_level: 0,
-            inline_threshold: 8,
-            debug_symbols: true,
-            is_static: false,
-            emit_disassembly: false,
-            warnings_as_errors: false,
-            verify_checksum: false,
-            embed_hashes: false,
-            link: "dynamic".to_string(),
-            memory_limit_mb: None,
-            sources: vec!["src".to_string(), "tests".to_string()],
-            platforms: vec!["host".to_string()],
-            dynamic_libraries: Vec::new(),
-            libraries: Vec::new(),
-            pre_compile: Vec::new(),
-            post_compile: Vec::new(),
-            dependencies: std::collections::BTreeMap::new(),
-            natives: std::collections::BTreeMap::new(),
-        }
+        let mut baseline = Self::default_debug_baseline("test");
+        baseline.entrypoint = Some("TestRunner::test".to_string());
+        baseline.sources = vec!["src".to_string(), "tests".to_string()];
+        baseline
     }
 
     /// Resolves all dependencies into structured `ResolvedDependency` records.
@@ -583,7 +582,7 @@ pub struct ProjectManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_platforms: Vec<String>,
     /// Cryptographic SHA-256 digests of bundled native shared libraries.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub native_library_checksums: std::collections::HashMap<String, String>,
     /// Declared dynamic shared library dependencies required by this project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -633,6 +632,11 @@ impl ProjectManifest {
         self.resolve_profile("release")
             .ok()
             .and_then(|resolved| resolved.entrypoint)
+            .or_else(|| {
+                self.profiles
+                    .values()
+                    .find_map(|profile_cfg| profile_cfg.entrypoint.clone())
+            })
             .or_else(|| Some("Main::main".to_string()))
     }
 
@@ -654,10 +658,24 @@ impl ProjectManifest {
         Self::from_yaml_str_with_filename(yaml_content, "manifest.yaml")
     }
 
+    /// Parses a packaged `.slxp` minimal `manifest.yaml` string without requiring `profiles.release`
+    /// when packaging non-release profiles such as `debug` or `test`.
+    pub fn from_packaged_yaml_str(yaml_content: &str) -> Result<Self, EmissionError> {
+        Self::from_yaml_str_internal(yaml_content, "manifest.yaml", false)
+    }
+
     /// Parses a YAML manifest with a designated filename for compiler-grade source diagnostics.
     pub fn from_yaml_str_with_filename(
         yaml_content: &str,
         filename: &str,
+    ) -> Result<Self, EmissionError> {
+        Self::from_yaml_str_internal(yaml_content, filename, true)
+    }
+
+    fn from_yaml_str_internal(
+        yaml_content: &str,
+        filename: &str,
+        require_release_profile: bool,
     ) -> Result<Self, EmissionError> {
         let manifest: Self = match serde_saphyr::from_str(yaml_content) {
             Ok(parsed_manifest) => parsed_manifest,
@@ -785,16 +803,17 @@ impl ProjectManifest {
             }
         }
 
-        // Validate mandatory release profile
-        if !manifest.profiles.contains_key("release") {
+        // Validate mandatory release profile (or at least one active profile for packaged archives)
+        if (require_release_profile && !manifest.profiles.contains_key("release"))
+            || (!require_release_profile && manifest.profiles.is_empty())
+        {
             let (line_num, col_num) = find_key_location(yaml_content, "profiles");
-            let snippet = render_source_snippet(
-                yaml_content,
-                filename,
-                line_num,
-                col_num,
-                "manifest must define mandatory profiles.release profile",
-            );
+            let message = if require_release_profile {
+                "manifest must define mandatory profiles.release profile"
+            } else {
+                "packaged manifest must define at least one active profile"
+            };
+            let snippet = render_source_snippet(yaml_content, filename, line_num, col_num, message);
             return Err(ManifestError::MissingReleaseProfile {
                 filename: filename.to_string(),
                 line: Some(line_num),
@@ -914,7 +933,7 @@ impl ProjectManifest {
     /// # Errors
     /// Returns an error if `profiles.release` is missing or if `target_profile` is unknown.
     pub fn resolve_profile(&self, target_profile: &str) -> Result<ResolvedProfile, EmissionError> {
-        if !self.profiles.contains_key("release") {
+        if !self.profiles.contains_key("release") && !self.profiles.contains_key(target_profile) {
             return Err(EmissionError::ContainerSerializationFailed {
                 reason: "manifest must define mandatory profiles.release profile".to_string(),
             });
@@ -939,11 +958,11 @@ impl ProjectManifest {
         };
 
         if let Some(user_config) = self.profiles.get(target_profile) {
+            let opt_level = user_config.optimization_level.unwrap_or(0);
+            resolved.apply_optimization_defaults(opt_level);
+
             if let Some(ref entrypoint) = user_config.entrypoint {
                 resolved.entrypoint = Some(entrypoint.clone());
-            }
-            if let Some(opt_level) = user_config.optimization_level {
-                resolved.opt_level = opt_level;
             }
             if let Some(inline_threshold) = user_config.inline_threshold {
                 resolved.inline_threshold = inline_threshold;
@@ -953,36 +972,16 @@ impl ProjectManifest {
             }
             if let Some(is_static) = user_config.is_static {
                 resolved.is_static = is_static;
-                resolved.link = if is_static {
-                    "static".to_string()
-                } else {
-                    "dynamic".to_string()
-                };
-            }
-            if let Some(ref link) = user_config.link {
-                resolved.link = link.clone();
-                resolved.is_static = link.eq_ignore_ascii_case("static");
             }
             if let Some(emit_disassembly) = user_config.emit_disassembly {
                 resolved.emit_disassembly = emit_disassembly;
             }
-            if let Some(warnings_as_errors) = user_config.warnings_as_errors {
-                resolved.warnings_as_errors = warnings_as_errors;
+            if let Some(jit_mode) = user_config.jit_mode {
+                resolved.jit_mode = jit_mode;
             }
-            if let Some(verify_checksum) = user_config.verify_checksum {
-                resolved.verify_checksum = verify_checksum;
-            } else {
-                resolved.verify_checksum =
-                    !resolved.is_static && target_profile != "debug" && target_profile != "test";
-            }
-            if let Some(embed_hashes) = user_config.embed_hashes {
-                resolved.embed_hashes = embed_hashes && !resolved.is_static;
-            } else {
-                resolved.embed_hashes = resolved.verify_checksum && !resolved.is_static;
-            }
-            if let Some(memory_limit_mb) = user_config.memory_limit_mb {
-                resolved.memory_limit_mb = Some(memory_limit_mb);
-            }
+            resolved.verify_checksum = user_config
+                .verify_checksum
+                .unwrap_or(resolved.opt_level >= 2 && !resolved.is_static);
             if let Some(ref step_sources) = user_config.sources {
                 resolved.sources = step_sources.clone();
             }
@@ -1485,7 +1484,8 @@ impl SlxpPackage {
                     let mut manifest_bytes = Vec::new();
                     if file_entry.read_to_end(&mut manifest_bytes).is_ok()
                         && let Ok(manifest_text) = std::str::from_utf8(&manifest_bytes)
-                        && let Ok(parsed_manifest) = ProjectManifest::from_yaml_str(manifest_text)
+                        && let Ok(parsed_manifest) =
+                            ProjectManifest::from_packaged_yaml_str(manifest_text)
                     {
                         manifest_option = Some(parsed_manifest);
                     }
@@ -1723,7 +1723,7 @@ impl SlxpPackage {
                         reason: format!("invalid utf-8 in {entry_name}: {utf8_error}"),
                     }
                 })?;
-                manifest_option = Some(ProjectManifest::from_yaml_str(manifest_text)?);
+                manifest_option = Some(ProjectManifest::from_packaged_yaml_str(manifest_text)?);
             } else if entry_name == "manifest.toml" && manifest_option.is_none() {
                 let mut manifest_bytes = Vec::new();
                 file_entry
@@ -2570,8 +2570,14 @@ version = "0.0.1"
         let resolved = manifest
             .resolve_profile("release")
             .expect("release profile");
-        assert_eq!(resolved.opt_level, 3);
-        assert_eq!(resolved.inline_threshold, 16);
+        assert_eq!(resolved.opt_level, 0);
+        assert_eq!(resolved.inline_threshold, 0);
+        assert!(resolved.debug_symbols);
+        assert!(!resolved.is_static);
+        assert!(resolved.emit_disassembly);
+        assert_eq!(resolved.jit_mode, crate::bytecode::JitMode::Off);
+        assert!(!resolved.bytecode_optimization);
+        assert!(!resolved.verify_checksum);
         assert_eq!(resolved.sources, vec!["src"]);
     }
 
@@ -2941,6 +2947,7 @@ configuration:
   version: "1.0.0"
 profiles:
   release:
+    optimization_level: 3
     static: true
 "#;
         let manifest_static =
@@ -2960,6 +2967,7 @@ configuration:
   version: "1.0.0"
 profiles:
   release:
+    optimization_level: 3
     static: false
 "#;
         let manifest_dynamic =
@@ -3004,38 +3012,6 @@ profiles:
         assert!(
             profile_explicit_debug.verify_checksum,
             "Explicit verify_checksum = true must be respected"
-        );
-        assert!(
-            !profile_static.embed_hashes,
-            "Static profile must default to embed_hashes = false"
-        );
-        assert!(
-            profile_dynamic.embed_hashes,
-            "Dynamic release profile must default to embed_hashes = true"
-        );
-        assert!(
-            !profile_debug.embed_hashes,
-            "Debug profile must default to embed_hashes = false"
-        );
-
-        let yaml_embed_override = r#"
-configuration:
-  name: test_pkg
-  version: "1.0.0"
-profiles:
-  release:
-    static: false
-    verify_checksum: true
-    embed_hashes: false
-"#;
-        let manifest_override =
-            ProjectManifest::from_yaml_str(yaml_embed_override).expect("valid yaml");
-        let resolved_override = manifest_override
-            .resolve_profile("release")
-            .expect("resolves");
-        assert!(
-            !resolved_override.embed_hashes,
-            "Explicit embed_hashes = false must be respected on dynamic release"
         );
     }
 
@@ -3157,5 +3133,177 @@ profiles:
         let loaded = SlxpPackage::extract_and_load(&package_path, &extract_cache)
             .expect("extract and load stored slxp");
         assert_eq!(loaded.binaries.len(), 1);
+    }
+
+    #[test]
+    fn test_optimization_level_derived_profile_defaults_and_overrides() {
+        let manifest_yaml = r#"configuration:
+  name: opt_matrix
+  version: "0.1.0"
+profiles:
+  release:
+    optimization_level: 3
+  opt2_dyn:
+    optimization_level: 2
+    static: false
+  opt1:
+    optimization_level: 1
+  opt0_default: {}
+  custom_override:
+    optimization_level: 0
+    inline_threshold: 20
+    debug_symbols: false
+    static: true
+    emit_disassembly: false
+    jit_mode: eager
+    verify_checksum: true
+"#;
+        let manifest = ProjectManifest::from_yaml_str(manifest_yaml).expect("parse opt matrix");
+
+        let rel = manifest.resolve_profile("release").expect("opt 3");
+        assert_eq!(rel.inline_threshold, 16);
+        assert!(!rel.debug_symbols);
+        assert!(rel.is_static);
+        assert!(!rel.emit_disassembly);
+        assert_eq!(rel.jit_mode, crate::bytecode::JitMode::Tiered);
+        assert!(rel.bytecode_optimization);
+        assert!(!rel.verify_checksum);
+
+        let opt2 = manifest.resolve_profile("opt2_dyn").expect("opt 2 dynamic");
+        assert_eq!(opt2.inline_threshold, 8);
+        assert!(!opt2.debug_symbols);
+        assert!(!opt2.is_static);
+        assert!(!opt2.emit_disassembly);
+        assert_eq!(opt2.jit_mode, crate::bytecode::JitMode::Tiered);
+        assert!(opt2.bytecode_optimization);
+        assert!(opt2.verify_checksum);
+
+        let opt1 = manifest.resolve_profile("opt1").expect("opt 1");
+        assert_eq!(opt1.inline_threshold, 4);
+        assert!(opt1.debug_symbols);
+        assert!(!opt1.is_static);
+        assert!(!opt1.emit_disassembly);
+        assert_eq!(opt1.jit_mode, crate::bytecode::JitMode::Tiered);
+        assert!(opt1.bytecode_optimization);
+        assert!(!opt1.verify_checksum);
+
+        let opt0 = manifest
+            .resolve_profile("opt0_default")
+            .expect("omitted opt");
+        assert_eq!(opt0.opt_level, 0);
+        assert_eq!(opt0.inline_threshold, 0);
+        assert!(opt0.debug_symbols);
+        assert!(!opt0.is_static);
+        assert!(opt0.emit_disassembly);
+        assert_eq!(opt0.jit_mode, crate::bytecode::JitMode::Off);
+        assert!(!opt0.bytecode_optimization);
+        assert!(!opt0.verify_checksum);
+
+        let custom = manifest
+            .resolve_profile("custom_override")
+            .expect("explicit overrides");
+        assert_eq!(custom.inline_threshold, 20);
+        assert!(!custom.debug_symbols);
+        assert!(custom.is_static);
+        assert!(!custom.emit_disassembly);
+        assert_eq!(custom.jit_mode, crate::bytecode::JitMode::Eager);
+        assert!(custom.verify_checksum);
+
+        let serialized_yaml = manifest.to_yaml_string().expect("serialize clean yaml");
+        assert!(
+            !serialized_yaml.contains(": null"),
+            "clean YAML must omit unset Optional fields:\n{serialized_yaml}"
+        );
+        assert!(
+            !serialized_yaml.contains("native_library_checksums"),
+            "clean YAML must omit empty native_library_checksums:\n{serialized_yaml}"
+        );
+        assert!(
+            !serialized_yaml.contains("pre_compile: []"),
+            "clean YAML must omit empty hook lists:\n{serialized_yaml}"
+        );
+    }
+
+    #[test]
+    fn test_negative_removed_manifest_profile_fields_rejected() {
+        for (removed_key, removed_line) in [
+            ("link", "link: static"),
+            ("warnings_as_errors", "warnings_as_errors: true"),
+            ("memory_limit_mb", "memory_limit_mb: 128"),
+            ("embed_hashes", "embed_hashes: true"),
+        ] {
+            let manifest_yaml = format!(
+                "configuration:\n  name: rejected_app\n  version: \"0.1.0\"\nprofiles:\n  release:\n    optimization_level: 3\n    {removed_line}\n"
+            );
+            let parse_err = ProjectManifest::from_yaml_str(&manifest_yaml)
+                .expect_err("removed field must be rejected");
+            let error_msg = parse_err.to_string();
+            assert!(
+                error_msg.contains(removed_key),
+                "expected diagnostic mentioning removed key '{removed_key}', got: {error_msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_packaged_manifest_single_non_release_profile_and_missing_profiles_negative() {
+        let packaged_debug_yaml = r#"configuration:
+  name: slim_debug_pkg
+  version: "0.2.0"
+profiles:
+  debug:
+    entrypoint: CustomDebug::main
+    dependencies:
+      solix:
+        version: "2.2.1"
+        profile: release
+    dynamic_libraries:
+      - custom_gfx
+supported_platforms:
+  - linux-x86_64
+native_library_checksums:
+  bin/x86_64-unknown-linux-gnu/lib__native_custom.so: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+dynamic_libraries:
+  - custom_gfx
+"#;
+        // Source-manifest parser MUST reject missing profiles.release
+        let source_err = ProjectManifest::from_yaml_str(packaged_debug_yaml)
+            .expect_err("source manifest without release must still fail");
+        assert!(
+            source_err
+                .to_string()
+                .contains("manifest must define mandatory profiles.release profile")
+        );
+
+        // Packaged-manifest parser accepts single active non-release profile
+        let packaged = ProjectManifest::from_packaged_yaml_str(packaged_debug_yaml)
+            .expect("packaged debug manifest should parse");
+        assert_eq!(packaged.profiles.len(), 1);
+        let resolved_debug = packaged
+            .resolve_profile("debug")
+            .expect("resolve active packaged debug profile");
+        assert_eq!(
+            resolved_debug.entrypoint.as_deref(),
+            Some("CustomDebug::main")
+        );
+        assert_eq!(resolved_debug.dynamic_libraries, vec!["custom_gfx"]);
+        assert_eq!(
+            packaged.main_entrypoint().as_deref(),
+            Some("CustomDebug::main")
+        );
+
+        // Negative: packaged manifest with zero profiles must still be rejected
+        let empty_profiles_yaml = r#"configuration:
+  name: empty_profiles
+  version: "0.1.0"
+profiles: {}
+"#;
+        let empty_err = ProjectManifest::from_packaged_yaml_str(empty_profiles_yaml)
+            .expect_err("packaged manifest with empty profiles must fail");
+        assert!(
+            empty_err
+                .to_string()
+                .contains("at least one active profile")
+        );
     }
 }
