@@ -29,7 +29,7 @@ fn test_object_allocation_and_constructor_window_call() {
     class_layouts.insert("User".to_string(), user_layout);
 
     let mut function_ids = HashMap::new();
-    function_ids.insert("User::constructor".to_string(), 10);
+    function_ids.insert("User::@ctor".to_string(), 10);
 
     let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
         .with_sources(&sources)
@@ -487,17 +487,17 @@ public class Main {
         .functions
         .iter()
         .enumerate()
-        .find(|(_, func)| func.symbol == "BaseCustomException::constructor")
+        .find(|(_, func)| func.symbol == "BaseCustomException::@ctor")
         .map(|(index, _)| index)
-        .expect("BaseCustomException::constructor present");
+        .expect("BaseCustomException::@ctor present");
     let base_ctor_str_idx = program
         .functions
         .iter()
         .enumerate()
-        .find(|(_, func)| func.symbol == "BaseCustomException::constructor(string)")
+        .find(|(_, func)| func.symbol == "BaseCustomException::@ctor(string)")
         .map(|(index, _)| index)
-        .expect("BaseCustomException::constructor(string) present");
-    let (_, derived_ctor_fn) = find_func("DerivedCustomException::constructor(string)");
+        .expect("BaseCustomException::@ctor(string) present");
+    let (_, derived_ctor_fn) = find_func("DerivedCustomException::@ctor(string)");
     assert_ne!(base_ctor_empty_idx, base_ctor_str_idx);
     let calls_base_str_ctor = derived_ctor_fn.instructions.iter().any(|inst| {
         inst.opcode(0).ok() == Some(OpCode::CallDirect)
@@ -505,6 +505,6 @@ public class Main {
     });
     assert!(
         calls_base_str_ctor,
-        "DerivedCustomException(string) : super(message) must call BaseCustomException::constructor(string)"
+        "DerivedCustomException(string) : super(message) must call BaseCustomException::@ctor(string)"
     );
 }

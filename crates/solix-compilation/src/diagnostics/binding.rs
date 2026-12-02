@@ -1137,6 +1137,20 @@ pub enum BindingError {
     },
 
     #[error(
+        "Package declaration '{declared_package}' does not belong to root package '{root_package}'"
+    )]
+    #[diagnostic(
+        code(solix::binder::package_ownership_mismatch),
+        help("Declare 'package {root_package};' or a subpackage '{root_package}.<submodule>;'.")
+    )]
+    PackageOwnershipMismatch {
+        declared_package: String,
+        root_package: String,
+        #[label("foreign package prefix")]
+        span: SourceSpan,
+    },
+
+    #[error(
         "Class '{class_name}' does not implement 'operator ==' or 'operator !=' and cannot be used in equality switch cases."
     )]
     #[diagnostic(
@@ -1476,6 +1490,7 @@ impl BindingError {
             Self::InexhaustiveEnumSwitch { .. } => "E0322",
             Self::InvalidExpressionStatement { .. } => "E0324",
             Self::DependencyMissingExportedAst { .. } => "E0325",
+            Self::PackageOwnershipMismatch { .. } => "E0326",
             Self::CatchTypeNotException { .. } => "E0315",
             Self::ThrowTypeNotException { .. } => "E0316",
         }
@@ -1578,6 +1593,7 @@ impl BindingError {
             | Self::IncompatibleDependencyVersion { span, .. }
             | Self::ExternalPackageNotFound { span, .. }
             | Self::DependencyChecksumMismatch { span, .. }
+            | Self::PackageOwnershipMismatch { span, .. }
             | Self::SwitchClassMissingEqualityOperator { span, .. }
             | Self::IncompatibleSwitchCaseType { span, .. }
             | Self::DuplicateSwitchCaseConstant { span, .. }
@@ -1672,6 +1688,13 @@ mod tests {
             span: dummy_span,
         };
         assert_eq!(error_missing_export_ast.error_code(), "E0325");
+
+        let error_pkg_ownership = BindingError::PackageOwnershipMismatch {
+            declared_package: "raylib".to_string(),
+            root_package: "pong".to_string(),
+            span: dummy_span,
+        };
+        assert_eq!(error_pkg_ownership.error_code(), "E0326");
     }
 
     #[test]

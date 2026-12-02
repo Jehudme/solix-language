@@ -60,7 +60,7 @@ fn relocate_constant_string(
 }
 
 fn normalize_symbol(symbol: &str) -> String {
-    symbol.replace('.', "::")
+    solix_common::strip_hashed_symbol_prefixes(symbol).replace('.', "::")
 }
 
 fn split_call_symbol_arity(symbol: &str) -> (&str, Option<u16>) {
@@ -91,8 +91,7 @@ fn class_symbol_matches(candidate_symbol: &str, target_symbol: &str) -> bool {
 }
 
 fn is_initializer_or_entry_root(symbol: &str) -> bool {
-    symbol == "@init"
-        || symbol.ends_with("::@init")
+    solix_common::is_init_symbol(symbol)
         || symbol.contains("<init")
         || symbol.contains("<module_init>")
         || symbol == "main"
@@ -257,8 +256,7 @@ impl<'program> StaticLinker<'program> {
 
         // Import dependency initializer functions so relocated static globals are initialized.
         for (dep_func_idx, dep_func) in dep_program.functions.iter().enumerate() {
-            if dep_func.symbol == "@init"
-                || dep_func.symbol.ends_with("::@init")
+            if solix_common::is_init_symbol(&dep_func.symbol)
                 || dep_func.symbol.contains("<module_init>")
                 || dep_func.symbol.contains("<init>")
             {
@@ -280,27 +278,40 @@ impl<'program> StaticLinker<'program> {
     }
 
     fn import_dep_class_by_name(&mut self, class_symbol: &str, preferred_dep: Option<usize>) {
+        let hashed_dep = self.find_hash_matched_dep(class_symbol).ok().flatten();
+        let effective_preferred_dep = hashed_dep.or(preferred_dep);
         let normalized = normalize_symbol(class_symbol);
         let base_symbol = normalized.split('<').next().unwrap_or(&normalized).trim();
-        if base_symbol.is_empty() || !self.visited_type_symbols.insert(base_symbol.to_string()) {
+        let visited_key = if hashed_dep.is_some() {
+            class_symbol
+                .split('<')
+                .next()
+                .unwrap_or(class_symbol)
+                .trim()
+                .to_string()
+        } else {
+            base_symbol.to_string()
+        };
+        if base_symbol.is_empty() || !self.visited_type_symbols.insert(visited_key) {
             return;
         }
 
-        if let Some(existing_vt) = self
-            .program
-            .classes
-            .iter()
-            .find(|candidate| {
-                normalize_symbol(&candidate.symbol) == base_symbol
-                    || class_symbol_matches(&candidate.symbol, base_symbol)
-            })
-            .map(|candidate| candidate.vtable_id)
+        if hashed_dep.is_none()
+            && let Some(existing_vt) = self
+                .program
+                .classes
+                .iter()
+                .find(|candidate| {
+                    normalize_symbol(&candidate.symbol) == base_symbol
+                        || class_symbol_matches(&candidate.symbol, base_symbol)
+                })
+                .map(|candidate| candidate.vtable_id)
         {
             self.enqueue_class_methods(existing_vt);
             return;
         }
 
-        if let Some(dep_idx) = preferred_dep
+        if let Some(dep_idx) = effective_preferred_dep
             && let Some(dep_program) = self.dependency_programs.get(dep_idx)
             && let Some(dep_vt) = dep_program
                 .classes
@@ -316,7 +327,7 @@ impl<'program> StaticLinker<'program> {
             return;
         }
 
-        if let Some((dep_idx, dep_vt)) = self.find_dep_class(base_symbol)
+        if let Some((dep_idx, dep_vt)) = self.find_dep_class(class_symbol)
             && let Some(new_vt) = self.import_dep_class(dep_idx, dep_vt)
         {
             self.enqueue_class_methods(new_vt);
@@ -595,13 +606,15 @@ impl<'program> StaticLinker<'program> {
         let mut cloned_function = dep_function.clone();
         cloned_function.source_id = source_offset.saturating_add(dep_function.source_id);
 
-        if cloned_function.symbol == "@init" || cloned_function.symbol == "<module_init>" {
+        if solix_common::is_init_symbol(&cloned_function.symbol)
+            || cloned_function.symbol == "<module_init>"
+        {
             let pkg_prefix = if dep_program.package_name.is_empty() {
                 format!("__dep_{dep_idx}")
             } else {
                 format!("__dep_{dep_idx}_{}", dep_program.package_name)
             };
-            cloned_function.symbol = format!("{pkg_prefix}::{}", cloned_function.symbol);
+            cloned_function.symbol = format!("{pkg_prefix}::{}", solix_common::INIT_SYMBOL);
         }
 
         // Push placeholder before relocating instructions so mutually recursive dependency calls resolve.
@@ -821,26 +834,65 @@ impl<'program> StaticLinker<'program> {
         }
     }
 
+    fn find_hash_matched_dep(
+        &self,
+        raw_symbol: &str,
+    ) -> Result<Option<usize>, solix_common::diagnostics::EmissionError> {
+        let Some((target_pkg, target_hash16, _)) =
+            solix_common::parse_hashed_symbol_prefix(raw_symbol)
+        else {
+            return Ok(None);
+        };
+        let mut saw_pkg = false;
+        for (dep_idx, dep_program) in self.dependency_programs.iter().enumerate() {
+            let dep_pkg = dep_program.package_name.trim().replace('.', "::");
+            if dep_pkg == target_pkg {
+                saw_pkg = true;
+                if dep_program.sha256_prefix_16() == target_hash16 {
+                    return Ok(Some(dep_idx));
+                }
+            }
+        }
+        if saw_pkg {
+            return Err(solix_common::diagnostics::EmissionError::SymbolNotFound {
+                symbol: format!(
+                    "{raw_symbol} (SHA-256 verification failed for dependency '{target_pkg}')"
+                ),
+            });
+        }
+        Ok(None)
+    }
+
     fn resolve_call_target(
         &self,
         called_symbol: &str,
         call_arg_count: u16,
     ) -> Option<ResolvedFunctionTarget> {
+        let matched_dep_opt = self.find_hash_matched_dep(called_symbol).ok().flatten();
         let normalized_full = normalize_symbol(called_symbol);
         let (raw_base, _) = split_call_symbol_arity(called_symbol);
         let target_bare = bare_normalized_symbol(raw_base);
         let target_suffix = format!("::{target_bare}");
 
-        let candidate_programs =
-            std::iter::once((None, &self.program.functions[..self.local_function_count])).chain(
-                self.dependency_programs
-                    .iter()
-                    .enumerate()
-                    .map(|(dep_idx, dep_prog)| (Some(dep_idx), &dep_prog.functions[..])),
-            );
+        let candidate_programs: Vec<(Option<usize>, &[CompiledFunction])> =
+            if let Some(exact_dep_idx) = matched_dep_opt {
+                vec![(
+                    Some(exact_dep_idx),
+                    &self.dependency_programs[exact_dep_idx].functions[..],
+                )]
+            } else {
+                std::iter::once((None, &self.program.functions[..self.local_function_count]))
+                    .chain(
+                        self.dependency_programs
+                            .iter()
+                            .enumerate()
+                            .map(|(dep_idx, dep_prog)| (Some(dep_idx), &dep_prog.functions[..])),
+                    )
+                    .collect()
+            };
 
         // Pass 1: Exact normalized full symbol (including signature if present)
-        for (dep_opt, functions) in candidate_programs.clone() {
+        for &(dep_opt, functions) in &candidate_programs {
             for (func_idx, function) in functions.iter().enumerate() {
                 let candidate_full = normalize_symbol(&function.symbol);
                 if candidate_full == normalized_full
@@ -856,7 +908,7 @@ impl<'program> StaticLinker<'program> {
         }
 
         // Pass 2: Arity-matching bare normalized symbol
-        for (dep_opt, functions) in candidate_programs.clone() {
+        for &(dep_opt, functions) in &candidate_programs {
             for (func_idx, function) in functions.iter().enumerate() {
                 if function.param_count == call_arg_count
                     && bare_normalized_symbol(&function.symbol) == target_bare
@@ -870,7 +922,7 @@ impl<'program> StaticLinker<'program> {
         }
 
         // Pass 3: Arity-matching qualified suffix (e.g. `Raylib::InitWindow` -> `raylib::Raylib::InitWindow`)
-        for (dep_opt, functions) in candidate_programs.clone() {
+        for &(dep_opt, functions) in &candidate_programs {
             for (func_idx, function) in functions.iter().enumerate() {
                 if function.param_count != call_arg_count {
                     continue;
@@ -889,7 +941,7 @@ impl<'program> StaticLinker<'program> {
         }
 
         // Pass 4: Fallback without arity check — exact bare first, then qualified suffix
-        for (dep_opt, functions) in candidate_programs.clone() {
+        for &(dep_opt, functions) in &candidate_programs {
             for (func_idx, function) in functions.iter().enumerate() {
                 if bare_normalized_symbol(&function.symbol) == target_bare {
                     return Some(match dep_opt {
@@ -900,7 +952,7 @@ impl<'program> StaticLinker<'program> {
             }
         }
 
-        for (dep_opt, functions) in candidate_programs {
+        for &(dep_opt, functions) in &candidate_programs {
             for (func_idx, function) in functions.iter().enumerate() {
                 let candidate_bare = bare_normalized_symbol(&function.symbol);
                 let candidate_suffix = format!("::{candidate_bare}");
@@ -920,6 +972,17 @@ impl<'program> StaticLinker<'program> {
 
     fn find_dep_class(&self, class_symbol: &str) -> Option<(usize, u32)> {
         let normalized_target = normalize_symbol(class_symbol);
+        if let Some(exact_dep_idx) = self.find_hash_matched_dep(class_symbol).ok().flatten() {
+            let dep_program = &self.dependency_programs[exact_dep_idx];
+            for dep_class in &dep_program.classes {
+                if normalize_symbol(&dep_class.symbol) == normalized_target
+                    || class_symbol_matches(&dep_class.symbol, class_symbol)
+                {
+                    return Some((exact_dep_idx, dep_class.vtable_id));
+                }
+            }
+            return None;
+        }
         for (dep_idx, dep_program) in self.dependency_programs.iter().enumerate() {
             for dep_class in &dep_program.classes {
                 if normalize_symbol(&dep_class.symbol) == normalized_target {
@@ -944,6 +1007,20 @@ impl<'program> StaticLinker<'program> {
             .next()
             .unwrap_or(&normalized_target);
 
+        if let Some(exact_dep_idx) = self.find_hash_matched_dep(global_symbol).ok().flatten() {
+            let dep_program = &self.dependency_programs[exact_dep_idx];
+            for (dep_global, _) in &dep_program.static_symbols_map {
+                let normalized_candidate = normalize_symbol(dep_global);
+                if normalized_candidate == normalized_target
+                    || class_symbol_matches(dep_global, global_symbol)
+                    || normalized_candidate.rsplit("::").next() == Some(simple_target)
+                {
+                    return Some(exact_dep_idx);
+                }
+            }
+            return None;
+        }
+
         for (dep_idx, dep_program) in self.dependency_programs.iter().enumerate() {
             for (dep_global, _) in &dep_program.static_symbols_map {
                 let normalized_candidate = normalize_symbol(dep_global);
@@ -958,7 +1035,7 @@ impl<'program> StaticLinker<'program> {
         None
     }
 
-    fn discover_reachable(&mut self) {
+    fn discover_reachable(&mut self) -> Result<(), solix_common::diagnostics::EmissionError> {
         while let Some(func_idx) = self.work_queue.pop_front() {
             let return_type = self.program.functions[func_idx].return_type.clone();
             let parameter_types = self.program.functions[func_idx].parameter_types.clone();
@@ -989,6 +1066,7 @@ impl<'program> StaticLinker<'program> {
                         Some(ConstantPoolValue::String(sym)) => sym.clone(),
                         _ => continue,
                     };
+                    let _ = self.find_hash_matched_dep(&called_symbol)?;
                     self.import_dep_classes_for_symbol_signature(&called_symbol);
                     if let Some(target) =
                         self.resolve_call_target(&called_symbol, u16::from(instruction.arg_count()))
@@ -1034,12 +1112,19 @@ impl<'program> StaticLinker<'program> {
                         Some(ConstantPoolValue::String(sym)) => sym.clone(),
                         _ => continue,
                     };
-                    let existing_vt = self
-                        .program
-                        .classes
-                        .iter()
-                        .find(|candidate| class_symbol_matches(&candidate.symbol, &class_symbol))
-                        .map(|candidate| candidate.vtable_id);
+                    let _ = self.find_hash_matched_dep(&class_symbol)?;
+                    let existing_vt =
+                        if solix_common::parse_hashed_symbol_prefix(&class_symbol).is_some() {
+                            None
+                        } else {
+                            self.program
+                                .classes
+                                .iter()
+                                .find(|candidate| {
+                                    class_symbol_matches(&candidate.symbol, &class_symbol)
+                                })
+                                .map(|candidate| candidate.vtable_id)
+                        };
                     let target_vt = if let Some(vt) = existing_vt {
                         Some(vt)
                     } else if let Some((dep_idx, dep_vt)) = self.find_dep_class(&class_symbol) {
@@ -1061,13 +1146,18 @@ impl<'program> StaticLinker<'program> {
                         .get(instruction.imm32() as usize)
                 {
                     let global_sym_cloned = global_symbol.clone();
+                    let _ = self.find_hash_matched_dep(&global_sym_cloned)?;
                     let already_present =
-                        self.program
-                            .static_symbols_map
-                            .iter()
-                            .any(|(existing_sym, _)| {
-                                class_symbol_matches(existing_sym, &global_sym_cloned)
-                            });
+                        if solix_common::parse_hashed_symbol_prefix(&global_sym_cloned).is_some() {
+                            false
+                        } else {
+                            self.program
+                                .static_symbols_map
+                                .iter()
+                                .any(|(existing_sym, _)| {
+                                    class_symbol_matches(existing_sym, &global_sym_cloned)
+                                })
+                        };
                     if !already_present
                         && let Some(dep_idx) = self.find_dep_static_owner(&global_sym_cloned)
                     {
@@ -1076,6 +1166,7 @@ impl<'program> StaticLinker<'program> {
                 }
             }
         }
+        Ok(())
     }
 
     fn rewrite_external_instructions(&mut self) {
@@ -1477,7 +1568,7 @@ pub fn apply_reachability_and_static_linking(
 
     let mut linker = StaticLinker::new(program, dependency_programs);
     linker.seed_roots();
-    linker.discover_reachable();
+    linker.discover_reachable()?;
     linker.rewrite_external_instructions();
     linker.prune_and_remap();
     compact_program_vtables(

@@ -576,6 +576,46 @@ pub fn synthesize_lambda_function(
     static_layout: Option<&StaticLayout>,
     synthesized_functions: Option<&mut Vec<CompiledFunction>>,
 ) -> Result<CompiledFunction, EmissionError> {
+    synthesize_lambda_function_with_context(
+        lambda_id,
+        lambda,
+        captured_vars,
+        pool,
+        node_types,
+        sources,
+        class_layouts,
+        function_ids,
+        direct_method_targets,
+        resolved_call_targets,
+        static_layout,
+        synthesized_functions,
+        None,
+        None,
+    )
+}
+
+/// Synthesizes a callable bytecode function descriptor for a lambda expression using canonical
+/// `@lambda_<id>` naming and optional package qualification / external mangling context.
+///
+/// # Errors
+/// Returns `EmissionError` if bytecode emission exceeds register or constant pool bounds.
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_lambda_function_with_context(
+    lambda_id: u32,
+    lambda: &Expression,
+    captured_vars: &[String],
+    pool: &mut ConstantPoolBuilder,
+    node_types: Option<&HashMap<Span, Type>>,
+    sources: Option<&[String]>,
+    class_layouts: Option<&HashMap<String, ClassLayout>>,
+    function_ids: Option<&HashMap<String, u32>>,
+    direct_method_targets: Option<&HashMap<(u32, usize), u32>>,
+    resolved_call_targets: Option<&HashMap<Span, u32>>,
+    static_layout: Option<&StaticLayout>,
+    synthesized_functions: Option<&mut Vec<CompiledFunction>>,
+    package_prefix: Option<&str>,
+    external_mangler: Option<&crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
+) -> Result<CompiledFunction, EmissionError> {
     if let Expression::Lambda {
         span,
         parameters,
@@ -583,7 +623,13 @@ pub fn synthesize_lambda_function(
         ..
     } = lambda
     {
-        let symbol = format!("<lambda_{lambda_id}>");
+        let leaf_symbol = solix_common::lambda_member_name(lambda_id as usize);
+        let symbol = package_prefix
+            .filter(|prefix| !prefix.trim().is_empty())
+            .map_or_else(
+                || leaf_symbol.clone(),
+                |prefix| solix_common::qualify_with_package(prefix, &leaf_symbol),
+            );
         let param_count = parameters.len() as u16;
         let mut func = CompiledFunction::new(symbol, span.id, param_count, 0);
         let mut allocator = RegisterAllocator::new(param_count);
@@ -653,6 +699,12 @@ pub fn synthesize_lambda_function(
             }
             if let Some(synth) = synthesized_functions {
                 emitter = emitter.with_synthesized_functions(synth);
+            }
+            if let Some(prefix) = package_prefix.filter(|value| !value.trim().is_empty()) {
+                emitter = emitter.with_package_prefix(prefix);
+            }
+            if let Some(mangler) = external_mangler {
+                emitter = emitter.with_external_mangler(mangler);
             }
             if let LambdaBody::Block(block) = body {
                 emitter.populate_reassigned_locals_from_block(block);

@@ -146,7 +146,7 @@ fn test_closure_packing_and_synthesized_lambda() {
     // Verify synthesized lambda function
     assert_eq!(synthesized_funcs.len(), 1);
     let lambda_func = &synthesized_funcs[0];
-    assert_eq!(lambda_func.symbol, "<lambda_1>");
+    assert_eq!(lambda_func.symbol, "@lambda_1");
     assert_eq!(lambda_func.param_count, 1);
 
     // Lambda first instruction must unpack captures

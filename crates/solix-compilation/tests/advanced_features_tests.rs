@@ -349,7 +349,7 @@ fn test_operator_overload_binary_expression_call() {
     );
 
     let mut function_ids = HashMap::new();
-    function_ids.insert("Vec2::operator_+".to_string(), 42);
+    function_ids.insert("Vec2::@op_+".to_string(), 42);
 
     let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
         .with_sources(&sources)
@@ -433,17 +433,15 @@ int32 main() {
 
     // Verify constructor, super call chaining, operator overload, and main are compiled
     assert!(
-        symbols.iter().any(|s| s.starts_with("Base::constructor")),
+        symbols.iter().any(|s| s.starts_with("Base::@ctor")),
         "Base ctor compiled"
     );
     assert!(
-        symbols
-            .iter()
-            .any(|s| s.starts_with("Derived::constructor")),
+        symbols.iter().any(|s| s.starts_with("Derived::@ctor")),
         "Derived ctor compiled"
     );
     assert!(
-        symbols.contains(&"Derived::operator_+"),
+        symbols.contains(&"Derived::@op_+"),
         "Derived operator+ compiled"
     );
     assert!(symbols.contains(&"main"), "main compiled");
@@ -451,7 +449,7 @@ int32 main() {
     // Inspect Derived constructor for super windowed call
     let derived_ctor = funcs
         .iter()
-        .find(|f| f.symbol.starts_with("Derived::constructor"))
+        .find(|f| f.symbol.starts_with("Derived::@ctor"))
         .unwrap();
     let has_super_call = derived_ctor
         .instructions
@@ -459,7 +457,7 @@ int32 main() {
         .any(|i| i.opcode(0).ok() == Some(OpCode::CallDirect));
     assert!(
         has_super_call,
-        "Derived constructor must contain CallDirect to Base::constructor"
+        "Derived constructor must contain CallDirect to Base::@ctor"
     );
 
     // Inspect main function for Sizeof (LoadI32), Default (LoadI32 0), and Enum variant (LoadI32 1)

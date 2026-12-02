@@ -44,6 +44,11 @@ pub struct Emitter<'ctx> {
     pub finally_stack: Vec<crate::phases::parser::statements::control_flow::BlockStatement>,
     /// Optional symbol of the enclosing class currently being emitted.
     pub enclosing_class: Option<String>,
+    /// Optional effective package prefix for the active source file (e.g. `"pong"` or `"pong::physics"`).
+    pub package_prefix: Option<String>,
+    /// Optional content-addressed `<pkg>#<sha256_16>::...` external symbol mangler.
+    pub external_mangler:
+        Option<&'ctx crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
     /// Local variable names initialized with guaranteed non-null references and never reassigned.
     pub non_null_locals: HashSet<String>,
     /// Local variable names that may be reassigned or declared nullable within the current function.
@@ -72,6 +77,8 @@ impl<'ctx> Emitter<'ctx> {
             synthesized_functions: None,
             finally_stack: Vec::new(),
             enclosing_class: None,
+            package_prefix: None,
+            external_mangler: None,
             non_null_locals: HashSet::new(),
             unsafe_non_null_locals: HashSet::new(),
         }
@@ -229,6 +236,82 @@ impl<'ctx> Emitter<'ctx> {
     pub fn with_enclosing_class(mut self, enclosing_class: impl Into<String>) -> Self {
         self.enclosing_class = Some(enclosing_class.into());
         self
+    }
+
+    /// Attaches the effective package prefix for qualifying synthesized lambda symbols.
+    #[must_use]
+    pub fn with_package_prefix(mut self, package_prefix: impl Into<String>) -> Self {
+        let prefix = package_prefix.into();
+        if !prefix.trim().is_empty() {
+            self.package_prefix = Some(prefix);
+        }
+        self
+    }
+
+    /// Attaches the content-addressed external dependency mangler.
+    #[must_use]
+    pub fn with_external_mangler(
+        mut self,
+        external_mangler: &'ctx crate::phases::emitter::external_mangler::ExternalSymbolMangler,
+    ) -> Self {
+        self.external_mangler = Some(external_mangler);
+        self
+    }
+
+    pub(crate) fn mangle_extern_class_symbol(&self, class_symbol: &str) -> String {
+        self.external_mangler.map_or_else(
+            || class_symbol.to_string(),
+            |mangler| mangler.mangle_extern_class(class_symbol),
+        )
+    }
+
+    pub(crate) fn mangle_extern_static_symbol(&self, static_symbol: &str) -> String {
+        self.external_mangler.map_or_else(
+            || static_symbol.to_string(),
+            |mangler| mangler.mangle_extern_static(static_symbol),
+        )
+    }
+
+    pub(crate) fn mangle_extern_constructor_call(
+        &self,
+        class_symbol: &str,
+        arguments: &[Expression],
+    ) -> String {
+        let arg_types: Vec<Type> = arguments
+            .iter()
+            .map(|arg| self.query_type(arg.span()))
+            .collect();
+        let (_, _, compact_sigs) = self.build_signature_variants(arguments);
+        if let Some(mangler) = self.external_mangler {
+            mangler.mangle_extern_constructor(class_symbol, &arg_types, Some(&compact_sigs))
+        } else if arguments.is_empty() {
+            format!("{class_symbol}::{}/0", solix_common::CTOR_SYMBOL)
+        } else {
+            format!(
+                "{class_symbol}::{}({compact_sigs})",
+                solix_common::CTOR_SYMBOL
+            )
+        }
+    }
+
+    pub(crate) fn mangle_extern_function_call(
+        &self,
+        base_symbol: &str,
+        arguments: &[Expression],
+        arity: usize,
+    ) -> String {
+        let arg_types: Vec<Type> = arguments
+            .iter()
+            .map(|arg| self.query_type(arg.span()))
+            .collect();
+        let (_, _, compact_sigs) = self.build_signature_variants(arguments);
+        if let Some(mangler) = self.external_mangler {
+            mangler.mangle_extern_call(base_symbol, &arg_types, arity, Some(&compact_sigs))
+        } else if arguments.is_empty() {
+            format!("{base_symbol}/{arity}")
+        } else {
+            format!("{base_symbol}({compact_sigs})")
+        }
     }
 
     /// Attaches precomputed devirtualized concrete method targets `(vtable_id, slot) -> func_id`.
@@ -533,7 +616,8 @@ impl<'ctx> Emitter<'ctx> {
                 {
                     Err(EmissionError::SymbolNotFound { symbol: name })
                 } else {
-                    let const_idx = self.pool.add_string(&name)?;
+                    let mangled_static = self.mangle_extern_static_symbol(&name);
+                    let const_idx = self.pool.add_string(&mangled_static)?;
                     let dst = self.resolve_dst(target_reg)?;
                     self.emit_instruction(
                         Instruction::format_b(OpCode::GetStaticGlobal, 0, dst, const_idx as u32),
@@ -722,7 +806,8 @@ impl<'ctx> Emitter<'ctx> {
                 {
                     return Err(EmissionError::SymbolNotFound { symbol: full_sym });
                 } else {
-                    let const_idx = self.pool.add_string(&full_sym)?;
+                    let mangled_static = self.mangle_extern_static_symbol(&full_sym);
+                    let const_idx = self.pool.add_string(&mangled_static)?;
                     self.emit_instruction(
                         Instruction::format_b(OpCode::GetStaticGlobal, 0, dst, const_idx as u32),
                         Some(*span),
@@ -1168,7 +1253,8 @@ impl<'ctx> Emitter<'ctx> {
                         Some(*span),
                     );
                 } else {
-                    let const_idx = self.pool.add_string(&resolved_class_name)?;
+                    let extern_class_symbol = self.mangle_extern_class_symbol(&resolved_class_name);
+                    let const_idx = self.pool.add_string(&extern_class_symbol)?;
                     self.emit_instruction(
                         Instruction::format_b(OpCode::AllocObjectExtern, 0, dst, const_idx as u32),
                         Some(*span),
@@ -1187,19 +1273,15 @@ impl<'ctx> Emitter<'ctx> {
                 }
 
                 let arity = arguments.len();
-                let ctor_sym_arity = if arguments.is_empty() {
-                    format!("{resolved_class_name}::constructor/0")
-                } else {
-                    let (_, _, compact_sigs) = self.build_signature_variants(arguments);
-                    format!("{resolved_class_name}::constructor({compact_sigs})")
-                };
+                let ctor_sym_arity =
+                    self.mangle_extern_constructor_call(&resolved_class_name, arguments);
                 let mut candidate_bases = vec![resolved_class_name.as_str(), simple.as_str()];
                 if !qualified_simple.is_empty() {
                     candidate_bases.push(qualified_simple.as_str());
                 }
                 let ctor_id = self.resolve_typed_function_id(
                     &candidate_bases,
-                    "constructor",
+                    solix_common::CTOR_SYMBOL,
                     arguments,
                     *span,
                     true,
@@ -1333,12 +1415,11 @@ impl<'ctx> Emitter<'ctx> {
                                 Some(*span),
                             );
                         } else {
-                            let mangled_sym = if arguments.is_empty() {
-                                format!("{super_method_sym}/{total_args}")
-                            } else {
-                                let (_, _, compact_sigs) = self.build_signature_variants(arguments);
-                                format!("{super_method_sym}({compact_sigs})")
-                            };
+                            let mangled_sym = self.mangle_extern_function_call(
+                                &super_method_sym,
+                                arguments,
+                                total_args,
+                            );
                             let sym_idx = self.pool.add_string(&mangled_sym)?;
                             self.emit_instruction(
                                 Instruction::format_call(
@@ -1434,18 +1515,14 @@ impl<'ctx> Emitter<'ctx> {
                             );
                         } else {
                             let arity = arguments.len();
-                            let mangled_sym = if arguments.is_empty() {
-                                format!("{symbol_full}/{arity}")
-                            } else {
-                                let (_, _, compact_sigs) = self.build_signature_variants(arguments);
-                                format!("{symbol_full}({compact_sigs})")
-                            };
+                            let mangled_sym =
+                                self.mangle_extern_function_call(&symbol_full, arguments, arity);
                             let sym_idx = self.pool.add_string(&mangled_sym)?;
                             self.emit_instruction(
                                 Instruction::format_call(
                                     OpCode::CallExtern,
                                     dst,
-                                    sym_idx as u16,
+                                    sym_idx,
                                     arg_base,
                                     arguments.len() as u8,
                                 ),
@@ -1691,18 +1768,14 @@ impl<'ctx> Emitter<'ctx> {
                             );
                         } else {
                             let arity = arguments.len();
-                            let mangled_name = if arguments.is_empty() {
-                                format!("{func_name}/{arity}")
-                            } else {
-                                let (_, _, compact_sigs) = self.build_signature_variants(arguments);
-                                format!("{func_name}({compact_sigs})")
-                            };
+                            let mangled_name =
+                                self.mangle_extern_function_call(&func_name, arguments, arity);
                             let sym_idx = self.pool.add_string(&mangled_name)?;
                             self.emit_instruction(
                                 Instruction::format_call(
                                     OpCode::CallExtern,
                                     dst,
-                                    sym_idx as u16,
+                                    sym_idx,
                                     arg_base,
                                     arguments.len() as u8,
                                 ),
@@ -1780,31 +1853,37 @@ impl<'ctx> Emitter<'ctx> {
                 let (lambda_id, placeholder_idx) = if let Some(ref mut funcs) = synth {
                     let idx = funcs.len();
                     let id = base_func_id + idx as u32;
-                    funcs.push(CompiledFunction::new(
-                        format!("<lambda_{id}>"),
-                        span.id,
-                        0,
-                        0,
-                    ));
+                    let leaf_symbol = solix_common::lambda_member_name(id as usize);
+                    let placeholder_symbol = self
+                        .package_prefix
+                        .as_deref()
+                        .filter(|prefix| !prefix.trim().is_empty())
+                        .map_or(leaf_symbol.clone(), |prefix| {
+                            solix_common::qualify_with_package(prefix, &leaf_symbol)
+                        });
+                    funcs.push(CompiledFunction::new(placeholder_symbol, span.id, 0, 0));
                     (id, Some(idx))
                 } else {
                     (base_func_id, None)
                 };
 
-                let lambda_func = crate::phases::emitter::closures::synthesize_lambda_function(
-                    lambda_id,
-                    lambda_expr,
-                    &captured_vars,
-                    self.pool,
-                    self.node_types,
-                    self.sources,
-                    self.class_layouts,
-                    self.function_ids,
-                    self.direct_method_targets,
-                    self.resolved_call_targets,
-                    self.static_layout,
-                    synth.as_deref_mut(),
-                )?;
+                let lambda_func =
+                    crate::phases::emitter::closures::synthesize_lambda_function_with_context(
+                        lambda_id,
+                        lambda_expr,
+                        &captured_vars,
+                        self.pool,
+                        self.node_types,
+                        self.sources,
+                        self.class_layouts,
+                        self.function_ids,
+                        self.direct_method_targets,
+                        self.resolved_call_targets,
+                        self.static_layout,
+                        synth.as_deref_mut(),
+                        self.package_prefix.as_deref(),
+                        self.external_mangler,
+                    )?;
 
                 if let Some(ref mut funcs) = synth {
                     if let Some(idx) = placeholder_idx {
@@ -2260,6 +2339,7 @@ impl<'ctx> Emitter<'ctx> {
                 right_simple_type
             };
 
+            let operator_member = solix_common::op_member_name(operator_symbol);
             let mut operator_candidates = Vec::new();
             for class_prefix in [
                 &colon_class_name,
@@ -2272,8 +2352,7 @@ impl<'ctx> Emitter<'ctx> {
                     &right_simple_type.to_string(),
                     &right_alt_type.to_string(),
                 ] {
-                    let candidate =
-                        format!("{class_prefix}::operator_{operator_symbol}({argument_type})");
+                    let candidate = format!("{class_prefix}::{operator_member}({argument_type})");
                     if !operator_candidates.contains(&candidate) {
                         operator_candidates.push(candidate);
                     }
@@ -2286,7 +2365,7 @@ impl<'ctx> Emitter<'ctx> {
                 symbol_name,
                 &simple_class_name.to_string(),
             ] {
-                let candidate = format!("{class_prefix}::operator_{operator_symbol}");
+                let candidate = format!("{class_prefix}::{operator_member}");
                 if !operator_candidates.contains(&candidate) {
                     operator_candidates.push(candidate);
                 }
@@ -2299,7 +2378,22 @@ impl<'ctx> Emitter<'ctx> {
                         .find_map(|candidate| ids.get(candidate))
                 })
                 .copied();
-            if let Some(callee_id) = func_id {
+            let is_builtin_string_class = matches!(simple_class_name, "string" | "String")
+                && (symbol_name == "std.string"
+                    || symbol_name == "std::string"
+                    || symbol_name == "string");
+            let is_external_operator = func_id.is_none()
+                && !is_builtin_string_class
+                && (self
+                    .external_mangler
+                    .is_some_and(|mangler| mangler.is_external_class(symbol_name))
+                    || self.class_layouts.is_some_and(|layouts| {
+                        layouts
+                            .get(symbol_name)
+                            .or_else(|| layouts.get(simple_class_name))
+                            .is_some_and(|layout| layout.is_extern)
+                    }));
+            if func_id.is_some() || is_external_operator {
                 let register_left = self.emit_expression(left, None)?;
                 let register_right = self.emit_expression(right, None)?;
                 let window_size = 2; // this, rhs
@@ -2312,16 +2406,35 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::Mov, 0, arg_base + 1, register_right, 0),
                     Some(span),
                 );
-                self.emit_instruction(
-                    Instruction::format_call(
-                        OpCode::CallDirect,
-                        dst,
-                        callee_id as u16,
-                        arg_base,
-                        window_size as u8,
-                    ),
-                    Some(span),
-                );
+                if let Some(callee_id) = func_id {
+                    self.emit_instruction(
+                        Instruction::format_call(
+                            OpCode::CallDirect,
+                            dst,
+                            callee_id as u16,
+                            arg_base,
+                            window_size as u8,
+                        ),
+                        Some(span),
+                    );
+                } else {
+                    let mangled_op_sym = self.mangle_extern_function_call(
+                        &format!("{symbol_name}::{operator_member}"),
+                        std::slice::from_ref(right),
+                        1,
+                    );
+                    let sym_idx = self.pool.add_string(&mangled_op_sym)?;
+                    self.emit_instruction(
+                        Instruction::format_call(
+                            OpCode::CallExtern,
+                            dst,
+                            sym_idx as u16,
+                            arg_base,
+                            window_size as u8,
+                        ),
+                        Some(span),
+                    );
+                }
                 if self.query_type(left.span()).is_reference_type()
                     && !self.is_borrowed_reference(left)
                 {
@@ -3366,7 +3479,8 @@ impl<'ctx> Emitter<'ctx> {
                 self.allocator.free_temp(r_val);
                 return Ok(());
             } else {
-                let const_idx = self.pool.add_string(&name)?;
+                let mangled_static = self.mangle_extern_static_symbol(&name);
+                let const_idx = self.pool.add_string(&mangled_static)?;
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
@@ -3434,7 +3548,8 @@ impl<'ctx> Emitter<'ctx> {
                     Some(*mem_span),
                 );
             } else {
-                let const_idx = self.pool.add_string(&full_sym)?;
+                let mangled_static = self.mangle_extern_static_symbol(&full_sym);
+                let const_idx = self.pool.add_string(&mangled_static)?;
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStaticGlobal, 0, r_val, const_idx as u32),
                     Some(*mem_span),

@@ -95,20 +95,32 @@ pub fn is_init_symbol(symbol: &str) -> bool {
     leaf == INIT_SYMBOL
 }
 
-/// Returns `true` when `clean_symbol` (without parameter list or `/arity`) denotes a class constructor.
+/// Returns `true` when `clean_symbol` (with or without parameter list or `/arity`) denotes a class constructor.
 #[must_use]
-pub fn is_ctor_symbol(clean_symbol: &str) -> bool {
-    let normalized = clean_symbol.replace('.', "::");
+pub fn is_ctor_symbol(symbol: &str) -> bool {
+    let clean = strip_signature_and_arity(symbol);
+    let normalized = clean.replace('.', "::");
     let leaf = normalized.rsplit("::").next().unwrap_or(&normalized);
     leaf == CTOR_SYMBOL
 }
 
-/// Returns `true` when `clean_symbol` (without parameter list or `/arity`) denotes a class destructor.
+/// Returns `true` when `symbol` (with or without parameter list or `/arity`) denotes a class destructor.
 #[must_use]
-pub fn is_dtor_symbol(clean_symbol: &str) -> bool {
-    let normalized = clean_symbol.replace('.', "::");
+pub fn is_dtor_symbol(symbol: &str) -> bool {
+    let clean = strip_signature_and_arity(symbol);
+    let normalized = clean.replace('.', "::");
     let leaf = normalized.rsplit("::").next().unwrap_or(&normalized);
     leaf == DTOR_SYMBOL
+}
+
+fn strip_signature_and_arity(symbol: &str) -> &str {
+    let without_sig = symbol.split('(').next().unwrap_or(symbol);
+    if let Some((base_part, arity_part)) = without_sig.rsplit_once('/')
+        && arity_part.parse::<usize>().is_ok()
+    {
+        return base_part;
+    }
+    without_sig
 }
 
 /// Returns `true` when `symbol` denotes a compiler-synthesized module-internal function

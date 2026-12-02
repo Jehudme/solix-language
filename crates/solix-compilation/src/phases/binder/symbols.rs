@@ -184,6 +184,10 @@ pub struct SymbolTable {
     pub cli_linked_packages: HashSet<String>,
     /// Optional active enclosing package context overriding `file_packages` (e.g. while checking a qualified class).
     pub active_package: Option<String>,
+    /// Root package name configured for the project/target (`""` when compiling unanchored snippets).
+    pub root_package: String,
+    /// Source IDs synthesized from external dependency API metadata (exempt from local root-package ownership).
+    pub external_source_ids: HashSet<u16>,
 }
 
 impl SymbolTable {
@@ -212,6 +216,8 @@ impl SymbolTable {
             package_namespace_segments: HashSet::new(),
             cli_linked_packages: HashSet::new(),
             active_package: None,
+            root_package: String::new(),
+            external_source_ids: HashSet::new(),
         }
     }
 

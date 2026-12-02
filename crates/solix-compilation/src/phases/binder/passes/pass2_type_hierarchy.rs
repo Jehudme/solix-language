@@ -1137,8 +1137,11 @@ pub fn execute_pass2_type_hierarchy(
             symbol_table.active_package = class_package;
         }
 
-        let mut class_layout =
-            ClassLayout::new(class_symbol_id, class_name.clone(), current_vtable_id);
+        let mut class_layout = ClassLayout::new(
+            class_symbol_id,
+            effective_class_name.clone(),
+            current_vtable_id,
+        );
         class_layout.is_extern = class_declaration.modifiers.contains(&Modifier::Extern);
         let mut current_field_offset = 8usize; // Initial 8 bytes for object metadata header
         let mut child_symbol_ids = Vec::new();
@@ -1801,10 +1804,12 @@ pub fn execute_pass2_type_hierarchy(
                         .collect();
                     let constructor_symbol = SymbolEntry {
                         id: SymbolId(0),
-                        name: "constructor".to_string(),
+                        name: solix_common::CTOR_SYMBOL.to_string(),
                         fully_qualified_name: format!(
-                            "{effective_class_name}::constructor/{arity}"
-                        ),
+                            "{effective_class_name}::{} /{arity}",
+                            solix_common::CTOR_SYMBOL
+                        )
+                        .replace(" /", "/"),
                         source_id,
                         span: constructor_declaration.span,
                         modifiers: constructor_declaration.modifiers.clone(),
@@ -1825,8 +1830,11 @@ pub fn execute_pass2_type_hierarchy(
                 ClassMember::Destructor(destructor_declaration) => {
                     let destructor_symbol = SymbolEntry {
                         id: SymbolId(0),
-                        name: "destructor".to_string(),
-                        fully_qualified_name: format!("{effective_class_name}::~destructor"),
+                        name: solix_common::DTOR_SYMBOL.to_string(),
+                        fully_qualified_name: format!(
+                            "{effective_class_name}::{}",
+                            solix_common::DTOR_SYMBOL
+                        ),
                         source_id,
                         span: destructor_declaration.span,
                         modifiers: Vec::new(),
@@ -1859,9 +1867,8 @@ pub fn execute_pass2_type_hierarchy(
                         }
                     }
 
-                    let operator_name = format!(
-                        "operator_{}",
-                        operator_declaration.operator_token.as_static_str()
+                    let operator_name = solix_common::op_member_name(
+                        operator_declaration.operator_token.as_static_str(),
                     );
                     let return_type = resolve_type_annotation(
                         source_id,
