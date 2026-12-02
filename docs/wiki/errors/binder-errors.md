@@ -1,4 +1,4 @@
-# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0325`)
+# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0326`)
 
 This section documents all semantic binding and type-checking diagnostics emitted by [`crates/solix-compilation/src/phases/binder/`](../../../crates/solix-compilation/src/phases/binder) and defined in [`BindingError`](../../../crates/solix-compilation/src/diagnostics/binding.rs).
 
@@ -1083,4 +1083,30 @@ This section documents all semantic binding and type-checking diagnostics emitte
     release:
       kind: library    # Defaults embed_ast: true
       optimization_level: 3
+  ```
+
+---
+
+### `E0326`: Package Ownership Mismatch
+* **Cause:** A source file declared a `package <name>;` header whose top-level root segment does not match the project's root package (`configuration.name` in `manifest.yaml`, `--name`, or standalone inferred root package).
+* **Help:** Declare `package <root_package>;` or a subpackage `<root_package>.<submodule>;`, or omit the `package` statement to inherit the root package automatically.
+* **Invalid Solix Code (inside root project `my_app`):**
+  ```solix
+  package rogue_pkg;
+
+  public class Helper {
+      public static int32 value() {
+          return 1;
+      }
+  }
+  ```
+* **Fixed Solix Code:**
+  ```solix
+  package my_app.helpers;
+
+  public class Helper {
+      public static int32 value() {
+          return 1;
+      }
+  }
   ```
