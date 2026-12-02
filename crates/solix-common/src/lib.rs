@@ -16,7 +16,7 @@ pub use bytecode::{
     BinaryProgram, CompiledClass, CompiledFunction, ConstantPool, ConstantPoolValue,
     DeclarationModifier, ExceptionHandlerEntry, ExportManifest, ExportedClass, ExportedField,
     ExportedFunction, ExportedGenericTemplate, ExportedParameter, ExportedStatic, Instruction,
-    OpCode, SourceMapEntry, extract_api_manifest,
+    JitMode, OpCode, SourceMapEntry, extract_api_manifest,
 };
 pub use cache::{
     CachedPackageMeta, FilesystemPackageCache, InMemoryPackageCache, NoopPackageCache,

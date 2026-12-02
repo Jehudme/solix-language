@@ -14,7 +14,7 @@ pub use binary::{
 };
 pub use class::CompiledClass;
 pub use function::{
-    CompiledFunction, ExceptionHandlerEntry, LocalVariableDebugInfo, SourceMapEntry,
+    CompiledFunction, ExceptionHandlerEntry, JitMode, LocalVariableDebugInfo, SourceMapEntry,
 };
 pub use instruction::Instruction;
 pub use manifest::{

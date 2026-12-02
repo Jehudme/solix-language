@@ -6,6 +6,44 @@ use crate::bytecode::instruction::Instruction;
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 
+/// Execution mode for the Cranelift JIT backend.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JitMode {
+    /// Interpreter only (`fast.rs`).
+    Off = 0,
+    /// Start in `fast.rs` and JIT-compile hot or loop-bearing functions (default).
+    #[default]
+    Tiered = 1,
+    /// JIT-compile eligible functions immediately on first invocation.
+    Eager = 2,
+}
+
+impl JitMode {
+    /// Converts a serialized 1-byte `SLXB` JIT mode tag into a [`JitMode`].
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Off),
+            1 => Some(Self::Tiered),
+            2 => Some(Self::Eager),
+            _ => None,
+        }
+    }
+
+    /// Parses a case-insensitive CLI or manifest JIT mode string (`"off"`, `"tiered"`, `"eager"`).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "tiered" => Some(Self::Tiered),
+            "eager" => Some(Self::Eager),
+            _ => None,
+        }
+    }
+}
+
 /// Zero-cost exception handler table entry defining PC ranges and catch/finally targets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExceptionHandlerEntry {
@@ -90,6 +128,9 @@ pub struct CompiledFunction {
     /// Whether this function or method was declared `public`.
     #[serde(default = "default_true")]
     pub is_public: bool,
+    /// Per-function JIT compilation policy (`Off`, `Tiered`, or `Eager`).
+    #[serde(default)]
+    pub jit_mode: JitMode,
     /// Declared return type of this function/method.
     #[serde(default)]
     pub return_type: crate::types::Type,
@@ -119,6 +160,7 @@ impl CompiledFunction {
             source_map: Vec::new(),
             local_variables: Vec::new(),
             is_public: true,
+            jit_mode: JitMode::Tiered,
             return_type: crate::types::Type::default(),
             parameter_types: Vec::new(),
         }
