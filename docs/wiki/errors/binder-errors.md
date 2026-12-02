@@ -1,4 +1,4 @@
-# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0323`)
+# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0324`)
 
 This section documents all semantic binding and type-checking diagnostics emitted by [`crates/solix-compilation/src/phases/binder/`](../../../crates/solix-compilation/src/phases/binder) and defined in [`BindingError`](../../../crates/solix-compilation/src/diagnostics/binding.rs).
 
@@ -1038,4 +1038,27 @@ This section documents all semantic binding and type-checking diagnostics emitte
   ```solix
   interface AlphaProtocol {}
   interface BetaProtocol extends AlphaProtocol {}
+  ```
+
+---
+
+### `E0324`: Invalid Expression Statement
+* **Cause:** A standalone expression statement evaluates a pure or uninvoked expression (such as a bare function identifier without `()`, a variable name, a literal, an enum variant, or an arithmetic expression) that produces no side effects.
+* **Help:** Only expressions with side effects (calls, assignments, `'++'`/`'--'`, or `'new'`) can be used as standalone statements.
+* **Bad Code:**
+  ```solix
+  void init_audio() {}
+  int32 main() {
+      init_audio; // Missing ()
+      42;         // Pure literal discarded
+      return 0;
+  }
+  ```
+* **Fixed Code:**
+  ```solix
+  void init_audio() {}
+  int32 main() {
+      init_audio();
+      return 0;
+  }
   ```
