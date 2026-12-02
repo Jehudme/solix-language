@@ -311,10 +311,34 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     let mut synthesized_lambdas: Vec<CompiledFunction> = Vec::new();
     let root_package = context.options.package_name.trim().replace('.', "::");
     let local_symbol_names = collect_local_symbol_names(context, &root_package);
-    let external_mangler = ExternalSymbolMangler::from_dependencies(
-        &context.options.dependency_binaries,
-        local_symbol_names,
-    );
+    let visible_dependencies: Vec<BinaryProgram>;
+    let mangler_dependencies = if context.visible_packages.is_empty() {
+        &context.options.dependency_binaries
+    } else {
+        visible_dependencies = context
+            .options
+            .dependency_binaries
+            .iter()
+            .filter(|dep| {
+                let dep_pkg = if !dep.package_name.is_empty() {
+                    dep.package_name.as_str()
+                } else {
+                    dep.export_manifest.package_name.as_str()
+                };
+                context.visible_packages.get(dep_pkg).is_some_and(|entry| {
+                    if !entry.sha256.is_empty() {
+                        dep.compute_sha256() == entry.sha256
+                    } else {
+                        true
+                    }
+                })
+            })
+            .cloned()
+            .collect();
+        &visible_dependencies
+    };
+    let external_mangler =
+        ExternalSymbolMangler::from_dependencies(mangler_dependencies, local_symbol_names);
 
     // 1. Collect static fields across all compilation units
     let mut static_decls = Vec::new();

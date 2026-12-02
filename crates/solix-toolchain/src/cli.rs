@@ -1540,6 +1540,10 @@ pub struct AddArgs {
     #[arg(long = "dep-profile", default_value = "release")]
     pub dep_profile: String,
 
+    /// Dependency re-export visibility ("private" or "public") [default: "private"]
+    #[arg(long, value_parser = ["private", "public"], default_value = "private")]
+    pub visibility: String,
+
     /// Optional package store root directory override
     #[arg(long)]
     pub pkg_dir: Option<PathBuf>,

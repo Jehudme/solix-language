@@ -322,6 +322,25 @@ impl CompilationOptions {
     }
 }
 
+/// Pre-compilation entry in the flat visible-package dictionary for the active unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisiblePackageEntry {
+    /// Bare package name (`"solix"`, `"raylib"`).
+    pub package_name: String,
+    /// Resolved semantic package version.
+    pub version: solix_common::solver::PackageVersion,
+    /// Optional resolved build profile.
+    pub profile: Option<String>,
+    /// Full 64-hex-char SHA-256 digest computed once from container raw bytes.
+    pub sha256: String,
+    /// Truncated 16-hex-char SHA-256 identity prefix used in `<pkg>#<hash16>::...`.
+    pub hash16: String,
+    /// `true` when declared directly by this compilation unit.
+    pub is_direct: bool,
+    /// `true` when exposed along an unbroken `public` chain (safe for `kind: library` public APIs).
+    pub is_public_reexport: bool,
+}
+
 /// Global compilation state tracking registered source files and pipeline artifacts.
 #[derive(Debug)]
 pub struct CompilationContext {
@@ -347,8 +366,12 @@ pub struct CompilationContext {
     pub telemetry: Option<crate::telemetry::CompilerTelemetry>,
     /// Generic type-map blackboard for arbitrary phase and plugin state.
     pub extensions: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
-    /// Resolved package dependencies for this compilation unit, mapped by package name.
+    /// Direct dependency requirements recorded for this compilation unit's `export_manifest.dependencies`.
     pub dependencies_map: HashMap<String, DependencyRequirement>,
+    /// Pre-compile visible-package dictionary mapping bare package names to their unique active identity.
+    pub visible_packages: HashMap<String, VisiblePackageEntry>,
+    /// Maps external API `source_id` -> originating normalized package name.
+    pub external_source_packages: HashMap<u16, String>,
     /// Set of package names whose API sources have already been synthesized and loaded into context.
     pub loaded_api_packages: HashSet<String>,
     /// Set of package names provided directly via CLI dependency binaries (`-l` or positional CLI binaries).
@@ -417,6 +440,8 @@ impl CompilationContext {
             telemetry: None,
             extensions: HashMap::new(),
             dependencies_map: HashMap::new(),
+            visible_packages: HashMap::new(),
+            external_source_packages: HashMap::new(),
             loaded_api_packages: HashSet::new(),
             cli_linked_packages,
             external_source_ids: HashSet::new(),

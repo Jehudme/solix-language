@@ -71,7 +71,8 @@ fn test_dependency_resolution_phase_transitive_tree_resolution() {
     let math_v110 = create_dummy_library_binary("math", "1.1.0", Vec::new(), "add");
     let math_v130 = create_dummy_library_binary("math", "1.3.0", Vec::new(), "add");
 
-    let engine_req = DependencyRequirement::new("math", PackageVersion::new(1, 1, 0));
+    let engine_req = DependencyRequirement::new("math", PackageVersion::new(1, 1, 0))
+        .with_visibility(solix_common::DependencyVisibility::Public);
     let engine_v100 =
         create_dummy_library_binary("engine", "1.0.0", vec![engine_req], "init_engine");
 
@@ -118,10 +119,12 @@ fn test_dependency_resolution_phase_transitive_tree_resolution() {
         .expect("Compilation with transitive dependency resolution must succeed");
 
     assert!(context.dependencies_map.contains_key("engine"));
-    assert!(context.dependencies_map.contains_key("math"));
+    assert!(!context.dependencies_map.contains_key("math"));
+    assert!(context.visible_packages.contains_key("engine"));
+    assert!(context.visible_packages.contains_key("math"));
     // Math should be resolved to the highest compatible version: 1.3.0
     assert_eq!(
-        context.dependencies_map["math"].version,
+        context.visible_packages["math"].version,
         PackageVersion::new(1, 3, 0)
     );
 
@@ -129,16 +132,11 @@ fn test_dependency_resolution_phase_transitive_tree_resolution() {
         .emission_artifacts
         .expect("Emission artifacts must be present");
     let recorded_dependencies = &artifacts.program.export_manifest.dependencies;
-    assert_eq!(recorded_dependencies.len(), 2);
+    assert_eq!(recorded_dependencies.len(), 1);
     assert!(
         recorded_dependencies
             .iter()
             .any(|dep| dep.name == "engine" && dep.version == PackageVersion::new(1, 0, 0))
-    );
-    assert!(
-        recorded_dependencies
-            .iter()
-            .any(|dep| dep.name == "math" && dep.version == PackageVersion::new(1, 3, 0))
     );
 }
 
@@ -147,10 +145,12 @@ fn test_dependency_resolution_phase_diamond_incompatible_conflict_fails() {
     let core_v100 = create_dummy_library_binary("core", "1.0.0", Vec::new(), "core_init");
     let core_v200 = create_dummy_library_binary("core", "2.0.0", Vec::new(), "core_init");
 
-    let lib_a_req = DependencyRequirement::new("core", PackageVersion::new(1, 0, 0));
+    let lib_a_req = DependencyRequirement::new("core", PackageVersion::new(1, 0, 0))
+        .with_visibility(solix_common::DependencyVisibility::Public);
     let lib_a = create_dummy_library_binary("lib_a", "1.0.0", vec![lib_a_req], "do_a");
 
-    let lib_b_req = DependencyRequirement::new("core", PackageVersion::new(2, 0, 0));
+    let lib_b_req = DependencyRequirement::new("core", PackageVersion::new(2, 0, 0))
+        .with_visibility(solix_common::DependencyVisibility::Public);
     let lib_b = create_dummy_library_binary("lib_b", "1.0.0", vec![lib_b_req], "do_b");
 
     let mut solver = InMemoryModuleSolver::new();
@@ -203,8 +203,10 @@ fn test_dependency_resolution_phase_diamond_incompatible_conflict_fails() {
     );
     let diagnostics = result.unwrap_err();
     let has_incompatible_error = diagnostics.iter().any(|diagnostic| {
-        diagnostic.to_string().contains("E0289")
-            || diagnostic.to_string().contains("Conflicting major version")
+        let rendered = diagnostic.to_string();
+        rendered.contains("E0327")
+            || rendered.contains("VisiblePackageConflict")
+            || rendered.contains("visible")
     });
     assert!(
         has_incompatible_error,

@@ -37,8 +37,9 @@ pub use project::{
     resolve_expected_native_checksum, strip_windows_verbatim_prefix,
 };
 pub use solver::{
-    ClientModuleSolver, DependencyRequirement, InMemoryModuleSolver, ModuleSolver, PackageVersion,
-    SolvedPackage, SolverError, resolve_native_cache_dir, resolve_package_store_dir,
+    ClientModuleSolver, DependencyRequirement, DependencyVisibility, InMemoryModuleSolver,
+    ModuleSolver, PackageVersion, SolvedPackage, SolverError, resolve_native_cache_dir,
+    resolve_package_store_dir,
 };
 pub use span::Span;
 pub use tokens::{KEYWORDS, Token, TokenKind, lookup_keyword};

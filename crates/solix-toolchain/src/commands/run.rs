@@ -646,22 +646,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 ensure_bundled();
             }
             for resolved_dependency in deps {
-                let spec_string = if resolved_dependency.build_profile.is_empty() {
-                    format!(
-                        "{}@{}",
-                        resolved_dependency.package_name, resolved_dependency.version
-                    )
-                } else {
-                    format!(
-                        "{}@{}#{}",
-                        resolved_dependency.package_name,
-                        resolved_dependency.version,
-                        resolved_dependency.build_profile
-                    )
-                };
-                if let Ok(requirement) =
-                    solix_common::solver::DependencyRequirement::parse(&spec_string)
-                {
+                if let Ok(requirement) = resolved_dependency.to_requirement() {
                     compilation_options = compilation_options.with_dependency_spec(requirement);
                 }
             }

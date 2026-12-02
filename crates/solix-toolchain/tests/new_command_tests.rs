@@ -723,6 +723,7 @@ fn test_solix_init_and_add_dependency() {
         package: "raylib@5.5.0".to_string(),
         path: temp_dir.path().to_path_buf(),
         dep_profile: "release".to_string(),
+        visibility: "private".to_string(),
         pkg_dir: None,
     })
     .expect("execute_add");
@@ -740,6 +741,7 @@ fn test_solix_init_and_add_dependency() {
         package: "raylib@=<6.0.1".to_string(),
         path: temp_dir.path().to_path_buf(),
         dep_profile: "release".to_string(),
+        visibility: "private".to_string(),
         pkg_dir: None,
     });
     assert!(
@@ -777,6 +779,7 @@ fn test_solix_add_writes_exact_semver_matching_solver_when_installed() {
         package: "demo_pkg".to_string(),
         path: temp_dir.path().to_path_buf(),
         dep_profile: "release".to_string(),
+        visibility: "private".to_string(),
         pkg_dir: Some(store_dir.path().to_path_buf()),
     })
     .expect("execute_add");

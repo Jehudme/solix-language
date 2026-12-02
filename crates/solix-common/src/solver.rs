@@ -160,6 +160,53 @@ impl fmt::Display for PackageVersion {
     }
 }
 
+/// Controls whether a declared dependency is internal-only (`private`) or
+/// re-exported along an unbroken `public` dependency chain to downstream consumers.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyVisibility {
+    /// Internal implementation dependency (default); breaks transitive `public` exposure.
+    #[default]
+    Private,
+    /// Publicly re-exported dependency visible to direct downstream consumers.
+    Public,
+}
+
+impl DependencyVisibility {
+    /// Returns `true` when visibility is `Private`.
+    #[must_use]
+    pub const fn is_private(&self) -> bool {
+        matches!(self, Self::Private)
+    }
+
+    /// Returns `true` when visibility is `Public`.
+    #[must_use]
+    pub const fn is_public(&self) -> bool {
+        matches!(self, Self::Public)
+    }
+
+    /// Parses `"private"` or `"public"` (case-insensitive).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "private" => Some(Self::Private),
+            "public" => Some(Self::Public),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for DependencyVisibility {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Private => formatter.write_str("private"),
+            Self::Public => formatter.write_str("public"),
+        }
+    }
+}
+
 /// A named package dependency requirement (e.g. `raylib@1.2.0`, `raylib-debug@1.2.0`, or `solix@2.0.0#release#e3b0c4...`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DependencyRequirement {
@@ -173,6 +220,9 @@ pub struct DependencyRequirement {
     /// Exact SHA-256 hex digest of the dependency `.slxb` binary at compile time.
     #[serde(default)]
     pub sha256: String,
+    /// Dependency re-export visibility (`private` by default, skipped from serialization when `private`).
+    #[serde(default, skip_serializing_if = "DependencyVisibility::is_private")]
+    pub visibility: DependencyVisibility,
 }
 
 impl DependencyRequirement {
@@ -183,6 +233,7 @@ impl DependencyRequirement {
             profile: None,
             version,
             sha256: String::new(),
+            visibility: DependencyVisibility::Private,
         }
     }
 
@@ -200,15 +251,31 @@ impl DependencyRequirement {
         self
     }
 
+    /// Configures dependency re-export visibility (`Public` or `Private`).
+    #[must_use]
+    pub const fn with_visibility(mut self, visibility: DependencyVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
     /// Parses a requirement specification string formatted as:
     /// - `name[-profile]@version` (e.g. `raylib-debug@5.5.0`, `raylib@5.5.0`)
     /// - `name@version#profile` (e.g. `raylib@5.5.0#debug`)
     /// - `name@version#sha256` or `name@version#profile#sha256`
+    /// - Any of the above optionally suffixed with `:public` or `:private`
     ///
     /// # Errors
     /// Returns a [`SolverError`] if the format is invalid or version parsing fails.
     pub fn parse(specification: &str) -> Result<Self, SolverError> {
-        let trimmed_spec = specification.trim();
+        let initial_trimmed = specification.trim();
+        let (trimmed_spec, visibility) =
+            if let Some(prefix) = initial_trimmed.strip_suffix(":public") {
+                (prefix.trim(), DependencyVisibility::Public)
+            } else if let Some(prefix) = initial_trimmed.strip_suffix(":private") {
+                (prefix.trim(), DependencyVisibility::Private)
+            } else {
+                (initial_trimmed, DependencyVisibility::Private)
+            };
         let parts: Vec<&str> = trimmed_spec.split('@').collect();
 
         if parts.len() != 2 {
@@ -290,6 +357,7 @@ impl DependencyRequirement {
             profile: effective_profile,
             version: parsed_version,
             sha256: sha256_str,
+            visibility,
         })
     }
 }
@@ -301,10 +369,23 @@ impl fmt::Display for DependencyRequirement {
         } else {
             self.name.clone()
         };
-        if self.sha256.is_empty() {
-            write!(formatter, "{}@{}", base_name, self.version)
+        let visibility_suffix = if self.visibility.is_public() {
+            ":public"
         } else {
-            write!(formatter, "{}@{}#{}", base_name, self.version, self.sha256)
+            ""
+        };
+        if self.sha256.is_empty() {
+            write!(
+                formatter,
+                "{}@{}{visibility_suffix}",
+                base_name, self.version
+            )
+        } else {
+            write!(
+                formatter,
+                "{}@{}#{}{visibility_suffix}",
+                base_name, self.version, self.sha256
+            )
         }
     }
 }
@@ -398,6 +479,20 @@ pub trait ModuleSolver: Send + Sync + fmt::Debug {
 
     /// Finds and loads the absolute highest installed version of `package_name`.
     fn resolve_latest(&self, package_name: &str) -> Result<SolvedPackage, SolverError>;
+
+    /// Resolves a compatible package matching an explicit SHA-256 content digest when present.
+    ///
+    /// Falls back to [`ModuleSolver::resolve_compatible`] when `expected_sha256` is empty or
+    /// no exact digest match is indexed so callers still trigger deterministic checksum diagnostics.
+    fn resolve_by_sha256(
+        &self,
+        package_name: &str,
+        min_version: PackageVersion,
+        expected_sha256: &str,
+    ) -> Result<SolvedPackage, SolverError> {
+        let _ = expected_sha256;
+        self.resolve_compatible(package_name, min_version)
+    }
 
     /// Returns a sorted list of all available top-level package names in the solver store.
     fn list_packages(&self) -> Vec<String> {
@@ -497,6 +592,24 @@ impl ModuleSolver for InMemoryModuleSolver {
                 name: package_name.to_string(),
             })?;
         Ok(winning_entry.clone())
+    }
+
+    fn resolve_by_sha256(
+        &self,
+        package_name: &str,
+        min_version: PackageVersion,
+        expected_sha256: &str,
+    ) -> Result<SolvedPackage, SolverError> {
+        if !expected_sha256.is_empty()
+            && let Some(package_entries) = self.packages.get(package_name)
+            && let Some(matched) = package_entries.iter().find(|candidate| {
+                candidate.version.is_compatible_with(&min_version)
+                    && candidate.program.compute_sha256() == expected_sha256
+            })
+        {
+            return Ok(matched.clone());
+        }
+        self.resolve_compatible(package_name, min_version)
     }
 
     fn list_packages(&self) -> Vec<String> {
@@ -1148,6 +1261,45 @@ impl ModuleSolver for ClientModuleSolver {
         };
 
         self.load_package_from_dir(base_name, *winning_version, winning_dir)
+    }
+
+    fn resolve_by_sha256(
+        &self,
+        package_name: &str,
+        min_version: PackageVersion,
+        expected_sha256: &str,
+    ) -> Result<SolvedPackage, SolverError> {
+        if !expected_sha256.is_empty() {
+            let (base_name, req_profile) =
+                if let Some(stripped) = package_name.strip_suffix("-debug") {
+                    (stripped, Some("debug"))
+                } else if let Some(stripped) = package_name.strip_suffix("-release") {
+                    (stripped, Some("release"))
+                } else if let Some(stripped) = package_name.strip_suffix("-test") {
+                    (stripped, Some("test"))
+                } else {
+                    (package_name, None)
+                };
+            if let Ok(mut discovered) = self.scan_installed_versions(base_name, req_profile) {
+                discovered.sort_by(|(version_a, dir_a), (version_b, dir_b)| {
+                    version_b.cmp(version_a).then_with(|| {
+                        installed_profile_rank(dir_b).cmp(&installed_profile_rank(dir_a))
+                    })
+                });
+                for (candidate_version, candidate_dir) in discovered {
+                    if !candidate_version.is_compatible_with(&min_version) {
+                        continue;
+                    }
+                    if let Ok(candidate_pkg) =
+                        self.load_package_from_dir(base_name, candidate_version, &candidate_dir)
+                        && candidate_pkg.program.compute_sha256() == expected_sha256
+                    {
+                        return Ok(candidate_pkg);
+                    }
+                }
+            }
+        }
+        self.resolve_compatible(package_name, min_version)
     }
 
     fn list_packages(&self) -> Vec<String> {

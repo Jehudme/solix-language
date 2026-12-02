@@ -194,11 +194,24 @@ public class MainApp {
 
     assert!(
         dependency_names.contains(&"engine@1.0.0".to_string()),
-        "App must embed engine@1.0.0 dependency requirement: {dependency_names:?}"
+        "App must embed direct engine@1.0.0 dependency requirement: {dependency_names:?}"
     );
     assert!(
-        dependency_names.contains(&"math@1.3.0".to_string()),
-        "App must embed upgraded math@1.3.0 dependency requirement: {dependency_names:?}"
+        !dependency_names.contains(&"math@1.3.0".to_string()),
+        "App must not re-embed engine's private transitive math dependency: {dependency_names:?}"
+    );
+
+    let engine_bytes = fs::read(&engine_bin).expect("Read engine.slxb");
+    let engine_program = BinaryProgram::from_bytes(&engine_bytes).expect("Deserialize engine.slxb");
+    let engine_dependencies: Vec<String> = engine_program
+        .export_manifest
+        .dependencies
+        .iter()
+        .map(|req| format!("{}@{}", req.name, req.version))
+        .collect();
+    assert!(
+        engine_dependencies.contains(&"math@1.3.0".to_string()),
+        "Engine must embed upgraded math@1.3.0 dependency requirement: {engine_dependencies:?}"
     );
 
     // Run app.slxb: Engine.run_engine(10) -> Math.compute(10) [30] + 5 = 35
@@ -311,7 +324,7 @@ fn test_diamond_dependency_conflict_fails_with_incompatible_version() {
         "--kind",
         "library",
         "--deps",
-        "core@1.2.0",
+        "core@1.2.0:public",
         "-o",
         lib_a_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -349,7 +362,7 @@ fn test_diamond_dependency_conflict_fails_with_incompatible_version() {
         "--kind",
         "library",
         "--deps",
-        "core@2.0.0",
+        "core@2.0.0:public",
         "-o",
         lib_b_bin.to_str().expect("valid path"),
         "--pkg-dir",

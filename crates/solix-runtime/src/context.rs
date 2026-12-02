@@ -175,10 +175,24 @@ impl RuntimeContext {
                 accepted_hash16_prefixes.push(actual_hash16.clone());
             }
             if !options.verify_checksums && !normalized_pkg.is_empty() {
+                let parsed_bin_ver =
+                    solix_common::solver::PackageVersion::parse(&binary.package_version).ok();
                 for other_binary in &options.binaries {
                     for dep_req in &other_binary.export_manifest.dependencies {
                         let req_pkg = dep_req.name.trim().replace('.', "::");
-                        if req_pkg == normalized_pkg && !dep_req.sha256.is_empty() {
+                        let version_compatible = parsed_bin_ver
+                            .as_ref()
+                            .is_none_or(|ver| ver.is_compatible_with(&dep_req.version));
+                        let exact_owner_loaded = options.binaries.iter().any(|cand| {
+                            cand.package_name.trim().replace('.', "::") == req_pkg
+                                && !dep_req.sha256.is_empty()
+                                && cand.compute_sha256() == dep_req.sha256
+                        });
+                        if req_pkg == normalized_pkg
+                            && !dep_req.sha256.is_empty()
+                            && version_compatible
+                            && !exact_owner_loaded
+                        {
                             let alias_hash16 =
                                 solix_common::sha256_prefix_16(&dep_req.sha256).to_string();
                             if !alias_hash16.is_empty()
@@ -1444,17 +1458,32 @@ fn verify_and_resolve_runtime_dependencies(
         solix_common::solver::DependencyRequirement,
         String,
     )> = std::collections::VecDeque::new();
-    let mut loaded_packages: std::collections::HashMap<
-        String,
+    let mut loaded_by_hash: std::collections::HashMap<
+        (String, String),
         (solix_common::solver::PackageVersion, usize),
+    > = std::collections::HashMap::new();
+    let mut loaded_by_name: std::collections::HashMap<
+        String,
+        Vec<(solix_common::solver::PackageVersion, String, usize)>,
     > = std::collections::HashMap::new();
 
     for (binary_index, binary) in options.binaries.iter().enumerate() {
-        if !binary.package_name.is_empty()
-            && let Ok(version) =
-                solix_common::solver::PackageVersion::parse(&binary.package_version)
-        {
-            loaded_packages.insert(binary.package_name.clone(), (version, binary_index));
+        let normalized_pkg = binary.package_name.trim().replace('.', "::");
+        if !normalized_pkg.is_empty() {
+            let parsed_ver = solix_common::solver::PackageVersion::parse(&binary.package_version)
+                .unwrap_or_else(|_| solix_common::solver::PackageVersion::new(0, 1, 0));
+            let actual_sha256 = binary.compute_sha256();
+            if !actual_sha256.is_empty() {
+                loaded_by_hash.insert(
+                    (normalized_pkg.clone(), actual_sha256.clone()),
+                    (parsed_ver, binary_index),
+                );
+            }
+            loaded_by_name.entry(normalized_pkg).or_default().push((
+                parsed_ver,
+                actual_sha256,
+                binary_index,
+            ));
         }
         let requester_name = if !binary.package_name.is_empty() {
             binary.package_name.clone()
@@ -1467,39 +1496,54 @@ fn verify_and_resolve_runtime_dependencies(
     }
 
     while let Some((requirement, requester_name)) = work_queue.pop_front() {
-        if let Some((existing_version, existing_idx)) = loaded_packages.get(&requirement.name) {
-            if !existing_version.is_compatible_with(&requirement.version) {
-                return Err(RuntimeError::DependencyError {
-                    reason: format!(
-                        "Incompatible dependency '{}': package '{requester_name}' requires '{}', but loaded version is '{}'",
-                        requirement.name, requirement.version, existing_version
-                    ),
-                });
-            }
-            if options.verify_checksums
-                && !requirement.sha256.is_empty()
-                && let Some(existing_binary) = options.binaries.get(*existing_idx)
+        let req_pkg = requirement.name.trim().replace('.', "::");
+
+        if !requirement.sha256.is_empty() {
+            if let Some((existing_version, _)) =
+                loaded_by_hash.get(&(req_pkg.clone(), requirement.sha256.clone()))
             {
-                let actual_sha256 = existing_binary.compute_sha256();
-                if requirement.sha256 != actual_sha256 {
+                if !existing_version.is_compatible_with(&requirement.version) {
                     return Err(RuntimeError::DependencyError {
                         reason: format!(
-                            "Dependency checksum mismatch for '{}@{}': expected {}, found {}",
-                            requirement.name,
-                            requirement.version,
-                            requirement.sha256,
-                            actual_sha256
+                            "Incompatible dependency '{}': package '{requester_name}' requires '{}', but loaded version is '{}'",
+                            requirement.name, requirement.version, existing_version
                         ),
                     });
                 }
+                continue;
             }
-        } else if let Some(solver) = &options.solver {
+            if !options.verify_checksums
+                && let Some(entries) = loaded_by_name.get(&req_pkg)
+                && entries
+                    .iter()
+                    .any(|(ver, _, _)| ver.is_compatible_with(&requirement.version))
+            {
+                continue;
+            }
+        } else if let Some(entries) = loaded_by_name.get(&req_pkg) {
+            if entries
+                .iter()
+                .any(|(ver, _, _)| ver.is_compatible_with(&requirement.version))
+            {
+                continue;
+            }
+            if let Some((incompatible_ver, _, _)) = entries.first() {
+                return Err(RuntimeError::DependencyError {
+                    reason: format!(
+                        "Incompatible dependency '{}': package '{requester_name}' requires '{}', but loaded version is '{}'",
+                        requirement.name, requirement.version, incompatible_ver
+                    ),
+                });
+            }
+        }
+
+        if let Some(solver) = &options.solver {
             let lookup_name = if let Some(ref target_profile) = requirement.profile {
                 format!("{}-{target_profile}", requirement.name)
             } else {
                 requirement.name.clone()
             };
-            match solver.resolve_compatible(&lookup_name, requirement.version) {
+            match solver.resolve_by_sha256(&lookup_name, requirement.version, &requirement.sha256) {
                 Ok(solved_package) => {
                     if !solved_package
                         .version
@@ -1513,26 +1557,34 @@ fn verify_and_resolve_runtime_dependencies(
                         });
                     }
 
-                    if options.verify_checksums && !requirement.sha256.is_empty() {
-                        let actual_sha256 = solved_package.program.compute_sha256();
-                        if requirement.sha256 != actual_sha256 {
-                            return Err(RuntimeError::DependencyError {
-                                reason: format!(
-                                    "Dependency checksum mismatch for '{}@{}': expected {}, found {}",
-                                    requirement.name,
-                                    requirement.version,
-                                    requirement.sha256,
-                                    actual_sha256
-                                ),
-                            });
-                        }
+                    let actual_sha256 = solved_package.program.compute_sha256();
+                    if options.verify_checksums
+                        && !requirement.sha256.is_empty()
+                        && requirement.sha256 != actual_sha256
+                    {
+                        return Err(RuntimeError::DependencyError {
+                            reason: format!(
+                                "Dependency checksum mismatch for '{}@{}': expected {}, found {}",
+                                requirement.name,
+                                requirement.version,
+                                requirement.sha256,
+                                actual_sha256
+                            ),
+                        });
                     }
 
                     let new_index = options.binaries.len();
-                    loaded_packages.insert(
-                        requirement.name.clone(),
-                        (solved_package.version, new_index),
-                    );
+                    if !actual_sha256.is_empty() {
+                        loaded_by_hash.insert(
+                            (req_pkg.clone(), actual_sha256.clone()),
+                            (solved_package.version, new_index),
+                        );
+                    }
+                    loaded_by_name.entry(req_pkg).or_default().push((
+                        solved_package.version,
+                        actual_sha256,
+                        new_index,
+                    ));
 
                     for transitive in &solved_package.program.export_manifest.dependencies {
                         work_queue.push_back((transitive.clone(), requirement.name.clone()));
@@ -1558,6 +1610,32 @@ fn verify_and_resolve_runtime_dependencies(
                 }
             }
         } else {
+            if !requirement.sha256.is_empty()
+                && options.verify_checksums
+                && let Some(entries) = loaded_by_name.get(&req_pkg)
+            {
+                if let Some((_, actual_sha256, _)) = entries
+                    .iter()
+                    .find(|(ver, _, _)| ver.is_compatible_with(&requirement.version))
+                {
+                    return Err(RuntimeError::DependencyError {
+                        reason: format!(
+                            "Dependency checksum mismatch for '{}@{}': expected {}, found {}",
+                            requirement.name,
+                            requirement.version,
+                            requirement.sha256,
+                            actual_sha256
+                        ),
+                    });
+                } else if let Some((incompatible_ver, _, _)) = entries.first() {
+                    return Err(RuntimeError::DependencyError {
+                        reason: format!(
+                            "Incompatible dependency '{}': package '{requester_name}' requires '{}', but loaded version is '{}'",
+                            requirement.name, requirement.version, incompatible_ver
+                        ),
+                    });
+                }
+            }
             return Err(RuntimeError::DependencyError {
                 reason: format!(
                     "Missing required dependency '{}@{}' (requested by '{requester_name}') and no module solver configured",

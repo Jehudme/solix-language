@@ -66,11 +66,20 @@ pub fn bind_context(
             &normalized_root_package,
         );
     }
-    for dependency_name in context.dependencies_map.keys() {
-        crate::phases::binder::passes::pass1_symbol_discovery::register_known_package(
-            &mut symbol_table,
-            &dependency_name.replace('.', "::"),
-        );
+    if context.visible_packages.is_empty() {
+        for dependency_name in context.dependencies_map.keys() {
+            crate::phases::binder::passes::pass1_symbol_discovery::register_known_package(
+                &mut symbol_table,
+                &dependency_name.replace('.', "::"),
+            );
+        }
+    } else {
+        for dependency_name in context.visible_packages.keys() {
+            crate::phases::binder::passes::pass1_symbol_discovery::register_known_package(
+                &mut symbol_table,
+                &dependency_name.replace('.', "::"),
+            );
+        }
     }
     let mut blueprint_registry = GenericBlueprintRegistry::default();
     let mut layouts = HashMap::new();
@@ -157,6 +166,7 @@ pub fn bind_context(
     }
 
     validate_static_field_dependencies(&context.ast, &context.sources, &mut accumulated_errors);
+    validate_library_public_api_visibility(context, &symbol_table, &mut accumulated_errors);
 
     let symbols_count = symbol_table.symbols.len();
     let classes_count = layouts.len();
@@ -632,5 +642,503 @@ fn validate_static_field_dependencies(
                 }
             }
         }
+    }
+}
+
+fn validate_library_public_api_visibility(
+    context: &CompilationContext,
+    symbol_table: &SymbolTable,
+    accumulated_errors: &mut Vec<(u16, BindingError)>,
+) {
+    use crate::phases::parser::statements::declarations::{Declaration, Modifier};
+
+    if context.options.target_kind != solix_common::TargetKind::Library {
+        return;
+    }
+
+    let private_packages: HashMap<String, String> = context
+        .visible_packages
+        .values()
+        .filter(|entry| !entry.is_public_reexport)
+        .map(|entry| {
+            (
+                entry.package_name.trim().replace('.', "::"),
+                entry.package_name.clone(),
+            )
+        })
+        .collect();
+    if private_packages.is_empty() {
+        return;
+    }
+
+    let is_public_or_protected = |modifiers: &[Modifier]| -> bool {
+        modifiers.contains(&Modifier::Public) || modifiers.contains(&Modifier::Protected)
+    };
+
+    for (source_index, ast_opt) in context.ast.iter().enumerate() {
+        let Ok(source_id) = u16::try_from(source_index) else {
+            break;
+        };
+        if context.is_external_source(source_id) {
+            continue;
+        }
+        let Some(program_ast) = ast_opt else {
+            continue;
+        };
+        let source_text = context
+            .sources
+            .get(source_index)
+            .map_or("", |text| text.as_str());
+
+        for alias_stmt in &program_ast.aliases {
+            let alias_name = span_lexeme(source_text, alias_stmt.name_span);
+            inspect_type_annotation_for_private_leak(
+                &alias_stmt.target_type,
+                source_id,
+                source_text,
+                symbol_table,
+                &context.external_source_packages,
+                &private_packages,
+                &format!("alias {alias_name}"),
+                accumulated_errors,
+            );
+        }
+
+        for decl in &program_ast.declarations {
+            match decl {
+                Declaration::Method(method_decl) => {
+                    if method_decl.modifiers.contains(&Modifier::Public) {
+                        let method_name = span_lexeme(source_text, method_decl.name_span);
+                        inspect_method_signature_for_private_leak(
+                            method_decl,
+                            &method_name,
+                            source_id,
+                            source_text,
+                            symbol_table,
+                            &context.external_source_packages,
+                            &private_packages,
+                            accumulated_errors,
+                        );
+                    }
+                }
+                Declaration::Field(field_decl) => {
+                    if field_decl.modifiers.contains(&Modifier::Public) {
+                        let field_name = span_lexeme(source_text, field_decl.name_span);
+                        inspect_type_annotation_for_private_leak(
+                            &field_decl.field_type,
+                            source_id,
+                            source_text,
+                            symbol_table,
+                            &context.external_source_packages,
+                            &private_packages,
+                            &field_name,
+                            accumulated_errors,
+                        );
+                    }
+                }
+                Declaration::Interface(iface_decl) => {
+                    if iface_decl.modifiers.contains(&Modifier::Public) {
+                        let iface_name = span_lexeme(source_text, iface_decl.name_span);
+                        for super_iface in &iface_decl.super_interfaces {
+                            inspect_type_annotation_for_private_leak(
+                                super_iface,
+                                source_id,
+                                source_text,
+                                symbol_table,
+                                &context.external_source_packages,
+                                &private_packages,
+                                &iface_name,
+                                accumulated_errors,
+                            );
+                        }
+                        for method_decl in &iface_decl.methods {
+                            let method_name = span_lexeme(source_text, method_decl.name_span);
+                            inspect_method_signature_for_private_leak(
+                                method_decl,
+                                &format!("{iface_name}::{method_name}"),
+                                source_id,
+                                source_text,
+                                symbol_table,
+                                &context.external_source_packages,
+                                &private_packages,
+                                accumulated_errors,
+                            );
+                        }
+                    }
+                }
+                Declaration::Class(cls_decl) => {
+                    inspect_class_for_private_leak(
+                        cls_decl,
+                        &is_public_or_protected,
+                        source_id,
+                        source_text,
+                        symbol_table,
+                        &context.external_source_packages,
+                        &private_packages,
+                        accumulated_errors,
+                    );
+                }
+                Declaration::Enum(_)
+                | Declaration::Constructor(_)
+                | Declaration::Destructor(_)
+                | Declaration::Operator(_) => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inspect_class_for_private_leak(
+    cls_decl: &ClassDeclaration,
+    is_public_or_protected: &dyn Fn(
+        &[crate::phases::parser::statements::declarations::Modifier],
+    ) -> bool,
+    source_id: u16,
+    source_text: &str,
+    symbol_table: &SymbolTable,
+    external_source_packages: &HashMap<u16, String>,
+    private_packages: &HashMap<String, String>,
+    accumulated_errors: &mut Vec<(u16, BindingError)>,
+) {
+    use crate::phases::parser::statements::declarations::{ClassMember, Modifier};
+
+    if !cls_decl.modifiers.contains(&Modifier::Public) {
+        return;
+    }
+    let cls_name = span_lexeme(source_text, cls_decl.name_span);
+    for param in &cls_decl.generic_params {
+        for bound in &param.bounds {
+            inspect_type_annotation_for_private_leak(
+                bound,
+                source_id,
+                source_text,
+                symbol_table,
+                external_source_packages,
+                private_packages,
+                &cls_name,
+                accumulated_errors,
+            );
+        }
+    }
+    if let Some(super_cls) = &cls_decl.super_class {
+        inspect_type_annotation_for_private_leak(
+            super_cls,
+            source_id,
+            source_text,
+            symbol_table,
+            external_source_packages,
+            private_packages,
+            &cls_name,
+            accumulated_errors,
+        );
+    }
+    for iface_ann in &cls_decl.interfaces {
+        inspect_type_annotation_for_private_leak(
+            iface_ann,
+            source_id,
+            source_text,
+            symbol_table,
+            external_source_packages,
+            private_packages,
+            &cls_name,
+            accumulated_errors,
+        );
+    }
+    for member in &cls_decl.members {
+        match member {
+            ClassMember::Field(field_decl) => {
+                if is_public_or_protected(&field_decl.modifiers) {
+                    let field_name = span_lexeme(source_text, field_decl.name_span);
+                    inspect_type_annotation_for_private_leak(
+                        &field_decl.field_type,
+                        source_id,
+                        source_text,
+                        symbol_table,
+                        external_source_packages,
+                        private_packages,
+                        &format!("{cls_name}::{field_name}"),
+                        accumulated_errors,
+                    );
+                }
+            }
+            ClassMember::Method(method_decl) => {
+                if is_public_or_protected(&method_decl.modifiers) {
+                    let method_name = span_lexeme(source_text, method_decl.name_span);
+                    inspect_method_signature_for_private_leak(
+                        method_decl,
+                        &format!("{cls_name}::{method_name}"),
+                        source_id,
+                        source_text,
+                        symbol_table,
+                        external_source_packages,
+                        private_packages,
+                        accumulated_errors,
+                    );
+                }
+            }
+            ClassMember::Constructor(ctor_decl) => {
+                if is_public_or_protected(&ctor_decl.modifiers) {
+                    let member_label = format!("{cls_name}::{}", solix_common::CTOR_SYMBOL);
+                    for param in &ctor_decl.parameters {
+                        inspect_type_annotation_for_private_leak(
+                            &param.param_type,
+                            source_id,
+                            source_text,
+                            symbol_table,
+                            external_source_packages,
+                            private_packages,
+                            &member_label,
+                            accumulated_errors,
+                        );
+                    }
+                }
+            }
+            ClassMember::Operator(op_decl) => {
+                if is_public_or_protected(&op_decl.modifiers) {
+                    let member_label = format!("{cls_name}::operator");
+                    inspect_type_annotation_for_private_leak(
+                        &op_decl.return_type,
+                        source_id,
+                        source_text,
+                        symbol_table,
+                        external_source_packages,
+                        private_packages,
+                        &member_label,
+                        accumulated_errors,
+                    );
+                    for param in &op_decl.parameters {
+                        inspect_type_annotation_for_private_leak(
+                            &param.param_type,
+                            source_id,
+                            source_text,
+                            symbol_table,
+                            external_source_packages,
+                            private_packages,
+                            &member_label,
+                            accumulated_errors,
+                        );
+                    }
+                }
+            }
+            ClassMember::Class(nested_cls) => {
+                inspect_class_for_private_leak(
+                    nested_cls,
+                    is_public_or_protected,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                    external_source_packages,
+                    private_packages,
+                    accumulated_errors,
+                );
+            }
+            ClassMember::Interface(nested_iface) => {
+                if nested_iface.modifiers.contains(&Modifier::Public) {
+                    let nested_name = span_lexeme(source_text, nested_iface.name_span);
+                    for method_decl in &nested_iface.methods {
+                        let method_name = span_lexeme(source_text, method_decl.name_span);
+                        inspect_method_signature_for_private_leak(
+                            method_decl,
+                            &format!("{nested_name}::{method_name}"),
+                            source_id,
+                            source_text,
+                            symbol_table,
+                            external_source_packages,
+                            private_packages,
+                            accumulated_errors,
+                        );
+                    }
+                }
+            }
+            ClassMember::Destructor(_) | ClassMember::Enum(_) => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inspect_method_signature_for_private_leak(
+    method_decl: &crate::phases::parser::statements::declarations::MethodDeclaration,
+    member_label: &str,
+    source_id: u16,
+    source_text: &str,
+    symbol_table: &SymbolTable,
+    external_source_packages: &HashMap<u16, String>,
+    private_packages: &HashMap<String, String>,
+    accumulated_errors: &mut Vec<(u16, BindingError)>,
+) {
+    for generic_param in &method_decl.generic_params {
+        for bound in &generic_param.bounds {
+            inspect_type_annotation_for_private_leak(
+                bound,
+                source_id,
+                source_text,
+                symbol_table,
+                external_source_packages,
+                private_packages,
+                member_label,
+                accumulated_errors,
+            );
+        }
+    }
+    inspect_type_annotation_for_private_leak(
+        &method_decl.return_type,
+        source_id,
+        source_text,
+        symbol_table,
+        external_source_packages,
+        private_packages,
+        member_label,
+        accumulated_errors,
+    );
+    for param in &method_decl.parameters {
+        inspect_type_annotation_for_private_leak(
+            &param.param_type,
+            source_id,
+            source_text,
+            symbol_table,
+            external_source_packages,
+            private_packages,
+            member_label,
+            accumulated_errors,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inspect_type_annotation_for_private_leak(
+    type_ann: &crate::phases::parser::statements::types::TypeAnnotation,
+    source_id: u16,
+    source_text: &str,
+    symbol_table: &SymbolTable,
+    external_source_packages: &HashMap<u16, String>,
+    private_packages: &HashMap<String, String>,
+    member_name: &str,
+    accumulated_errors: &mut Vec<(u16, BindingError)>,
+) {
+    use crate::phases::parser::statements::types::TypeAnnotation;
+
+    match type_ann {
+        TypeAnnotation::Primitive { .. } => {}
+        TypeAnnotation::Generic {
+            base, arguments, ..
+        } => {
+            inspect_type_annotation_for_private_leak(
+                base,
+                source_id,
+                source_text,
+                symbol_table,
+                external_source_packages,
+                private_packages,
+                member_name,
+                accumulated_errors,
+            );
+            for arg_ann in arguments {
+                inspect_type_annotation_for_private_leak(
+                    arg_ann,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                    external_source_packages,
+                    private_packages,
+                    member_name,
+                    accumulated_errors,
+                );
+            }
+        }
+        TypeAnnotation::Array { element_type, .. } => {
+            inspect_type_annotation_for_private_leak(
+                element_type,
+                source_id,
+                source_text,
+                symbol_table,
+                external_source_packages,
+                private_packages,
+                member_name,
+                accumulated_errors,
+            );
+        }
+        TypeAnnotation::Tuple { elements, .. } => {
+            for elem_ann in elements {
+                inspect_type_annotation_for_private_leak(
+                    elem_ann,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                    external_source_packages,
+                    private_packages,
+                    member_name,
+                    accumulated_errors,
+                );
+            }
+        }
+        TypeAnnotation::FunctionPointer {
+            return_type,
+            parameters,
+            ..
+        } => {
+            inspect_type_annotation_for_private_leak(
+                return_type,
+                source_id,
+                source_text,
+                symbol_table,
+                external_source_packages,
+                private_packages,
+                member_name,
+                accumulated_errors,
+            );
+            for param_ann in parameters {
+                inspect_type_annotation_for_private_leak(
+                    param_ann,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                    external_source_packages,
+                    private_packages,
+                    member_name,
+                    accumulated_errors,
+                );
+            }
+        }
+        TypeAnnotation::Named { span, path } => {
+            let colon_name: String = path
+                .iter()
+                .map(|seg_span| span_lexeme(source_text, *seg_span))
+                .filter(|seg| !seg.is_empty())
+                .collect::<Vec<_>>()
+                .join("::");
+            if colon_name.is_empty() {
+                return;
+            }
+            let resolved_sym_id = symbol_table
+                .resolve_symbol(source_id, &colon_name)
+                .or_else(|| symbol_table.lookup_global(&colon_name));
+            if let Some(sym_id) = resolved_sym_id
+                && let Some(sym_entry) = symbol_table.symbols.get(sym_id.0 as usize)
+                && let Some(owner_pkg) = external_source_packages.get(&sym_entry.source_id)
+                && let Some((_, display_pkg)) = private_packages.iter().find(|(priv_norm, _)| {
+                    owner_pkg == *priv_norm || owner_pkg.starts_with(&format!("{priv_norm}::"))
+                })
+            {
+                accumulated_errors.push((
+                    source_id,
+                    BindingError::PrivateDependencyTypeLeak {
+                        member_name: member_name.to_string(),
+                        referenced_package: display_pkg.clone(),
+                        type_name: sym_entry.fully_qualified_name.clone(),
+                        span: span.to_source_span(),
+                    },
+                ));
+            }
+        }
+    }
+}
+
+fn span_lexeme(source_text: &str, span: Span) -> String {
+    let start_offset = span.start as usize;
+    let end_offset = span.end as usize;
+    if start_offset <= end_offset && end_offset <= source_text.len() {
+        source_text[start_offset..end_offset].to_string()
+    } else {
+        String::new()
     }
 }

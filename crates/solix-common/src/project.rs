@@ -555,6 +555,7 @@ impl ResolvedProfile {
                 package_name: package_name.clone(),
                 version: specification.version.clone(),
                 build_profile: specification.profile.clone(),
+                visibility: specification.visibility,
             })
             .collect()
     }
@@ -567,24 +568,42 @@ fn default_dependency_profile() -> String {
 /// Representation of a dependency requirement in `[profiles.<profile>.dependencies]`.
 ///
 /// Only strictly-typed table notation is supported:
-/// `raylib = { version = "5.5.0", profile = "debug" }`.
+/// `raylib = { version = "5.5.0", profile = "debug", visibility = "public" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DependencySpec {
     /// Semantic version requirement string (e.g. `"5.5.0"`, `"^1.2.0"`).
     pub version: String,
     /// Target build profile (defaults to `"release"` if omitted in table).
     #[serde(default = "default_dependency_profile")]
     pub profile: String,
+    /// Visibility (`private` by default, skipped from serialization when `private`).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::solver::DependencyVisibility::is_private"
+    )]
+    pub visibility: crate::solver::DependencyVisibility,
 }
 
 impl DependencySpec {
-    /// Creates a new dependency specification with version and profile.
+    /// Creates a new dependency specification with version, profile, and default private visibility.
     #[must_use]
     pub fn new(version: impl Into<String>, profile: impl Into<String>) -> Self {
         Self {
             version: version.into(),
             profile: profile.into(),
+            visibility: crate::solver::DependencyVisibility::Private,
         }
+    }
+
+    /// Configures dependency visibility (`Private` or `Public`).
+    #[must_use]
+    pub const fn with_visibility(
+        mut self,
+        visibility: crate::solver::DependencyVisibility,
+    ) -> Self {
+        self.visibility = visibility;
+        self
     }
 
     /// Retrieves the semantic version requirement string.
@@ -598,14 +617,47 @@ impl DependencySpec {
     pub fn profile(&self) -> &str {
         &self.profile
     }
+
+    /// Retrieves the declared dependency visibility.
+    #[must_use]
+    pub const fn visibility(&self) -> crate::solver::DependencyVisibility {
+        self.visibility
+    }
 }
 
-/// A fully resolved dependency declaration with target build profile.
+/// A fully resolved dependency declaration with target build profile and visibility.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedDependency {
     pub package_name: String,
     pub version: String,
     pub build_profile: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::solver::DependencyVisibility::is_private"
+    )]
+    pub visibility: crate::solver::DependencyVisibility,
+}
+
+impl ResolvedDependency {
+    /// Converts this resolved manifest dependency into a typed [`DependencyRequirement`].
+    ///
+    /// # Errors
+    /// Returns [`SolverError`] if the version constraint string is malformed.
+    pub fn to_requirement(
+        &self,
+    ) -> Result<crate::solver::DependencyRequirement, crate::solver::SolverError> {
+        let spec_string = if self.build_profile.is_empty() {
+            format!("{}@{}", self.package_name, self.version)
+        } else {
+            format!(
+                "{}@{}#{}",
+                self.package_name, self.version, self.build_profile
+            )
+        };
+        let mut requirement = crate::solver::DependencyRequirement::parse(&spec_string)?;
+        requirement.visibility = self.visibility;
+        Ok(requirement)
+    }
 }
 
 /// Unified, user-editable project manifest contract parsed from `manifest.toml` or `manifest.yaml`.
