@@ -1872,13 +1872,8 @@ fn stage_dependency_native_libraries(
 
     let solver = ClientModuleSolver::with_store_dir(store_dir);
     let mut pending: Vec<DependencyRequirement> = Vec::new();
-    for (dep_name, dep_spec) in &resolved_profile.dependencies {
-        let spec_str = if dep_spec.profile.is_empty() {
-            format!("{dep_name}@{}", dep_spec.version)
-        } else {
-            format!("{dep_name}@{}#{}", dep_spec.version, dep_spec.profile)
-        };
-        if let Ok(req) = DependencyRequirement::parse(&spec_str) {
+    for resolved_dep in resolved_profile.resolved_dependencies() {
+        if let Ok(req) = resolved_dep.to_requirement() {
             pending.push(req);
         }
     }
@@ -2071,10 +2066,8 @@ fn stage_dependency_native_libraries(
                         resolved_profile.dynamic_libraries.push(native_name.clone());
                     }
                 }
-                for (trans_name, trans_spec) in dep_resolved.dependencies {
-                    let trans_spec_str =
-                        format!("{trans_name}@{}#{}", trans_spec.version, trans_spec.profile);
-                    if let Ok(trans_req) = DependencyRequirement::parse(&trans_spec_str) {
+                for trans_resolved in dep_resolved.resolved_dependencies() {
+                    if let Ok(trans_req) = trans_resolved.to_requirement() {
                         pending.push(trans_req);
                     }
                 }

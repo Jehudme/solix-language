@@ -182,7 +182,7 @@ Initialize a `manifest.yaml` (using `vars:` YAML anchors) inside an existing pro
 
 ```bash
 solix init [path] [--name <name>] [--force]
-solix add <package>[@version] [--path <dir>] [--dep-profile <profile>] [--pkg-dir <dir>]
+solix add <package>[@version] [--path <dir>] [--dep-profile <profile>] [--visibility <private|public>] [--pkg-dir <dir>]
 ```
 
 ---

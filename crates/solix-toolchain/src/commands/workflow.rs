@@ -306,9 +306,17 @@ pub fn execute_add(args: AddArgs) -> Result<()> {
     let mut manifest = ProjectManifest::from_file(&manifest_path)
         .map_err(|err| anyhow::anyhow!("Failed to parse manifest: {err}"))?;
 
+    let parsed_visibility = solix_common::DependencyVisibility::parse_str(&args.visibility)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Invalid dependency visibility '{}': expected 'private' or 'public'",
+                args.visibility
+            )
+        })?;
     let dep_entry = DependencySpec {
         version: resolved_version.clone(),
         profile: requested_profile.unwrap_or_else(|| args.dep_profile.clone()),
+        visibility: parsed_visibility,
     };
 
     if manifest.profiles.is_empty() {

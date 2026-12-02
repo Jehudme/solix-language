@@ -379,23 +379,12 @@ pub(crate) fn execute_compile_source_with_resolved(
             .resolved_dependencies_for_profile(&args.profile)
             .unwrap_or_else(|_| manifest.resolved_dependencies());
         for resolved_dependency in resolved_deps {
-            let spec_string = if resolved_dependency.build_profile.is_empty() {
-                format!(
-                    "{}@{}",
-                    resolved_dependency.package_name, resolved_dependency.version
-                )
-            } else {
-                format!(
-                    "{}@{}#{}",
-                    resolved_dependency.package_name,
-                    resolved_dependency.version,
-                    resolved_dependency.build_profile
-                )
-            };
-            let requirement =
-                DependencyRequirement::parse(&spec_string).map_err(|parse_error| {
+            let requirement = resolved_dependency
+                .to_requirement()
+                .map_err(|parse_error| {
                     anyhow::anyhow!(
-                        "Invalid dependency requirement '{spec_string}' in manifest: {parse_error}"
+                        "Invalid dependency requirement for '{}' in manifest: {parse_error}",
+                        resolved_dependency.package_name
                     )
                 })?;
             options = options.with_dependency_spec(requirement);
@@ -830,10 +819,15 @@ fn execute_compile_package_to_output_with_overrides(
 
     let mut dep_specs = Vec::new();
     for (dep_name, dep_spec) in &resolved_profile.dependencies {
-        let formatted = if dep_spec.profile.is_empty() {
+        let base = if dep_spec.profile.is_empty() {
             format!("{dep_name}@{}", dep_spec.version)
         } else {
             format!("{dep_name}@{}#{}", dep_spec.version, dep_spec.profile)
+        };
+        let formatted = if dep_spec.visibility.is_public() {
+            format!("{base}:public")
+        } else {
+            base
         };
         dep_specs.push(formatted);
     }

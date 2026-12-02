@@ -89,6 +89,7 @@ fn create_app_binary_requiring(dependency_version: PackageVersion) -> BinaryProg
             version: dependency_version,
             profile: None,
             sha256: String::new(),
+            visibility: solix_common::DependencyVisibility::Private,
         }],
         dynamic_libraries: Vec::new(),
         exported_classes: Vec::new(),

@@ -1259,3 +1259,171 @@ public class Main {
     let mut vm = VirtualMachine::new(rt_ctx);
     assert_eq!(vm.run().expect("run --no-verify binary"), Value::I32(999));
 }
+
+#[test]
+fn test_issue_395_same_version_distinct_sha256_cohabitation_static_and_dynamic() {
+    use solix_common::DependencyVisibility;
+    use solix_common::solver::{
+        DependencyRequirement, InMemoryModuleSolver, PackageVersion, SolvedPackage,
+    };
+    use std::sync::Arc;
+
+    let compile_core_build = |value_literal: i32| {
+        let source = format!(
+            "package core_mod;\npublic class CoreVal {{\n    public static int32 value() {{ return {value_literal}; }}\n}}\n"
+        );
+        let mut ctx = CompilationContext::new(
+            CompilationOptions::new()
+                .with_package_metadata("core_mod", "1.0.0", "Core build")
+                .with_target_kind(solix_common::TargetKind::Library)
+                .with_emit_export_metadata(true)
+                .with_source("core.slx", source),
+        );
+        ctx.execute().expect("compile core build");
+        ctx.emission_artifacts.expect("core artifacts").program
+    };
+
+    // Two completely distinct builds with identical package name + version "1.0.0"
+    let core_build_first = compile_core_build(11);
+    let core_build_second = compile_core_build(29);
+    let hash_first = core_build_first.compute_sha256();
+    let hash_second = core_build_second.compute_sha256();
+    assert_ne!(hash_first, hash_second);
+
+    // Middleware depends PRIVATELY on core_mod@1.0.0 build_second (returns 29 + 100 = 129)
+    let mut mid_solver = InMemoryModuleSolver::new();
+    mid_solver.add_package(SolvedPackage::new(
+        "core_mod",
+        PackageVersion::new(1, 0, 0),
+        core_build_second.clone(),
+    ));
+    let mid_src = r#"
+package mid_service;
+import core_mod.CoreVal;
+
+public class Service {
+    public static int32 compute() {
+        return CoreVal.value() + 100;
+    }
+}
+"#;
+    let mut mid_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("mid_service", "1.0.0", "Middleware service")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("core_mod", PackageVersion::new(1, 0, 0))
+                    .with_sha256(hash_second.clone())
+                    .with_visibility(DependencyVisibility::Private),
+            )
+            .with_solver(Arc::new(mid_solver))
+            .with_source("service.slx", mid_src),
+    );
+    mid_ctx.execute().expect("compile mid_service");
+    let mid_prog = mid_ctx.emission_artifacts.expect("mid artifacts").program;
+
+    // Shared solver containing BOTH core_mod builds under identical version 1.0.0 + mid_service
+    let mut combined_solver = InMemoryModuleSolver::new();
+    combined_solver.add_package(SolvedPackage::new(
+        "core_mod",
+        PackageVersion::new(1, 0, 0),
+        core_build_first,
+    ));
+    combined_solver.add_package(SolvedPackage::new(
+        "core_mod",
+        PackageVersion::new(1, 0, 0),
+        core_build_second,
+    ));
+    combined_solver.add_package(SolvedPackage::new(
+        "mid_service",
+        PackageVersion::new(1, 0, 0),
+        mid_prog,
+    ));
+    let solver_arc = Arc::new(combined_solver);
+
+    // App directly uses core_mod@1.0.0 (hash_first -> 11) + mid_service (privately uses hash_second -> 129)
+    let app_src = r#"
+package host_app;
+import core_mod.CoreVal;
+import mid_service.Service;
+
+public class Main {
+    public static int32 main() {
+        return CoreVal.value() + Service.compute();
+    }
+}
+"#;
+
+    // 1. Dynamic linking + RuntimeContext with strict verify_checksums = true
+    let mut dyn_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_profile(BuildProfile::Debug)
+            .with_package_metadata("host_app", "1.0.0", "Dynamic host app")
+            .with_link_mode(LinkMode::Dynamic)
+            .with_dependency_spec(
+                DependencyRequirement::new("core_mod", PackageVersion::new(1, 0, 0))
+                    .with_sha256(hash_first.clone()),
+            )
+            .with_dependency_spec(DependencyRequirement::new(
+                "mid_service",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(solver_arc.clone())
+            .with_source("main.slx", app_src),
+    );
+    dyn_ctx.execute().expect("compile dynamic cohabitation app");
+    let dyn_program = dyn_ctx.emission_artifacts.expect("dyn artifacts").program;
+
+    let rt_dyn = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(dyn_program)
+            .with_entry_point("host_app::Main::main")
+            .with_verify_checksums(true)
+            .with_solver(solver_arc.clone()),
+    )
+    .expect("construct RuntimeContext with concurrent same-version multi-hash dependencies");
+    let mut dyn_vm = VirtualMachine::new(rt_dyn);
+    assert_eq!(
+        dyn_vm.run().expect("run dynamic cohabiting app"),
+        Value::I32(140)
+    );
+
+    // 2. Static linking + strict verify_checksums = true
+    let mut static_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_profile(BuildProfile::Release)
+            .with_package_metadata("host_app", "1.0.0", "Static host app")
+            .with_link_mode(LinkMode::Static)
+            .with_verify_checksums(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("core_mod", PackageVersion::new(1, 0, 0))
+                    .with_sha256(hash_first),
+            )
+            .with_dependency_spec(DependencyRequirement::new(
+                "mid_service",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(solver_arc)
+            .with_source("main.slx", app_src),
+    );
+    static_ctx
+        .execute()
+        .expect("compile static cohabitation app");
+    let static_program = static_ctx
+        .emission_artifacts
+        .expect("static artifacts")
+        .program;
+    let rt_static = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(static_program)
+            .with_entry_point("host_app::Main::main")
+            .with_verify_checksums(true),
+    )
+    .expect("construct RuntimeContext for statically linked cohabitation app");
+    let mut static_vm = VirtualMachine::new(rt_static);
+    assert_eq!(
+        static_vm.run().expect("run static cohabiting app"),
+        Value::I32(140)
+    );
+}

@@ -103,6 +103,15 @@ Language tooling (`solix-lsp`) leverages `ModuleSolver::list_packages()` and cac
 
 Solix computes each dependency container's SHA-256 digest once on decode (`BinaryProgram::from_bytes` caches `content_sha256`), combining integrity verification and namespace isolation into a single mechanism: external references (`CallExtern`, `AllocObjectExtern`, `GetStaticGlobal`, `SetStaticGlobal`) are content-addressed as `<pkg>#<sha256_16>::...` (the first 16 hex characters of the dependency's SHA-256). Unqualified local/internal symbols use `<pkg>::...` without embedding hashes inside every binary's own bytecode. Passing `--no-verify` disables strict SHA-256 matching and allows requested hash prefixes to bind against substituted compatible binaries.
 
+### 5.1 Pre-Compile Dependency Visibility & SHA-256 Cohabitation
+
+Before binder name resolution begins, [`DependencyResolutionPhase`](../../crates/solix-compilation/src/phases/dependency.rs) builds a flat pre-compile dictionary of **visible packages** (`direct dependencies` unioned with transitive dependencies reachable through an unbroken chain of `visibility: public` declarations):
+
+* **Private Chain Break (`private`, default):** Any `private` dependency edge stops transitive re-export propagation (`private -> public` remains private to the consumer). Hidden transitive binaries are still mounted for static linking and runtime loading, and never enter the consumer's `visible_packages` dictionary or `export_manifest.dependencies`.
+* **Visible Conflict Rejection (`E0327`):** If two differing versions or differing `content_sha256` digests claim the same visible package name in `visible_packages`, compilation rejects before Pass 1 with `E0327` (`VisiblePackageConflict`).
+* **Library API Leak Guardrail (`E0328`):** When compiling `TargetKind::Library`, exposing a type from a `private` dependency in a public declaration signature (alias target, public function/method/constructor parameter or return type, public field, superclass, implemented interface, or public generic bound) fails binding with `E0328` (`PrivateDependencyTypeLeak`).
+* **Multi-Version & Multi-Build Cohabitation:** Because all transitive edges are resolved and routed by `(package_name, sha256)` in `ModuleSolver::resolve_by_sha256` and `RuntimeContext`, two incompatible versions (or two distinct local builds sharing the same version string) imported privately down disjoint branches cohabit cleanly in both dynamic (`RuntimeContext`) and static (`StaticLinker`) modes without colliding.
+
 Solix supports two complementary binary linking strategies:
 
 1. **Dynamic Linking (`--link dynamic`, default):**

@@ -194,11 +194,24 @@ public class MainApp {
 
     assert!(
         dependency_names.contains(&"engine@1.0.0".to_string()),
-        "App must embed engine@1.0.0 dependency requirement: {dependency_names:?}"
+        "App must embed direct engine@1.0.0 dependency requirement: {dependency_names:?}"
     );
     assert!(
-        dependency_names.contains(&"math@1.3.0".to_string()),
-        "App must embed upgraded math@1.3.0 dependency requirement: {dependency_names:?}"
+        !dependency_names.contains(&"math@1.3.0".to_string()),
+        "App must not re-embed engine's private transitive math dependency: {dependency_names:?}"
+    );
+
+    let engine_bytes = fs::read(&engine_bin).expect("Read engine.slxb");
+    let engine_program = BinaryProgram::from_bytes(&engine_bytes).expect("Deserialize engine.slxb");
+    let engine_dependencies: Vec<String> = engine_program
+        .export_manifest
+        .dependencies
+        .iter()
+        .map(|req| format!("{}@{}", req.name, req.version))
+        .collect();
+    assert!(
+        engine_dependencies.contains(&"math@1.3.0".to_string()),
+        "Engine must embed upgraded math@1.3.0 dependency requirement: {engine_dependencies:?}"
     );
 
     // Run app.slxb: Engine.run_engine(10) -> Math.compute(10) [30] + 5 = 35
@@ -311,7 +324,7 @@ fn test_diamond_dependency_conflict_fails_with_incompatible_version() {
         "--kind",
         "library",
         "--deps",
-        "core@1.2.0",
+        "core@1.2.0:public",
         "-o",
         lib_a_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -349,7 +362,7 @@ fn test_diamond_dependency_conflict_fails_with_incompatible_version() {
         "--kind",
         "library",
         "--deps",
-        "core@2.0.0",
+        "core@2.0.0:public",
         "-o",
         lib_b_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -1050,5 +1063,140 @@ entrypoint = "Window::init"
         run(run_scenario_4_yolo).expect("Scenario 4 with --yolo must succeed"),
         77,
         "Scenario 4: Executing app against installed raylib@1.4.2 with --yolo must return 77"
+    );
+}
+
+#[test]
+fn test_issue_395_cli_multi_version_private_diamond_succeeds_end_to_end() {
+    let workspace = HermeticCliWorkspace::create().expect("Failed to create workspace");
+    let store_dir = workspace.root_path().join("store");
+    fs::create_dir_all(&store_dir).expect("Failed to create store");
+    let store_string = store_dir.to_str().expect("valid path");
+
+    // Publish core@1.2.0 returning 120 and core@2.0.0 returning 200
+    for (ver_str, ret_literal, file_name) in
+        [("1.2.0", "120", "core_120"), ("2.0.0", "200", "core_200")]
+    {
+        let src_path = workspace
+            .write_file(
+                &format!("{file_name}.slx"),
+                &format!(
+                    "public class Core {{ public static int32 val() {{ return {ret_literal}; }} }}"
+                ),
+            )
+            .expect("write core");
+        let bin_path = workspace.file_path(&format!("{file_name}.slxb"));
+        let compile_cli = Cli::try_parse_from([
+            "solix",
+            "compile",
+            src_path.to_str().expect("path"),
+            "--name",
+            "core",
+            "--version",
+            ver_str,
+            "--kind",
+            "library",
+            "-o",
+            bin_path.to_str().expect("path"),
+            "--pkg-dir",
+            store_string,
+        ])
+        .expect("parse compile core");
+        assert_eq!(run(compile_cli).expect("compile core"), 0);
+
+        let install_cli = Cli::try_parse_from([
+            "solix",
+            "install",
+            bin_path.to_str().expect("path"),
+            "--pkg-dir",
+            store_string,
+        ])
+        .expect("parse install core");
+        assert_eq!(run(install_cli).expect("install core"), 0);
+    }
+
+    // lib_alpha privately depends on core@1.2.0; lib_beta privately depends on core@2.0.0
+    for (lib_name, cls_name, method_name, core_dep) in [
+        ("lib_alpha", "LibAlpha", "alpha_val", "core@1.2.0"),
+        ("lib_beta", "LibBeta", "beta_val", "core@2.0.0"),
+    ] {
+        let src_path = workspace
+            .write_file(
+                &format!("{lib_name}.slx"),
+                &format!(
+                    "import core.*; public class {cls_name} {{ public static int32 {method_name}() {{ return Core.val(); }} }}"
+                ),
+            )
+            .expect("write lib");
+        let bin_path = workspace.file_path(&format!("{lib_name}.slxb"));
+        let compile_cli = Cli::try_parse_from([
+            "solix",
+            "compile",
+            src_path.to_str().expect("path"),
+            "--name",
+            lib_name,
+            "--version",
+            "1.0.0",
+            "--kind",
+            "library",
+            "--deps",
+            core_dep,
+            "-o",
+            bin_path.to_str().expect("path"),
+            "--pkg-dir",
+            store_string,
+        ])
+        .expect("parse compile lib");
+        assert_eq!(run(compile_cli).expect("compile lib"), 0);
+
+        let install_cli = Cli::try_parse_from([
+            "solix",
+            "install",
+            bin_path.to_str().expect("path"),
+            "--pkg-dir",
+            store_string,
+        ])
+        .expect("parse install lib");
+        assert_eq!(run(install_cli).expect("install lib"), 0);
+    }
+
+    // Consumer combines both lib_alpha and lib_beta in dynamic debug mode -> returns 120 + 200 = 320!
+    let app_src = workspace
+        .write_file(
+            "app_cohabit.slx",
+            "import lib_alpha.*; import lib_beta.*; public class App { public static int32 main() { return LibAlpha.alpha_val() + LibBeta.beta_val(); } }",
+        )
+        .expect("write app");
+    let app_bin = workspace.file_path("app_cohabit.slxb");
+    let compile_app = Cli::try_parse_from([
+        "solix",
+        "compile",
+        app_src.to_str().expect("path"),
+        "--name",
+        "app_cohabit",
+        "--deps",
+        "lib_alpha@1.0.0",
+        "--deps",
+        "lib_beta@1.0.0",
+        "-o",
+        app_bin.to_str().expect("path"),
+        "--pkg-dir",
+        store_string,
+    ])
+    .expect("parse compile app");
+    assert_eq!(run(compile_app).expect("compile app"), 0);
+
+    let run_app = Cli::try_parse_from([
+        "solix",
+        "run",
+        app_bin.to_str().expect("path"),
+        "--pkg-dir",
+        store_string,
+    ])
+    .expect("parse run app");
+    assert_eq!(
+        run(run_app).expect("execute cohabiting diamond app"),
+        320,
+        "Private transitive diamond with core@1.2.0 and core@2.0.0 must cohabit and return 320"
     );
 }

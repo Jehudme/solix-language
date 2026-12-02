@@ -1374,6 +1374,40 @@ pub enum BindingError {
         #[label("dependency lacks exported AST metadata")]
         span: SourceSpan,
     },
+
+    #[error(
+        "Conflicting visible definitions for package '{name}': '{existing_identity}' conflicts with '{conflicting_identity}' in the visible-package dictionary"
+    )]
+    #[diagnostic(
+        code(solix::binder::visible_package_conflict),
+        help(
+            "Only one content-addressed build/version of '{name}' may appear in the visible-package dictionary. Mark differing transitive dependencies as 'visibility: private' (the default) or align their declared versions."
+        )
+    )]
+    VisiblePackageConflict {
+        name: String,
+        existing_identity: String,
+        conflicting_identity: String,
+        #[label("conflicting visible package")]
+        span: SourceSpan,
+    },
+
+    #[error(
+        "Public library API member '{member_name}' exposes type '{type_name}' from private dependency '{referenced_package}'"
+    )]
+    #[diagnostic(
+        code(solix::binder::private_dependency_type_leak),
+        help(
+            "Mark dependency '{referenced_package}' as 'visibility: public' in manifest.yaml (or '--deps ...:public'), or restrict '{member_name}' to non-public visibility."
+        )
+    )]
+    PrivateDependencyTypeLeak {
+        member_name: String,
+        referenced_package: String,
+        type_name: String,
+        #[label("exposes private dependency type in public library API")]
+        span: SourceSpan,
+    },
 }
 
 impl BindingError {
@@ -1491,6 +1525,8 @@ impl BindingError {
             Self::InvalidExpressionStatement { .. } => "E0324",
             Self::DependencyMissingExportedAst { .. } => "E0325",
             Self::PackageOwnershipMismatch { .. } => "E0326",
+            Self::VisiblePackageConflict { .. } => "E0327",
+            Self::PrivateDependencyTypeLeak { .. } => "E0328",
             Self::CatchTypeNotException { .. } => "E0315",
             Self::ThrowTypeNotException { .. } => "E0316",
         }
@@ -1594,6 +1630,8 @@ impl BindingError {
             | Self::ExternalPackageNotFound { span, .. }
             | Self::DependencyChecksumMismatch { span, .. }
             | Self::PackageOwnershipMismatch { span, .. }
+            | Self::VisiblePackageConflict { span, .. }
+            | Self::PrivateDependencyTypeLeak { span, .. }
             | Self::SwitchClassMissingEqualityOperator { span, .. }
             | Self::IncompatibleSwitchCaseType { span, .. }
             | Self::DuplicateSwitchCaseConstant { span, .. }
@@ -1695,6 +1733,22 @@ mod tests {
             span: dummy_span,
         };
         assert_eq!(error_pkg_ownership.error_code(), "E0326");
+
+        let error_visible_conflict = BindingError::VisiblePackageConflict {
+            name: "solix".to_string(),
+            existing_identity: "solix#aaaa111122223333".to_string(),
+            conflicting_identity: "solix#bbbb444455556666".to_string(),
+            span: dummy_span,
+        };
+        assert_eq!(error_visible_conflict.error_code(), "E0327");
+
+        let error_private_leak = BindingError::PrivateDependencyTypeLeak {
+            member_name: "Sprite::texture".to_string(),
+            referenced_package: "gfx_core".to_string(),
+            type_name: "gfx_core::Texture".to_string(),
+            span: dummy_span,
+        };
+        assert_eq!(error_private_leak.error_code(), "E0328");
     }
 
     #[test]
