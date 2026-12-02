@@ -52,6 +52,8 @@ fn execute_export_package(args: ExportPackageArgs) -> Result<()> {
         force: true,
         check_env: false,
         target: None,
+        jit: None,
+        disasm: false,
     })?;
 
     let candidate_slxp = project_root

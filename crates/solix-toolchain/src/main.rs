@@ -34,7 +34,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         cycle_budget_us: None,
         verbose: false,
         safe: false,
-        jit: "tiered".to_string(),
+        jit: None,
         metrics: None,
         metrics_json: false,
         args: Vec::new(),
@@ -86,7 +86,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
                     run_args.cycle_budget_us = Some(flag_val.parse().ok()?);
                 }
                 "--jit" => match flag_val {
-                    "off" | "tiered" | "eager" => run_args.jit = flag_val.to_string(),
+                    "off" | "tiered" | "eager" => run_args.jit = Some(flag_val.to_string()),
                     _ => return None,
                 },
                 "--metrics" => match flag_val {
@@ -137,7 +137,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
             "--jit" => {
                 let next_val = os_args.next()?.into_string().ok()?;
                 match next_val.as_str() {
-                    "off" | "tiered" | "eager" => run_args.jit = next_val,
+                    "off" | "tiered" | "eager" => run_args.jit = Some(next_val),
                     _ => return None,
                 }
             }

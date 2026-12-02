@@ -425,6 +425,8 @@ pub fn execute_install_package(args: InstallPackageArgs) -> Result<()> {
             force: args.force,
             check_env: false,
             target: None,
+            jit: None,
+            disasm: false,
         })?;
 
         let candidate_slxp = resolved_path
@@ -631,6 +633,8 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
             force: args.force,
             check_env: false,
             target: None,
+            jit: None,
+            disasm: false,
         })?;
 
         let candidate_slxp = resolved_path

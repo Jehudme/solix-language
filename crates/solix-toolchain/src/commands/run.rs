@@ -117,6 +117,8 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 force: true,
                 check_env: false,
                 target: None,
+                jit: args.jit.clone(),
+                disasm: false,
             })?;
             if slxp_candidate.exists() {
                 slxp_candidate
@@ -152,7 +154,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         cycle_budget_us: args.cycle_budget_us,
         verbose: args.verbose,
         safe: args.safe,
-        jit: "tiered".to_string(),
+        jit: args.jit,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -183,7 +185,7 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         cycle_budget_us: args.cycle_budget_us,
         verbose: args.verbose,
         safe: args.safe,
-        jit: "tiered".to_string(),
+        jit: args.jit,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -268,11 +270,17 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     let is_json_metrics = args.metrics_json || args.metrics.as_deref() == Some("json");
     let is_text_metrics = args.metrics.as_deref() == Some("text");
 
-    let jit_mode = match args.jit.as_str() {
-        "off" => solix_runtime::JitMode::Off,
-        "eager" => solix_runtime::JitMode::Eager,
-        _ => solix_runtime::JitMode::Tiered,
-    };
+    let jit_override = args
+        .jit
+        .as_deref()
+        .map(|jit_str| {
+            solix_common::JitMode::parse_str(jit_str).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid JIT mode '{jit_str}': expected 'off', 'tiered', or 'eager'"
+                )
+            })
+        })
+        .transpose()?;
 
     let mut runtime_options = RuntimeOptions::new()
         .with_heap_size(heap_size)
@@ -281,7 +289,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         .with_cycle_threshold(args.cycle_threshold)
         .with_args(args.args)
         .with_safe_mode(args.safe)
-        .with_jit_mode(jit_mode)
+        .with_jit_override(jit_override)
         .with_metrics_tracking(is_json_metrics || is_text_metrics)
         .with_solver(solver.clone())
         .with_native_function("println", builtin_println)
@@ -607,6 +615,12 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             } else {
                 manifest.resolve_profile(target_profile).ok()
             };
+            if let Some(ref resolved_profile) = resolved_profile_config {
+                compilation_options = compilation_options
+                    .with_debug_symbols(resolved_profile.debug_symbols)
+                    .with_bytecode_optimization(resolved_profile.bytecode_optimization)
+                    .with_jit_mode(resolved_profile.jit_mode);
+            }
             let deps = resolved_profile_config
                 .as_ref()
                 .map(|profile_cfg| profile_cfg.resolved_dependencies())

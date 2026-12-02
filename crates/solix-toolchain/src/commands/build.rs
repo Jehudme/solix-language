@@ -312,6 +312,15 @@ fn execute_declarative_build(
         has_explicit_cli_target,
     )?;
 
+    if let Some(ref jit_arg) = args.jit {
+        resolved_profile.jit_mode = solix_common::JitMode::parse_str(jit_arg).ok_or_else(|| {
+            anyhow::anyhow!("Invalid JIT mode '{jit_arg}': expected 'off', 'tiered', or 'eager'")
+        })?;
+    }
+    if args.disasm {
+        resolved_profile.emit_disassembly = true;
+    }
+
     let out_slxb = stage_dir.join("binaries.slxb");
     compile_solix_project_sources(
         project_root,
@@ -344,10 +353,9 @@ fn execute_declarative_build(
     active_profile_config.inline_threshold = Some(resolved_profile.inline_threshold);
     active_profile_config.debug_symbols = Some(resolved_profile.debug_symbols);
     active_profile_config.is_static = Some(resolved_profile.is_static);
-    active_profile_config.link = Some(resolved_profile.link.clone());
+    active_profile_config.emit_disassembly = Some(resolved_profile.emit_disassembly);
+    active_profile_config.jit_mode = Some(resolved_profile.jit_mode);
     active_profile_config.verify_checksum = Some(resolved_profile.verify_checksum);
-    active_profile_config.embed_hashes = Some(resolved_profile.embed_hashes);
-    active_profile_config.memory_limit_mb = resolved_profile.memory_limit_mb;
     active_profile_config.platforms = Some(resolved_profile.platforms.clone());
     active_profile_config.dynamic_libraries = resolved_profile.dynamic_libraries.clone();
     active_profile_config.libraries = resolved_profile.libraries.clone();
@@ -382,6 +390,14 @@ fn execute_declarative_build(
     )
     .map_err(|error| anyhow::anyhow!("{error}"))?;
     let _ = fs::copy(&output_slxp, &output_slxarc);
+
+    let staged_slxasm = stage_dir.join("binaries.slxasm");
+    let output_slxasm = profile_dir.join(format!("{}.slxasm", manifest_data.configuration.name));
+    if resolved_profile.emit_disassembly && staged_slxasm.is_file() {
+        fs::copy(&staged_slxasm, &output_slxasm)?;
+    } else if output_slxasm.exists() {
+        let _ = fs::remove_file(&output_slxasm);
+    }
 
     println!("  [package] Emitted package: {}", output_slxp.display());
 
@@ -1993,7 +2009,7 @@ fn stage_dependency_native_libraries(
             }
         }
 
-        if resolved_profile.link == "static" {
+        if resolved_profile.is_static {
             for zip_idx in 0..zip_reader.len() {
                 let mut entry = zip_reader.by_index(zip_idx)?;
                 if entry.is_dir() {
@@ -2131,32 +2147,41 @@ fn compile_solix_project_sources(
         manifest_data.configuration.name, resolved_profile.name
     );
 
-    crate::commands::compile::execute_compile_source(CompileSourceArgs {
-        sources: discovered_files,
-        output: Some(output_slxb.to_path_buf()),
-        deps_source: Vec::new(),
-        deps_package: Vec::new(),
-        deps_binaries: Vec::new(),
-        deps: dep_specs,
-        libs,
-        name: Some(manifest_data.configuration.name.clone()),
-        version: manifest_data.configuration.version.clone(),
-        description: manifest_data.configuration.description.clone(),
-        profile: compiler_profile,
-        emit_api: None,
-        check: false,
-        time: false,
-        metrics: None,
-        metrics_json: false,
-        inline_threshold: resolved_profile.inline_threshold,
-        entry: resolved_profile.entrypoint.clone(),
-        link: resolved_profile.link.clone(),
-        r#static: resolved_profile.is_static,
-        pkg_dir: pkg_dir_override.map(Path::to_path_buf),
-        install: false,
-        force: false,
-        no_verify: !resolved_profile.verify_checksum,
-    })
+    crate::commands::compile::execute_compile_source_with_resolved(
+        CompileSourceArgs {
+            sources: discovered_files,
+            output: Some(output_slxb.to_path_buf()),
+            deps_source: Vec::new(),
+            deps_package: Vec::new(),
+            deps_binaries: Vec::new(),
+            deps: dep_specs,
+            libs,
+            name: Some(manifest_data.configuration.name.clone()),
+            version: manifest_data.configuration.version.clone(),
+            description: manifest_data.configuration.description.clone(),
+            profile: compiler_profile,
+            emit_api: None,
+            check: false,
+            time: false,
+            metrics: None,
+            metrics_json: false,
+            inline_threshold: resolved_profile.inline_threshold,
+            entry: resolved_profile.entrypoint.clone(),
+            link: if resolved_profile.is_static {
+                "static".to_string()
+            } else {
+                "dynamic".to_string()
+            },
+            r#static: resolved_profile.is_static,
+            pkg_dir: pkg_dir_override.map(Path::to_path_buf),
+            install: false,
+            force: false,
+            no_verify: !resolved_profile.verify_checksum,
+            jit: None,
+            disasm: resolved_profile.emit_disassembly,
+        },
+        Some(resolved_profile),
+    )
 }
 
 fn collect_slxb_libs_recursively(dir: &Path, collected: &mut Vec<PathBuf>) {
