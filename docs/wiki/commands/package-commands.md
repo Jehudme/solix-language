@@ -149,7 +149,7 @@ solix export binaries [path] [--output <destination.slxb>] [-p, --profile <profi
 
 ## 5. `solix list`
 
-Lists all packages and versions installed in the local package store, displaying kind as `package` or `binaries`, along with platform compatibility (`universal`, `linux-x86_64, windows-x86_64`, etc.):
+Lists all packages and versions installed in the local package store, displaying container kind (`package` or `binaries`), compilation target kind (`executable` or `library`), and platform compatibility (`universal`, `linux-x86_64, windows-x86_64`, etc.):
 
 ```bash
 solix list [options]
@@ -158,7 +158,7 @@ solix list [options]
 ### Key Options & Flags
 * `-f, --filter <substring>`: Filters listed packages by case-insensitive substring match on name or description.
 * `--profile <name>`: Filters entries by build profile (`release`, `debug`, `test`).
-* `-k, --kind <package|binaries>`: Filters by container kind.
+* `-k, --kind <package|binaries|executable|library>`: Filters by container kind (`package`, `binaries`) or target kind (`executable`, `library`).
 * `--sort <name|version|date|size|profile>`: Sorts listed rows by field [default: `name`].
 * `-r, --reverse`: Reverses sort order.
 * `--json`: Emits the package inventory as machine-readable JSON.

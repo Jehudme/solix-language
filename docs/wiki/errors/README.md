@@ -12,6 +12,6 @@ Per [`GL-0012`](../../guidelines/authoring-features-and-wiki.md), entries specif
 | :--- | :--- | :--- |
 | [**`E0000`, `E0011` – `E0018`**](lexer-errors.md) | **Lexical Analyzer** | Unterminated literals, invalid number prefixes/underscores/exponents, unexpected characters, source limits. |
 | [**`E0101` – `E0200`**](parser-errors.md) | **Recursive-Descent Parser** | Grammar syntax errors, mismatched delimiters, misplaced statements. |
-| [**`E0201` – `E0299`, `E0315` – `E0324`**](binder-errors.md) | **Semantic Type Binder** | Type mismatches, undefined symbols, static `::` vs `.`, VTable/exception/switch checks, expression statement side-effect validation. |
+| [**`E0201` – `E0299`, `E0315` – `E0325`**](binder-errors.md) | **Semantic Type Binder** | Type mismatches, undefined symbols, static `::` vs `.`, VTable/exception/switch checks, expression/import validation. |
 | [**`E0301` – `E0314`, `E0330` – `E0341`, `E0401` – `E0405`, `E9001`**](emission-errors.md) | **Bytecode Emitter, Manifest & Toolchain** | Register/pool limits, binary container corruption, manifest schema errors, stdlib/CLI errors, custom plugins. |
 | [**`R0000` – `R0027`**](runtime-errors.md) | **Virtual Machine Runtime** | Runtime traps, null dereferences, invalid casts, process exit codes. |

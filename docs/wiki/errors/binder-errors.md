@@ -1,4 +1,4 @@
-# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0324`)
+# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0325`)
 
 This section documents all semantic binding and type-checking diagnostics emitted by [`crates/solix-compilation/src/phases/binder/`](../../../crates/solix-compilation/src/phases/binder) and defined in [`BindingError`](../../../crates/solix-compilation/src/diagnostics/binding.rs).
 
@@ -1061,4 +1061,26 @@ This section documents all semantic binding and type-checking diagnostics emitte
       init_audio();
       return 0;
   }
+  ```
+
+---
+
+### `E0325`: Dependency Missing Exported AST Metadata
+* **Cause:** A project attempted to `import` or link against a `.slxb` or `.slxp` dependency that was compiled without embedded `SLXAST01` export AST metadata (`embed_ast: false`), such as a standalone `kind: executable` binary or a `--no-embed-ast` build.
+* **Help:** Recompile `{name}` as a library target (`kind: library` or `--kind library`) or explicitly enable `embed_ast: true` / `--embed-ast`.
+* **Invalid Build Configuration:**
+  ```yaml
+  # dep/manifest.yaml
+  profiles:
+    release:
+      kind: executable # Defaults embed_ast: false
+      optimization_level: 3
+  ```
+* **Fixed Build Configuration:**
+  ```yaml
+  # dep/manifest.yaml
+  profiles:
+    release:
+      kind: library    # Defaults embed_ast: true
+      optimization_level: 3
   ```

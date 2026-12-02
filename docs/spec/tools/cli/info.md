@@ -52,6 +52,7 @@ Output:
 Package:          /home/user/.solix/packages/solix-release@3.0.1/solix.slxp
 File Size:        1.5 MB (1572864 bytes)
 SHA-256:          46747ea15ac6f2f15d462438a63fb9ef71581361ab5facca844c97a488d24812
+Target Kind:      library
 Build Profile:    release
 Platforms:        linux-x86_64, macos-arm64, windows-x86_64
 Exported Symbols: 1872

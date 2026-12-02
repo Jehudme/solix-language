@@ -111,7 +111,10 @@ Every profile under `profiles.<profile_name>` is **strictly self-contained**:
 
 | Field | Type | Default / Derivation | Description |
 | :--- | :--- | :--- | :--- |
-| `entrypoint` | String | `"Main::main"` (`"TestRunner::test"` for `test`) | Canonical `Class::method` entrypoint symbol |
+| `kind` | `"executable"` \| `"library"` | `"executable"` | Target kind (`executable` requires entrypoint and defaults `embed_ast: false`; `library` defaults `embed_ast: true`, `strip_dead_code: false`). |
+| `entrypoint` | String | `"Main::main"` (`"TestRunner::test"` for `test`, `None` for `library`) | Canonical `Class::method` entrypoint symbol |
+| `embed_ast` | Boolean | Derived (`kind == library`) | Embeds `SLXAST01` export AST metadata so downstream packages can import this binary |
+| `strip_dead_code` | Boolean | Derived (`kind == executable && opt >= 2`) | Prunes unreachable local declarations at the AST stage (fails with `E0310` if no entrypoint exists) |
 | `optimization_level` | Integer (`0..=3`) | `0` | Compiler optimizer level (alias: `opt_level`), driving derived defaults unless overridden |
 | `inline_threshold` | Integer | `0` / `4` / `8` / `16` (`opt 0..=3`) | Max statement count for AST inlining |
 | `debug_symbols` | Boolean | `true` (`opt <= 1`) / `false` (`opt >= 2`) | Emits line tables and debug symbols in `.slxb` |
