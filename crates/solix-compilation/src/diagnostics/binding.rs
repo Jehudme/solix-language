@@ -1332,6 +1332,19 @@ pub enum BindingError {
         #[label("switch on enum requires default branch")]
         span: SourceSpan,
     },
+
+    #[error("{message}")]
+    #[diagnostic(
+        code(solix::binder::invalid_expression_statement),
+        help(
+            "Only expressions with side effects (calls, assignments, '++'/'--', or 'new') can be used as standalone statements."
+        )
+    )]
+    InvalidExpressionStatement {
+        message: String,
+        #[label("expression has no side effects")]
+        span: SourceSpan,
+    },
 }
 
 impl BindingError {
@@ -1446,6 +1459,7 @@ impl BindingError {
             Self::VirtualCallInDestructorForbidden { .. } => "E0320",
             Self::SymbolCollidesWithPackageName { .. } => "E0321",
             Self::InexhaustiveEnumSwitch { .. } => "E0322",
+            Self::InvalidExpressionStatement { .. } => "E0324",
             Self::CatchTypeNotException { .. } => "E0315",
             Self::ThrowTypeNotException { .. } => "E0316",
         }
@@ -1562,7 +1576,8 @@ impl BindingError {
             | Self::CyclicStaticFieldDependency { span, .. }
             | Self::VirtualCallInDestructorForbidden { span, .. }
             | Self::SymbolCollidesWithPackageName { span, .. }
-            | Self::InexhaustiveEnumSwitch { span, .. } => *span,
+            | Self::InexhaustiveEnumSwitch { span, .. }
+            | Self::InvalidExpressionStatement { span, .. } => *span,
         }
     }
 
@@ -1628,6 +1643,12 @@ mod tests {
             span: dummy_span,
         };
         assert_eq!(error_throw.error_code(), "E0316");
+
+        let error_invalid_expr_stmt = BindingError::InvalidExpressionStatement {
+            message: "Function 'tick' is referenced as a statement without being called; did you mean 'tick()'?".to_string(),
+            span: dummy_span,
+        };
+        assert_eq!(error_invalid_expr_stmt.error_code(), "E0324");
     }
 
     #[test]
