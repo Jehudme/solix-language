@@ -1112,7 +1112,7 @@ impl VirtualMachine {
                         .options
                         .entry_point
                         .clone()
-                        .unwrap_or_else(|| "main".to_string()),
+                        .unwrap_or_else(|| "Main::main".to_string()),
                 }
             })?;
 
