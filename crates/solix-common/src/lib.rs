@@ -15,8 +15,9 @@ pub mod types;
 pub use bytecode::{
     BinaryProgram, CompiledClass, CompiledFunction, ConstantPool, ConstantPoolValue,
     DeclarationModifier, ExceptionHandlerEntry, ExportManifest, ExportedClass, ExportedField,
-    ExportedFunction, ExportedGenericTemplate, ExportedParameter, ExportedStatic, Instruction,
-    JitMode, OpCode, SourceMapEntry, extract_api_manifest,
+    ExportedFunction, ExportedGenericTemplate, ExportedParameter, ExportedStatic,
+    FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, Instruction, JitMode, OpCode, SourceMapEntry,
+    TargetKind, extract_api_manifest,
 };
 pub use cache::{
     CachedPackageMeta, FilesystemPackageCache, InMemoryPackageCache, NoopPackageCache,

@@ -10,7 +10,8 @@ pub mod manifest;
 pub mod opcodes;
 
 pub use binary::{
-    BinaryProgram, ConstantPool, ConstantPoolValue, MAGIC, VERSION_MAJOR, VERSION_MINOR,
+    BinaryProgram, ConstantPool, ConstantPoolValue, FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, MAGIC,
+    VERSION_MAJOR, VERSION_MINOR,
 };
 pub use class::CompiledClass;
 pub use function::{
@@ -19,7 +20,7 @@ pub use function::{
 pub use instruction::Instruction;
 pub use manifest::{
     DeclarationModifier, ExportManifest, ExportedClass, ExportedEnum, ExportedField,
-    ExportedFunction, ExportedGenericTemplate, ExportedParameter, ExportedStatic,
+    ExportedFunction, ExportedGenericTemplate, ExportedParameter, ExportedStatic, TargetKind,
     extract_api_manifest,
 };
 pub use opcodes::OpCode;
