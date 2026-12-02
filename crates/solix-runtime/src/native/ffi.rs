@@ -1666,6 +1666,23 @@ pub unsafe extern "C" fn solix_vm_get_class_vtable_id(
         Ok(valid_name) => valid_name,
         Err(_) => return 0,
     };
+    let active_binary_id = vm_instance
+        .current_frame()
+        .ok()
+        .map(|frame| frame.binary_id as usize);
+    if let Some(binary_id) = active_binary_id
+        && let Some(loaded_binary) = vm_instance.context.loaded_binaries.get(binary_id)
+    {
+        for class_descriptor in &loaded_binary.classes {
+            if class_descriptor.symbol == class_name
+                || class_descriptor
+                    .symbol
+                    .ends_with(&format!("::{class_name}"))
+            {
+                return class_descriptor.vtable_id;
+            }
+        }
+    }
     for class_descriptor in &vm_instance.context.all_classes {
         if class_descriptor.symbol == class_name
             || class_descriptor

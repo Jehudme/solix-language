@@ -560,6 +560,9 @@ fn test_verifier_rejects_i32_branch_overflow_and_object_tuple_step_bounds() {
         function_count: 1,
         is_debug_profile: false,
         source_files: Vec::new(),
+        package_name: String::new(),
+        sha256: String::new(),
+        accepted_hash16_prefixes: Vec::new(),
     };
     let second_unit = LoadedBinary {
         binary_id: 1,
@@ -573,6 +576,9 @@ fn test_verifier_rejects_i32_branch_overflow_and_object_tuple_step_bounds() {
         function_count: 1,
         is_debug_profile: false,
         source_files: Vec::new(),
+        package_name: String::new(),
+        sha256: String::new(),
+        accepted_hash16_prefixes: Vec::new(),
     };
     let f0 = CompiledFunction::new("bin0_fn", 0, 0, 1);
     let mut f1 = CompiledFunction::new("bin1_fn", 0, 0, 1);
