@@ -844,7 +844,6 @@ fn try_deserialize_indexed_ast(
         imports: header.imports,
         aliases: header.aliases,
         declarations,
-        root_statements: Vec::new(),
     })
 }
 

@@ -28,7 +28,7 @@ pub struct AstMetaData {
 pub fn parse_context(context: &mut CompilationContext) -> Result<AstMetaData, Vec<ParsingError>> {
     let start_time = Instant::now();
     let mut total_declarations = 0;
-    let mut total_statements = 0;
+    let total_statements = 0;
     let mut accumulated_errors = Vec::new();
 
     let sources_count = context.sources.len();
@@ -52,7 +52,6 @@ pub fn parse_context(context: &mut CompilationContext) -> Result<AstMetaData, Ve
         match parse_source(source_id, tokens, source_text) {
             Ok(ast) => {
                 total_declarations += ast.declarations.len();
-                total_statements += ast.root_statements.len();
                 context.ast[source_index] = Some(ast);
             }
             Err(errors) => {
@@ -583,9 +582,6 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         self.has_parsed_declaration = true;
                         program.declarations.push(decl);
                     }
-                    Ok(TopLevelElement::Statement(stmt)) => {
-                        program.root_statements.push(stmt);
-                    }
                     Ok(TopLevelElement::Import(import_stmt)) => {
                         if self.has_parsed_declaration {
                             self.record_error(ParsingError::ImportAfterDeclaration {
@@ -594,6 +590,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         }
                         program.imports.push(import_stmt);
                     }
+                    Ok(TopLevelElement::RecoveredError) => {}
                     Err(error) => {
                         self.record_error(error);
                         self.synchronize();
@@ -955,7 +952,9 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                     )));
                 }
 
-                // Normal statement
+                // Loose executable statements are forbidden at file top level
+                let start_tok = self.cursor.peek().copied().unwrap_or_default();
+                let pre_err_count = self.errors.len();
                 let stmt = self.parse_statement()?;
                 if !modifiers.is_empty() {
                     let modifier_str = modifiers[0].as_str().to_string();
@@ -964,7 +963,13 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         span: stmt.span().to_source_span(),
                     });
                 }
-                Ok(TopLevelElement::Statement(stmt))
+                if self.errors.len() == pre_err_count {
+                    self.record_error(ParsingError::InvalidTopLevelToken {
+                        token: start_tok.kind.to_string(),
+                        span: stmt.span().to_source_span(),
+                    });
+                }
+                Ok(TopLevelElement::RecoveredError)
             }
         }
     }
@@ -5112,6 +5117,6 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
 
 enum TopLevelElement {
     Declaration(Declaration),
-    Statement(Statement),
     Import(ImportStatement),
+    RecoveredError,
 }
