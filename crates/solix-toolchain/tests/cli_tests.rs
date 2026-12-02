@@ -2913,10 +2913,9 @@ public class Main {
     ])
     .expect("parse info json");
     assert_eq!(run(info_json_cli).expect("info json"), 0);
-    let parsed_json: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(&info_json_path).expect("read info json"),
-    )
-    .expect("parse info json");
+    let parsed_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&info_json_path).expect("read info json"))
+            .expect("parse info json");
     let sha_prefix = parsed_json["sha256_prefix_16"]
         .as_str()
         .expect("sha256_prefix_16 present");

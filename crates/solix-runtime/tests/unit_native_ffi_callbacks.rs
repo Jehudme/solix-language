@@ -582,9 +582,13 @@ fn test_issue_391_native_vtable_lookup_prefers_active_call_frame_binary() {
         .constant_pool
         .add_string("alpha_pkg::probe_widget_vtable")
         .expect("cpool");
-    alpha_probe
-        .instructions
-        .push(Instruction::format_call(OpCode::CallSymbol, 0, sym_idx, 0, 0));
+    alpha_probe.instructions.push(Instruction::format_call(
+        OpCode::CallSymbol,
+        0,
+        sym_idx,
+        0,
+        0,
+    ));
     alpha_probe
         .instructions
         .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));

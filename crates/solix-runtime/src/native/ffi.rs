@@ -368,7 +368,10 @@ impl std::fmt::Debug for LoadedSharedLibrary {
     }
 }
 
-fn collect_c_symbol_candidates(symbol_name: &str, include_bare_unqualified_when_qualified: bool) -> Vec<String> {
+fn collect_c_symbol_candidates(
+    symbol_name: &str,
+    include_bare_unqualified_when_qualified: bool,
+) -> Vec<String> {
     let clean_symbol = symbol_name.split('(').next().unwrap_or(symbol_name);
     let unhashed_str = solix_common::strip_hashed_symbol_prefixes(clean_symbol);
     let unhashed = unhashed_str.as_str();

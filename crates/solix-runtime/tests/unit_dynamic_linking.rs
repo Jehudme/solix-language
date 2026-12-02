@@ -441,7 +441,10 @@ fn test_issue_391_runtime_checksum_tamper_rejection_and_no_verify_bypass() {
         .with_sha256(trusted_decoded.compute_sha256()),
     );
     let extern_sym = format!("dep_auth#{trusted_hash16}::get_val/0");
-    let sym_idx = app_bin.constant_pool.add_string(&extern_sym).expect("cpool");
+    let sym_idx = app_bin
+        .constant_pool
+        .add_string(&extern_sym)
+        .expect("cpool");
     let mut main_fn = CompiledFunction::new("consumer_auth::main", 0, 0, 2);
     main_fn.instructions.push(Instruction::format_call(
         OpCode::CallExtern,

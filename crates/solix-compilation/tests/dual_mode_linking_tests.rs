@@ -973,7 +973,11 @@ fn compile_library_for_test(pkg_name: &str, source_code: &str) -> BinaryProgram 
     );
     ctx.execute()
         .unwrap_or_else(|errs| panic!("Library '{pkg_name}' compilation failed: {errs:?}"));
-    let raw_bytes = ctx.emission_artifacts.expect("artifacts").program.to_bytes();
+    let raw_bytes = ctx
+        .emission_artifacts
+        .expect("artifacts")
+        .program
+        .to_bytes();
     BinaryProgram::from_bytes(&raw_bytes).expect("decode library SLXB")
 }
 

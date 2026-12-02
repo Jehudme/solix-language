@@ -91,7 +91,11 @@ impl NativeRegistry {
     /// underscore-mangled, class-qualified tail (`Class::method` / `Class_method`),
     /// and (when unqualified or `allow_unqualified_fallback` is true) simple names.
     #[must_use]
-    pub fn resolve_symbol(&self, symbol: &str, allow_unqualified_fallback: bool) -> Option<NativeCallback> {
+    pub fn resolve_symbol(
+        &self,
+        symbol: &str,
+        allow_unqualified_fallback: bool,
+    ) -> Option<NativeCallback> {
         if let Some(callback) = self.functions.get(symbol) {
             return Some(*callback);
         }

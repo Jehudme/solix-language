@@ -314,10 +314,7 @@ impl<'ctx> Emitter<'ctx> {
         } else if arguments.is_empty() {
             format!("{resolved}::{}/0", solix_common::CTOR_SYMBOL)
         } else {
-            format!(
-                "{resolved}::{}({compact_sigs})",
-                solix_common::CTOR_SYMBOL
-            )
+            format!("{resolved}::{}({compact_sigs})", solix_common::CTOR_SYMBOL)
         }
     }
 

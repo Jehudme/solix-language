@@ -569,7 +569,9 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 } else if let Some(last_span) = import_stmt.path.last() {
                     let leaf_name = get_span_text(*last_span, source_code);
                     if !leaf_name.is_empty() {
-                        file_aliases.entry(leaf_name.to_string()).or_insert(full_path);
+                        file_aliases
+                            .entry(leaf_name.to_string())
+                            .or_insert(full_path);
                     }
                 }
             }

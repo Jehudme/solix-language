@@ -624,7 +624,11 @@ public class Main {
             .with_source("device.slx", source),
     );
     context.execute().expect("Compilation must succeed");
-    let raw_bytes = context.emission_artifacts.expect("artifacts").program.to_bytes();
+    let raw_bytes = context
+        .emission_artifacts
+        .expect("artifacts")
+        .program
+        .to_bytes();
     let decoded = BinaryProgram::from_bytes(&raw_bytes).expect("decode SLXB");
     assert!(!decoded.compute_sha256().is_empty());
 
