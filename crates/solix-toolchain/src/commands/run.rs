@@ -603,7 +603,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         {
             manifest.configuration.name.clone()
         } else {
-            crate::commands::compile::infer_root_package_from_sources(
+            solix_common::infer_root_package_from_sources(
                 read_sources.iter().map(|(_, code)| code.as_str()),
                 first_stem,
             )

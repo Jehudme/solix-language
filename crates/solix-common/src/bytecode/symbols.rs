@@ -224,3 +224,77 @@ pub fn split_signature_parameters(inner: &str) -> Vec<&str> {
     parameters.push(trimmed[start_idx..].trim());
     parameters
 }
+
+/// Infers a shared standalone root package from top-level `package ...;` headers
+/// when compiling or launching raw source files without `--name` or a parent `manifest.yaml`.
+pub fn infer_root_package_from_sources<'src>(
+    source_texts: impl IntoIterator<Item = &'src str>,
+    fallback_stem: &str,
+) -> String {
+    let mut shared_prefix: Option<Vec<&'src str>> = None;
+    for text in source_texts {
+        if let Some(declared_segments) = extract_header_package_segments(text) {
+            match &mut shared_prefix {
+                None => shared_prefix = Some(declared_segments),
+                Some(current_prefix) => {
+                    let common_len = current_prefix
+                        .iter()
+                        .zip(declared_segments.iter())
+                        .take_while(|(left_seg, right_seg)| left_seg == right_seg)
+                        .count();
+                    current_prefix.truncate(common_len);
+                }
+            }
+        }
+    }
+    match shared_prefix {
+        Some(prefix) if !prefix.is_empty() => prefix.join("."),
+        _ => fallback_stem.to_string(),
+    }
+}
+
+fn extract_header_package_segments(source_code: &str) -> Option<Vec<&str>> {
+    let mut in_block_comment = false;
+    for raw_line in source_code.lines() {
+        let mut line = raw_line.trim();
+        if in_block_comment {
+            if let Some(end_idx) = line.find("*/") {
+                in_block_comment = false;
+                line = line[end_idx + 2..].trim();
+            } else {
+                continue;
+            }
+        }
+        while line.starts_with("/*") {
+            if let Some(end_idx) = line[2..].find("*/") {
+                line = line[end_idx + 4..].trim();
+            } else {
+                in_block_comment = true;
+                line = "";
+                break;
+            }
+        }
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("package")
+            && rest.starts_with(char::is_whitespace)
+            && let Some(semi_idx) = rest.find(';')
+        {
+            let package_text = rest[..semi_idx].trim();
+            let segments: Vec<&str> = package_text.split('.').map(str::trim).collect();
+            if !segments.is_empty()
+                && segments.iter().all(|segment| {
+                    !segment.is_empty()
+                        && segment
+                            .chars()
+                            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                })
+            {
+                return Some(segments);
+            }
+        }
+        return None;
+    }
+    None
+}

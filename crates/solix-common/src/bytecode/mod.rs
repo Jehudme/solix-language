@@ -27,7 +27,8 @@ pub use manifest::{
 pub use opcodes::OpCode;
 pub use symbols::{
     CTOR_SYMBOL, DTOR_SYMBOL, EXTERNAL_HASH_PREFIX_LEN, INIT_SYMBOL, LAMBDA_PREFIX, OP_PREFIX,
-    is_ctor_symbol, is_dtor_symbol, is_init_symbol, is_module_synthetic_symbol, lambda_member_name,
-    mangle_external_symbol, op_member_name, parse_hashed_symbol_prefix, qualify_with_package,
-    sha256_prefix_16, split_signature_parameters, strip_hashed_symbol_prefixes,
+    infer_root_package_from_sources, is_ctor_symbol, is_dtor_symbol, is_init_symbol,
+    is_module_synthetic_symbol, lambda_member_name, mangle_external_symbol, op_member_name,
+    parse_hashed_symbol_prefix, qualify_with_package, sha256_prefix_16, split_signature_parameters,
+    strip_hashed_symbol_prefixes,
 };
