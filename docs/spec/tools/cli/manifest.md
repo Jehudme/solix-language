@@ -136,7 +136,7 @@ Profiles govern compiler optimization, AST function inlining, debug symbol emiss
 | `platforms` | List of Strings | `["all"]` (`release`) / `["host"]` (`debug`/`test`) | OS names or architecture targets (see Platform Expansion below). |
 | `pre_compile` | List of Strings | `[]` | Shell/tool commands run sequentially before native and Solix compilation. |
 | `post_compile` | List of Strings | `[]` | Shell/tool commands run sequentially after `.slxp` package packaging. |
-| `dependencies` | Mapping | `{}` | Profile-scoped dependency map (`name -> { version, profile }`, where `version` is semver or `>=`/`^`/`~`/`=`/`*` constraint). |
+| `dependencies` | Mapping | `{}` | Profile-scoped dependency map (`name -> { version, profile, visibility }`, where `visibility` defaults to `private` and `public` re-exports the dependency across unbroken public chains). |
 | `natives` | Mapping | `{}` | Native subprojects compiled automatically for this profile. |
 | `libraries` | List of Strings | `[]` | External pre-compiled shared libraries (`.so`, `.dll`, `.dylib`) verified across all profile target platforms under `bin/<target_triple>/`. |
 | `dynamic_libraries` | List of Strings | `[]` | Runtime dynamic shared library dependencies staged alongside the package. |

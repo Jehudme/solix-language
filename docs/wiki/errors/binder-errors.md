@@ -1,4 +1,4 @@
-# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0326`)
+# Binder & Semantic Error Codes (`E0201` – `E0299`, `E0315` – `E0328`)
 
 This section documents all semantic binding and type-checking diagnostics emitted by [`crates/solix-compilation/src/phases/binder/`](../../../crates/solix-compilation/src/phases/binder) and defined in [`BindingError`](../../../crates/solix-compilation/src/diagnostics/binding.rs).
 
@@ -1107,6 +1107,52 @@ This section documents all semantic binding and type-checking diagnostics emitte
   public class Helper {
       public static int32 value() {
           return 1;
+      }
+  }
+  ```
+
+---
+
+### `E0327`: Visible Package Conflict
+* **Cause:** Two conflicting builds or incompatible versions claim the same package name in the project's pre-compile visible package dictionary (direct dependencies unioned with unbroken `visibility: public` transitive chains).
+* **Help:** Keep conflicting internal versions isolated as `visibility: private` inside their respective wrapper packages, or align the publicly re-exported dependencies to a single compatible version and content hash.
+* **Conflicting Example (`manifest.yaml` / CLI `--deps`):**
+  ```yaml
+  dependencies:
+    core:
+      version: "1.0.0"
+    bridge:
+      version: "1.0.0" # bridge publicly re-exports core@2.0.0:public
+  ```
+
+---
+
+### `E0328`: Private Dependency Type Leak
+* **Cause:** A `kind: library` package referenced a type defined in a `visibility: private` dependency inside a public API signature (public class/interface member, field, constructor, return type, parameter, base class, implemented interface, or public alias). Downstream consumers cannot name types from hidden private dependencies.
+* **Help:** Either mark the dependency `visibility: public` in `manifest.yaml` (or `--deps <pkg>@<ver>:public`), or encapsulate references to that type strictly inside `private` members and local variables.
+* **Bad Solix Code (when `secret_mod` is `visibility: private`):**
+  ```solix
+  package wrapper_lib;
+  import secret_mod.SecretToken;
+
+  public class Gate {
+      public static SecretToken issue_token() {
+          return new SecretToken(7);
+      }
+  }
+  ```
+* **Fixed Solix Code:**
+  ```solix
+  package wrapper_lib;
+  import secret_mod.SecretToken;
+
+  public class Gate {
+      private SecretToken hidden;
+      public Gate() {
+          this.hidden = new SecretToken(7);
+      }
+      public int32 read_code() {
+          return this.hidden.code;
       }
   }
   ```
