@@ -327,3 +327,34 @@ fn test_runtime_options_native_function_registration_and_stdout() {
     let result = vm.run().expect("Execution succeeded");
     assert_eq!(result, Value::I32(777));
 }
+
+#[test]
+fn test_issue_392_missing_entrypoint_fails_with_entry_point_not_found_r0008() {
+    use solix_runtime::exceptions::RuntimeErrorCode;
+
+    let mut binary = BinaryProgram::new();
+    let mut helper = CompiledFunction::new("helper", 0, 0, 1);
+    helper
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+    binary.functions.push(helper);
+    // Explicitly no entry_point_id, no entry_point_symbol, and no Main::main / main
+
+    let options = RuntimeOptions::new().with_binary(binary);
+    let context = RuntimeContext::new(options).expect("RuntimeContext loads binary cleanly");
+    assert!(
+        context.entry_point_function_id.is_none(),
+        "Binary without main or configured entrypoint must not infer arbitrary function as entrypoint"
+    );
+
+    let mut vm = VirtualMachine::new(context);
+    let err = vm
+        .run()
+        .expect_err("Running binary with no entrypoint must fail with EntryPointNotFound");
+    assert_eq!(err.error_code(), RuntimeErrorCode::EntryPointNotFound);
+    assert_eq!(err.error_code().code_str(), "R0008");
+    assert!(
+        matches!(err, RuntimeError::EntryPointNotFound { ref symbol } if symbol == "Main::main"),
+        "Expected EntryPointNotFound for Main::main, got: {err:?}"
+    );
+}
