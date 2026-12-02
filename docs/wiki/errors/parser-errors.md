@@ -772,7 +772,7 @@ This section documents all syntax diagnostics emitted by [`crates/solix-compilat
 ### `E0195`: Invalid Top Level Token
 * **Diagnostic Message:** `Unexpected token at top level: '<token>'`
 * **Variant:** `ParsingError::InvalidTopLevelToken`
-* **Resolution:** Expected package, import, class, interface, enum, or function declaration at top level.
+* **Resolution:** File scope only allows `package`, `import`, `alias`, `class`, `interface`, `enum`, function, or field declarations; move executable statements (`if`, `while`, `for`, calls, assignments) inside `Main::main` or another function.
 
 ---
 
