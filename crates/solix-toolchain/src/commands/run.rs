@@ -573,18 +573,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
 
     // If source files are provided, compile them on-the-fly in memory
     if !source_paths.is_empty() {
-        let first_stem = source_paths
-            .first()
-            .and_then(|source_path| source_path.file_stem())
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("app");
-
-        let mut compilation_options = CompilationOptions::new()
-            .with_package_metadata(first_stem, "0.1.0", "")
-            .with_inline_threshold(args.inline_threshold)
-            .with_emit_export_metadata(false)
-            .with_solver(solver.clone());
-
         let mut read_sources = Vec::with_capacity(source_paths.len());
         let mut needs_packages_or_manifest =
             !args.libs.is_empty() || !loaded_binary_programs.is_empty();
@@ -598,16 +586,40 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             read_sources.push((source_path, source_code));
         }
 
-        let parent_manifest = if needs_packages_or_manifest || effective_profile_arg.is_some() {
-            source_paths
-                .first()
-                .and_then(|source_path| crate::commands::compile::find_parent_manifest(source_path))
-                .and_then(|manifest_path| {
-                    solix_common::project::ProjectManifest::from_file(&manifest_path).ok()
-                })
+        let parent_manifest = source_paths
+            .first()
+            .and_then(|source_path| crate::commands::compile::find_parent_manifest(source_path))
+            .and_then(|manifest_path| {
+                solix_common::project::ProjectManifest::from_file(&manifest_path).ok()
+            });
+
+        let first_stem = source_paths
+            .first()
+            .and_then(|source_path| source_path.file_stem())
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("app");
+        let inferred_package_name = if let Some(ref manifest) = parent_manifest
+            && !manifest.configuration.name.is_empty()
+        {
+            manifest.configuration.name.clone()
         } else {
-            None
+            crate::commands::compile::infer_root_package_from_sources(
+                read_sources.iter().map(|(_, code)| code.as_str()),
+                first_stem,
+            )
         };
+        let package_version = parent_manifest
+            .as_ref()
+            .filter(|manifest| !manifest.configuration.version.is_empty())
+            .map_or("0.1.0", |manifest| manifest.configuration.version.as_str());
+
+        let mut compilation_options = CompilationOptions::new()
+            .with_package_metadata(&inferred_package_name, package_version, "")
+            .with_inline_threshold(args.inline_threshold)
+            .with_emit_export_metadata(false)
+            .with_solver(solver.clone());
+
+        let _ = needs_packages_or_manifest;
 
         if let Some(ref manifest) = parent_manifest {
             let target_profile = effective_profile_arg.as_deref().unwrap_or("release");

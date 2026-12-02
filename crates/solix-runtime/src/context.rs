@@ -841,23 +841,7 @@ impl RuntimeContext {
                 .get(binary_id)
                 .map_or(0, |binary_unit| binary_unit.function_id_offset);
 
-            let clean_symbol = func.symbol.split('(').next().unwrap_or(&func.symbol);
-            let simple_symbol = clean_symbol
-                .rsplit(['.', ':'])
-                .next()
-                .unwrap_or(clean_symbol);
-            let has_qualifier = clean_symbol.contains("::");
-            let mut native_fn = native_registry
-                .get(&func.symbol)
-                .copied()
-                .or_else(|| native_registry.get(clean_symbol).copied())
-                .or_else(|| {
-                    if !has_qualifier {
-                        native_registry.get(simple_symbol).copied()
-                    } else {
-                        None
-                    }
-                });
+            let mut native_fn = native_registry.resolve_symbol(&func.symbol);
 
             // If not found in native_registry, probe loaded shared libraries directly for fallback symbols
             if native_fn.is_none() && !shared_libraries.is_empty() {

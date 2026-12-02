@@ -1218,6 +1218,7 @@ pub unsafe fn register_string_prim_natives(
             &[
                 "Double_native_min_value",
                 "solix_core_Double_native_min_value",
+                "solix_core_Primitives_native_min_double",
                 "Primitives_native_min_double",
                 "Primitives::native_min_double",
             ],
@@ -1227,6 +1228,7 @@ pub unsafe fn register_string_prim_natives(
             &[
                 "Double_native_max_value",
                 "solix_core_Double_native_max_value",
+                "solix_core_Primitives_native_max_double",
                 "Primitives_native_max_double",
                 "Primitives::native_max_double",
             ],
@@ -1236,6 +1238,7 @@ pub unsafe fn register_string_prim_natives(
             &[
                 "Double_native_nan",
                 "solix_core_Double_native_nan",
+                "solix_core_Primitives_native_nan",
                 "Primitives_native_nan",
                 "Primitives::native_nan",
             ],
@@ -1245,6 +1248,7 @@ pub unsafe fn register_string_prim_natives(
             &[
                 "Double_native_pos_inf",
                 "solix_core_Double_native_pos_inf",
+                "solix_core_Primitives_native_pos_inf",
                 "Primitives_native_pos_inf",
                 "Primitives::native_pos_inf",
             ],
@@ -1254,6 +1258,7 @@ pub unsafe fn register_string_prim_natives(
             &[
                 "Double_native_neg_inf",
                 "solix_core_Double_native_neg_inf",
+                "solix_core_Primitives_native_neg_inf",
                 "Primitives_native_neg_inf",
                 "Primitives::native_neg_inf",
             ],
@@ -1263,6 +1268,7 @@ pub unsafe fn register_string_prim_natives(
             &[
                 "Double_native_is_nan",
                 "solix_core_Double_native_is_nan",
+                "solix_core_Primitives_native_is_nan",
                 "Primitives_native_is_nan",
                 "Primitives::native_is_nan",
             ],
@@ -1272,6 +1278,7 @@ pub unsafe fn register_string_prim_natives(
             &[
                 "Double_native_is_infinite",
                 "solix_core_Double_native_is_infinite",
+                "solix_core_Primitives_native_is_infinite",
                 "Primitives_native_is_infinite",
                 "Primitives::native_is_infinite",
             ],

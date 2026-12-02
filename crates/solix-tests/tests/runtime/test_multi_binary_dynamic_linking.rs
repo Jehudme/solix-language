@@ -301,7 +301,7 @@ fn test_case_57_5_cross_binary_generic_template_monomorphization() {
     assert!(!lib_bin.export_manifest.generic_templates.is_empty());
     assert_eq!(
         lib_bin.export_manifest.generic_templates[0].name,
-        "Container"
+        "generic_pkg::Container"
     );
 
     let manifest_json = extract_api_manifest(&lib_bin).unwrap();

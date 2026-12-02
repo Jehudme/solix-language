@@ -160,6 +160,13 @@ pub(crate) fn execute_compile_source_with_resolved(
         bail!("No Solix source files (*.slx) found to compile");
     }
 
+    let mut read_sources = Vec::with_capacity(resolved_sources.len());
+    for source_path in &resolved_sources {
+        let code = fs::read_to_string(source_path)
+            .with_context(|| format!("Failed to read source file '{}'", source_path.display()))?;
+        read_sources.push((source_path.display().to_string(), code));
+    }
+
     // 2b. Attempt to discover parent manifest if within a Solix project
     let parent_manifest = resolved_sources
         .first()
@@ -170,18 +177,21 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     // 3. Resolve package name, linking mode, and output destination
     let link_mode = args.resolved_link_mode();
+    let fallback_stem = resolved_sources
+        .first()
+        .and_then(|path| path.file_stem())
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("app");
     let package_name = args.name.unwrap_or_else(|| {
         if let Some(ref manifest) = parent_manifest
             && !manifest.configuration.name.is_empty()
         {
             manifest.configuration.name.clone()
         } else {
-            resolved_sources
-                .first()
-                .and_then(|path| path.file_stem())
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("app")
-                .to_string()
+            infer_root_package_from_sources(
+                read_sources.iter().map(|(_, code)| code.as_str()),
+                fallback_stem,
+            )
         }
     });
 
@@ -328,10 +338,8 @@ pub(crate) fn execute_compile_source_with_resolved(
         args.disasm || effective_resolved_profile.is_some_and(|resolved| resolved.emit_disassembly);
 
     // 5. Register user source files
-    for source_path in &resolved_sources {
-        let code = fs::read_to_string(source_path)
-            .with_context(|| format!("Failed to read source file '{}'", source_path.display()))?;
-        options = options.with_source(source_path.display().to_string(), code);
+    for (source_path, code) in read_sources {
+        options = options.with_source(source_path, code);
     }
 
     // 5b. Register explicit source dependencies passed via --deps-source
@@ -747,6 +755,80 @@ pub fn execute_compile_package_to_output(
         false,
         false,
     )
+}
+
+/// Infers a shared standalone root package from top-level `package ...;` headers
+/// when compiling raw source files without `--name` or a parent `manifest.yaml`.
+pub(crate) fn infer_root_package_from_sources<'src>(
+    source_texts: impl IntoIterator<Item = &'src str>,
+    fallback_stem: &str,
+) -> String {
+    let mut shared_prefix: Option<Vec<&'src str>> = None;
+    for text in source_texts {
+        if let Some(declared_segments) = extract_header_package_segments(text) {
+            match &mut shared_prefix {
+                None => shared_prefix = Some(declared_segments),
+                Some(current_prefix) => {
+                    let common_len = current_prefix
+                        .iter()
+                        .zip(declared_segments.iter())
+                        .take_while(|(left_seg, right_seg)| left_seg == right_seg)
+                        .count();
+                    current_prefix.truncate(common_len);
+                }
+            }
+        }
+    }
+    match shared_prefix {
+        Some(prefix) if !prefix.is_empty() => prefix.join("."),
+        _ => fallback_stem.to_string(),
+    }
+}
+
+fn extract_header_package_segments(source_code: &str) -> Option<Vec<&str>> {
+    let mut in_block_comment = false;
+    for raw_line in source_code.lines() {
+        let mut line = raw_line.trim();
+        if in_block_comment {
+            if let Some(end_idx) = line.find("*/") {
+                in_block_comment = false;
+                line = line[end_idx + 2..].trim();
+            } else {
+                continue;
+            }
+        }
+        while line.starts_with("/*") {
+            if let Some(end_idx) = line[2..].find("*/") {
+                line = line[end_idx + 4..].trim();
+            } else {
+                in_block_comment = true;
+                line = "";
+                break;
+            }
+        }
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("package")
+            && rest.starts_with(char::is_whitespace)
+            && let Some(semi_idx) = rest.find(';')
+        {
+            let package_text = rest[..semi_idx].trim();
+            let segments: Vec<&str> = package_text.split('.').map(str::trim).collect();
+            if !segments.is_empty()
+                && segments.iter().all(|segment| {
+                    !segment.is_empty()
+                        && segment
+                            .chars()
+                            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                })
+            {
+                return Some(segments);
+            }
+        }
+        return None;
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]

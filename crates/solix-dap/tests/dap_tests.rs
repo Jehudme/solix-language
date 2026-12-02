@@ -396,7 +396,9 @@ void main() {
     let point_class = deserialized_program
         .classes
         .iter()
-        .find(|candidate_class| candidate_class.symbol == "Point")
+        .find(|candidate_class| {
+            candidate_class.symbol == "Point" || candidate_class.symbol.ends_with("::Point")
+        })
         .expect("Find Point class");
     assert_eq!(point_class.field_names.len(), 2);
     assert_eq!(point_class.field_names[0].1, "coordinate_x");
