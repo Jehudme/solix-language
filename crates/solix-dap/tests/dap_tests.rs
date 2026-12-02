@@ -653,3 +653,218 @@ fn test_dap_evaluator_precedence_short_circuit_unary_and_chained_member() {
         evaluate_expression_in_frame("-offset", &virtual_machine, 0).expect("evaluate -offset");
     assert_eq!(neg_offset, Value::I32(-7));
 }
+
+#[test]
+fn test_dap_loads_slxp_package_forces_jit_off_and_stops_at_breakpoint() {
+    use solix_common::project::SlxpPackage;
+    use solix_dap::server::setup_runtime_for_target;
+    use solix_runtime::JitMode;
+    use std::sync::Mutex;
+
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let staging_dir = temp_dir.path().join("stage");
+    std::fs::create_dir_all(&staging_dir).expect("create staging dir");
+
+    let source_path = temp_dir.path().join("main.slx");
+    let source_code = concat!(
+        "class Main {\n",
+        "    public static int32 main() {\n",
+        "        int32 total = 10;\n",
+        "        total = total + 32;\n",
+        "        return total;\n",
+        "    }\n",
+        "}\n"
+    );
+    std::fs::write(&source_path, source_code).expect("write source");
+
+    let compilation_options = CompilationOptions::new()
+        .with_profile(solix_compilation::BuildProfile::Debug)
+        .with_package_metadata("dap_slxp_pkg", "0.1.0", "Main::main")
+        .with_source("main.slx".to_string(), source_code.to_string());
+
+    let mut pipeline = CompilationPipeline::standard();
+    let mut compilation_context = CompilationContext::new(compilation_options);
+    pipeline
+        .execute(&mut compilation_context)
+        .expect("compile package program");
+
+    let program = compilation_context
+        .emission_artifacts
+        .take()
+        .expect("emission artifacts")
+        .program;
+    std::fs::write(staging_dir.join("binaries.slxb"), program.to_bytes())
+        .expect("write binaries.slxb");
+
+    let manifest_yaml = concat!(
+        "configuration:\n",
+        "  name: dap_slxp_pkg\n",
+        "  version: 0.1.0\n",
+        "profiles:\n",
+        "  debug:\n",
+        "    entrypoint: Main::main\n",
+        "  release:\n",
+        "    entrypoint: Main::main\n",
+    );
+    std::fs::write(staging_dir.join("manifest.yaml"), manifest_yaml).expect("write manifest");
+
+    let slxp_path = temp_dir.path().join("dap_slxp_pkg.slxp");
+    SlxpPackage::pack_directory(&staging_dir, &slxp_path).expect("pack .slxp archive");
+
+    let outputs = Arc::new(Mutex::new(Vec::new()));
+    let (runtime_options, _temp_guard) =
+        setup_runtime_for_target(&slxp_path, outputs, false).expect("load .slxp target");
+
+    assert_eq!(
+        runtime_options.jit_mode,
+        JitMode::Off,
+        "DAP sessions must force JitMode::Off for deterministic breakpoints"
+    );
+    assert!(
+        !runtime_options.binaries.is_empty(),
+        "Loading .slxp must attach packaged binaries to RuntimeOptions"
+    );
+
+    let main_function_id = runtime_options.binaries[0]
+        .functions
+        .iter()
+        .position(|func| func.symbol == "main" || func.symbol.ends_with("::main"))
+        .expect("locate Main::main") as u32;
+    let target_pc = runtime_options.binaries[0].functions[main_function_id as usize]
+        .source_map
+        .iter()
+        .find(|entry| entry.line == 4)
+        .expect("locate source_map entry on line 4")
+        .instruction_pc;
+
+    let runtime_context = RuntimeContext::new(runtime_options).expect("RuntimeContext creation");
+    let mut virtual_machine = VirtualMachine::new(runtime_context);
+    let entry_id = virtual_machine
+        .context
+        .entry_point_function_id
+        .expect("entry point must resolve from .slxp");
+    let _ = virtual_machine.push_frame(entry_id, 0, &[]);
+
+    let mut controller = DapController::new(Arc::new(AtomicBool::new(false)));
+    controller.line_breakpoints.push(BreakpointEntry {
+        source_path: "main.slx".to_string(),
+        requested_line: 4,
+        verified_line: 4,
+        instruction_pc: target_pc,
+        function_id: Some(entry_id),
+        condition_expression: None,
+        hit_condition_expression: None,
+        log_message_template: None,
+        current_hit_count: 0,
+    });
+
+    let signal = virtual_machine
+        .run_debug(&mut controller)
+        .expect("run_debug on .slxp");
+    assert_eq!(signal, DebugSignal::Pause);
+    assert_eq!(controller.last_pause_reason, "breakpoint");
+}
+
+#[test]
+fn test_dap_stops_at_breakpoint_on_non_debug_profile_when_source_map_present() {
+    let source_code = concat!(
+        "class Main {\n",
+        "    public static int32 main() {\n",
+        "        int32 acc = 1;\n",
+        "        acc = acc + 99;\n",
+        "        return acc;\n",
+        "    }\n",
+        "}\n"
+    );
+
+    let compilation_options = CompilationOptions::new()
+        .with_profile(solix_compilation::BuildProfile::Release)
+        .with_inline_threshold(0)
+        .with_bytecode_optimization(false)
+        .with_package_metadata("rel_debug_syms", "0.1.0", "Main::main")
+        .with_source("main.slx".to_string(), source_code.to_string());
+
+    let mut pipeline = CompilationPipeline::standard();
+    let mut compilation_context = CompilationContext::new(compilation_options);
+    pipeline
+        .execute(&mut compilation_context)
+        .expect("compile release program");
+
+    let program = compilation_context
+        .emission_artifacts
+        .take()
+        .expect("emission artifacts")
+        .program;
+    assert_eq!(program.build_profile, "release");
+
+    let main_function_id = program
+        .functions
+        .iter()
+        .position(|func| func.symbol == "main" || func.symbol.ends_with("::main"))
+        .expect("locate Main::main") as u32;
+    let target_pc = program.functions[main_function_id as usize]
+        .source_map
+        .iter()
+        .find(|entry| entry.line == 4)
+        .expect("source map present")
+        .instruction_pc;
+
+    let runtime_options = RuntimeOptions::new()
+        .with_jit_mode(solix_runtime::JitMode::Off)
+        .with_binary(program);
+    let runtime_context = RuntimeContext::new(runtime_options).expect("RuntimeContext creation");
+    assert!(
+        runtime_context
+            .function_meta
+            .get(main_function_id as usize)
+            .is_some_and(|meta| meta.has_debug_symbols),
+        "has_debug_symbols must honor non-empty source_map even when is_debug_profile is false"
+    );
+
+    let mut virtual_machine = VirtualMachine::new(runtime_context);
+    let _ = virtual_machine.push_frame(main_function_id, 0, &[]);
+
+    let mut controller = DapController::new(Arc::new(AtomicBool::new(false)));
+    controller.line_breakpoints.push(BreakpointEntry {
+        source_path: "main.slx".to_string(),
+        requested_line: 4,
+        verified_line: 4,
+        instruction_pc: target_pc,
+        function_id: Some(main_function_id),
+        condition_expression: None,
+        hit_condition_expression: None,
+        log_message_template: None,
+        current_hit_count: 0,
+    });
+
+    let signal = virtual_machine
+        .run_debug(&mut controller)
+        .expect("run_debug stops on non-debug profile with source maps");
+    assert_eq!(signal, DebugSignal::Pause);
+    assert_eq!(controller.last_pause_reason, "breakpoint");
+}
+
+#[test]
+fn test_dap_rejects_unsupported_and_missing_target_extensions() {
+    use solix_dap::server::setup_runtime_for_target;
+    use std::sync::Mutex;
+
+    let outputs = Arc::new(Mutex::new(Vec::new()));
+
+    let txt_err =
+        setup_runtime_for_target(std::path::Path::new("notes.txt"), outputs.clone(), false)
+            .expect_err("unsupported .txt target must fail");
+    assert!(
+        txt_err.to_string().contains("Unsupported DAP debug target"),
+        "unexpected error: {txt_err}"
+    );
+
+    let no_ext_err = setup_runtime_for_target(std::path::Path::new("manifest"), outputs, false)
+        .expect_err("target without extension must fail");
+    assert!(
+        no_ext_err
+            .to_string()
+            .contains("Unsupported DAP debug target"),
+        "unexpected error: {no_ext_err}"
+    );
+}
