@@ -351,7 +351,14 @@ fn test_end_to_end_untitled_rust_template_build_and_run_all_profiles() {
         debug_inspection
             .file_entries
             .iter()
-            .any(|item| item.path == "bin/untitled.slxb")
+            .any(|item| item.path == "binaries.slxb")
+    );
+    assert!(
+        !debug_inspection
+            .file_entries
+            .iter()
+            .any(|item| item.path == "bin/untitled.slxb"),
+        "Slim .slxp archives must not duplicate binaries.slxb under bin/<name>.slxb"
     );
     let expected_cdylib_name = host_cdylib_filename("__native_rust_bridge");
     assert!(
@@ -657,8 +664,12 @@ fn test_info_command_on_slxarc_archive() {
     assert_eq!(parsed_json["manifest"]["configuration"]["name"], "untitled");
     assert_eq!(parsed_json["manifest"]["configuration"]["version"], "0.1.0");
     assert_eq!(
-        parsed_json["manifest"]["profiles"]["release"]["entrypoint"],
+        parsed_json["manifest"]["profiles"]["debug"]["entrypoint"],
         "Main::main"
+    );
+    assert!(
+        parsed_json["manifest"]["profiles"]["release"].is_null(),
+        "Debug archive manifest must omit unrelated 'release' profile"
     );
 
     let files_array = parsed_json["contained_files"]
@@ -672,7 +683,13 @@ fn test_info_command_on_slxarc_archive() {
     assert!(
         files_array
             .iter()
-            .any(|item| item["path"] == "bin/untitled.slxb")
+            .any(|item| item["path"] == "binaries.slxb")
+    );
+    assert!(
+        !files_array
+            .iter()
+            .any(|item| item["path"] == "bin/untitled.slxb"),
+        "Slim archive must not contain duplicate bin/untitled.slxb"
     );
     assert!(
         files_array
@@ -3561,4 +3578,228 @@ profiles:
         "Targeting apple-darwin with Docker + cross must pass check-env universally, got: {:?}",
         build_result.err()
     );
+}
+
+#[test]
+fn test_slim_slxp_archive_no_duplicate_slxb_and_minimal_manifest() {
+    use std::io::Read;
+
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let store_dir = workspace.file_path("slim_store");
+    let store_str = store_dir.to_str().expect("valid utf8");
+
+    let dep_root = workspace.root_path().join("slim_helper_lib");
+    fs::create_dir_all(dep_root.join("src")).expect("create dep src dir");
+    fs::write(
+        dep_root.join("manifest.yaml"),
+        r#"configuration:
+  name: slim_helper_lib
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: Helper::val
+    optimization_level: 3
+    platforms:
+      - host
+"#,
+    )
+    .expect("write dep manifest");
+    fs::write(
+        dep_root.join("src").join("lib.slx"),
+        "public class Helper { public static int32 val() { return 22; } }\n",
+    )
+    .expect("write dep lib.slx");
+    let build_dep = Cli::try_parse_from([
+        "solix",
+        "build",
+        dep_root.to_str().expect("valid utf8"),
+        "--release",
+        "--install",
+        "--pkg-dir",
+        store_str,
+    ])
+    .expect("parse build dep");
+    assert!(run(build_dep).is_ok(), "dep build --install must succeed");
+
+    let project_root = workspace.root_path().join("slim_archive_demo");
+    fs::create_dir_all(project_root.join("src")).expect("create src dir");
+    fs::create_dir_all(project_root.join("tests")).expect("create tests dir");
+
+    let manifest_yaml = r#"vars:
+  shared_sources: &src_list
+    - src
+
+configuration:
+  name: slim_archive_demo
+  version: "1.2.3"
+  description: "Minimal archive verification"
+
+profiles:
+  release:
+    entrypoint: Main::main
+    optimization_level: 3
+    platforms:
+      - host
+    sources: *src_list
+    pre_compile:
+      - echo pre
+    post_compile:
+      - echo post
+  debug:
+    entrypoint: DebugEntry::start
+    optimization_level: 0
+    platforms:
+      - host
+    sources: *src_list
+    dependencies:
+      slim_helper_lib:
+        version: "0.1.0"
+        profile: release
+  test:
+    entrypoint: TestRunner::test
+    optimization_level: 0
+    platforms:
+      - host
+    sources:
+      - src
+      - tests
+"#;
+    fs::write(project_root.join("manifest.yaml"), manifest_yaml).expect("write manifest");
+    fs::write(
+        project_root.join("src").join("main.slx"),
+        r#"
+import slim_helper_lib.Helper;
+
+public class Main {
+    public static int32 main() { return 11; }
+}
+public class DebugEntry {
+    public static int32 start() { return Helper::val(); }
+}
+"#,
+    )
+    .expect("write main.slx");
+    fs::write(
+        project_root.join("tests").join("test_main.slx"),
+        "public class TestRunner { public static int32 test() { return 0; } }\n",
+    )
+    .expect("write test_main.slx");
+
+    let build_debug = Cli::try_parse_from([
+        "solix",
+        "build",
+        project_root.to_str().expect("valid utf8"),
+        "--debug",
+        "--pkg-dir",
+        store_str,
+    ])
+    .expect("parse build --debug");
+    let build_res = run(build_debug);
+    assert!(build_res.is_ok(), "debug build must succeed: {build_res:?}");
+
+    let debug_slxp = project_root
+        .join("build")
+        .join("debug")
+        .join("slim_archive_demo.slxp");
+    assert!(debug_slxp.is_file(), "debug .slxp must exist");
+    let debug_slxasm = project_root
+        .join("build")
+        .join("debug")
+        .join("slim_archive_demo.slxasm");
+    assert!(
+        debug_slxasm.is_file(),
+        "opt=0 .slxasm must be emitted next to .slxp"
+    );
+
+    let archive_file = fs::File::open(&debug_slxp).expect("open debug slxp");
+    let mut zip_reader = zip::ZipArchive::new(archive_file).expect("read debug zip");
+    let mut entry_names = Vec::new();
+    let mut packaged_manifest_text = String::new();
+    for index in 0..zip_reader.len() {
+        let mut entry = zip_reader.by_index(index).expect("zip entry");
+        let name = entry.name().expect("zip entry name").to_string();
+        if name == "manifest.yaml" {
+            entry
+                .read_to_string(&mut packaged_manifest_text)
+                .expect("read packaged manifest");
+        }
+        entry_names.push(name);
+    }
+
+    assert!(
+        entry_names.iter().any(|name| name == "binaries.slxb"),
+        "packaged archive must contain root binaries.slxb: {entry_names:?}"
+    );
+    let slxb_entries: Vec<&String> = entry_names
+        .iter()
+        .filter(|name| name.ends_with(".slxb"))
+        .collect();
+    assert_eq!(
+        slxb_entries,
+        vec!["binaries.slxb"],
+        "archive must contain exactly one .slxb (no bin/<name>.slxb duplicate): {entry_names:?}"
+    );
+    assert!(
+        !entry_names.iter().any(|name| name.ends_with(".slxasm")),
+        ".slxasm disassembly must stay beside .slxp rather than bloating archive: {entry_names:?}"
+    );
+
+    // Packaged manifest must retain only configuration, active 'debug' runtime fields, and platforms/checksums
+    assert!(
+        !packaged_manifest_text.contains("vars:")
+            && !packaged_manifest_text.contains("release:")
+            && !packaged_manifest_text.contains("test:")
+            && !packaged_manifest_text.contains("sources:")
+            && !packaged_manifest_text.contains("natives:")
+            && !packaged_manifest_text.contains("pre_compile")
+            && !packaged_manifest_text.contains("post_compile")
+            && !packaged_manifest_text.contains("optimization_level")
+            && !packaged_manifest_text.contains("inline_threshold")
+            && !packaged_manifest_text.contains("debug_symbols")
+            && !packaged_manifest_text.contains("static:")
+            && !packaged_manifest_text.contains("emit_disassembly")
+            && !packaged_manifest_text.contains("jit_mode")
+            && !packaged_manifest_text.contains("verify_checksum"),
+        "packaged manifest must omit unrelated profiles and build-only keys:\n{packaged_manifest_text}"
+    );
+    assert!(
+        packaged_manifest_text.contains("debug:")
+            && packaged_manifest_text.contains("DebugEntry::start")
+            && packaged_manifest_text.contains("slim_helper_lib"),
+        "packaged manifest must preserve active profile runtime metadata:\n{packaged_manifest_text}"
+    );
+
+    // Verify inspection, info, extract_and_load, install, and run all work on single-profile debug .slxp
+    let inspection = SlxarcArchive::inspect(&debug_slxp).expect("inspect debug .slxp");
+    assert!(inspection.manifest.is_some());
+
+    let extract_dir = workspace.file_path("slim_extract");
+    let loaded = SlxarcArchive::extract_and_load(&debug_slxp, &extract_dir)
+        .expect("extract_and_load debug .slxp");
+    assert_eq!(loaded.binaries.len(), 1);
+
+    let install_cli = Cli::try_parse_from([
+        "solix",
+        "install",
+        "package",
+        debug_slxp.to_str().expect("valid utf8"),
+        "--pkg-dir",
+        store_str,
+    ])
+    .expect("parse install debug .slxp");
+    assert!(run(install_cli).is_ok(), "install debug .slxp must succeed");
+    assert!(
+        store_dir.join("slim_archive_demo-debug@1.2.3").is_dir(),
+        "sole packaged profile 'debug' should determine install profile slot when omitted"
+    );
+
+    let run_cli = Cli::try_parse_from([
+        "solix",
+        "run",
+        debug_slxp.to_str().expect("valid utf8"),
+        "--pkg-dir",
+        store_dir.to_str().expect("valid utf8"),
+    ])
+    .expect("parse run debug .slxp");
+    assert_eq!(run(run_cli).expect("run debug .slxp"), 22);
 }

@@ -262,7 +262,18 @@ pub(crate) fn install_package_artifact_with_options(
                 )
             })?;
 
-        let effective_profile = profile_override.unwrap_or("release");
+        let effective_profile = if let Some(explicit_profile) = profile_override {
+            explicit_profile
+        } else if !manifest.profiles.contains_key("release") && manifest.profiles.len() == 1 {
+            manifest
+                .profiles
+                .keys()
+                .next()
+                .map(String::as_str)
+                .unwrap_or("release")
+        } else {
+            "release"
+        };
 
         let folder_name = format!("{package_name}-{effective_profile}@{package_version}");
         let target_dir = store_directory.join(&folder_name);
@@ -461,7 +472,7 @@ pub fn execute_install_package(args: InstallPackageArgs) -> Result<()> {
             &resolved_path,
             None,
             args.force,
-            Some(args.resolved_profile()),
+            args.profile.as_deref(),
             args.pkg_dir.as_deref(),
         )?;
         Ok(())
@@ -681,7 +692,7 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
             &resolved_path,
             None,
             args.force,
-            Some(args.resolved_profile()),
+            args.profile.as_deref(),
             args.pkg_dir.as_deref(),
         )?;
         Ok(())

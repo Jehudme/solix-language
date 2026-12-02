@@ -185,9 +185,9 @@ Native subprojects strictly inherit the parent profile's `platforms` setting. Al
 
 ---
 
-### 5. `supported_platforms` & `native_library_checksums` Metadata (Generated)
+### 5. Packaged `.slxp` Metadata, `supported_platforms` & `native_library_checksums` (Generated)
 
-During `.slxp` packaging, `solix build` embeds top-level `supported_platforms` and cryptographic FIPS 180-4 SHA-256 digests (`native_library_checksums`) inside the packaged `manifest.yaml` across host and cross-compiled target directories (`bin/<target_triple>/`):
+During `.slxp` packaging, `solix build` writes a slim packaged `manifest.yaml` containing only `configuration`, the single active profile's runtime metadata (`entrypoint`, `dependencies`, `dynamic_libraries` — stripping unrelated profiles, `sources`, `natives`, `pre_compile`/`post_compile`, and compile-time optimization flags), top-level `supported_platforms`, and cryptographic FIPS 180-4 SHA-256 digests (`native_library_checksums`) across host and cross-compiled target directories (`bin/<target_triple>/`):
 
 ```yaml
 supported_platforms:

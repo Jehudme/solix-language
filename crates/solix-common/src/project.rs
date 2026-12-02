@@ -632,6 +632,11 @@ impl ProjectManifest {
         self.resolve_profile("release")
             .ok()
             .and_then(|resolved| resolved.entrypoint)
+            .or_else(|| {
+                self.profiles
+                    .values()
+                    .find_map(|profile_cfg| profile_cfg.entrypoint.clone())
+            })
             .or_else(|| Some("Main::main".to_string()))
     }
 
@@ -653,10 +658,24 @@ impl ProjectManifest {
         Self::from_yaml_str_with_filename(yaml_content, "manifest.yaml")
     }
 
+    /// Parses a packaged `.slxp` minimal `manifest.yaml` string without requiring `profiles.release`
+    /// when packaging non-release profiles such as `debug` or `test`.
+    pub fn from_packaged_yaml_str(yaml_content: &str) -> Result<Self, EmissionError> {
+        Self::from_yaml_str_internal(yaml_content, "manifest.yaml", false)
+    }
+
     /// Parses a YAML manifest with a designated filename for compiler-grade source diagnostics.
     pub fn from_yaml_str_with_filename(
         yaml_content: &str,
         filename: &str,
+    ) -> Result<Self, EmissionError> {
+        Self::from_yaml_str_internal(yaml_content, filename, true)
+    }
+
+    fn from_yaml_str_internal(
+        yaml_content: &str,
+        filename: &str,
+        require_release_profile: bool,
     ) -> Result<Self, EmissionError> {
         let manifest: Self = match serde_saphyr::from_str(yaml_content) {
             Ok(parsed_manifest) => parsed_manifest,
@@ -784,16 +803,17 @@ impl ProjectManifest {
             }
         }
 
-        // Validate mandatory release profile
-        if !manifest.profiles.contains_key("release") {
+        // Validate mandatory release profile (or at least one active profile for packaged archives)
+        if (require_release_profile && !manifest.profiles.contains_key("release"))
+            || (!require_release_profile && manifest.profiles.is_empty())
+        {
             let (line_num, col_num) = find_key_location(yaml_content, "profiles");
-            let snippet = render_source_snippet(
-                yaml_content,
-                filename,
-                line_num,
-                col_num,
-                "manifest must define mandatory profiles.release profile",
-            );
+            let message = if require_release_profile {
+                "manifest must define mandatory profiles.release profile"
+            } else {
+                "packaged manifest must define at least one active profile"
+            };
+            let snippet = render_source_snippet(yaml_content, filename, line_num, col_num, message);
             return Err(ManifestError::MissingReleaseProfile {
                 filename: filename.to_string(),
                 line: Some(line_num),
@@ -913,7 +933,7 @@ impl ProjectManifest {
     /// # Errors
     /// Returns an error if `profiles.release` is missing or if `target_profile` is unknown.
     pub fn resolve_profile(&self, target_profile: &str) -> Result<ResolvedProfile, EmissionError> {
-        if !self.profiles.contains_key("release") {
+        if !self.profiles.contains_key("release") && !self.profiles.contains_key(target_profile) {
             return Err(EmissionError::ContainerSerializationFailed {
                 reason: "manifest must define mandatory profiles.release profile".to_string(),
             });
@@ -1464,7 +1484,8 @@ impl SlxpPackage {
                     let mut manifest_bytes = Vec::new();
                     if file_entry.read_to_end(&mut manifest_bytes).is_ok()
                         && let Ok(manifest_text) = std::str::from_utf8(&manifest_bytes)
-                        && let Ok(parsed_manifest) = ProjectManifest::from_yaml_str(manifest_text)
+                        && let Ok(parsed_manifest) =
+                            ProjectManifest::from_packaged_yaml_str(manifest_text)
                     {
                         manifest_option = Some(parsed_manifest);
                     }
@@ -1702,7 +1723,7 @@ impl SlxpPackage {
                         reason: format!("invalid utf-8 in {entry_name}: {utf8_error}"),
                     }
                 })?;
-                manifest_option = Some(ProjectManifest::from_yaml_str(manifest_text)?);
+                manifest_option = Some(ProjectManifest::from_packaged_yaml_str(manifest_text)?);
             } else if entry_name == "manifest.toml" && manifest_option.is_none() {
                 let mut manifest_bytes = Vec::new();
                 file_entry
@@ -3222,5 +3243,67 @@ profiles:
                 "expected diagnostic mentioning removed key '{removed_key}', got: {error_msg}"
             );
         }
+    }
+
+    #[test]
+    fn test_packaged_manifest_single_non_release_profile_and_missing_profiles_negative() {
+        let packaged_debug_yaml = r#"configuration:
+  name: slim_debug_pkg
+  version: "0.2.0"
+profiles:
+  debug:
+    entrypoint: CustomDebug::main
+    dependencies:
+      solix:
+        version: "2.2.1"
+        profile: release
+    dynamic_libraries:
+      - custom_gfx
+supported_platforms:
+  - linux-x86_64
+native_library_checksums:
+  bin/x86_64-unknown-linux-gnu/lib__native_custom.so: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+dynamic_libraries:
+  - custom_gfx
+"#;
+        // Source-manifest parser MUST reject missing profiles.release
+        let source_err = ProjectManifest::from_yaml_str(packaged_debug_yaml)
+            .expect_err("source manifest without release must still fail");
+        assert!(
+            source_err
+                .to_string()
+                .contains("manifest must define mandatory profiles.release profile")
+        );
+
+        // Packaged-manifest parser accepts single active non-release profile
+        let packaged = ProjectManifest::from_packaged_yaml_str(packaged_debug_yaml)
+            .expect("packaged debug manifest should parse");
+        assert_eq!(packaged.profiles.len(), 1);
+        let resolved_debug = packaged
+            .resolve_profile("debug")
+            .expect("resolve active packaged debug profile");
+        assert_eq!(
+            resolved_debug.entrypoint.as_deref(),
+            Some("CustomDebug::main")
+        );
+        assert_eq!(resolved_debug.dynamic_libraries, vec!["custom_gfx"]);
+        assert_eq!(
+            packaged.main_entrypoint().as_deref(),
+            Some("CustomDebug::main")
+        );
+
+        // Negative: packaged manifest with zero profiles must still be rejected
+        let empty_profiles_yaml = r#"configuration:
+  name: empty_profiles
+  version: "0.1.0"
+profiles: {}
+"#;
+        let empty_err = ProjectManifest::from_packaged_yaml_str(empty_profiles_yaml)
+            .expect_err("packaged manifest with empty profiles must fail");
+        assert!(
+            empty_err
+                .to_string()
+                .contains("at least one active profile")
+        );
     }
 }

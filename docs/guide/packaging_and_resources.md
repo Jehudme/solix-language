@@ -53,8 +53,8 @@ my_app.slxp
 
 | Path | Required | Purpose |
 |---|---|---|
-| `manifest.yaml` | **Yes** | Cloned project manifest identifying name, version, entry point, profile details, and target platform checksums (declarative format; `manifest.toml` supported as legacy fallback). |
-| `binaries.slxb` | **Yes** | Primary compiled bytecode binary container produced during project build located at the package root. |
+| `manifest.yaml` | **Yes** | Minimal packaged manifest retaining `configuration`, the active profile's runtime metadata (`entrypoint`, `dependencies`, `dynamic_libraries`), `supported_platforms`, and `native_library_checksums` (omitting unrelated profiles, `sources`, `natives`, hooks, and compile knobs; `manifest.toml` supported as legacy fallback). |
+| `binaries.slxb` | **Yes** | Single compiled bytecode binary container produced during project build located at the package root (without duplicate `bin/<name>.slxb` copies). |
 | `bin/<target>/` | Optional | Shared libraries loaded automatically by the runtime VM for the host architecture into the native registry. |
 | `resources/` | Optional | Static asset files mounted as the application resource root. |
 
