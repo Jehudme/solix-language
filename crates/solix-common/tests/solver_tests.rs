@@ -368,13 +368,13 @@ profiles:
     entrypoint: *main_entry
     optimization_level: 3
     inline_threshold: 32
-    memory_limit_mb: 1024
+    jit_mode: eager
     sources: *base_src
 
   ci:
     entrypoint: *main_entry
     optimization_level: 0
-    warnings_as_errors: true
+    verify_checksum: true
     sources: [src, ci_tests]
 "#;
 
@@ -391,14 +391,14 @@ profiles:
     assert!(!release_profile.debug_symbols);
     assert_eq!(release_profile.sources, vec!["src"]);
 
-    // 2. Resolve bench profile independently (does not leak warnings_as_errors or ci_tests)
+    // 2. Resolve bench profile independently (does not leak verify_checksum or ci_tests)
     let bench_profile = project_manifest
         .resolve_profile("bench")
         .expect("Bench profile resolution must succeed");
     assert_eq!(bench_profile.name, "bench");
     assert_eq!(bench_profile.opt_level, 3);
     assert_eq!(bench_profile.inline_threshold, 32);
-    assert_eq!(bench_profile.memory_limit_mb, Some(1024));
+    assert_eq!(bench_profile.jit_mode, solix_common::JitMode::Eager);
     assert_eq!(bench_profile.sources, vec!["src"]);
 
     // 3. Resolve ci profile independently
@@ -407,7 +407,7 @@ profiles:
         .expect("CI profile resolution must succeed");
     assert_eq!(ci_profile.name, "ci");
     assert_eq!(ci_profile.opt_level, 0);
-    assert!(ci_profile.warnings_as_errors);
+    assert!(ci_profile.verify_checksum);
     assert_eq!(ci_profile.sources, vec!["src", "ci_tests"]);
 }
 

@@ -2411,3 +2411,115 @@ profiles:
         "Expected exact line location in: {error_text}"
     );
 }
+
+#[test]
+fn test_cli_compile_and_build_disasm_and_jit_flags() {
+    use solix_common::bytecode::{BinaryProgram, JitMode};
+
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let source_path = workspace.root_path().join("demo.slx");
+    std::fs::write(
+        &source_path,
+        "public class Main {\n    public static int32 main() { return 7; }\n}\n",
+    )
+    .expect("write source");
+
+    // 1. Standalone compile with --disasm and --jit eager
+    let eager_slxb = workspace.root_path().join("eager_demo.slxb");
+    let compile_cli = Cli::try_parse_from([
+        "solix",
+        "compile",
+        source_path.to_str().expect("valid utf8"),
+        "-o",
+        eager_slxb.to_str().expect("valid utf8"),
+        "--profile",
+        "release",
+        "--disasm",
+        "--jit",
+        "eager",
+    ])
+    .expect("parse compile --disasm --jit eager");
+    assert!(
+        run(compile_cli).is_ok(),
+        "compile --disasm --jit eager failed"
+    );
+
+    let eager_slxasm = eager_slxb.with_extension("slxasm");
+    assert!(
+        eager_slxasm.is_file(),
+        "expected .slxasm output with --disasm"
+    );
+    let disasm_text = std::fs::read_to_string(&eager_slxasm).expect("read .slxasm");
+    assert!(
+        disasm_text.contains("Main::main"),
+        "expected disassembled function listing in .slxasm"
+    );
+
+    let decoded_eager = BinaryProgram::from_bytes(&std::fs::read(&eager_slxb).expect("read .slxb"))
+        .expect("decode eager .slxb");
+    assert!(
+        decoded_eager
+            .functions
+            .iter()
+            .all(|func| func.jit_mode == JitMode::Eager),
+        "all compiled functions must stamp JitMode::Eager"
+    );
+
+    // 2. Project package with optimization_level: 0 emits .slxasm automatically and stamps JitMode::Off
+    let project_dir = workspace.root_path().join("disasm_proj");
+    std::fs::create_dir_all(project_dir.join("src")).expect("create src");
+    std::fs::write(
+        project_dir.join("manifest.yaml"),
+        r#"configuration:
+  name: disasm_proj
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: Main::main
+    optimization_level: 0
+    platforms:
+      - host
+"#,
+    )
+    .expect("write manifest");
+    std::fs::write(
+        project_dir.join("src").join("main.slx"),
+        "public class Main {\n    public static int32 main() { return 19; }\n}\n",
+    )
+    .expect("write src/main.slx");
+
+    let build_cli = Cli::try_parse_from([
+        "solix",
+        "build",
+        project_dir.to_str().expect("valid utf8"),
+        "--release",
+    ])
+    .expect("parse build");
+    assert!(run(build_cli).is_ok(), "build opt=0 failed");
+
+    let built_slxasm = project_dir
+        .join("build")
+        .join("release")
+        .join("disasm_proj.slxasm");
+    assert!(
+        built_slxasm.is_file(),
+        "opt=0 build must emit build/<profile>/<name>.slxasm"
+    );
+
+    // 3. Verify --jit flags parse cleanly on build, compile package, and run without default_value on run
+    assert!(Cli::try_parse_from(["solix", "build", "--jit", "off", "--disasm"]).is_ok());
+    assert!(
+        Cli::try_parse_from(["solix", "compile", "package", "--jit", "tiered", "--disasm"]).is_ok()
+    );
+    let run_omitted =
+        Cli::try_parse_from(["solix", "run", eager_slxb.to_str().expect("valid utf8")])
+            .expect("parse run without --jit");
+    if let solix_toolchain::Commands::Run(run_args) = run_omitted.command {
+        assert_eq!(
+            run_args.jit, None,
+            "omitting --jit must leave runtime override as None"
+        );
+    } else {
+        panic!("expected Run command");
+    }
+}
