@@ -89,9 +89,9 @@ impl NativeRegistry {
 
     /// Resolves a registered host or C callback using exact, unhashed,
     /// underscore-mangled, class-qualified tail (`Class::method` / `Class_method`),
-    /// and (when unqualified) simple names.
+    /// and (when unqualified or `allow_unqualified_fallback` is true) simple names.
     #[must_use]
-    pub fn resolve_symbol(&self, symbol: &str) -> Option<NativeCallback> {
+    pub fn resolve_symbol(&self, symbol: &str, allow_unqualified_fallback: bool) -> Option<NativeCallback> {
         if let Some(callback) = self.functions.get(symbol) {
             return Some(*callback);
         }
@@ -123,8 +123,8 @@ impl NativeRegistry {
             }
         }
 
-        if !unhashed.contains("::") {
-            let simple = unhashed.rsplit('.').next().unwrap_or(unhashed);
+        if allow_unqualified_fallback || !unhashed.contains("::") {
+            let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
             if let Some(callback) = self.functions.get(simple) {
                 return Some(*callback);
             }

@@ -696,7 +696,11 @@ fn scan_raw_source_imports(
             continue;
         };
 
-        let normalized = rest.replace("::", ".");
+        let without_alias = rest
+            .split_once(" as ")
+            .map_or(rest, |(path_part, _)| path_part)
+            .trim();
+        let normalized = without_alias.replace("::", ".");
         let segments: Vec<&str> = normalized
             .split('.')
             .map(str::trim)

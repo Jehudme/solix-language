@@ -841,7 +841,7 @@ impl RuntimeContext {
                 .get(binary_id)
                 .map_or(0, |binary_unit| binary_unit.function_id_offset);
 
-            let mut native_fn = native_registry.resolve_symbol(&func.symbol);
+            let mut native_fn = native_registry.resolve_symbol(&func.symbol, false);
 
             // If not found in native_registry, probe loaded shared libraries directly for fallback symbols
             if native_fn.is_none() && !shared_libraries.is_empty() {

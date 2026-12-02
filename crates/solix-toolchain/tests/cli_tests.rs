@@ -2854,3 +2854,75 @@ public class Main {
         solix_common::TargetKind::Library
     );
 }
+
+#[test]
+fn test_issue_391_cli_info_symbol_identity_and_standalone_defaults() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let standalone_source = workspace
+        .write_file(
+            "standalone_demo.slx",
+            r#"
+public class Main {
+    public static int32 main() {
+        return 42;
+    }
+}
+"#,
+        )
+        .expect("write source");
+    let output_bin = workspace.file_path("standalone_demo.slxb");
+
+    // 1. Standalone compile succeeds with zero --name/--version/--profile flags.
+    let compile_cli = Cli::try_parse_from([
+        "solix",
+        "compile",
+        standalone_source.to_str().expect("valid path"),
+        "-o",
+        output_bin.to_str().expect("valid path"),
+    ])
+    .expect("parse standalone compile");
+    assert_eq!(run(compile_cli).expect("compile standalone"), 0);
+    assert!(output_bin.exists());
+
+    // 2. Text summary includes `Symbol Identity: standalone_demo#<hash16>`.
+    let info_txt_path = workspace.file_path("standalone_info.txt");
+    let info_txt_cli = Cli::try_parse_from([
+        "solix",
+        "info",
+        output_bin.to_str().expect("valid path"),
+        "-o",
+        info_txt_path.to_str().expect("valid path"),
+    ])
+    .expect("parse info text");
+    assert_eq!(run(info_txt_cli).expect("info text"), 0);
+    let info_txt = std::fs::read_to_string(&info_txt_path).expect("read info text");
+    assert!(
+        info_txt.contains("Symbol Identity:  standalone_demo#"),
+        "Expected Symbol Identity line in info output, got:\n{info_txt}"
+    );
+
+    // 3. JSON output includes `sha256_prefix_16` and `symbol_identity`.
+    let info_json_path = workspace.file_path("standalone_info.json");
+    let info_json_cli = Cli::try_parse_from([
+        "solix",
+        "info",
+        output_bin.to_str().expect("valid path"),
+        "--json",
+        "-o",
+        info_json_path.to_str().expect("valid path"),
+    ])
+    .expect("parse info json");
+    assert_eq!(run(info_json_cli).expect("info json"), 0);
+    let parsed_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&info_json_path).expect("read info json"),
+    )
+    .expect("parse info json");
+    let sha_prefix = parsed_json["sha256_prefix_16"]
+        .as_str()
+        .expect("sha256_prefix_16 present");
+    assert_eq!(sha_prefix.len(), 16);
+    assert_eq!(
+        parsed_json["symbol_identity"].as_str(),
+        Some(format!("standalone_demo#{sha_prefix}").as_str())
+    );
+}

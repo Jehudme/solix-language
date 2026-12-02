@@ -961,3 +961,297 @@ public class Main {
             .collect::<Vec<_>>()
     );
 }
+
+fn compile_library_for_test(pkg_name: &str, source_code: &str) -> BinaryProgram {
+    let mut ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_profile(BuildProfile::Debug)
+            .with_package_metadata(pkg_name, "1.0.0", "Cross-package collision library")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_source("lib.slx", source_code),
+    );
+    ctx.execute()
+        .unwrap_or_else(|errs| panic!("Library '{pkg_name}' compilation failed: {errs:?}"));
+    let raw_bytes = ctx.emission_artifacts.expect("artifacts").program.to_bytes();
+    BinaryProgram::from_bytes(&raw_bytes).expect("decode library SLXB")
+}
+
+#[test]
+fn test_issue_391_cross_package_identical_symbols_dynamic_and_static_linking() {
+    let alpha_src = r#"
+package lib_alpha;
+
+public class Widget {
+    public static int32 bias = 10;
+    public int32 value;
+    public Widget(int32 input) {
+        this.value = input + Widget::bias;
+    }
+    public int32 compute() {
+        return this.value * 2;
+    }
+}
+
+public int32 compute_bonus(int32 seed) {
+    return seed + 100;
+}
+"#;
+    let beta_src = r#"
+package lib_beta;
+
+public class Widget {
+    public static int32 bias = 1000;
+    public int32 value;
+    public Widget(int32 input) {
+        this.value = input + Widget::bias;
+    }
+    public int32 compute() {
+        return this.value * 3;
+    }
+}
+
+public int32 compute_bonus(int32 seed) {
+    return seed + 200;
+}
+"#;
+    let alpha_prog = compile_library_for_test("lib_alpha", alpha_src);
+    let beta_prog = compile_library_for_test("lib_beta", beta_src);
+
+    let consumer_src = r#"
+package app;
+
+import lib_alpha.Widget as AlphaWidget;
+import lib_beta.Widget as BetaWidget;
+import lib_alpha.compute_bonus as alpha_bonus;
+import lib_beta.compute_bonus as beta_bonus;
+
+public class Main {
+    public static int32 main() {
+        AlphaWidget alpha_obj = new AlphaWidget(5);
+        BetaWidget beta_obj = new BetaWidget(5);
+        return alpha_obj.compute() + beta_obj.compute() + alpha_bonus(1) + beta_bonus(2);
+    }
+}
+"#;
+    // Expected: alpha: (5+10)*2 = 30; beta: (5+1000)*3 = 3015; bonuses: 101 + 202 = 303 => 3348
+    let expected_sum = Value::I32(30 + 3015 + 101 + 202);
+
+    // 1. Dynamic linking mode: both identically named packages cohabit via `<pkg>#<sha256_16>::...`.
+    let mut solver = solix_common::solver::InMemoryModuleSolver::new();
+    solver.add_package(solix_common::solver::SolvedPackage::new(
+        "lib_alpha",
+        solix_common::solver::PackageVersion::new(1, 0, 0),
+        alpha_prog.clone(),
+    ));
+    solver.add_package(solix_common::solver::SolvedPackage::new(
+        "lib_beta",
+        solix_common::solver::PackageVersion::new(1, 0, 0),
+        beta_prog.clone(),
+    ));
+    let solver_arc = std::sync::Arc::new(solver);
+
+    let mut dyn_opts = CompilationOptions::new()
+        .with_profile(BuildProfile::Debug)
+        .with_package_metadata("app", "1.0.0", "Consumer")
+        .with_link_mode(LinkMode::Dynamic)
+        .with_dependency_spec(solix_common::solver::DependencyRequirement::new(
+            "lib_alpha",
+            solix_common::solver::PackageVersion::new(1, 0, 0),
+        ))
+        .with_dependency_spec(solix_common::solver::DependencyRequirement::new(
+            "lib_beta",
+            solix_common::solver::PackageVersion::new(1, 0, 0),
+        ))
+        .with_solver(solver_arc.clone())
+        .with_source("main.slx", consumer_src);
+    dyn_opts.dependency_binaries.push(alpha_prog.clone());
+    dyn_opts.dependency_binaries.push(beta_prog.clone());
+
+    let mut dyn_ctx = CompilationContext::new(dyn_opts);
+    dyn_ctx.execute().expect("Dynamic consumer compilation");
+    let dyn_bin = dyn_ctx.emission_artifacts.expect("dyn artifacts").program;
+
+    let rt_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(alpha_prog.clone())
+            .with_binary(beta_prog.clone())
+            .with_binary(dyn_bin)
+            .with_entry_point("app::Main::main"),
+    )
+    .expect("Dynamic runtime context must load identical Widget symbols from distinct packages");
+    let mut dyn_vm = VirtualMachine::new(rt_ctx);
+    assert_eq!(dyn_vm.run().expect("dynamic execution"), expected_sum);
+
+    // 2. Static linking mode: StaticLinker merges both Widget classes into one binary cleanly.
+    let mut static_opts = CompilationOptions::new()
+        .with_profile(BuildProfile::Debug)
+        .with_package_metadata("app", "1.0.0", "Consumer")
+        .with_link_mode(LinkMode::Static)
+        .with_dependency_spec(solix_common::solver::DependencyRequirement::new(
+            "lib_alpha",
+            solix_common::solver::PackageVersion::new(1, 0, 0),
+        ))
+        .with_dependency_spec(solix_common::solver::DependencyRequirement::new(
+            "lib_beta",
+            solix_common::solver::PackageVersion::new(1, 0, 0),
+        ))
+        .with_solver(solver_arc)
+        .with_source("main.slx", consumer_src);
+    static_opts.dependency_binaries.push(alpha_prog);
+    static_opts.dependency_binaries.push(beta_prog);
+
+    let mut static_ctx = CompilationContext::new(static_opts);
+    static_ctx.execute().expect("Static consumer linking");
+    let static_bin = static_ctx
+        .emission_artifacts
+        .expect("static artifacts")
+        .program;
+
+    let static_rt = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(static_bin)
+            .with_entry_point("app::Main::main"),
+    )
+    .expect("Static runtime context");
+    let mut static_vm = VirtualMachine::new(static_rt);
+    assert_eq!(static_vm.run().expect("static execution"), expected_sum);
+}
+
+#[test]
+fn test_issue_391_static_linker_checksum_tamper_rejection_and_no_verify_opt_out() {
+    let trusted_src = r#"
+package trust_lib;
+
+public int32 verified_value() {
+    return 100;
+}
+"#;
+    let tampered_src = r#"
+package trust_lib;
+
+public int32 verified_value() {
+    return 999;
+}
+"#;
+    let trusted_prog = compile_library_for_test("trust_lib", trusted_src);
+    let trusted_sha256 = trusted_prog.compute_sha256();
+    let tampered_prog = compile_library_for_test("trust_lib", tampered_src);
+    assert_ne!(trusted_sha256, tampered_prog.compute_sha256());
+
+    let mut tampered_solver = solix_common::solver::InMemoryModuleSolver::new();
+    tampered_solver.add_package(solix_common::solver::SolvedPackage::new(
+        "trust_lib",
+        solix_common::solver::PackageVersion::new(1, 0, 0),
+        tampered_prog.clone(),
+    ));
+    let tampered_solver_arc = std::sync::Arc::new(tampered_solver);
+
+    let app_src = r#"
+package consumer_app;
+
+import trust_lib.verified_value;
+
+public class Main {
+    public static int32 main() {
+        return verified_value();
+    }
+}
+"#;
+
+    // 1. Negative: substituting tampered_prog when pinned SHA-256 expects trusted_prog fails with E0324.
+    let strict_opts = CompilationOptions::new()
+        .with_profile(BuildProfile::Debug)
+        .with_package_metadata("consumer_app", "1.0.0", "Strict static consumer")
+        .with_link_mode(LinkMode::Static)
+        .with_verify_checksums(true)
+        .with_dependency_spec(
+            solix_common::solver::DependencyRequirement::new(
+                "trust_lib",
+                solix_common::solver::PackageVersion::new(1, 0, 0),
+            )
+            .with_sha256(trusted_sha256.clone()),
+        )
+        .with_solver(tampered_solver_arc.clone())
+        .with_source("main.slx", app_src);
+
+    let mut strict_ctx = CompilationContext::new(strict_opts);
+    let strict_err = strict_ctx
+        .execute()
+        .expect_err("Dependency resolution must reject hash-mismatched dependency with E0324");
+    assert!(
+        strict_err.iter().any(|diag| diag.error_code() == "E0291"),
+        "Expected E0291 DependencyChecksumMismatch, got: {strict_err:?}"
+    );
+
+    // 2. Negative (StaticLinker directly): linking consumer compiled for trusted_prog against tampered_prog fails cleanly.
+    let mut trusted_solver = solix_common::solver::InMemoryModuleSolver::new();
+    trusted_solver.add_package(solix_common::solver::SolvedPackage::new(
+        "trust_lib",
+        solix_common::solver::PackageVersion::new(1, 0, 0),
+        trusted_prog,
+    ));
+    let mut dyn_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_profile(BuildProfile::Debug)
+            .with_package_metadata("consumer_app", "1.0.0", "Trusted consumer")
+            .with_link_mode(LinkMode::Dynamic)
+            .with_dependency_spec(
+                solix_common::solver::DependencyRequirement::new(
+                    "trust_lib",
+                    solix_common::solver::PackageVersion::new(1, 0, 0),
+                )
+                .with_sha256(trusted_sha256.clone()),
+            )
+            .with_solver(std::sync::Arc::new(trusted_solver))
+            .with_source("main.slx", app_src),
+    );
+    dyn_ctx.execute().expect("Dynamic trusted compile");
+    let mut dyn_program = dyn_ctx.emission_artifacts.expect("dyn artifacts").program;
+    let linker_err = solix_compilation::phases::emitter::reachability::apply_reachability_and_static_linking(
+        &mut dyn_program,
+        &[tampered_prog],
+        true,
+    )
+    .expect_err("StaticLinker must reject dependency whose SHA-256 prefix does not match CallExtern hash");
+    assert!(
+        matches!(
+            linker_err,
+            solix_common::diagnostics::EmissionError::SymbolNotFound { .. }
+        ),
+        "Expected SymbolNotFound on hash mismatch, got: {linker_err:?}"
+    );
+
+    // 3. Positive: `--no-verify` (`with_verify_checksums(false)`) permits substituted dependency cleanly.
+    let relaxed_opts = CompilationOptions::new()
+        .with_profile(BuildProfile::Debug)
+        .with_package_metadata("consumer_app", "1.0.0", "Relaxed static consumer")
+        .with_link_mode(LinkMode::Static)
+        .with_verify_checksums(false)
+        .with_dependency_spec(
+            solix_common::solver::DependencyRequirement::new(
+                "trust_lib",
+                solix_common::solver::PackageVersion::new(1, 0, 0),
+            )
+            .with_sha256(trusted_sha256),
+        )
+        .with_solver(tampered_solver_arc)
+        .with_source("main.slx", app_src);
+
+    let mut relaxed_ctx = CompilationContext::new(relaxed_opts);
+    relaxed_ctx
+        .execute()
+        .expect("--no-verify must bypass hash enforcement in StaticLinker");
+    let relaxed_bin = relaxed_ctx
+        .emission_artifacts
+        .expect("relaxed artifacts")
+        .program;
+    let rt_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(relaxed_bin)
+            .with_entry_point("consumer_app::Main::main"),
+    )
+    .expect("construct RuntimeContext for --no-verify linked binary");
+    let mut vm = VirtualMachine::new(rt_ctx);
+    assert_eq!(vm.run().expect("run --no-verify binary"), Value::I32(999));
+}

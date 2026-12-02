@@ -479,3 +479,230 @@ public class Main {
         "Expected E0325 DependencyMissingExportedAst, got: {diagnostics:?}"
     );
 }
+
+#[test]
+fn test_issue_391_root_package_ownership_enforcement_and_subpackage_inheritance() {
+    // 1. Negative: foreign top-level `package` declaration rejected with E0326.
+    let foreign_src = r#"
+package rogue_other;
+
+public class Helper {
+    public static int32 value() {
+        return 11;
+    }
+}
+"#;
+    let main_src = r#"
+package my_app;
+
+public class Main {
+    public static int32 main() {
+        return 0;
+    }
+}
+"#;
+    let mut bad_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("my_app", "1.0.0", "Root ownership test")
+            .with_source("foreign.slx", foreign_src)
+            .with_source("main.slx", main_src),
+    );
+    let err_diags = bad_ctx
+        .execute()
+        .expect_err("Foreign package declaration must fail with E0326");
+    assert!(
+        err_diags.iter().any(|diag| diag.error_code() == "E0326"),
+        "Expected E0326 PackageOwnershipMismatch, got: {err_diags:?}"
+    );
+
+    // 2. Positive: subpackage (`my_app.physics`) and omitted `package` both inherit root `my_app`.
+    let subpkg_src = r#"
+package my_app.physics;
+
+public class Body {
+    public int32 mass;
+    public Body(int32 initial_mass) {
+        this.mass = initial_mass;
+    }
+    public int32 momentum() {
+        return this.mass * 2;
+    }
+}
+"#;
+    let entry_no_pkg_src = r#"
+import my_app.physics.Body;
+
+public class Main {
+    public static int32 main() {
+        Body body = new Body(21);
+        return body.momentum();
+    }
+}
+"#;
+    let mut ok_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("my_app", "1.0.0", "Root ownership test")
+            .with_source("physics.slx", subpkg_src)
+            .with_source("main.slx", entry_no_pkg_src),
+    );
+    ok_ctx
+        .execute()
+        .expect("Subpackage and omitted package must compile under root package");
+    let program = ok_ctx.emission_artifacts.expect("artifacts").program;
+    assert!(
+        program
+            .classes
+            .iter()
+            .any(|cls| cls.symbol == "my_app::physics::Body"),
+        "Expected my_app::physics::Body, got: {:?}",
+        program
+            .classes
+            .iter()
+            .map(|cls| &cls.symbol)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        program
+            .classes
+            .iter()
+            .any(|cls| cls.symbol == "my_app::Main"),
+        "Omitted package declaration must default to root package my_app"
+    );
+    assert!(
+        program
+            .functions
+            .iter()
+            .any(|func| func.symbol == "my_app::@init"),
+        "Module initializer must be qualified with root package @init"
+    );
+}
+
+#[test]
+fn test_issue_391_unified_at_symbols_and_user_constructor_coexistence() {
+    let source = r#"
+package sample_pkg;
+
+public class GenericBox<ItemType> {
+    public ItemType value;
+    public GenericBox(ItemType initial_value) {
+        this.value = initial_value;
+    }
+    ~GenericBox() {}
+}
+
+public class Device {
+    public int32 seed;
+    public Device(int32 initial_seed) {
+        this.seed = initial_seed;
+    }
+    ~Device() {}
+    public int32 constructor() {
+        return this.seed + 5;
+    }
+    public Device operator+(Device rhs) {
+        return new Device(this.seed + rhs.seed);
+    }
+}
+
+public class Main {
+    public static int32 main() {
+        Device first_dev = new Device(10);
+        Device second_dev = new Device(20);
+        Device combined = first_dev + second_dev;
+        GenericBox<int32> boxed = new GenericBox<int32>(7);
+        int32(*)(int32) adder = [boxed](int32 delta) => delta + boxed.value;
+        int32 fn_result = adder(combined.constructor());
+        return fn_result;
+    }
+}
+"#;
+    let mut context = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("sample_pkg", "1.0.0", "Unified @-symbol test")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_source("device.slx", source),
+    );
+    context.execute().expect("Compilation must succeed");
+    let raw_bytes = context.emission_artifacts.expect("artifacts").program.to_bytes();
+    let decoded = BinaryProgram::from_bytes(&raw_bytes).expect("decode SLXB");
+    assert!(!decoded.compute_sha256().is_empty());
+
+    let func_symbols: Vec<&str> = decoded
+        .functions
+        .iter()
+        .map(|func| func.symbol.as_str())
+        .collect();
+    assert!(
+        func_symbols
+            .iter()
+            .any(|sym| sym.starts_with("sample_pkg::Device::@ctor(")),
+        "Expected real Device @ctor symbol, got: {func_symbols:?}"
+    );
+    assert!(
+        func_symbols
+            .iter()
+            .any(|sym| *sym == "sample_pkg::Device::constructor"),
+        "User method literally named constructor() must remain distinct, got: {func_symbols:?}"
+    );
+    assert!(
+        func_symbols
+            .iter()
+            .any(|sym| *sym == "sample_pkg::Device::@dtor"),
+        "Expected Device @dtor symbol, got: {func_symbols:?}"
+    );
+    assert!(
+        func_symbols
+            .iter()
+            .any(|sym| sym.starts_with("sample_pkg::Device::@op_+")),
+        "Expected Device @op_+ operator symbol, got: {func_symbols:?}"
+    );
+    assert!(
+        func_symbols
+            .iter()
+            .any(|sym| sym.starts_with("sample_pkg::GenericBox<int32>::@ctor")),
+        "Expected specialized GenericBox<int32>::@ctor, got: {func_symbols:?}"
+    );
+    assert!(
+        func_symbols
+            .iter()
+            .any(|sym| sym.starts_with("sample_pkg::@lambda_")),
+        "Expected package-qualified @lambda_ symbol, got: {func_symbols:?}"
+    );
+
+    let device_export = decoded
+        .export_manifest
+        .exported_classes
+        .iter()
+        .find(|cls| cls.name == "Device")
+        .expect("Device exported");
+    assert!(
+        device_export
+            .methods
+            .iter()
+            .any(|method| method.is_operator && method.symbol.contains("::@op_+")),
+        "ExportManifest operators must use @op_<token>, got: {:?}",
+        device_export.methods
+    );
+    assert!(
+        device_export
+            .methods
+            .iter()
+            .any(|method| method.is_constructor && method.symbol.contains("::@ctor")),
+        "ExportManifest constructors must use @ctor, got: {:?}",
+        device_export.methods
+    );
+
+    // Execute compiled bytecode to verify @ctor and user constructor() execute independently (30 + 5 + 7 = 42).
+    let vm_context = solix_runtime::context::RuntimeContext::new(
+        solix_runtime::RuntimeOptions::new()
+            .with_binary(decoded)
+            .with_entry_point("sample_pkg::Main::main"),
+    )
+    .expect("construct RuntimeContext");
+    let mut vm = solix_runtime::VirtualMachine::new(vm_context);
+    assert_eq!(
+        vm.run().expect("execute"),
+        solix_runtime::value::Value::I32(42)
+    );
+}

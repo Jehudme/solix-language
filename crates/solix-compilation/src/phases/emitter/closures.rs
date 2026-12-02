@@ -591,6 +591,7 @@ pub fn synthesize_lambda_function(
         synthesized_functions,
         None,
         None,
+        None,
     )
 }
 
@@ -615,6 +616,7 @@ pub fn synthesize_lambda_function_with_context(
     synthesized_functions: Option<&mut Vec<CompiledFunction>>,
     package_prefix: Option<&str>,
     external_mangler: Option<&crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
+    import_aliases: Option<&HashMap<String, String>>,
 ) -> Result<CompiledFunction, EmissionError> {
     if let Expression::Lambda {
         span,
@@ -705,6 +707,9 @@ pub fn synthesize_lambda_function_with_context(
             }
             if let Some(mangler) = external_mangler {
                 emitter = emitter.with_external_mangler(mangler);
+            }
+            if let Some(aliases) = import_aliases {
+                emitter = emitter.with_import_aliases(aliases);
             }
             if let LambdaBody::Block(block) = body {
                 emitter.populate_reassigned_locals_from_block(block);

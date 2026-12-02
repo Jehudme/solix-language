@@ -49,6 +49,8 @@ pub struct Emitter<'ctx> {
     /// Optional content-addressed `<pkg>#<sha256_16>::...` external symbol mangler.
     pub external_mangler:
         Option<&'ctx crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
+    /// Per-file import alias / imported leaf -> canonical qualified symbol map (`alpha_bonus -> lib_alpha::compute_bonus`).
+    pub import_aliases: Option<&'ctx HashMap<String, String>>,
     /// Local variable names initialized with guaranteed non-null references and never reassigned.
     pub non_null_locals: HashSet<String>,
     /// Local variable names that may be reassigned or declared nullable within the current function.
@@ -79,6 +81,7 @@ impl<'ctx> Emitter<'ctx> {
             enclosing_class: None,
             package_prefix: None,
             external_mangler: None,
+            import_aliases: None,
             non_null_locals: HashSet::new(),
             unsafe_non_null_locals: HashSet::new(),
         }
@@ -258,17 +261,40 @@ impl<'ctx> Emitter<'ctx> {
         self
     }
 
+    /// Attaches the per-file import alias table (`alias_or_leaf -> pkg::symbol`).
+    #[must_use]
+    pub fn with_import_aliases(mut self, import_aliases: &'ctx HashMap<String, String>) -> Self {
+        self.import_aliases = Some(import_aliases);
+        self
+    }
+
+    pub(crate) fn resolve_import_alias(&self, symbol: &str) -> String {
+        if let Some(aliases) = self.import_aliases {
+            if let Some(target) = aliases.get(symbol) {
+                return target.clone();
+            }
+            if let Some((head, rest)) = symbol.split_once("::")
+                && let Some(target) = aliases.get(head)
+            {
+                return format!("{target}::{rest}");
+            }
+        }
+        symbol.to_string()
+    }
+
     pub(crate) fn mangle_extern_class_symbol(&self, class_symbol: &str) -> String {
+        let resolved = self.resolve_import_alias(class_symbol);
         self.external_mangler.map_or_else(
-            || class_symbol.to_string(),
-            |mangler| mangler.mangle_extern_class(class_symbol),
+            || resolved.clone(),
+            |mangler| mangler.mangle_extern_class(&resolved),
         )
     }
 
     pub(crate) fn mangle_extern_static_symbol(&self, static_symbol: &str) -> String {
+        let resolved = self.resolve_import_alias(static_symbol);
         self.external_mangler.map_or_else(
-            || static_symbol.to_string(),
-            |mangler| mangler.mangle_extern_static(static_symbol),
+            || resolved.clone(),
+            |mangler| mangler.mangle_extern_static(&resolved),
         )
     }
 
@@ -277,18 +303,19 @@ impl<'ctx> Emitter<'ctx> {
         class_symbol: &str,
         arguments: &[Expression],
     ) -> String {
+        let resolved = self.resolve_import_alias(class_symbol);
         let arg_types: Vec<Type> = arguments
             .iter()
             .map(|arg| self.query_type(arg.span()))
             .collect();
         let (_, _, compact_sigs) = self.build_signature_variants(arguments);
         if let Some(mangler) = self.external_mangler {
-            mangler.mangle_extern_constructor(class_symbol, &arg_types, Some(&compact_sigs))
+            mangler.mangle_extern_constructor(&resolved, &arg_types, Some(&compact_sigs))
         } else if arguments.is_empty() {
-            format!("{class_symbol}::{}/0", solix_common::CTOR_SYMBOL)
+            format!("{resolved}::{}/0", solix_common::CTOR_SYMBOL)
         } else {
             format!(
-                "{class_symbol}::{}({compact_sigs})",
+                "{resolved}::{}({compact_sigs})",
                 solix_common::CTOR_SYMBOL
             )
         }
@@ -300,17 +327,18 @@ impl<'ctx> Emitter<'ctx> {
         arguments: &[Expression],
         arity: usize,
     ) -> String {
+        let resolved = self.resolve_import_alias(base_symbol);
         let arg_types: Vec<Type> = arguments
             .iter()
             .map(|arg| self.query_type(arg.span()))
             .collect();
         let (_, _, compact_sigs) = self.build_signature_variants(arguments);
         if let Some(mangler) = self.external_mangler {
-            mangler.mangle_extern_call(base_symbol, &arg_types, arity, Some(&compact_sigs))
+            mangler.mangle_extern_call(&resolved, &arg_types, arity, Some(&compact_sigs))
         } else if arguments.is_empty() {
-            format!("{base_symbol}/{arity}")
+            format!("{resolved}/{arity}")
         } else {
-            format!("{base_symbol}({compact_sigs})")
+            format!("{resolved}({compact_sigs})")
         }
     }
 
@@ -1883,6 +1911,7 @@ impl<'ctx> Emitter<'ctx> {
                         synth.as_deref_mut(),
                         self.package_prefix.as_deref(),
                         self.external_mangler,
+                        self.import_aliases,
                     )?;
 
                 if let Some(ref mut funcs) = synth {

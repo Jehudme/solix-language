@@ -50,6 +50,7 @@ struct PipelineEmitEnv<'ctx> {
     static_layout: &'ctx StaticLayout,
     node_types: &'ctx HashMap<Span, Type>,
     external_mangler: &'ctx ExternalSymbolMangler,
+    import_aliases_by_source: &'ctx HashMap<u16, HashMap<String, String>>,
 }
 
 impl<'ctx> PipelineEmitEnv<'ctx> {
@@ -65,6 +66,7 @@ impl<'ctx> PipelineEmitEnv<'ctx> {
     where
         'ctx: 'func,
     {
+        let function_source_id = function.source_id;
         let mut emitter = Emitter::new(function, allocator, pool)
             .with_sources(self.sources)
             .with_class_layouts(self.class_layouts)
@@ -76,6 +78,9 @@ impl<'ctx> PipelineEmitEnv<'ctx> {
             .with_node_types(self.node_types)
             .with_synthesized_functions(synthesized_lambdas)
             .with_external_mangler(self.external_mangler);
+        if let Some(aliases) = self.import_aliases_by_source.get(&function_source_id) {
+            emitter = emitter.with_import_aliases(aliases);
+        }
         if let Some(cls) = enclosing_class.filter(|name| !name.is_empty()) {
             emitter = emitter.with_enclosing_class(cls);
         }
@@ -533,6 +538,47 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         }
     }
 
+    let mut import_aliases_by_source: HashMap<u16, HashMap<String, String>> = HashMap::new();
+    for source_id in 0..sources_count as u16 {
+        if context.is_external_source(source_id) {
+            continue;
+        }
+        if let Some(Some(ast)) = context.ast.get(source_id as usize)
+            && let Some(source_code) = context.sources.get(source_id as usize)
+        {
+            let mut file_aliases = HashMap::new();
+            for import_stmt in &ast.imports {
+                if import_stmt.is_wildcard || import_stmt.path.len() < 2 {
+                    continue;
+                }
+                let full_path: String = import_stmt
+                    .path
+                    .iter()
+                    .map(|span| get_span_text(*span, source_code))
+                    .filter(|seg| !seg.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if full_path.is_empty() {
+                    continue;
+                }
+                if let Some(alias_span) = import_stmt.alias {
+                    let alias_name = get_span_text(alias_span, source_code);
+                    if !alias_name.is_empty() {
+                        file_aliases.insert(alias_name.to_string(), full_path);
+                    }
+                } else if let Some(last_span) = import_stmt.path.last() {
+                    let leaf_name = get_span_text(*last_span, source_code);
+                    if !leaf_name.is_empty() {
+                        file_aliases.entry(leaf_name.to_string()).or_insert(full_path);
+                    }
+                }
+            }
+            if !file_aliases.is_empty() {
+                import_aliases_by_source.insert(source_id, file_aliases);
+            }
+        }
+    }
+
     let emit_env = PipelineEmitEnv {
         root_package: &root_package,
         sources: &context.sources,
@@ -544,6 +590,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         static_layout: &static_layout,
         node_types: &node_types,
         external_mangler: &external_mangler,
+        import_aliases_by_source: &import_aliases_by_source,
     };
 
     // 4. Compile functions for each source file

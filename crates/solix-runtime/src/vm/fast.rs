@@ -2727,7 +2727,7 @@ impl VirtualMachine {
         let caller_func_id = caller_frame.function_id;
         let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
 
-        let native_candidate = self.native_registry.resolve_symbol(&sym_str);
+        let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
 
         if let Some(native_fn) = native_candidate {
             let call_result =
@@ -2813,7 +2813,7 @@ impl VirtualMachine {
         let caller_func_id = caller_frame.function_id;
         let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
 
-        if let Some(native_fn) = self.native_registry.resolve_symbol(&sym_str) {
+        if let Some(native_fn) = self.native_registry.resolve_symbol(&sym_str, false) {
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
             let target_base = self.current_frame()?.register_base as usize;
@@ -2838,7 +2838,7 @@ impl VirtualMachine {
         self.patch_instruction(caller_func_id, caller_pc, quickened);
 
         if let Some(func) = self.context.get_function(global_id)
-            && let Some(native_fn) = self.native_registry.resolve_symbol(&func.symbol)
+            && let Some(native_fn) = self.native_registry.resolve_symbol(&func.symbol, false)
         {
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
@@ -3721,7 +3721,7 @@ impl VirtualMachine {
         let sym_str = self
             .resolve_constant_pool_symbol(binary_id, sym_idx)?
             .to_owned();
-        let native_candidate = self.native_registry.resolve_symbol(&sym_str);
+        let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
 
         if let Some(native_fn) = native_candidate {
             let call_result = self.invoke_native_callback_fast(native_fn, arg_start, arg_count)?;

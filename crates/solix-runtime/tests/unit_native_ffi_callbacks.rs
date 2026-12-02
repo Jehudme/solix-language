@@ -552,3 +552,95 @@ fn test_ffi_utf8_char_array_and_array_checked_overflow_guards() {
         (ctx.array_set_u64)(ctx_ptr, u32::MAX - 2, u32::MAX, 42);
     }
 }
+
+#[test]
+fn test_issue_391_native_vtable_lookup_prefers_active_call_frame_binary() {
+    use solix_common::bytecode::{CompiledClass, CompiledFunction, Instruction, OpCode};
+    use solix_runtime::exceptions::RuntimeError;
+    use solix_runtime::value::Value;
+
+    fn probe_widget_vtable(
+        vm: &mut VirtualMachine,
+        _args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let vm_pointer = vm as *mut VirtualMachine as *mut c_void;
+        let mut ffi_ctx = make_test_context(vm_pointer);
+        let ffi_ctx_ptr = &mut ffi_ctx as *mut SolixVmContext as *mut c_void;
+        let class_name = std::ffi::CString::new("Widget").expect("valid cstr");
+        let resolved_vtable =
+            unsafe { solix_vm_get_class_vtable_id(ffi_ctx_ptr, class_name.as_ptr()) };
+        Ok(Value::I32(resolved_vtable as i32))
+    }
+
+    let mut alpha_bin = BinaryProgram::new();
+    alpha_bin.package_name = "alpha_pkg".to_string();
+    alpha_bin
+        .classes
+        .push(CompiledClass::new("alpha_pkg::Widget", 0, None, 8));
+    let mut alpha_probe = CompiledFunction::new("alpha_pkg::run_probe", 0, 0, 2);
+    let sym_idx = alpha_bin
+        .constant_pool
+        .add_string("alpha_pkg::probe_widget_vtable")
+        .expect("cpool");
+    alpha_probe
+        .instructions
+        .push(Instruction::format_call(OpCode::CallSymbol, 0, sym_idx, 0, 0));
+    alpha_probe
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    alpha_bin.functions.push(alpha_probe);
+
+    let mut beta_bin = BinaryProgram::new();
+    beta_bin.package_name = "beta_pkg".to_string();
+    beta_bin
+        .classes
+        .push(CompiledClass::new("beta_pkg::Helper", 0, None, 8));
+    beta_bin
+        .classes
+        .push(CompiledClass::new("beta_pkg::Widget", 1, None, 16));
+    let mut beta_probe = CompiledFunction::new("beta_pkg::run_probe", 0, 0, 2);
+    let beta_sym_idx = beta_bin
+        .constant_pool
+        .add_string("beta_pkg::probe_widget_vtable")
+        .expect("cpool");
+    beta_probe.instructions.push(Instruction::format_call(
+        OpCode::CallSymbol,
+        0,
+        beta_sym_idx,
+        0,
+        0,
+    ));
+    beta_probe
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    beta_bin.functions.push(beta_probe);
+
+    let options = RuntimeOptions::new()
+        .with_binary(alpha_bin)
+        .with_binary(beta_bin)
+        .with_native_function("alpha_pkg::probe_widget_vtable", probe_widget_vtable)
+        .with_native_function("beta_pkg::probe_widget_vtable", probe_widget_vtable);
+    let context = RuntimeContext::new(options).expect("construct context");
+    let alpha_expected_vtable = context
+        .symbol_to_vtable_id
+        .get("alpha_pkg::Widget")
+        .expect("alpha Widget vtable")
+        .0;
+    let beta_expected_vtable = context
+        .symbol_to_vtable_id
+        .get("beta_pkg::Widget")
+        .expect("beta Widget vtable")
+        .0;
+    assert_ne!(alpha_expected_vtable, beta_expected_vtable);
+
+    let mut virtual_machine = VirtualMachine::new(context);
+    let alpha_observed = virtual_machine
+        .invoke_entry("alpha_pkg::run_probe", &[])
+        .expect("invoke alpha_pkg::run_probe");
+    assert_eq!(alpha_observed, Value::I32(alpha_expected_vtable as i32));
+
+    let beta_observed = virtual_machine
+        .invoke_entry("beta_pkg::run_probe", &[])
+        .expect("invoke beta_pkg::run_probe");
+    assert_eq!(beta_observed, Value::I32(beta_expected_vtable as i32));
+}
