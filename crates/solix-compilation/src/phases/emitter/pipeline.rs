@@ -1001,26 +1001,32 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .collect();
 
     for compiled_function in &mut program.functions {
-        let source_index = compiled_function.source_id as usize;
-        if let Some(line_starting_offsets) = line_offsets_by_source.get(source_index) {
-            for source_entry in &mut compiled_function.source_map {
-                let token_start_offset = source_entry.span.start as usize;
-                let found_line_index =
-                    match line_starting_offsets.binary_search(&token_start_offset) {
-                        Ok(exact_line) => exact_line,
-                        Err(insertion_point) => insertion_point.saturating_sub(1),
-                    };
-                source_entry.line = (found_line_index + 1) as u32;
-                source_entry.column = (token_start_offset
-                    .saturating_sub(line_starting_offsets[found_line_index])
-                    + 1) as u32;
+        compiled_function.jit_mode = context.options.jit_mode;
+        if context.options.debug_symbols {
+            let source_index = compiled_function.source_id as usize;
+            if let Some(line_starting_offsets) = line_offsets_by_source.get(source_index) {
+                for source_entry in &mut compiled_function.source_map {
+                    let token_start_offset = source_entry.span.start as usize;
+                    let found_line_index =
+                        match line_starting_offsets.binary_search(&token_start_offset) {
+                            Ok(exact_line) => exact_line,
+                            Err(insertion_point) => insertion_point.saturating_sub(1),
+                        };
+                    source_entry.line = (found_line_index + 1) as u32;
+                    source_entry.column = (token_start_offset
+                        .saturating_sub(line_starting_offsets[found_line_index])
+                        + 1) as u32;
+                }
             }
-        }
 
-        for local_debug_entry in &mut compiled_function.local_variables {
-            if local_debug_entry.end_pc == u32::MAX {
-                local_debug_entry.end_pc = compiled_function.instructions.len() as u32;
+            for local_debug_entry in &mut compiled_function.local_variables {
+                if local_debug_entry.end_pc == u32::MAX {
+                    local_debug_entry.end_pc = compiled_function.instructions.len() as u32;
+                }
             }
+        } else {
+            compiled_function.source_map.clear();
+            compiled_function.local_variables.clear();
         }
     }
 
