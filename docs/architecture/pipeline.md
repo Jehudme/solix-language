@@ -42,7 +42,7 @@ If any phase encounters one or more diagnostic errors, subsequent phases halt im
   - Employs recursive descent parsing with operator-precedence climbing for nested binary expressions.
   - Constructs discrete AST declaration nodes (classes, interfaces, enums, fields, constructors, methods), decoding `\xHH` and `\u{H...}` escapes uniformly.
   - Parses structured control flow statements (`while`, `for`, `if`, `switch`, `try-catch-finally`).
-  - Supports module statements (`package`, `import`, `extern import`, `alias`).
+  - Supports module statements (`package`, `import`, `extern import`, `alias`) and strictly rejects loose top-level executable statements (`InvalidTopLevelToken` [`E0195`]), with no implicit script entrypoint synthesis.
   - Recovers across malformed class members and control-flow typos (`E0158`) with stack-allocated fuzzy matching invoked only after confirming a trailing block `{ ... }` (zero heap allocations on valid call statements), parallelizes across pending files (`>= 4` sources) via `rayon` with deterministic `source_id`-ordered diagnostics, and halts with diagnostic parsing errors if syntax is malformed.
 
 ### 2.3. Semantic Analysis & Type Binding (`Binder`)

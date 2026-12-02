@@ -164,9 +164,23 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                     }
 
                     // Prepare entry point
-                    if let Some(entry_id) = created_vm.context.entry_point_function_id {
-                        let _ = created_vm.push_frame(entry_id, 0, &[]);
-                    }
+                    let Some(entry_id) = created_vm.context.entry_point_function_id else {
+                        let missing_symbol = created_vm
+                            .context
+                            .options
+                            .entry_point
+                            .clone()
+                            .unwrap_or_else(|| "Main::main".to_string());
+                        let err = solix_runtime::RuntimeError::EntryPointNotFound {
+                            symbol: missing_symbol,
+                        };
+                        server.respond(request.error(&format!(
+                            "Launch failed: [{}] {err}",
+                            err.error_code().code_str()
+                        )))?;
+                        continue;
+                    };
+                    let _ = created_vm.push_frame(entry_id, 0, &[]);
 
                     // Re-resolve any breakpoints registered before launch
                     for line_breakpoint in &mut controller.line_breakpoints {

@@ -266,16 +266,6 @@ impl CompilationPhase for AstInlinerPhase {
                 continue;
             }
             if let Some(mut current_ast) = context.ast[ast_index].take() {
-                // Inline calls in root statements
-                transform_statement_list(
-                    &mut current_ast.root_statements,
-                    &inlinable_functions,
-                    context,
-                    &mut call_counter,
-                    0,
-                    inline_threshold,
-                );
-
                 // Inline calls in declaration bodies
                 for declaration in &mut current_ast.declarations {
                     match declaration {

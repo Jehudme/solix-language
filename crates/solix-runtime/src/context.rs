@@ -204,7 +204,6 @@ impl RuntimeContext {
             for func in &binary.functions {
                 let is_synthetic = func.symbol.starts_with('@')
                     || func.symbol.starts_with("__static_init")
-                    || func.symbol.starts_with("<entry_")
                     || func.symbol.starts_with("<lambda_");
                 let is_generic_instantiation =
                     func.symbol.contains('<') && func.symbol.contains('>');

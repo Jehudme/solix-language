@@ -494,3 +494,70 @@ public class BrokenFieldClass {
         "Parser::synchronize must stop at 'public' so 'valid_method' is recovered; found {method_names:?}"
     );
 }
+
+#[test]
+fn test_issue_392_all_top_level_declaration_forms_accepted() {
+    use solix_compilation::phases::parser::parse_source;
+
+    let source = r#"
+package demo::app;
+import std::io::*;
+alias Counter = int32;
+
+public enum Status { Ready, Running }
+public interface Runnable { void run(); }
+int32 shared_count = 0;
+
+public class Main implements Runnable {
+    public void run() {}
+    public static int32 main() {
+        return shared_count;
+    }
+}
+
+void helper_fn() {}
+"#;
+    let tokens = lex_source(0, source).expect("lexing valid declarations");
+    let ast = parse_source(0, &tokens, source).expect("valid top-level declarations must parse");
+    assert!(ast.package.is_some());
+    assert_eq!(ast.imports.len(), 1);
+    assert_eq!(ast.aliases.len(), 1);
+    assert!(
+        ast.declarations.len() >= 5,
+        "expected enum, interface, field, class, and free function declarations"
+    );
+}
+
+#[test]
+fn test_negative_issue_392_loose_top_level_statements_rejected_e0195() {
+    use solix_compilation::phases::parser::{parse_source, parse_source_resilient};
+
+    let samples = [
+        "if (true) { int32 val = 1; }\nclass Main { public static int32 main() { return 0; } }",
+        "while (false) {}\n",
+        "for (int32 index = 0; index < 3; index++) {}\n",
+        "println(\"top level\");\n",
+        "{ int32 scoped = 1; }\n",
+    ];
+
+    for snippet in samples {
+        let tokens = lex_source(0, snippet).expect("lexing negative top-level snippet");
+        let errors =
+            parse_source(0, &tokens, snippet).expect_err("top-level statement must fail parsing");
+        assert!(
+            errors.iter().any(|err| err.error_code() == "E0195"),
+            "expected E0195 for snippet `{snippet}`, got: {errors:?}"
+        );
+    }
+
+    // Also verify recovery preserves valid declarations following a loose statement
+    let recovery_source =
+        "println(\"bad\");\npublic class Main { public static int32 main() { return 0; } }\n";
+    let tokens = lex_source(0, recovery_source).expect("lexing recovery snippet");
+    let (ast, errors) = parse_source_resilient(0, &tokens, recovery_source);
+    assert!(errors.iter().any(|err| err.error_code() == "E0195"));
+    assert!(
+        !ast.declarations.is_empty(),
+        "valid class declaration after loose top-level statement must still be recovered"
+    );
+}

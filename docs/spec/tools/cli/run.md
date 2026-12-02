@@ -78,7 +78,7 @@ When given a package container, the runtime:
    - Explicit `--entry <symbol>` override on the CLI (validating symbol existence, throwing `[E0301]` on missing entrypoint).
    - Explicit `--profile <profile>` (or package spec profile such as `pkg:test`), resolving `profiles.<profile>.entrypoint` from the bundled manifest.
    - The compiled entry point recorded in the root `binaries.slxb` container (`entry_point_id` / `entry_point`), so packages built with `--test` or custom profiles execute their built entrypoint without extra CLI flags.
-   - Fallback to `profiles.<build_profile>.entrypoint` or `profiles.release.entrypoint` when no entry point is embedded in the binary.
+   - Fallback to `profiles.<build_profile>.entrypoint` or `profiles.release.entrypoint` when no entry point is embedded in the binary. If neither an explicit entrypoint nor `Main::main` exists, execution fails immediately with `[R0008]` (`RuntimeError::EntryPointNotFound`).
 5. Invokes the entry point in the VM.
 
 ```bash

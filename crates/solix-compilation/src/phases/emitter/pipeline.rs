@@ -1713,13 +1713,6 @@ fn index_function_symbols(
             }
         }
     }
-
-    if !ast.root_statements.is_empty() {
-        let entry_sym = format!("<entry_{}>", ast.source_id);
-        let func_id = *next_func_id;
-        *next_func_id += 1;
-        function_ids.insert(entry_sym, func_id);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1985,50 +1978,6 @@ fn compile_source_functions(
             )?;
             output.push(func);
         }
-    }
-
-    if !ast.root_statements.is_empty() {
-        let entry_sym = format!("<entry_{}>", ast.source_id);
-        let mut func = CompiledFunction::new(entry_sym, ast.source_id, 0, 0);
-        func.is_public = false;
-        func.return_type = solix_common::types::Type::Primitive(PrimitiveKind::Void);
-        func.parameter_types = Vec::new();
-        let mut allocator = RegisterAllocator::new(0);
-        allocator.enter_scope();
-
-        {
-            let mut emitter = Emitter::new(&mut func, &mut allocator, pool)
-                .with_sources(sources)
-                .with_class_layouts(class_layouts)
-                .with_function_ids(function_ids)
-                .with_direct_method_targets(direct_method_targets)
-                .with_resolved_call_targets(resolved_call_targets)
-                .with_resolved_call_targets(resolved_call_targets)
-                .with_enum_variants(enum_variants)
-                .with_static_layout(static_layout)
-                .with_node_types(node_types)
-                .with_synthesized_functions(synthesized_lambdas);
-            emitter.populate_reassigned_locals_from_statements(&ast.root_statements);
-
-            let mut loop_stack = Vec::<LoopContext>::new();
-            for stmt in &ast.root_statements {
-                emitter.emit_statement(stmt, &mut loop_stack)?;
-            }
-
-            let has_return = emitter
-                .function
-                .instructions
-                .last()
-                .and_then(|inst| inst.opcode(0).ok())
-                .is_some_and(|op| matches!(op, OpCode::Return | OpCode::ReturnValue));
-
-            if !has_return {
-                emitter.emit_instruction(Instruction::format_a(OpCode::Return, 0, 0, 0, 0), None);
-            }
-        }
-
-        func.num_registers = allocator.peak_registers();
-        output.push(func);
     }
 
     Ok(())

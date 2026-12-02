@@ -709,7 +709,9 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 "Runtime error: [E0301] Specified entrypoint symbol '{configured_entry}' was not found in the loaded program or container."
             )
         } else {
-            anyhow::anyhow!("Entry point not found in loaded binaries")
+            anyhow::anyhow!(
+                "Runtime error: [R0008] Entry point not found: no explicit entrypoint configured and 'Main::main' does not exist in loaded binaries."
+            )
         }
     })?;
     vm.validate_cli_entry_point(entry_id)

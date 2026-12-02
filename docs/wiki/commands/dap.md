@@ -44,7 +44,7 @@ solix dap --port 45678
 
 ## 4. Supported Targets & DAP Capabilities
 
-* **Target Formats**: Launches single `.slx` source files, `.slxb` bytecode units, `.slxarc` archives, and `.slxp` packaged applications (returning an explicit error for unsupported file extensions).
+* **Target Formats**: Launches single `.slx` source files, `.slxb` bytecode units, `.slxarc` archives, and `.slxp` packaged applications (returning an explicit error for unsupported file extensions, and `[R0008]` if no entrypoint is present).
 * **Deterministic Execution**: Interactive debug sessions explicitly configure `JitMode::Off` so interpreter debug hooks fire deterministically whenever functions include debug source maps (`!source_map.is_empty()`), regardless of build profile name.
 * **Breakpoints**: Line breakpoints with source map coordinate resolution.
 * **Execution Control**: Step into (`F11`), step over (`F10`), step out (`Shift+F11`), pause, and resume (`F5`).

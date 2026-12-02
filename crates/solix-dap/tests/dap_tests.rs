@@ -868,3 +868,38 @@ fn test_dap_rejects_unsupported_and_missing_target_extensions() {
         "unexpected error: {no_ext_err}"
     );
 }
+
+#[test]
+fn test_issue_392_dap_target_without_entrypoint_reports_r0008() {
+    use solix_runtime::{RuntimeError, RuntimeErrorCode};
+
+    let helper_only_source = "void helper_only() {}\n";
+    let compilation_options = CompilationOptions::new()
+        .with_profile(solix_compilation::BuildProfile::Debug)
+        .with_package_metadata("lib_no_entry", "0.1.0", "")
+        .with_source("lib.slx".to_string(), helper_only_source.to_string());
+
+    let mut pipeline = CompilationPipeline::standard();
+    let mut compilation_context = CompilationContext::new(compilation_options);
+    pipeline
+        .execute(&mut compilation_context)
+        .expect("library without main compiles");
+    let program = compilation_context
+        .emission_artifacts
+        .take()
+        .expect("emission artifacts")
+        .program;
+
+    let runtime_options = RuntimeOptions::new()
+        .with_jit_mode(solix_runtime::JitMode::Off)
+        .with_binary(program);
+    let runtime_context = RuntimeContext::new(runtime_options).expect("RuntimeContext creation");
+    assert!(runtime_context.entry_point_function_id.is_none());
+
+    let mut virtual_machine = VirtualMachine::new(runtime_context);
+    let run_err = virtual_machine
+        .run()
+        .expect_err("DAP/VM execution without entrypoint must fail with R0008");
+    assert_eq!(run_err.error_code(), RuntimeErrorCode::EntryPointNotFound);
+    assert!(matches!(run_err, RuntimeError::EntryPointNotFound { .. }));
+}

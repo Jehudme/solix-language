@@ -364,9 +364,6 @@ pub fn walk_program<VisitorType: AstVisitor<ResultType> + ?Sized, ResultType: De
     for declaration in &program.declarations {
         visitor.visit_declaration(declaration);
     }
-    for statement in &program.root_statements {
-        visitor.visit_statement(statement);
-    }
 }
 
 /// Recursively walks a Declaration node.
