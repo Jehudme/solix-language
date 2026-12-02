@@ -330,39 +330,36 @@ fn execute_declarative_build(
         &out_slxb,
         args.pkg_dir.as_deref(),
     )?;
-    let legacy_slxb = stage_bin_dir.join(format!("{}.slxb", manifest_data.configuration.name));
-    let _ = fs::copy(&out_slxb, &legacy_slxb);
+
+    let staged_slxasm = stage_dir.join("binaries.slxasm");
+    let output_slxasm = profile_dir.join(format!("{}.slxasm", manifest_data.configuration.name));
+    if resolved_profile.emit_disassembly && staged_slxasm.is_file() {
+        fs::copy(&staged_slxasm, &output_slxasm)?;
+    } else if output_slxasm.exists() {
+        let _ = fs::remove_file(&output_slxasm);
+    }
+    if staged_slxasm.exists() {
+        let _ = fs::remove_file(&staged_slxasm);
+    }
 
     let (checksums, supported_platforms) = collect_native_checksums_and_platforms(&stage_bin_dir)?;
     let mut staged_manifest = manifest_data.clone();
+    staged_manifest.extra_fields.clear();
     staged_manifest.native_library_checksums = checksums;
     staged_manifest.supported_platforms = supported_platforms;
     staged_manifest.dynamic_libraries = resolved_profile.dynamic_libraries.clone();
 
-    // Optimize packaged manifest: keep clean metadata without internal compiler state and hooks
-    let mut clean_profiles = manifest_data.profiles.clone();
-    for profile_config in clean_profiles.values_mut() {
-        profile_config.pre_compile.clear();
-        profile_config.post_compile.clear();
-    }
-    let active_profile_config = clean_profiles
-        .entry(resolved_profile.name.clone())
-        .or_default();
-    active_profile_config.entrypoint = resolved_profile.entrypoint.clone();
-    active_profile_config.optimization_level = Some(resolved_profile.opt_level);
-    active_profile_config.inline_threshold = Some(resolved_profile.inline_threshold);
-    active_profile_config.debug_symbols = Some(resolved_profile.debug_symbols);
-    active_profile_config.is_static = Some(resolved_profile.is_static);
-    active_profile_config.emit_disassembly = Some(resolved_profile.emit_disassembly);
-    active_profile_config.jit_mode = Some(resolved_profile.jit_mode);
-    active_profile_config.verify_checksum = Some(resolved_profile.verify_checksum);
-    active_profile_config.platforms = Some(resolved_profile.platforms.clone());
-    active_profile_config.dynamic_libraries = resolved_profile.dynamic_libraries.clone();
-    active_profile_config.libraries = resolved_profile.libraries.clone();
-    active_profile_config.dependencies = resolved_profile.dependencies.clone();
-    active_profile_config.pre_compile.clear();
-    active_profile_config.post_compile.clear();
-    staged_manifest.profiles = clean_profiles;
+    // Emit a minimal packaged manifest containing only configuration, active profile runtime fields,
+    // supported_platforms, and native_library_checksums.
+    let mut minimal_profiles = std::collections::BTreeMap::new();
+    let packaged_profile = solix_common::project::ProfileConfig {
+        entrypoint: resolved_profile.entrypoint.clone(),
+        dependencies: resolved_profile.dependencies.clone(),
+        dynamic_libraries: resolved_profile.dynamic_libraries.clone(),
+        ..Default::default()
+    };
+    minimal_profiles.insert(resolved_profile.name.clone(), packaged_profile);
+    staged_manifest.profiles = minimal_profiles;
 
     let staged_manifest_yaml = staged_manifest
         .to_yaml_string()
@@ -390,14 +387,6 @@ fn execute_declarative_build(
     )
     .map_err(|error| anyhow::anyhow!("{error}"))?;
     let _ = fs::copy(&output_slxp, &output_slxarc);
-
-    let staged_slxasm = stage_dir.join("binaries.slxasm");
-    let output_slxasm = profile_dir.join(format!("{}.slxasm", manifest_data.configuration.name));
-    if resolved_profile.emit_disassembly && staged_slxasm.is_file() {
-        fs::copy(&staged_slxasm, &output_slxasm)?;
-    } else if output_slxasm.exists() {
-        let _ = fs::remove_file(&output_slxasm);
-    }
 
     println!("  [package] Emitted package: {}", output_slxp.display());
 
