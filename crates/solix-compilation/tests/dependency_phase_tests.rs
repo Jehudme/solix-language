@@ -644,15 +644,11 @@ public class Main {
         "Expected real Device @ctor symbol, got: {func_symbols:?}"
     );
     assert!(
-        func_symbols
-            .iter()
-            .any(|sym| *sym == "sample_pkg::Device::constructor"),
+        func_symbols.contains(&"sample_pkg::Device::constructor"),
         "User method literally named constructor() must remain distinct, got: {func_symbols:?}"
     );
     assert!(
-        func_symbols
-            .iter()
-            .any(|sym| *sym == "sample_pkg::Device::@dtor"),
+        func_symbols.contains(&"sample_pkg::Device::@dtor"),
         "Expected Device @dtor symbol, got: {func_symbols:?}"
     );
     assert!(
