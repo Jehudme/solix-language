@@ -153,6 +153,9 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         let _ = crate::phases::binder::bind_context(context);
     }
 
+    // Enforce entrypoint presence (when executable or strip_dead_code) and prune dead AST nodes.
+    super::ast_dce::enforce_and_prune_ast(context)?;
+
     let sources_count = context.sources.len();
     let mut functions_by_source: Vec<Vec<CompiledFunction>> = vec![Vec::new(); sources_count];
     let mut synthesized_lambdas: Vec<CompiledFunction> = Vec::new();
@@ -384,6 +387,42 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
 
     // 5. Compile class descriptors
     let mut compiled_classes = Vec::new();
+    let surviving_local_class_names: Option<HashSet<String>> = if context.options.strip_dead_code {
+        let mut surviving = HashSet::new();
+        for (source_index, ast_opt) in context.ast.iter().enumerate() {
+            if context.is_external_source(source_index as u16) {
+                continue;
+            }
+            if let Some(ast) = ast_opt
+                && let Some(source_text) = context.sources.get(source_index)
+            {
+                let package_prefix = if let Some(package_stmt) = &ast.package {
+                    package_stmt
+                        .path
+                        .iter()
+                        .map(|seg| get_span_text(*seg, source_text))
+                        .filter(|seg| !seg.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("::")
+                } else {
+                    String::new()
+                };
+                for decl in &ast.declarations {
+                    if let Declaration::Class(cls) = decl {
+                        let cls_name = get_span_text(cls.name_span, source_text);
+                        surviving.insert(cls_name.to_string());
+                        if !package_prefix.is_empty() {
+                            surviving.insert(format!("{package_prefix}::{cls_name}"));
+                        }
+                    }
+                }
+            }
+        }
+        Some(surviving)
+    } else {
+        None
+    };
+
     if let Some(artifacts) = &context.binding_artifacts {
         let mut ordered_layouts: Vec<&ClassLayout> = artifacts.layouts.values().collect();
         ordered_layouts.sort_by_key(|layout| {
@@ -405,6 +444,21 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 && entry.modifiers.contains(&Modifier::Extern)
             {
                 continue;
+            }
+            if let Some(surviving_classes) = &surviving_local_class_names {
+                let is_interface = artifacts
+                    .symbol_table
+                    .get_symbol(layout.class_symbol_id)
+                    .is_some_and(|entry| matches!(entry.symbol_type, Type::Interface { .. }));
+                let is_monomorphized = layout.class_name.contains('<');
+                let simple_name = extract_simple_class_name(&layout.class_name);
+                if !is_interface
+                    && !is_monomorphized
+                    && !surviving_classes.contains(&layout.class_name)
+                    && !surviving_classes.contains(&simple_name)
+                {
+                    continue;
+                }
             }
             let dtor_id =
                 resolve_inherited_destructor_id(layout, &artifacts.layouts, &function_ids);
@@ -961,10 +1015,17 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     program.dynamic_libraries = context.options.dynamic_libraries.clone();
     program.entry_point = context.options.entry_point.clone();
     if let Some(target_entry) = &context.options.entry_point {
+        let target_base = target_entry.split('(').next().unwrap_or(target_entry);
         for (function_index, function) in program.functions.iter().enumerate() {
+            let func_base = function
+                .symbol
+                .split('(')
+                .next()
+                .unwrap_or(&function.symbol);
             if function.symbol == *target_entry
-                || function.symbol.ends_with(&format!("::{target_entry}"))
-                || target_entry.ends_with(&format!("::{}", function.symbol))
+                || func_base == target_base
+                || func_base.ends_with(&format!("::{target_base}"))
+                || target_base.ends_with(&format!("::{func_base}"))
             {
                 program.entry_point_id = Some(function_index as u32);
                 program.entry_point_symbol = Some(function.symbol.clone());
@@ -974,12 +1035,31 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     }
     if program.entry_point_id.is_none() {
         for (function_index, function) in program.functions.iter().enumerate() {
-            if function.symbol == "main" || function.symbol.ends_with("::main") {
+            let func_base = function
+                .symbol
+                .split('(')
+                .next()
+                .unwrap_or(&function.symbol);
+            if func_base == "main" || func_base.ends_with("::main") {
                 program.entry_point_id = Some(function_index as u32);
                 program.entry_point_symbol = Some(function.symbol.clone());
                 break;
             }
         }
+    }
+    program.entry_point = program.entry_point_symbol.clone();
+
+    if (context.options.target_kind == solix_common::TargetKind::Executable
+        || context.options.strip_dead_code)
+        && program.entry_point_id.is_none()
+    {
+        return Err(EmissionError::MissingEntryPoint {
+            entry_symbol: context
+                .options
+                .entry_point
+                .clone()
+                .unwrap_or_else(|| "main".to_string()),
+        });
     }
 
     // Pre-calculate exact 1-based line and column coordinates for local functions before
@@ -1059,6 +1139,8 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
 
     program.build_profile = context.options.profile.to_string();
     program.exported_ast_bytes = exported_ast_bytes.clone();
+    program.set_target_kind(context.options.target_kind);
+    program.set_has_export_ast(context.options.emit_export_metadata);
 
     program.export_manifest = ExportManifest {
         entry_point: program.entry_point.clone(),
@@ -1077,6 +1159,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         api_header,
         source_files: context.source_names.clone(),
         exported_ast_bytes,
+        target_kind: context.options.target_kind,
     };
 
     Ok(EmissionArtifacts {

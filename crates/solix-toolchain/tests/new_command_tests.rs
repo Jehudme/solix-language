@@ -194,6 +194,11 @@ fn test_solix_new_default_application() {
         check_env: false,
         target: None,
         jit: None,
+        kind: None,
+        embed_ast: false,
+        no_embed_ast: false,
+        strip_dead_code: false,
+        no_strip_dead_code: false,
         disasm: false,
     };
     let build_result = execute_build(build_arguments);

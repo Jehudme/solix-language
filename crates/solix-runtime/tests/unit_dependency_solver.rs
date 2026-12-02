@@ -55,6 +55,7 @@ fn create_math_binary(package_version: &str) -> BinaryProgram {
         source_files: Vec::new(),
         api_header: String::new(),
         exported_ast_bytes: Vec::new(),
+        target_kind: solix_common::TargetKind::Library,
     };
 
     // Compiled function: math::add(r0, r1) -> r2 = r0 + r1; return r2;
@@ -98,6 +99,7 @@ fn create_app_binary_requiring(dependency_version: PackageVersion) -> BinaryProg
         source_files: Vec::new(),
         api_header: String::new(),
         exported_ast_bytes: Vec::new(),
+        target_kind: solix_common::TargetKind::Library,
     };
 
     let sym_idx = program

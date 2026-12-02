@@ -108,7 +108,9 @@ Solix supports two complementary binary linking strategies:
    * Compiled `.slxb` and `.slxp` packages only bundle project-local bytecode and native extensions.
 
 2. **Static Linking (`--link static`):**
-   * Transitive bytecode dependencies are merged into a single consolidated binary payload.
+   * Transitive bytecode dependencies are merged into a single consolidated binary payload via demand-driven reachability (`StaticLinker`): only dependency functions, static globals, and classes actually referenced by reachable instructions, reachable field/base/interface graphs, or reachable Solix/FFI function signatures (`parameter_types` / `return_type`) are imported, omitting unused library classes while preserving native FFI `solix_vm_get_class_vtable_id` compatibility.
+   * When `strip_dead_code` is enabled (default for `kind: executable` with `optimization_level >= 2`), an AST dead-code pruning pass (`ast_dce`) removes unreachable local functions/classes prior to bytecode emission (and fails with `E0310` if no valid entrypoint exists).
+   * Attempting to `import` a binary compiled without embedded export AST metadata (`FLAG_HAS_EXPORT_AST` clear and empty `exported_ast_bytes`) fails at dependency resolution with `E0325`.
    * Controlled via the `SOLIX_LINK_MODE=static` environment variable, `static: true` / `link: static` in `manifest.yaml`, or the `--link static` / `--static` CLI compilation flag.
 
 ---

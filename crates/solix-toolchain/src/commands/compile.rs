@@ -115,6 +115,11 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         force: args.force,
         no_verify: args.no_verify,
         jit: args.jit,
+        kind: args.kind,
+        embed_ast: args.embed_ast,
+        no_embed_ast: args.no_embed_ast,
+        strip_dead_code: args.strip_dead_code,
+        no_strip_dead_code: args.no_strip_dead_code,
         disasm: args.disasm,
     };
 
@@ -259,6 +264,58 @@ pub(crate) fn execute_compile_source_with_resolved(
     if explicit_resolved_profile.is_none() && args.inline_threshold != 8 {
         options = options.with_inline_threshold(args.inline_threshold);
     }
+
+    let explicit_cli_kind = args
+        .kind
+        .as_deref()
+        .map(|kind_str| {
+            solix_common::TargetKind::parse_str(kind_str).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid target kind '{kind_str}': expected 'executable' or 'library'"
+                )
+            })
+        })
+        .transpose()?;
+
+    let effective_target_kind = explicit_cli_kind
+        .or_else(|| effective_resolved_profile.map(|resolved| resolved.kind))
+        .unwrap_or(solix_common::TargetKind::Executable);
+
+    let effective_embed_ast = if args.embed_ast {
+        true
+    } else if args.no_embed_ast {
+        false
+    } else if explicit_cli_kind.is_some() {
+        effective_target_kind == solix_common::TargetKind::Library
+    } else if let Some(resolved) = effective_resolved_profile {
+        resolved.embed_ast
+    } else {
+        effective_target_kind == solix_common::TargetKind::Library
+    };
+
+    let effective_strip_dead_code = if args.strip_dead_code {
+        true
+    } else if args.no_strip_dead_code {
+        false
+    } else if explicit_cli_kind.is_some() {
+        match effective_target_kind {
+            solix_common::TargetKind::Library => false,
+            solix_common::TargetKind::Executable => effective_resolved_profile.map_or_else(
+                || matches!(profile, solix_compilation::BuildProfile::Release),
+                |resolved| resolved.opt_level >= 2,
+            ),
+        }
+    } else if let Some(resolved) = effective_resolved_profile {
+        resolved.strip_dead_code
+    } else {
+        effective_target_kind == solix_common::TargetKind::Executable
+            && matches!(profile, solix_compilation::BuildProfile::Release)
+    };
+
+    options = options
+        .with_target_kind(effective_target_kind)
+        .with_emit_export_metadata(effective_embed_ast)
+        .with_strip_dead_code(effective_strip_dead_code);
 
     if let Some(jit_str) = args.jit.as_deref() {
         let parsed_jit = solix_common::JitMode::parse_str(jit_str).ok_or_else(|| {
@@ -644,6 +701,11 @@ pub fn execute_compile_package(args: CompilePackageArgs) -> Result<()> {
         args.pkg_dir.as_deref(),
         args.check,
         args.jit.as_deref(),
+        args.kind.as_deref(),
+        args.embed_ast,
+        args.no_embed_ast,
+        args.strip_dead_code,
+        args.no_strip_dead_code,
         args.disasm,
     )?;
 
@@ -678,6 +740,11 @@ pub fn execute_compile_package_to_output(
         pkg_dir_override,
         check_only,
         None,
+        None,
+        false,
+        false,
+        false,
+        false,
         false,
     )
 }
@@ -691,11 +758,33 @@ fn execute_compile_package_to_output_with_overrides(
     pkg_dir_override: Option<&Path>,
     check_only: bool,
     jit_override: Option<&str>,
+    kind_override: Option<&str>,
+    embed_ast_flag: bool,
+    no_embed_ast_flag: bool,
+    strip_dead_code_flag: bool,
+    no_strip_dead_code_flag: bool,
     disasm_override: bool,
 ) -> Result<()> {
-    let resolved_profile = manifest_data
+    let mut resolved_profile = manifest_data
         .resolve_profile(profile_name)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+
+    if let Some(kind_str) = kind_override {
+        let parsed_kind = solix_common::TargetKind::parse_str(kind_str).ok_or_else(|| {
+            anyhow::anyhow!("Invalid target kind '{kind_str}': expected 'executable' or 'library'")
+        })?;
+        resolved_profile.apply_target_kind_defaults(parsed_kind);
+    }
+    if embed_ast_flag {
+        resolved_profile.embed_ast = true;
+    } else if no_embed_ast_flag {
+        resolved_profile.embed_ast = false;
+    }
+    if strip_dead_code_flag {
+        resolved_profile.strip_dead_code = true;
+    } else if no_strip_dead_code_flag {
+        resolved_profile.strip_dead_code = false;
+    }
 
     let mut source_roots = Vec::new();
     for rel_src in &resolved_profile.sources {
@@ -780,6 +869,11 @@ fn execute_compile_package_to_output_with_overrides(
             force: false,
             no_verify: !resolved_profile.verify_checksum,
             jit: jit_override.map(ToOwned::to_owned),
+            kind: kind_override.map(ToOwned::to_owned),
+            embed_ast: embed_ast_flag,
+            no_embed_ast: no_embed_ast_flag,
+            strip_dead_code: strip_dead_code_flag,
+            no_strip_dead_code: no_strip_dead_code_flag,
             disasm: disasm_override,
         },
         Some(&resolved_profile),

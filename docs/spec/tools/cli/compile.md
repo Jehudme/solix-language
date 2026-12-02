@@ -46,13 +46,18 @@ solix compile package [path] [options]
 | `--static` | | Flag | `false` | Shorthand for static linking mode (`--link static`), merging dependencies into a single self-contained binary. |
 | `--no-verify` | | Flag | `false` | Bypasses dependency cryptographic SHA-256 checksum verification (visible alias `--ignore-checksum`). |
 | `--jit <mode>` | | String | Profile default | Stamps per-function Cranelift JIT mode (`off`, `tiered`, or `eager`) into compiled functions. |
+| `--kind <executable\|library>` | | String | `"executable"` | Explicit compilation target kind (`executable` requires an entrypoint and omits `embed_ast` by default; `library` embeds export AST by default). |
+| `--embed-ast` | | Flag | Derived from `kind` | Embeds `SLXAST01` export AST metadata so downstream projects can import this binary. |
+| `--no-embed-ast` | | Flag | Derived from `kind` | Omits `SLXAST01` export AST metadata (`E0325` if imported downstream). |
+| `--strip-dead-code` | | Flag | `true` (`executable` + `release`), else `false` | Prunes unreachable local declarations at AST level before emission (fails with `E0310` if no entrypoint exists). |
+| `--no-strip-dead-code` | | Flag | Derived from `kind` | Disables pre-emission AST dead-code pruning. |
 | `--disasm` | | Flag | Profile default | Writes human-readable `.slxasm` register VM disassembly alongside the emitted `.slxb`. |
 | `--pkg-dir <dir>` | | Path | `~/.solix/packages` | Root directory override for resolving package dependencies. |
 | `--install` | | Flag | `false` | Automatically installs the compiled binary container into the local package store upon success (alias `--sync`). |
 | `--force-install` | `-f` | Flag | `false` | Overwrites existing package artifacts when `--install` is active (alias `--force`). |
 
 > [!NOTE]
-> `solix compile package [path]` accepts `[path]` (default `.`), `-p/--profile`, `-o/--output`, `--pkg-dir`, `--check`, `--time`, `--metrics`, `--jit`, `--disasm`, and `--no-verify`.
+> `solix compile package [path]` accepts `[path]` (default `.`), `-p/--profile`, `-o/--output`, `--pkg-dir`, `--check`, `--time`, `--metrics`, `--jit`, `--kind`, `--embed-ast`, `--no-embed-ast`, `--strip-dead-code`, `--no-strip-dead-code`, `--disasm`, and `--no-verify`.
 
 ---
 

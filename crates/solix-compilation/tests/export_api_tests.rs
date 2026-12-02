@@ -125,7 +125,10 @@ fn test_export_manifest_local_only_invariant() {
         api_header: "extern public class dep_lib::DepClass { public void dep_method(); }\n"
             .to_string(),
         exported_ast_bytes: Vec::new(),
+        target_kind: solix_common::TargetKind::Library,
     };
+    dependency_program.set_target_kind(solix_common::TargetKind::Library);
+    dependency_program.set_has_export_ast(true);
 
     let user_source = r#"
 package user_app;

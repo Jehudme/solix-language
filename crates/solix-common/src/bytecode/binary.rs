@@ -21,6 +21,14 @@ pub const VERSION_MAJOR: u16 = 1;
 /// Container format minor version number.
 pub const VERSION_MINOR: u16 = 1;
 
+/// SLXB header flag bit indicating the binary was compiled as a reusable `library`
+/// target (`kind: library`) rather than an `executable` target (`kind: executable`).
+pub const FLAG_KIND_LIBRARY: u32 = 1 << 0;
+
+/// SLXB header flag bit indicating serialized `SLXAST01` export AST metadata is
+/// embedded in Section 7 so downstream packages can import this binary.
+pub const FLAG_HAS_EXPORT_AST: u32 = 1 << 1;
+
 /// Typed constant pool entry representing an immutable literal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ConstantPoolValue {
@@ -221,6 +229,44 @@ impl BinaryProgram {
     #[must_use]
     pub fn compute_sha256(&self) -> String {
         crate::hash::sha256_hex(&self.to_bytes())
+    }
+
+    /// Returns the explicit target kind recorded in the SLXB header flags.
+    #[must_use]
+    pub const fn target_kind(&self) -> crate::bytecode::manifest::TargetKind {
+        if (self.flags & FLAG_KIND_LIBRARY) != 0 {
+            crate::bytecode::manifest::TargetKind::Library
+        } else {
+            crate::bytecode::manifest::TargetKind::Executable
+        }
+    }
+
+    /// Sets the explicit target kind in both header flags and export manifest metadata.
+    pub fn set_target_kind(&mut self, kind: crate::bytecode::manifest::TargetKind) {
+        match kind {
+            crate::bytecode::manifest::TargetKind::Library => {
+                self.flags |= FLAG_KIND_LIBRARY;
+            }
+            crate::bytecode::manifest::TargetKind::Executable => {
+                self.flags &= !FLAG_KIND_LIBRARY;
+            }
+        }
+        self.export_manifest.target_kind = kind;
+    }
+
+    /// Returns whether this binary embeds `SLXAST01` export AST metadata for downstream imports.
+    #[must_use]
+    pub fn has_export_ast(&self) -> bool {
+        (self.flags & FLAG_HAS_EXPORT_AST) != 0 || !self.exported_ast_bytes.is_empty()
+    }
+
+    /// Records whether this binary includes `SLXAST01` export AST metadata in its header flags.
+    pub fn set_has_export_ast(&mut self, enabled: bool) {
+        if enabled {
+            self.flags |= FLAG_HAS_EXPORT_AST;
+        } else {
+            self.flags &= !FLAG_HAS_EXPORT_AST;
+        }
     }
 
     /// Serializes the binary program into raw bytes in the `SLXB` format.

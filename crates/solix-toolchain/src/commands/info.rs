@@ -100,6 +100,20 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
             })
             .unwrap_or_else(|| "unspecified".to_string());
 
+        let detected_target_kind = inspection
+            .binaries
+            .first()
+            .map(|(_, program)| program.target_kind())
+            .or_else(|| {
+                inspection
+                    .manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.resolve_profile(&detected_profile).ok())
+                    .map(|resolved| resolved.kind)
+            })
+            .or_else(|| resolved_record.as_ref().map(|record| record.target_kind))
+            .unwrap_or_default();
+
         let source_directory = resolved_record
             .as_ref()
             .and_then(|record| record.source.as_ref())
@@ -191,6 +205,7 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
                 "archive": target_path.display().to_string(),
                 "file_size_bytes": file_size_bytes,
                 "file_size_formatted": formatted_file_size,
+                "target_kind": detected_target_kind,
                 "build_profile": detected_profile,
                 "source_directory": source_directory,
                 "bundled_platforms": bundled_platforms,
@@ -213,6 +228,8 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
                         "path": name,
                         "package_name": program.package_name,
                         "package_version": program.package_version,
+                        "target_kind": program.target_kind(),
+                        "embed_ast": program.has_export_ast(),
                         "build_profile": program.build_profile,
                         "sha256": program.compute_sha256(),
                         "functions_count": program.functions.len(),
@@ -231,6 +248,7 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
                 &cache_status,
                 file_size_bytes,
                 &formatted_file_size,
+                detected_target_kind,
                 &detected_profile,
                 source_directory.as_deref(),
                 &bundled_platforms,
@@ -303,6 +321,8 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
         let json_value = serde_json::json!({
             "target": target_path.display().to_string(),
             "kind": "slxb",
+            "target_kind": program.target_kind(),
+            "embed_ast": program.has_export_ast(),
             "file_size_bytes": file_size_bytes,
             "file_size_formatted": formatted_file_size,
             "build_profile": detected_profile,
@@ -355,6 +375,7 @@ fn format_slxarc_info_summary(
     cache_status: &str,
     file_size_bytes: u64,
     formatted_file_size: &str,
+    target_kind: solix_common::TargetKind,
     build_profile: &str,
     source_directory: Option<&str>,
     bundled_platforms: &[String],
@@ -368,6 +389,7 @@ fn format_slxarc_info_summary(
         "File Size:        {formatted_file_size} ({file_size_bytes} bytes)"
     );
     let _ = writeln!(out, "SHA-256:          {sha256_digest}");
+    let _ = writeln!(out, "Target Kind:      {target_kind}");
     let _ = writeln!(out, "Build Profile:    {build_profile}");
     if let Some(source_path) = source_directory {
         let _ = writeln!(out, "Source Dir:       {source_path}");
@@ -505,6 +527,7 @@ fn format_info_summary(
     };
 
     let _ = writeln!(out, "Package:          {pkg_name} v{pkg_ver}");
+    let _ = writeln!(out, "Target Kind:      {}", program.target_kind());
     let _ = writeln!(out, "Build Profile:    {build_profile}");
     if let Some(source_path) = source_directory {
         let _ = writeln!(out, "Source Dir:       {source_path}");
@@ -707,6 +730,7 @@ fn execute_project_dir_info(dir_path: &Path, args: &InfoArgs) -> Result<()> {
         for profile_name in manifest.profiles.keys() {
             if let Ok(resolved) = manifest.resolve_profile(profile_name) {
                 let _ = writeln!(out, "  • {profile_name}:");
+                let _ = writeln!(out, "      Kind:         {}", resolved.kind);
                 let _ = writeln!(out, "      Optimization: Level {}", resolved.opt_level);
                 let _ = writeln!(
                     out,

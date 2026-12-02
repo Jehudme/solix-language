@@ -150,6 +150,8 @@ public class MathLib {
         "my_math",
         "--version",
         "1.2.0",
+        "--kind",
+        "library",
         "--emit-api",
         api_out.to_str().unwrap(),
         "-o",
@@ -191,6 +193,8 @@ public class Greeter {
         lib_src.to_str().unwrap(),
         "--name",
         "greeter",
+        "--kind",
+        "library",
         "-o",
         lib_bin.to_str().unwrap(),
     ])
@@ -264,6 +268,8 @@ public class Calc {
             "solix",
             "compile",
             lib_src.to_str().unwrap(),
+            "--kind",
+            "library",
             "-o",
             lib_bin.to_str().unwrap(),
         ])
@@ -338,6 +344,7 @@ class App {
             "solix",
             "compile",
             src.to_str().unwrap(),
+            "--no-strip-dead-code",
             "-o",
             bin.to_str().unwrap(),
         ])
@@ -611,6 +618,8 @@ class Helper {
             "solix",
             "compile",
             src.to_str().unwrap(),
+            "--kind",
+            "library",
             "-o",
             bin.to_str().unwrap(),
         ])
@@ -856,6 +865,8 @@ public class Greeter {
         lib_source_path.to_str().unwrap(),
         "--name",
         "greeter",
+        "--kind",
+        "library",
         "-o",
         lib_binary_path.to_str().unwrap(),
     ])
@@ -938,6 +949,8 @@ public class LibOne {
         lib1_source.to_str().unwrap(),
         "--name",
         "lib1",
+        "--kind",
+        "library",
         "-o",
         lib1_bin.to_str().unwrap(),
     ])
@@ -964,6 +977,8 @@ public class LibTwo {
         lib2_source.to_str().unwrap(),
         "--name",
         "lib2",
+        "--kind",
+        "library",
         "-o",
         lib2_bin.to_str().unwrap(),
     ])
@@ -1166,6 +1181,8 @@ class Sample {
         "solix",
         "compile",
         source_file.to_str().unwrap(),
+        "--kind",
+        "library",
         "-o",
         output_bin.to_str().unwrap(),
         "--metrics-json",
@@ -1726,6 +1743,8 @@ public class MathLib {
         "math_lib",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         math_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -1868,6 +1887,8 @@ public class MathHelper {
         "compile",
         "source",
         helper_src.to_str().expect("valid path"),
+        "--kind",
+        "library",
         "-o",
         helper_bin.to_str().expect("valid path"),
     ])
@@ -2522,4 +2543,314 @@ profiles:
     } else {
         panic!("expected Run command");
     }
+}
+
+#[test]
+fn test_cli_target_kind_dce_guardrails_info_and_list() {
+    let ws = HermeticCliWorkspace::create().expect("create workspace");
+    let store_dir = ws.file_path("pkg_store");
+    let store_str = store_dir.to_str().expect("valid path");
+
+    // 1. Negative: `solix compile` defaults to executable and fails with E0310 when main is missing
+    let lib_src = ws
+        .write_file(
+            "math_lib.slx",
+            r#"
+package math_lib;
+
+public class MathOps {
+    public static int32 double_it(int32 input_val) {
+        return input_val * 2;
+    }
+}
+"#,
+        )
+        .expect("write math_lib.slx");
+    let exe_fail_bin = ws.file_path("math_fail.slxb");
+    let exe_fail_cli = Cli::try_parse_from([
+        "solix",
+        "compile",
+        lib_src.to_str().expect("valid path"),
+        "-o",
+        exe_fail_bin.to_str().expect("valid path"),
+    ])
+    .expect("parse default executable compile");
+    let exe_fail_err = run(exe_fail_cli).expect_err("default executable without main must fail");
+    assert!(
+        exe_fail_err.to_string().contains("Compilation aborted")
+            || exe_fail_err.to_string().contains("E0310")
+            || format!("{exe_fail_err:?}").contains("MissingEntryPoint"),
+        "expected E0310 / MissingEntryPoint abort, got: {exe_fail_err:?}"
+    );
+
+    // 2. Negative: `--kind library --strip-dead-code` without entrypoint also fails
+    let lib_strip_err = run(Cli::try_parse_from([
+        "solix",
+        "compile",
+        lib_src.to_str().expect("valid path"),
+        "--kind",
+        "library",
+        "--strip-dead-code",
+        "-o",
+        exe_fail_bin.to_str().expect("valid path"),
+    ])
+    .expect("parse lib --strip-dead-code"))
+    .expect_err("--strip-dead-code without entrypoint must fail");
+    assert!(
+        lib_strip_err.to_string().contains("Compilation aborted")
+            || lib_strip_err.to_string().contains("E0310"),
+        "unexpected error: {lib_strip_err:?}"
+    );
+
+    // 3. Positive: Conflicting flags rejected by clap
+    assert!(
+        Cli::try_parse_from([
+            "solix",
+            "compile",
+            lib_src.to_str().expect("valid path"),
+            "--embed-ast",
+            "--no-embed-ast",
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "solix",
+            "compile",
+            lib_src.to_str().expect("valid path"),
+            "--strip-dead-code",
+            "--no-strip-dead-code",
+        ])
+        .is_err()
+    );
+
+    // 4. Negative: Importing a library compiled with `--no-embed-ast` fails with E0325
+    let stripped_ast_bin = ws.file_path("math_no_ast.slxb");
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "compile",
+            lib_src.to_str().expect("valid path"),
+            "--name",
+            "math_lib",
+            "--version",
+            "1.0.0",
+            "--kind",
+            "library",
+            "--no-embed-ast",
+            "-o",
+            stripped_ast_bin.to_str().expect("valid path"),
+            "--pkg-dir",
+            store_str,
+            "--install",
+        ])
+        .expect("parse lib --no-embed-ast"))
+        .expect("compile lib without ast succeeds"),
+        0
+    );
+
+    let consumer_src = ws
+        .write_file(
+            "consumer.slx",
+            r#"
+import math_lib.*;
+
+public class Main {
+    public static int32 main() {
+        return MathOps::double_it(21);
+    }
+}
+"#,
+        )
+        .expect("write consumer.slx");
+    let consumer_bin = ws.file_path("consumer.slxb");
+    let import_no_ast_err = run(Cli::try_parse_from([
+        "solix",
+        "compile",
+        consumer_src.to_str().expect("valid path"),
+        "--deps",
+        "math_lib@1.0.0",
+        "-o",
+        consumer_bin.to_str().expect("valid path"),
+        "--pkg-dir",
+        store_str,
+    ])
+    .expect("parse consumer compile"))
+    .expect_err("importing dependency without export AST must fail");
+    assert!(
+        import_no_ast_err
+            .to_string()
+            .contains("Compilation aborted")
+            || import_no_ast_err.to_string().contains("E0325"),
+        "expected compilation abort from E0325, got: {import_no_ast_err:?}"
+    );
+
+    // 5. Positive: Recompiling with `--kind library` (default embed_ast=true) makes import + info + list work
+    let lib_ok_bin = ws.file_path("math_lib_ok.slxb");
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "compile",
+            lib_src.to_str().expect("valid path"),
+            "--name",
+            "math_lib",
+            "--version",
+            "1.0.0",
+            "--kind",
+            "library",
+            "-o",
+            lib_ok_bin.to_str().expect("valid path"),
+            "--pkg-dir",
+            store_str,
+            "--install",
+            "--force-install",
+        ])
+        .expect("parse lib compile"))
+        .expect("compile library"),
+        0
+    );
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "compile",
+            consumer_src.to_str().expect("valid path"),
+            "--name",
+            "consumer_exe",
+            "--version",
+            "1.0.0",
+            "--deps",
+            "math_lib@1.0.0",
+            "-o",
+            consumer_bin.to_str().expect("valid path"),
+            "--pkg-dir",
+            store_str,
+            "--install",
+        ])
+        .expect("parse consumer compile"))
+        .expect("compile executable importing library"),
+        0
+    );
+
+    // Verify `solix info --json` reports `target_kind` accurately
+    let lib_info_json = ws.file_path("lib_info.json");
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "info",
+            lib_ok_bin.to_str().expect("valid path"),
+            "--json",
+            "-o",
+            lib_info_json.to_str().expect("valid path"),
+        ])
+        .expect("parse lib info"))
+        .expect("info lib"),
+        0
+    );
+    let lib_json_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&lib_info_json).expect("read lib info"))
+            .expect("parse lib json");
+    assert_eq!(lib_json_val["target_kind"].as_str(), Some("library"));
+    assert_eq!(lib_json_val["embed_ast"].as_bool(), Some(true));
+
+    let exe_info_json = ws.file_path("exe_info.json");
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "info",
+            consumer_bin.to_str().expect("valid path"),
+            "--json",
+            "-o",
+            exe_info_json.to_str().expect("valid path"),
+        ])
+        .expect("parse exe info"))
+        .expect("info exe"),
+        0
+    );
+    let exe_json_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&exe_info_json).expect("read exe info"))
+            .expect("parse exe json");
+    assert_eq!(exe_json_val["target_kind"].as_str(), Some("executable"));
+    assert_eq!(exe_json_val["embed_ast"].as_bool(), Some(false));
+
+    // Verify `solix list --kind library` and `--kind executable` filter accurately
+    let list_lib_json = ws.file_path("list_lib.json");
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "list",
+            "--kind",
+            "library",
+            "--json",
+            "--pkg-dir",
+            store_str,
+            "-o",
+            list_lib_json.to_str().expect("valid path"),
+        ])
+        .expect("parse list lib"))
+        .expect("list lib"),
+        0
+    );
+    let lib_records: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&list_lib_json).expect("read list lib"))
+            .expect("parse list lib json");
+    assert_eq!(lib_records.len(), 1);
+    assert_eq!(lib_records[0]["name"].as_str(), Some("math_lib"));
+    assert_eq!(lib_records[0]["target_kind"].as_str(), Some("library"));
+
+    let list_exe_json = ws.file_path("list_exe.json");
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "list",
+            "--kind",
+            "executable",
+            "--json",
+            "--pkg-dir",
+            store_str,
+            "-o",
+            list_exe_json.to_str().expect("valid path"),
+        ])
+        .expect("parse list exe"))
+        .expect("list exe"),
+        0
+    );
+    let exe_records: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&list_exe_json).expect("read list exe"))
+            .expect("parse list exe json");
+    assert_eq!(exe_records.len(), 1);
+    assert_eq!(exe_records[0]["name"].as_str(), Some("consumer_exe"));
+    assert_eq!(exe_records[0]["target_kind"].as_str(), Some("executable"));
+
+    // Verify `solix new --lib` emits `kind: library` explicitly in manifest.yaml
+    let scaffolded_lib = ws.root_path().join("scaffolded_lib");
+    assert_eq!(
+        run(Cli::try_parse_from([
+            "solix",
+            "new",
+            scaffolded_lib.to_str().expect("valid path"),
+            "--lib",
+            "--no-native",
+            "--no-std",
+        ])
+        .expect("parse new --lib"))
+        .expect("new --lib succeeds"),
+        0
+    );
+    let scaffolded_manifest =
+        solix_common::project::ProjectManifest::from_file(scaffolded_lib.join("manifest.yaml"))
+            .expect("parse new --lib manifest.yaml");
+    assert_eq!(
+        scaffolded_manifest
+            .resolve_profile("release")
+            .expect("release")
+            .kind,
+        solix_common::TargetKind::Library
+    );
+    assert_eq!(
+        scaffolded_manifest
+            .resolve_profile("debug")
+            .expect("debug")
+            .kind,
+        solix_common::TargetKind::Library
+    );
 }

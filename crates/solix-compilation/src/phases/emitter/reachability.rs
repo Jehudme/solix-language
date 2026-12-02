@@ -12,6 +12,7 @@ use solix_common::bytecode::instruction::FLAG_POD;
 use solix_common::bytecode::{
     BinaryProgram, CompiledClass, CompiledFunction, ConstantPoolValue, Instruction, OpCode,
 };
+use solix_common::types::Type;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 fn relocate_constant(
@@ -112,6 +113,7 @@ struct StaticLinker<'program> {
     work_queue: VecDeque<usize>,
     imported_functions: HashMap<(usize, usize), usize>,
     imported_classes: HashMap<(usize, u32), u32>,
+    visited_type_symbols: HashSet<String>,
     dep_static_bases: HashMap<usize, u32>,
     dep_source_bases: HashMap<usize, u16>,
     next_vtable_id: u32,
@@ -149,6 +151,7 @@ impl<'program> StaticLinker<'program> {
             work_queue: VecDeque::new(),
             imported_functions: HashMap::new(),
             imported_classes: HashMap::new(),
+            visited_type_symbols: HashSet::new(),
             dep_static_bases: HashMap::new(),
             dep_source_bases: HashMap::new(),
             next_vtable_id,
@@ -207,24 +210,6 @@ impl<'program> StaticLinker<'program> {
                 self.enqueue_function_index(func_index);
             }
         }
-
-        // Statically imported dependencies may have companion native FFI libraries (e.g. Raylib)
-        // that construct or unpack class instances by name at runtime via `solix_vm_get_class_vtable_id`.
-        // Ensure all dependency class descriptors are imported into the target program.
-        self.import_dependency_classes();
-    }
-
-    fn import_dependency_classes(&mut self) {
-        for dep_idx in 0..self.dependency_programs.len() {
-            let dep_vtables: Vec<u32> = self.dependency_programs[dep_idx]
-                .classes
-                .iter()
-                .map(|candidate_class| candidate_class.vtable_id)
-                .collect();
-            for dep_vt in dep_vtables {
-                self.import_dep_class(dep_idx, dep_vt);
-            }
-        }
     }
 
     fn enqueue_function_index(&mut self, func_index: usize) {
@@ -281,7 +266,160 @@ impl<'program> StaticLinker<'program> {
             }
         }
 
+        let static_types: Vec<Type> = dep_program
+            .export_manifest
+            .exported_statics
+            .iter()
+            .map(|exported_static| exported_static.var_type.clone())
+            .collect();
+        for static_type in static_types {
+            self.import_dep_classes_for_type(&static_type, Some(dep_idx));
+        }
+
         base_slot
+    }
+
+    fn import_dep_class_by_name(&mut self, class_symbol: &str, preferred_dep: Option<usize>) {
+        let normalized = normalize_symbol(class_symbol);
+        let base_symbol = normalized.split('<').next().unwrap_or(&normalized).trim();
+        if base_symbol.is_empty() || !self.visited_type_symbols.insert(base_symbol.to_string()) {
+            return;
+        }
+
+        if let Some(existing_vt) = self
+            .program
+            .classes
+            .iter()
+            .find(|candidate| {
+                normalize_symbol(&candidate.symbol) == base_symbol
+                    || class_symbol_matches(&candidate.symbol, base_symbol)
+            })
+            .map(|candidate| candidate.vtable_id)
+        {
+            self.enqueue_class_methods(existing_vt);
+            return;
+        }
+
+        if let Some(dep_idx) = preferred_dep
+            && let Some(dep_program) = self.dependency_programs.get(dep_idx)
+            && let Some(dep_vt) = dep_program
+                .classes
+                .iter()
+                .find(|candidate| {
+                    normalize_symbol(&candidate.symbol) == base_symbol
+                        || class_symbol_matches(&candidate.symbol, base_symbol)
+                })
+                .map(|candidate| candidate.vtable_id)
+            && let Some(new_vt) = self.import_dep_class(dep_idx, dep_vt)
+        {
+            self.enqueue_class_methods(new_vt);
+            return;
+        }
+
+        if let Some((dep_idx, dep_vt)) = self.find_dep_class(base_symbol)
+            && let Some(new_vt) = self.import_dep_class(dep_idx, dep_vt)
+        {
+            self.enqueue_class_methods(new_vt);
+        }
+    }
+
+    fn import_dep_classes_for_type(&mut self, solix_type: &Type, preferred_dep: Option<usize>) {
+        match solix_type {
+            Type::Class {
+                symbol_name,
+                type_arguments,
+            }
+            | Type::Interface {
+                symbol_name,
+                type_arguments,
+            } => {
+                for type_arg in type_arguments {
+                    self.import_dep_classes_for_type(type_arg, preferred_dep);
+                }
+                self.import_dep_class_by_name(symbol_name, preferred_dep);
+            }
+            Type::Array { element_type, .. } => {
+                self.import_dep_classes_for_type(element_type, preferred_dep);
+            }
+            Type::Tuple(elements) => {
+                for element_type in elements {
+                    self.import_dep_classes_for_type(element_type, preferred_dep);
+                }
+            }
+            Type::FunctionPointer {
+                return_type,
+                parameter_types,
+            } => {
+                self.import_dep_classes_for_type(return_type, preferred_dep);
+                for param_type in parameter_types {
+                    self.import_dep_classes_for_type(param_type, preferred_dep);
+                }
+            }
+            Type::Alias { target_type, .. } => {
+                self.import_dep_classes_for_type(target_type, preferred_dep);
+            }
+            Type::Unresolved(symbol_name) => {
+                self.import_dep_class_by_name(symbol_name, preferred_dep);
+            }
+            Type::Primitive(_)
+            | Type::Enum { .. }
+            | Type::GenericParameter { .. }
+            | Type::Null
+            | Type::Error => {}
+        }
+    }
+
+    fn import_dep_classes_for_symbol_signature(&mut self, symbol: &str) {
+        let target_bare = bare_normalized_symbol(symbol);
+        if target_bare.is_empty() {
+            return;
+        }
+        let target_suffix = format!("::{target_bare}");
+        let mut matched: Vec<(usize, Type, Vec<Type>)> = Vec::new();
+
+        for (dep_idx, dep_program) in self.dependency_programs.iter().enumerate() {
+            for exported_func in &dep_program.export_manifest.exported_functions {
+                let fn_bare = bare_normalized_symbol(&exported_func.symbol);
+                let fn_simple = bare_normalized_symbol(&exported_func.simple_name);
+                if fn_bare == target_bare
+                    || fn_simple == target_bare
+                    || fn_bare.ends_with(&target_suffix)
+                    || target_bare.ends_with(&format!("::{fn_bare}"))
+                {
+                    let param_types = exported_func
+                        .parameters
+                        .iter()
+                        .map(|param| param.param_type.clone())
+                        .collect();
+                    matched.push((dep_idx, exported_func.return_type.clone(), param_types));
+                }
+            }
+            for exported_class in &dep_program.export_manifest.exported_classes {
+                for exported_method in &exported_class.methods {
+                    let method_bare = bare_normalized_symbol(&exported_method.symbol);
+                    let method_simple = bare_normalized_symbol(&exported_method.simple_name);
+                    if method_bare == target_bare
+                        || method_simple == target_bare
+                        || method_bare.ends_with(&target_suffix)
+                        || target_bare.ends_with(&format!("::{method_bare}"))
+                    {
+                        let param_types = exported_method
+                            .parameters
+                            .iter()
+                            .map(|param| param.param_type.clone())
+                            .collect();
+                        matched.push((dep_idx, exported_method.return_type.clone(), param_types));
+                    }
+                }
+            }
+        }
+
+        for (dep_idx, return_type, param_types) in matched {
+            self.import_dep_classes_for_type(&return_type, Some(dep_idx));
+            for param_type in param_types {
+                self.import_dep_classes_for_type(&param_type, Some(dep_idx));
+            }
+        }
     }
 
     fn reserve_dep_vtable_id(&mut self, dep_idx: usize, dep_vtable_id: u32) -> u32 {
@@ -366,7 +504,77 @@ impl<'program> StaticLinker<'program> {
                 .map(|relocated_id| relocated_id as u32);
         }
 
+        let dep_class_symbol = dep_class.symbol.clone();
+        let dep_field_type_names: Vec<String> = dep_class
+            .field_names
+            .iter()
+            .filter_map(|(_, _, type_name)| {
+                let trimmed = type_name.trim();
+                if matches!(
+                    trimmed,
+                    "" | "object"
+                        | "unknown"
+                        | "void"
+                        | "bool"
+                        | "char"
+                        | "string"
+                        | "int8"
+                        | "uint8"
+                        | "int16"
+                        | "uint16"
+                        | "int32"
+                        | "uint32"
+                        | "int64"
+                        | "uint64"
+                        | "f32"
+                        | "float32"
+                        | "f64"
+                        | "float64"
+                ) {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            })
+            .collect();
+        let manifest_meta = dep_program
+            .export_manifest
+            .exported_classes
+            .iter()
+            .find(|exported_cls| {
+                normalize_symbol(&exported_cls.symbol) == normalize_symbol(&dep_class_symbol)
+                    || class_symbol_matches(&exported_cls.symbol, &dep_class_symbol)
+            })
+            .map(|exported_cls| {
+                let field_types: Vec<Type> = exported_cls
+                    .fields
+                    .iter()
+                    .map(|field| field.field_type.clone())
+                    .collect();
+                (
+                    exported_cls.base_class.clone(),
+                    exported_cls.interfaces.clone(),
+                    field_types,
+                )
+            });
+
         self.program.classes.push(cloned_class);
+
+        if let Some((base_class, interfaces, field_types)) = manifest_meta {
+            if let Some(base_name) = base_class {
+                self.import_dep_class_by_name(&base_name, Some(dep_idx));
+            }
+            for iface_name in interfaces {
+                self.import_dep_class_by_name(&iface_name, Some(dep_idx));
+            }
+            for field_type in field_types {
+                self.import_dep_classes_for_type(&field_type, Some(dep_idx));
+            }
+        }
+        for field_type_name in dep_field_type_names {
+            self.import_dep_class_by_name(&field_type_name, Some(dep_idx));
+        }
+
         Some(new_vtable_id)
     }
 
@@ -752,6 +960,13 @@ impl<'program> StaticLinker<'program> {
 
     fn discover_reachable(&mut self) {
         while let Some(func_idx) = self.work_queue.pop_front() {
+            let return_type = self.program.functions[func_idx].return_type.clone();
+            let parameter_types = self.program.functions[func_idx].parameter_types.clone();
+            self.import_dep_classes_for_type(&return_type, None);
+            for param_type in parameter_types {
+                self.import_dep_classes_for_type(&param_type, None);
+            }
+
             let instructions = self.program.functions[func_idx].instructions.clone();
             for (inst_pc, instruction) in instructions.iter().enumerate() {
                 let raw_op = instruction.raw_opcode();
@@ -760,12 +975,21 @@ impl<'program> StaticLinker<'program> {
                     || raw_op == OpCode::PackClosure as u8
                 {
                     self.enqueue_function_index(instruction.call_target() as usize);
+                } else if raw_op == OpCode::CallSymbol as u8 {
+                    let string_index = instruction.call_target() as usize;
+                    if let Some(ConstantPoolValue::String(native_symbol)) =
+                        self.program.constant_pool.values.get(string_index)
+                    {
+                        let cloned_symbol = native_symbol.clone();
+                        self.import_dep_classes_for_symbol_signature(&cloned_symbol);
+                    }
                 } else if raw_op == OpCode::CallExtern as u8 {
                     let string_index = instruction.call_target() as usize;
                     let called_symbol = match self.program.constant_pool.values.get(string_index) {
                         Some(ConstantPoolValue::String(sym)) => sym.clone(),
                         _ => continue,
                     };
+                    self.import_dep_classes_for_symbol_signature(&called_symbol);
                     if let Some(target) =
                         self.resolve_call_target(&called_symbol, u16::from(instruction.arg_count()))
                     {

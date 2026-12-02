@@ -53,6 +53,11 @@ fn execute_export_package(args: ExportPackageArgs) -> Result<()> {
         check_env: false,
         target: None,
         jit: None,
+        kind: None,
+        embed_ast: false,
+        no_embed_ast: false,
+        strip_dead_code: false,
+        no_strip_dead_code: false,
         disasm: false,
     })?;
 

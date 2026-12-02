@@ -121,7 +121,10 @@ Profiles govern compiler optimization, AST function inlining, debug symbol emiss
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `entrypoint` | String | `"Main::main"` (`"TestRunner::test"` for `test`) | Canonical fully-qualified entry point method. |
+| `kind` | String | `"executable"` | Target kind (`"executable"` requires an entrypoint and omits export AST by default; `"library"` embeds export AST and leaves AST dead-code stripping off by default). |
+| `entrypoint` | String | `"Main::main"` (`"TestRunner::test"` for `test`, `None` for `library` when omitted) | Canonical fully-qualified entry point method. |
+| `embed_ast` | Boolean | `false` (`executable`) / `true` (`library`) | Embeds `SLXAST01` export AST metadata so downstream projects can import this binary. |
+| `strip_dead_code` | Boolean | `opt >= 2` (`executable`) / `false` (`library`) | Enables pre-emission AST dead-code pruning (requires a valid entrypoint; triggers `E0310` otherwise). |
 | `optimization_level` | Integer | `0` | Bytecode optimizer level (`0..=3`, alias `opt_level`), driving derived defaults unless explicitly overridden. |
 | `inline_threshold` | Integer | Derived (`0`/`4`/`8`/`16`) | Maximum statement count for AST inlining. |
 | `debug_symbols` | Boolean | Derived (`opt <= 1`) | Emits source line mappings and debug symbols in `.slxb`. |

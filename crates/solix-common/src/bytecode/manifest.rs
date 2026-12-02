@@ -5,6 +5,45 @@
 use crate::bytecode::binary::BinaryProgram;
 use crate::types::Type;
 use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Explicit compilation target kind recorded on profiles, SLXB binaries, and packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetKind {
+    /// Standalone runnable executable application (`kind: executable`).
+    #[default]
+    Executable,
+    /// Reusable importable library module (`kind: library`), optionally runnable.
+    Library,
+}
+
+impl TargetKind {
+    /// Canonical lowercase name used in manifests, CLI flags, and diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Executable => "executable",
+            Self::Library => "library",
+        }
+    }
+
+    /// Parses a target kind string (`executable` or `library`, case-insensitive).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "executable" | "exe" | "bin" => Some(Self::Executable),
+            "library" | "lib" => Some(Self::Library),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for TargetKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
 
 /// Declaration modifiers attached to exported classes, methods, fields, and static variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -194,6 +233,9 @@ pub struct ExportManifest {
     /// Optional default entrypoint symbol embedded in the binary manifest.
     #[serde(default)]
     pub entry_point: Option<String>,
+    /// Explicit compilation target kind recorded in the export manifest.
+    #[serde(default)]
+    pub target_kind: TargetKind,
 }
 
 /// Extracts the public API manifest from a compiled binary program as a formatted JSON string.

@@ -32,6 +32,11 @@ pub fn execute_check(args: CheckArgs) -> Result<i32> {
         metrics: None,
         no_verify: args.no_verify,
         jit: None,
+        kind: None,
+        embed_ast: false,
+        no_embed_ast: false,
+        strip_dead_code: false,
+        no_strip_dead_code: false,
         disasm: false,
     };
     execute_compile_package(compile_args)?;
@@ -87,6 +92,11 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         check_env: false,
         target: None,
         jit: args.jit.clone(),
+        kind: None,
+        embed_ast: false,
+        no_embed_ast: false,
+        strip_dead_code: false,
+        no_strip_dead_code: false,
         disasm: false,
     })?;
 

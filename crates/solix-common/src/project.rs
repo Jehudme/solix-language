@@ -323,6 +323,15 @@ pub struct ProfileConfig {
     /// Optional canonical entrypoint method symbol (e.g. `"Main::main"`, `"TestRunner::test"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
+    /// Explicit compilation target kind (`executable` or `library`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::bytecode::TargetKind>,
+    /// Override whether serialized AST export metadata (`SLXAST01`) is embedded in the binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed_ast: Option<bool>,
+    /// Override whether unreachable declarations are pruned prior to emission when an entrypoint exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_dead_code: Option<bool>,
     /// Optimization level: 0..=3 (defaults to 0 when omitted).
     #[serde(default, alias = "opt_level", skip_serializing_if = "Option::is_none")]
     pub optimization_level: Option<u8>,
@@ -388,6 +397,12 @@ pub struct ResolvedProfile {
     pub name: String,
     /// Canonical entrypoint symbol override.
     pub entrypoint: Option<String>,
+    /// Explicit compilation target kind (`executable` or `library`).
+    pub kind: crate::bytecode::TargetKind,
+    /// Whether serialized export AST metadata (`SLXAST01`) is embedded in the binary.
+    pub embed_ast: bool,
+    /// Whether unreachable declarations are stripped prior to bytecode emission.
+    pub strip_dead_code: bool,
     /// Optimization level: 0..=3.
     pub opt_level: u8,
     /// Inlining threshold statement limit.
@@ -445,12 +460,30 @@ impl ResolvedProfile {
         self.verify_checksum = clamped_level >= 2 && !self.is_static;
     }
 
+    /// Applies derived `embed_ast` and `strip_dead_code` defaults for the target kind.
+    pub fn apply_target_kind_defaults(&mut self, kind: crate::bytecode::TargetKind) {
+        self.kind = kind;
+        match kind {
+            crate::bytecode::TargetKind::Executable => {
+                self.embed_ast = false;
+                self.strip_dead_code = self.opt_level >= 2;
+            }
+            crate::bytecode::TargetKind::Library => {
+                self.embed_ast = true;
+                self.strip_dead_code = false;
+            }
+        }
+    }
+
     /// Creates the standard default baseline profile for release builds.
     #[must_use]
     pub fn default_release_baseline() -> Self {
         let mut baseline = Self {
             name: "release".to_string(),
             entrypoint: Some("Main::main".to_string()),
+            kind: crate::bytecode::TargetKind::Executable,
+            embed_ast: false,
+            strip_dead_code: true,
             opt_level: 3,
             inline_threshold: 16,
             debug_symbols: false,
@@ -469,6 +502,7 @@ impl ResolvedProfile {
             natives: std::collections::BTreeMap::new(),
         };
         baseline.apply_optimization_defaults(3);
+        baseline.apply_target_kind_defaults(crate::bytecode::TargetKind::Executable);
         baseline
     }
 
@@ -478,6 +512,9 @@ impl ResolvedProfile {
         let mut baseline = Self {
             name: profile_name.to_string(),
             entrypoint: Some("Main::main".to_string()),
+            kind: crate::bytecode::TargetKind::Executable,
+            embed_ast: false,
+            strip_dead_code: false,
             opt_level: 0,
             inline_threshold: 0,
             debug_symbols: true,
@@ -496,6 +533,7 @@ impl ResolvedProfile {
             natives: std::collections::BTreeMap::new(),
         };
         baseline.apply_optimization_defaults(0);
+        baseline.apply_target_kind_defaults(crate::bytecode::TargetKind::Executable);
         baseline
     }
 
@@ -960,9 +998,21 @@ impl ProjectManifest {
         if let Some(user_config) = self.profiles.get(target_profile) {
             let opt_level = user_config.optimization_level.unwrap_or(0);
             resolved.apply_optimization_defaults(opt_level);
+            let target_kind = user_config
+                .kind
+                .unwrap_or(crate::bytecode::TargetKind::Executable);
+            resolved.apply_target_kind_defaults(target_kind);
 
             if let Some(ref entrypoint) = user_config.entrypoint {
                 resolved.entrypoint = Some(entrypoint.clone());
+            } else if target_kind == crate::bytecode::TargetKind::Library {
+                resolved.entrypoint = None;
+            }
+            if let Some(embed_ast) = user_config.embed_ast {
+                resolved.embed_ast = embed_ast;
+            }
+            if let Some(strip_dead_code) = user_config.strip_dead_code {
+                resolved.strip_dead_code = strip_dead_code;
             }
             if let Some(inline_threshold) = user_config.inline_threshold {
                 resolved.inline_threshold = inline_threshold;
@@ -3304,6 +3354,71 @@ profiles: {}
             empty_err
                 .to_string()
                 .contains("at least one active profile")
+        );
+    }
+
+    #[test]
+    fn test_target_kind_profile_defaults_and_overrides() {
+        let manifest_yaml = r#"configuration:
+  name: target_kind_demo
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: Main::main
+    optimization_level: 3
+  debug:
+    entrypoint: Main::main
+    optimization_level: 0
+  lib_default:
+    kind: library
+    optimization_level: 3
+  lib_with_entry:
+    kind: library
+    entrypoint: Tool::run
+    optimization_level: 3
+    strip_dead_code: true
+    embed_ast: false
+"#;
+        let manifest = ProjectManifest::from_yaml_str(manifest_yaml).expect("parse manifest");
+
+        let rel = manifest.resolve_profile("release").expect("release");
+        assert_eq!(rel.kind, crate::bytecode::TargetKind::Executable);
+        assert!(!rel.embed_ast);
+        assert!(rel.strip_dead_code);
+
+        let dbg = manifest.resolve_profile("debug").expect("debug");
+        assert_eq!(dbg.kind, crate::bytecode::TargetKind::Executable);
+        assert!(!dbg.embed_ast);
+        assert!(!dbg.strip_dead_code);
+
+        let lib_def = manifest
+            .resolve_profile("lib_default")
+            .expect("lib_default");
+        assert_eq!(lib_def.kind, crate::bytecode::TargetKind::Library);
+        assert!(lib_def.embed_ast);
+        assert!(!lib_def.strip_dead_code);
+        assert_eq!(lib_def.entrypoint, None);
+
+        let lib_ovr = manifest
+            .resolve_profile("lib_with_entry")
+            .expect("lib_with_entry");
+        assert_eq!(lib_ovr.kind, crate::bytecode::TargetKind::Library);
+        assert!(!lib_ovr.embed_ast);
+        assert!(lib_ovr.strip_dead_code);
+        assert_eq!(lib_ovr.entrypoint.as_deref(), Some("Tool::run"));
+
+        let invalid_kind_yaml = r#"configuration:
+  name: bad_kind
+  version: "0.1.0"
+profiles:
+  release:
+    kind: driver
+    optimization_level: 3
+"#;
+        let invalid_err =
+            ProjectManifest::from_yaml_str(invalid_kind_yaml).expect_err("unknown kind rejected");
+        assert!(
+            invalid_err.to_string().contains("driver") || invalid_err.to_string().contains("kind")
         );
     }
 }

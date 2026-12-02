@@ -107,8 +107,12 @@ pub struct CompilationOptions {
     pub debug_symbols: bool,
     /// Compile-time JIT policy stamped onto emitted functions (`Off`, `Tiered`, or `Eager`).
     pub jit_mode: solix_common::JitMode,
-    /// Whether to generate and serialize exported API header AST bytes and per-source disassembly snapshots (default true; false for direct `solix run`).
+    /// Whether to generate and serialize exported API header AST bytes and per-source disassembly snapshots (default true; false for executables unless overridden).
     pub emit_export_metadata: bool,
+    /// Explicit compilation target kind (`Executable` or `Library`). Defaults to `Library` in raw compiler options; CLI/manifest resolution defaults to `Executable`.
+    pub target_kind: solix_common::TargetKind,
+    /// Whether unreachable local declarations are stripped prior to bytecode emission when an entrypoint exists.
+    pub strip_dead_code: bool,
     /// Declared dynamic shared library dependencies required by this compilation.
     pub dynamic_libraries: Vec<String>,
     /// Whether `dependency_binaries` are treated as implicitly linked CLI packages (default true).
@@ -144,6 +148,8 @@ impl CompilationOptions {
             debug_symbols: true,
             jit_mode: solix_common::JitMode::Tiered,
             emit_export_metadata: true,
+            target_kind: solix_common::TargetKind::Library,
+            strip_dead_code: false,
             dynamic_libraries: Vec::new(),
             implicit_link_dependency_binaries: true,
         }
@@ -167,6 +173,20 @@ impl CompilationOptions {
     #[must_use]
     pub fn with_emit_export_metadata(mut self, emit: bool) -> Self {
         self.emit_export_metadata = emit;
+        self
+    }
+
+    /// Sets the explicit compilation target kind (`executable` or `library`).
+    #[must_use]
+    pub fn with_target_kind(mut self, target_kind: solix_common::TargetKind) -> Self {
+        self.target_kind = target_kind;
+        self
+    }
+
+    /// Sets whether unreachable local declarations are stripped before bytecode emission.
+    #[must_use]
+    pub fn with_strip_dead_code(mut self, strip_dead_code: bool) -> Self {
+        self.strip_dead_code = strip_dead_code;
         self
     }
 

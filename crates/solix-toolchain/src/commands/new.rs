@@ -414,7 +414,9 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
 
     lines.push("profiles:".to_string());
     lines.push("  release:".to_string());
-    if !spec.is_library {
+    if spec.is_library {
+        lines.push("    kind: library".to_string());
+    } else {
         lines.push(format!("    entrypoint: {}", spec.main_entry));
     }
     lines.extend([
@@ -440,7 +442,9 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     lines.push(String::new());
 
     lines.push("  debug:".to_string());
-    if !spec.is_library {
+    if spec.is_library {
+        lines.push("    kind: library".to_string());
+    } else {
         lines.push(format!("    entrypoint: {}", spec.main_entry));
     }
     lines.extend([

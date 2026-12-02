@@ -35,6 +35,11 @@ solix build [path] [options]
 | `--check-env` | `--verify-only` | Flag | `false` | Runs Phase 0 pre-flight environment and toolchain verification without compiling or packaging. |
 | `--target <triple>` | | String | `None` | Compiles native projects for one or more comma-separated target triples or `"host"` (also reads `SOLIX_TARGET_TRIPLE`). |
 | `--jit <mode>` | | String | Profile default | Overrides compile-time per-function Cranelift JIT mode (`off`, `tiered`, or `eager`). |
+| `--kind <executable\|library>` | | String | `"executable"` (profile default) | Explicit compilation target kind (`executable` or `library`). |
+| `--embed-ast` | | Flag | Derived from `kind` | Forces embedding `SLXAST01` export AST metadata so downstream packages can import the binary. |
+| `--no-embed-ast` | | Flag | Derived from `kind` | Omits `SLXAST01` export AST metadata from the compiled binary. |
+| `--strip-dead-code` | | Flag | Derived from `kind` + `opt` | Enables pre-emission AST dead-code pruning (requires a valid entrypoint). |
+| `--no-strip-dead-code` | | Flag | Derived from `kind` + `opt` | Disables pre-emission AST dead-code pruning. |
 | `--disasm` | | Flag | Profile default | Forces emission of `<name>.slxasm` bytecode disassembly alongside the built package. |
 
 ---

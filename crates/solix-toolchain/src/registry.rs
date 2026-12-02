@@ -26,6 +26,9 @@ pub struct PackageRecord {
     pub version: String,
     /// Container format kind ("slxb" or "slxarc").
     pub kind: String,
+    /// Compilation target kind ("executable" or "library").
+    #[serde(default)]
+    pub target_kind: solix_common::TargetKind,
     /// Recorded build profile ("debug", "release", or "test").
     pub build_profile: String,
     /// Cryptographic SHA-256 digest of the installed binary or archive artifact.
@@ -525,6 +528,19 @@ fn backfill_package_from_dir(
             })
             .unwrap_or_else(|| vec!["universal".to_string()]);
 
+        let target_kind = inspection
+            .binaries
+            .first()
+            .map(|(_, binary)| binary.target_kind())
+            .or_else(|| {
+                inspection
+                    .manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.resolve_profile(build_profile).ok())
+                    .map(|resolved| resolved.kind)
+            })
+            .unwrap_or_default();
+
         Some(PackageRecord {
             name: package_name.to_string(),
             version: version_string.to_string(),
@@ -533,6 +549,7 @@ fn backfill_package_from_dir(
             } else {
                 "slxarc".to_string()
             },
+            target_kind,
             build_profile: build_profile.to_string(),
             sha256: computed_sha256,
             size_bytes: file_metadata.len(),
@@ -562,6 +579,7 @@ fn backfill_package_from_dir(
             name: package_name.to_string(),
             version: version_string.to_string(),
             kind: "slxb".to_string(),
+            target_kind: program.target_kind(),
             build_profile: effective_profile,
             sha256: computed_sha256,
             size_bytes: file_metadata.len(),

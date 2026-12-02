@@ -118,6 +118,11 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 check_env: false,
                 target: None,
                 jit: args.jit.clone(),
+                kind: None,
+                embed_ast: false,
+                no_embed_ast: false,
+                strip_dead_code: false,
+                no_strip_dead_code: false,
                 disasm: false,
             })?;
             if slxp_candidate.exists() {

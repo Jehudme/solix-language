@@ -416,6 +416,7 @@ fn test_export_manifest_json_extraction() {
         source_files: Vec::new(),
         api_header: String::new(),
         exported_ast_bytes: Vec::new(),
+        target_kind: solix_common::TargetKind::Library,
     };
 
     let manifest_json = extract_api_manifest(&program).expect("json extraction succeeds");
@@ -465,6 +466,7 @@ fn test_binary_program_manifest_round_trip() {
         source_files: Vec::new(),
         api_header: String::new(),
         exported_ast_bytes: Vec::new(),
+        target_kind: solix_common::TargetKind::Library,
     };
 
     let bytes = program.to_bytes();
@@ -665,4 +667,50 @@ fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation
     v10_bytes.remove(sentinel_pos - 1);
     let v10_decoded = BinaryProgram::from_bytes(&v10_bytes).expect("decode SLXB 1.0");
     assert_eq!(v10_decoded.functions[0].jit_mode, JitMode::Tiered);
+}
+
+#[test]
+fn test_target_kind_and_export_ast_slxb_flags_roundtrip() {
+    use solix_common::bytecode::{FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, TargetKind};
+
+    let mut exe_prog = BinaryProgram::new();
+    exe_prog.set_target_kind(TargetKind::Executable);
+    exe_prog.set_has_export_ast(false);
+    assert_eq!(exe_prog.flags & FLAG_KIND_LIBRARY, 0);
+    assert_eq!(exe_prog.flags & FLAG_HAS_EXPORT_AST, 0);
+    assert_eq!(exe_prog.target_kind(), TargetKind::Executable);
+    assert!(!exe_prog.has_export_ast());
+
+    let exe_roundtrip =
+        BinaryProgram::from_bytes(&exe_prog.to_bytes()).expect("round-trip executable SLXB");
+    assert_eq!(exe_roundtrip.target_kind(), TargetKind::Executable);
+    assert_eq!(
+        exe_roundtrip.export_manifest.target_kind,
+        TargetKind::Executable
+    );
+    assert!(!exe_roundtrip.has_export_ast());
+
+    let mut lib_prog = BinaryProgram::new();
+    lib_prog.set_target_kind(TargetKind::Library);
+    lib_prog.set_has_export_ast(true);
+    assert_ne!(lib_prog.flags & FLAG_KIND_LIBRARY, 0);
+    assert_ne!(lib_prog.flags & FLAG_HAS_EXPORT_AST, 0);
+    assert_eq!(lib_prog.target_kind(), TargetKind::Library);
+    assert!(lib_prog.has_export_ast());
+
+    let lib_roundtrip =
+        BinaryProgram::from_bytes(&lib_prog.to_bytes()).expect("round-trip library SLXB");
+    assert_eq!(lib_roundtrip.target_kind(), TargetKind::Library);
+    assert_eq!(
+        lib_roundtrip.export_manifest.target_kind,
+        TargetKind::Library
+    );
+    assert!(lib_roundtrip.has_export_ast());
+
+    assert_eq!(
+        TargetKind::parse_str("executable"),
+        Some(TargetKind::Executable)
+    );
+    assert_eq!(TargetKind::parse_str("library"), Some(TargetKind::Library));
+    assert_eq!(TargetKind::parse_str("invalid_kind"), None);
 }

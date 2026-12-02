@@ -20,7 +20,9 @@ Every compiled `.slxb` file consists of a header (fixed 12-byte magic/version/fl
 │   • Magic Bytes: b"SLXB" (0x53, 0x4C, 0x58, 0x42)      │
 │   • Version Major (u16: 1)                             │
 │   • Version Minor (u16: 1; backward-compatible w/ 0)   │
-│   • Target Flags (u32)                                 │
+│   • Target Flags (u32):                                  │
+│       - Bit 0 (FLAG_KIND_LIBRARY = 1 << 0): library kind │
+│       - Bit 1 (FLAG_HAS_EXPORT_AST = 1 << 1): AST present│
 │   • Entrypoint Specifiers (entry_point_id / symbol) &  │
 │     Static Size (u32)                                  │
 ├────────────────────────────────────────────────────────┤
@@ -75,7 +77,7 @@ package.slxp (ZIP Container)
 
 ### Root Bytecode Layout & Minimal Packaged Manifest
 * The primary compiled program is packaged once directly at the root as `binaries.slxb` (without duplicate `bin/<name>.slxb` copies).
-* `manifest.yaml` inside `.slxp` is pruned to package identity (`configuration`), the single active profile's runtime metadata (`entrypoint`, `dependencies`, `dynamic_libraries`), `supported_platforms`, and `native_library_checksums` (stripping unrelated profiles, `sources`, `natives`, hooks, and compile-only optimization flags). `SlxpPackage::inspect` and `SlxpPackage::extract_and_load` parse packaged manifests via `ProjectManifest::from_packaged_yaml_str` so single-profile non-`release` packages (such as `debug` or `test` builds) load cleanly, while retaining read-side fallback for legacy `bin/<name>.slxb` entries in older archives.
+* `manifest.yaml` inside `.slxp` is pruned to package identity (`configuration`), the single active profile's runtime metadata (`kind`, `entrypoint`, `dependencies`, `dynamic_libraries`), `supported_platforms`, and `native_library_checksums` (stripping unrelated profiles, `sources`, `natives`, hooks, and compile-only optimization flags). `SlxpPackage::inspect` and `SlxpPackage::extract_and_load` parse packaged manifests via `ProjectManifest::from_packaged_yaml_str` so single-profile non-`release` packages (such as `debug` or `test` builds) load cleanly, while retaining read-side fallback for legacy `bin/<name>.slxb` entries in older archives.
 * Secondary bundled libraries reside under `lib/` as needed.
 * The VM loads root `binaries.slxb` into runtime memory directly from the package without requiring disk extraction.
 

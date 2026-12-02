@@ -45,6 +45,8 @@ public class Calculator {
         "calculator",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         calc_binary.to_str().expect("valid path"),
     ])
@@ -132,6 +134,8 @@ public class Greeter {
         "greeter",
         "--version",
         "2.1.0",
+        "--kind",
+        "library",
         "-o",
         binary_file.to_str().expect("valid path"),
         "--pkg-dir",
@@ -191,6 +195,8 @@ public class NetworkClient {
         "network",
         "--version",
         "3.0.0",
+        "--kind",
+        "library",
         "-o",
         network_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -276,6 +282,8 @@ fn test_list_filtering_sorting_and_json() {
         "1.0.0",
         "--profile",
         "debug",
+        "--kind",
+        "library",
         "-o",
         alpha_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -300,6 +308,8 @@ fn test_list_filtering_sorting_and_json() {
         "2.0.0",
         "--profile",
         "release",
+        "--kind",
+        "library",
         "-o",
         beta_bin.to_str().expect("valid path"),
         "--pkg-dir",
@@ -439,6 +449,8 @@ public class MathService {
         "math_service",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         math_binary.to_str().expect("valid path"),
         "--pkg-dir",
@@ -562,6 +574,8 @@ public class Geometry {
         "geometry",
         "--version",
         "1.0.0",
+        "--kind",
+        "library",
         "-o",
         binary_file.to_str().expect("valid path"),
         "--pkg-dir",
@@ -680,14 +694,19 @@ fn test_consumer_with_platforms_all_succeeds_with_partial_native_dependency() {
   version: "1.0.0"
 profiles:
   release:
+    kind: library
     sources:
       - src
 "#,
     )
     .expect("write dep manifest");
+    let mut subset_dep_program = solix_common::BinaryProgram::new();
+    subset_dep_program.package_name = "subset_dep".to_string();
+    subset_dep_program.set_target_kind(solix_common::TargetKind::Library);
+    subset_dep_program.set_has_export_ast(true);
     fs::write(
         dependency_stage.join("bin").join("subset_dep.slxb"),
-        solix_common::BinaryProgram::new().to_bytes(),
+        subset_dep_program.to_bytes(),
     )
     .expect("write dep slxb");
     fs::write(
