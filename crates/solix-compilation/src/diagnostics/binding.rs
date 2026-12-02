@@ -1345,6 +1345,21 @@ pub enum BindingError {
         #[label("expression has no side effects")]
         span: SourceSpan,
     },
+
+    #[error(
+        "Dependency '{name}' cannot be imported because it was compiled without embedded export AST metadata"
+    )]
+    #[diagnostic(
+        code(solix::binder::dependency_missing_exported_ast),
+        help(
+            "Recompile '{name}' as a library target ('kind: library' or '--kind library') or enable 'embed_ast: true' / '--embed-ast'."
+        )
+    )]
+    DependencyMissingExportedAst {
+        name: String,
+        #[label("dependency lacks exported AST metadata")]
+        span: SourceSpan,
+    },
 }
 
 impl BindingError {
@@ -1460,6 +1475,7 @@ impl BindingError {
             Self::SymbolCollidesWithPackageName { .. } => "E0321",
             Self::InexhaustiveEnumSwitch { .. } => "E0322",
             Self::InvalidExpressionStatement { .. } => "E0324",
+            Self::DependencyMissingExportedAst { .. } => "E0325",
             Self::CatchTypeNotException { .. } => "E0315",
             Self::ThrowTypeNotException { .. } => "E0316",
         }
@@ -1577,7 +1593,8 @@ impl BindingError {
             | Self::VirtualCallInDestructorForbidden { span, .. }
             | Self::SymbolCollidesWithPackageName { span, .. }
             | Self::InexhaustiveEnumSwitch { span, .. }
-            | Self::InvalidExpressionStatement { span, .. } => *span,
+            | Self::InvalidExpressionStatement { span, .. }
+            | Self::DependencyMissingExportedAst { span, .. } => *span,
         }
     }
 
@@ -1649,6 +1666,12 @@ mod tests {
             span: dummy_span,
         };
         assert_eq!(error_invalid_expr_stmt.error_code(), "E0324");
+
+        let error_missing_export_ast = BindingError::DependencyMissingExportedAst {
+            name: "app_exe".to_string(),
+            span: dummy_span,
+        };
+        assert_eq!(error_missing_export_ast.error_code(), "E0325");
     }
 
     #[test]

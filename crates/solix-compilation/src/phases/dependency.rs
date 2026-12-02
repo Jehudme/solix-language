@@ -285,6 +285,15 @@ fn ingest_package_api_source(
     import_span: SourceSpan,
     context: &mut CompilationContext,
 ) -> Result<(), Vec<CompilationDiagnostic>> {
+    if !program.has_export_ast() {
+        return Err(vec![CompilationDiagnostic::from(
+            BindingError::DependencyMissingExportedAst {
+                name: package_name.to_string(),
+                span: import_span,
+            },
+        )]);
+    }
+
     let (source_name, source_code) = if !program.export_manifest.api_header.is_empty() {
         (
             format!("{package_name}@{version}.slx"),

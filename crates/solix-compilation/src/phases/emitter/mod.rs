@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ast_dce;
 pub mod closures;
 pub mod constant_pool;
 pub mod control_flow;
