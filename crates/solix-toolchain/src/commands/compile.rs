@@ -114,6 +114,8 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         install: args.install,
         force: args.force,
         no_verify: args.no_verify,
+        jit: args.jit,
+        disasm: args.disasm,
     };
 
     execute_compile_source(source_args)
@@ -124,6 +126,13 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
 /// # Errors
 /// Returns an error if reading sources, resolving dependencies, or compilation fails.
 pub fn execute_compile_source(args: CompileSourceArgs) -> Result<()> {
+    execute_compile_source_with_resolved(args, None)
+}
+
+pub(crate) fn execute_compile_source_with_resolved(
+    args: CompileSourceArgs,
+    explicit_resolved_profile: Option<&solix_common::project::ResolvedProfile>,
+) -> Result<()> {
     let start_total = Instant::now();
 
     // 1. Resolve build profile
@@ -197,56 +206,69 @@ pub fn execute_compile_source(args: CompileSourceArgs) -> Result<()> {
             .unwrap_or(""),
     };
 
-    let embed_hashes = parent_manifest
-        .as_ref()
-        .and_then(|manifest| manifest.resolve_profile(&args.profile).ok())
-        .map_or(
-            !args.no_verify && link_mode != solix_compilation::LinkMode::Static,
-            |resolved| {
-                resolved.embed_hashes
-                    && !args.no_verify
-                    && link_mode != solix_compilation::LinkMode::Static
-            },
-        );
+    let discovered_profile = if explicit_resolved_profile.is_none() {
+        parent_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.resolve_profile(&args.profile).ok())
+    } else {
+        None
+    };
+    let effective_resolved_profile = explicit_resolved_profile.or(discovered_profile.as_ref());
 
     let mut options = CompilationOptions::new()
         .with_profile(profile)
         .with_link_mode(link_mode)
         .with_package_metadata(&package_name, package_version, package_description)
         .with_solver(solver)
-        .with_verify_checksums(!args.no_verify)
-        .with_embed_dependency_hashes(embed_hashes);
+        .with_verify_checksums(!args.no_verify);
+
+    if let Some(resolved_prof) = effective_resolved_profile {
+        options = options
+            .with_inline_threshold(resolved_prof.inline_threshold)
+            .with_debug_symbols(resolved_prof.debug_symbols)
+            .with_bytecode_optimization(resolved_prof.bytecode_optimization)
+            .with_jit_mode(resolved_prof.jit_mode);
+    }
 
     let effective_entry = args.entry.or_else(|| {
-        parent_manifest.as_ref().and_then(|manifest| {
-            manifest
-                .resolve_profile(&args.profile)
-                .ok()
-                .and_then(|resolved| resolved.entrypoint)
-                .or_else(|| manifest.main_entrypoint())
-        })
+        effective_resolved_profile
+            .and_then(|resolved| resolved.entrypoint.clone())
+            .or_else(|| {
+                parent_manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.main_entrypoint())
+            })
     });
 
     if let Some(entry_sym) = effective_entry {
         options = options.with_entry_point(Some(entry_sym));
     }
 
-    let declared_dynamic_libs = parent_manifest
-        .as_ref()
-        .map(|manifest| {
-            manifest
-                .resolve_profile(&args.profile)
-                .map(|resolved| resolved.dynamic_libraries)
-                .unwrap_or_else(|_| manifest.dynamic_libraries.clone())
+    let declared_dynamic_libs = effective_resolved_profile
+        .map(|resolved| resolved.dynamic_libraries.clone())
+        .or_else(|| {
+            parent_manifest
+                .as_ref()
+                .map(|manifest| manifest.dynamic_libraries.clone())
         })
         .unwrap_or_default();
     if !declared_dynamic_libs.is_empty() {
         options = options.with_dynamic_libraries(declared_dynamic_libs);
     }
 
-    if args.inline_threshold != 8 {
+    if explicit_resolved_profile.is_none() && args.inline_threshold != 8 {
         options = options.with_inline_threshold(args.inline_threshold);
     }
+
+    if let Some(jit_str) = args.jit.as_deref() {
+        let parsed_jit = solix_common::JitMode::parse_str(jit_str).ok_or_else(|| {
+            anyhow::anyhow!("Invalid JIT mode '{jit_str}': expected 'off', 'tiered', or 'eager'")
+        })?;
+        options = options.with_jit_mode(parsed_jit);
+    }
+
+    let emit_disassembly =
+        args.disasm || effective_resolved_profile.is_some_and(|resolved| resolved.emit_disassembly);
 
     // 5. Register user source files
     for source_path in &resolved_sources {
@@ -493,6 +515,18 @@ pub fn execute_compile_source(args: CompileSourceArgs) -> Result<()> {
     fs::write(&output_path, &binary_bytes)
         .with_context(|| format!("Failed to write binary output '{}'", output_path.display()))?;
 
+    if emit_disassembly {
+        let disassembly_path = output_path.with_extension("slxasm");
+        let disassembly_text =
+            solix_compilation::phases::emitter::disassemble_program(&artifacts.program);
+        fs::write(&disassembly_path, disassembly_text).with_context(|| {
+            format!(
+                "Failed to write disassembly output '{}'",
+                disassembly_path.display()
+            )
+        })?;
+    }
+
     // Optional API header export
     if let Some(api_out_path) = args.emit_api {
         let manifest_json = extract_api_manifest(&artifacts.program)
@@ -602,13 +636,15 @@ pub fn execute_compile_package(args: CompilePackageArgs) -> Result<()> {
         None => project_root.join("binaries.slxb"),
     };
 
-    execute_compile_package_to_output(
+    execute_compile_package_to_output_with_overrides(
         &project_root,
         &manifest,
         &args.profile,
         &output_path,
         args.pkg_dir.as_deref(),
         args.check,
+        args.jit.as_deref(),
+        args.disasm,
     )?;
 
     if !args.check {
@@ -633,6 +669,29 @@ pub fn execute_compile_package_to_output(
     output_slxb: &Path,
     pkg_dir_override: Option<&Path>,
     check_only: bool,
+) -> Result<()> {
+    execute_compile_package_to_output_with_overrides(
+        project_root,
+        manifest_data,
+        profile_name,
+        output_slxb,
+        pkg_dir_override,
+        check_only,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_compile_package_to_output_with_overrides(
+    project_root: &Path,
+    manifest_data: &ProjectManifest,
+    profile_name: &str,
+    output_slxb: &Path,
+    pkg_dir_override: Option<&Path>,
+    check_only: bool,
+    jit_override: Option<&str>,
+    disasm_override: bool,
 ) -> Result<()> {
     let resolved_profile = manifest_data
         .resolve_profile(profile_name)
@@ -690,32 +749,41 @@ pub fn execute_compile_package_to_output(
         "debug".to_string()
     };
 
-    execute_compile_source(CompileSourceArgs {
-        sources: discovered_files,
-        output: Some(output_slxb.to_path_buf()),
-        deps_source: Vec::new(),
-        deps_package: Vec::new(),
-        deps_binaries: Vec::new(),
-        deps: dep_specs,
-        libs: Vec::new(),
-        name: Some(manifest_data.configuration.name.clone()),
-        version: manifest_data.configuration.version.clone(),
-        description: manifest_data.configuration.description.clone(),
-        profile: compiler_profile,
-        emit_api: None,
-        check: check_only,
-        time: false,
-        metrics: None,
-        metrics_json: false,
-        inline_threshold: resolved_profile.inline_threshold,
-        entry: resolved_profile.entrypoint.clone(),
-        link: resolved_profile.link.clone(),
-        r#static: resolved_profile.is_static,
-        pkg_dir: pkg_dir_override.map(Path::to_path_buf),
-        install: false,
-        force: false,
-        no_verify: !resolved_profile.verify_checksum,
-    })
+    execute_compile_source_with_resolved(
+        CompileSourceArgs {
+            sources: discovered_files,
+            output: Some(output_slxb.to_path_buf()),
+            deps_source: Vec::new(),
+            deps_package: Vec::new(),
+            deps_binaries: Vec::new(),
+            deps: dep_specs,
+            libs: Vec::new(),
+            name: Some(manifest_data.configuration.name.clone()),
+            version: manifest_data.configuration.version.clone(),
+            description: manifest_data.configuration.description.clone(),
+            profile: compiler_profile,
+            emit_api: None,
+            check: check_only,
+            time: false,
+            metrics: None,
+            metrics_json: false,
+            inline_threshold: resolved_profile.inline_threshold,
+            entry: resolved_profile.entrypoint.clone(),
+            link: if resolved_profile.is_static {
+                "static".to_string()
+            } else {
+                "dynamic".to_string()
+            },
+            r#static: resolved_profile.is_static,
+            pkg_dir: pkg_dir_override.map(Path::to_path_buf),
+            install: false,
+            force: false,
+            no_verify: !resolved_profile.verify_checksum,
+            jit: jit_override.map(ToOwned::to_owned),
+            disasm: disasm_override,
+        },
+        Some(&resolved_profile),
+    )
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 use crate::bytecode::class::CompiledClass;
 use crate::bytecode::function::{
-    CompiledFunction, ExceptionHandlerEntry, LocalVariableDebugInfo, SourceMapEntry,
+    CompiledFunction, ExceptionHandlerEntry, JitMode, LocalVariableDebugInfo, SourceMapEntry,
 };
 use crate::bytecode::instruction::Instruction;
 use crate::bytecode::manifest::ExportManifest;
@@ -19,7 +19,7 @@ pub const MAGIC: &[u8; 4] = b"SLXB";
 pub const VERSION_MAJOR: u16 = 1;
 
 /// Container format minor version number.
-pub const VERSION_MINOR: u16 = 0;
+pub const VERSION_MINOR: u16 = 1;
 
 /// Typed constant pool entry representing an immutable literal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -461,6 +461,9 @@ impl BinaryProgram {
                 })?;
                 write_checked_string(&mut buffer, &parameter_type_json, "Functions")?;
             }
+            if self.version_minor >= 1 {
+                buffer.push(func.jit_mode as u8);
+            }
         }
 
         // 6. Metadata and Export Manifest
@@ -522,7 +525,7 @@ impl BinaryProgram {
 
         let version_major = reader.read_u16("Header")?;
         let version_minor = reader.read_u16("Header")?;
-        if version_major != VERSION_MAJOR {
+        if version_major != VERSION_MAJOR || version_minor > VERSION_MINOR {
             return Err(EmissionError::UnsupportedVersion {
                 expected_major: VERSION_MAJOR,
                 expected_minor: VERSION_MINOR,
@@ -798,6 +801,16 @@ impl BinaryProgram {
                 parameter_types.push(param_type);
             }
 
+            let jit_mode = if version_minor >= 1 {
+                let raw_jit = reader.read_u8("Functions")?;
+                JitMode::from_u8(raw_jit).ok_or_else(|| EmissionError::CorruptBinaryContainer {
+                    section: "Functions".to_string(),
+                    details: format!("Invalid function jit_mode byte: {raw_jit}"),
+                })?
+            } else {
+                JitMode::Tiered
+            };
+
             let mut func = CompiledFunction::new(symbol, source_id, param_count, num_registers);
             func.static_base_offset = static_base_offset;
             func.instructions = instructions;
@@ -806,6 +819,7 @@ impl BinaryProgram {
             func.source_map = source_map;
             func.local_variables = local_variables;
             func.is_public = is_public;
+            func.jit_mode = jit_mode;
             func.return_type = return_type;
             func.parameter_types = parameter_types;
             functions.push(func);
@@ -902,7 +916,7 @@ impl BinaryProgram {
 
         let version_major = reader.read_u16("Header")?;
         let version_minor = reader.read_u16("Header")?;
-        if version_major != VERSION_MAJOR {
+        if version_major != VERSION_MAJOR || version_minor > VERSION_MINOR {
             return Err(EmissionError::UnsupportedVersion {
                 expected_major: VERSION_MAJOR,
                 expected_minor: VERSION_MINOR,
@@ -1021,6 +1035,9 @@ impl BinaryProgram {
             let param_types_len = reader.read_u32("Functions")? as usize;
             for _ in 0..param_types_len {
                 reader.skip_string("Functions")?;
+            }
+            if version_minor >= 1 {
+                reader.skip_bytes(1, "Functions")?; // jit_mode
             }
         }
 

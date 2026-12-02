@@ -959,36 +959,43 @@ def resolve_profile_options(manifest: dict[str, Any], target_profile: str) -> di
     resolved_options: dict[str, Any] = {
         "name": target_profile,
         "entrypoint": "Main::main",
-        "opt_level": 3,
-        "inline_threshold": 16,
-        "debug_symbols": False,
-        "static": True,
-        "emit_disassembly": False,
-        "warnings_as_errors": False,
+        "opt_level": 0,
+        "inline_threshold": 0,
+        "debug_symbols": True,
+        "static": False,
+        "emit_disassembly": True,
+        "jit_mode": "off",
         "verify_checksum": None,
-        "link": "static",
         "sources": ["src"],
         "platforms": ["all"],
         "platforms_explicit": False,
         "dependencies": {},
     }
 
+    def _apply_opt_defaults(level: int) -> None:
+        clamped = max(0, min(3, int(level)))
+        resolved_options["opt_level"] = clamped
+        resolved_options["inline_threshold"] = {0: 0, 1: 4, 2: 8, 3: 16}[clamped]
+        resolved_options["debug_symbols"] = clamped <= 1
+        resolved_options["static"] = clamped >= 2
+        resolved_options["emit_disassembly"] = clamped == 0
+        resolved_options["jit_mode"] = "off" if clamped == 0 else "tiered"
+
+    if target_profile == "release":
+        _apply_opt_defaults(3)
+    else:
+        _apply_opt_defaults(0)
+
     while resolution_chain:
         step_profile = resolution_chain.pop()
         step_config = profiles_table.get(step_profile)
         if step_config is None:
             if step_profile == "debug":
-                resolved_options["opt_level"] = 0
-                resolved_options["inline_threshold"] = 8
-                resolved_options["debug_symbols"] = True
-                resolved_options["static"] = False
-                resolved_options["link"] = "dynamic"
+                _apply_opt_defaults(0)
                 resolved_options["platforms"] = ["host"]
                 resolved_options["platforms_explicit"] = False
             elif step_profile == "test":
-                resolved_options["opt_level"] = 0
-                resolved_options["inline_threshold"] = 8
-                resolved_options["debug_symbols"] = True
+                _apply_opt_defaults(0)
                 resolved_options["entrypoint"] = "TestRunner::test"
                 resolved_options["platforms"] = ["host"]
                 resolved_options["platforms_explicit"] = False
@@ -996,26 +1003,25 @@ def resolve_profile_options(manifest: dict[str, Any], target_profile: str) -> di
                     resolved_options["sources"].append("tests")
             continue
 
+        if "optimization_level" in step_config:
+            _apply_opt_defaults(step_config["optimization_level"])
+        elif "opt_level" in step_config:
+            _apply_opt_defaults(step_config["opt_level"])
+        elif step_profile in ("debug", "test"):
+            _apply_opt_defaults(0)
+
         if "entrypoint" in step_config:
             resolved_options["entrypoint"] = step_config["entrypoint"]
-        if "optimization_level" in step_config:
-            resolved_options["opt_level"] = step_config["optimization_level"]
-        if "opt_level" in step_config:
-            resolved_options["opt_level"] = step_config["opt_level"]
         if "inline_threshold" in step_config:
             resolved_options["inline_threshold"] = step_config["inline_threshold"]
         if "debug_symbols" in step_config:
             resolved_options["debug_symbols"] = step_config["debug_symbols"]
         if "static" in step_config:
             resolved_options["static"] = step_config["static"]
-            resolved_options["link"] = "static" if step_config["static"] else "dynamic"
-        if "link" in step_config:
-            resolved_options["link"] = step_config["link"]
-            resolved_options["static"] = (step_config["link"] == "static")
         if "emit_disassembly" in step_config:
             resolved_options["emit_disassembly"] = step_config["emit_disassembly"]
-        if "warnings_as_errors" in step_config:
-            resolved_options["warnings_as_errors"] = step_config["warnings_as_errors"]
+        if "jit_mode" in step_config:
+            resolved_options["jit_mode"] = step_config["jit_mode"]
         if "verify_checksum" in step_config:
             resolved_options["verify_checksum"] = step_config["verify_checksum"]
 
@@ -1039,10 +1045,10 @@ def resolve_profile_options(manifest: dict[str, Any], target_profile: str) -> di
                 resolved_options["dependencies"][raw_dep_key] = raw_dep_spec
 
     if resolved_options.get("verify_checksum") is None:
-        if resolved_options.get("static") or target_profile in ("debug", "test"):
-            resolved_options["verify_checksum"] = False
-        else:
-            resolved_options["verify_checksum"] = True
+        resolved_options["verify_checksum"] = (
+            int(resolved_options.get("opt_level", 0)) >= 2
+            and not resolved_options.get("static", False)
+        )
 
     return resolved_options
 
@@ -1063,7 +1069,7 @@ def _project_has_native_code(
     ):
         return True
     resolved_opts = resolve_profile_options(manifest, profile)
-    if resolved_opts.get("link") == "static" and resolved_opts.get("dependencies"):
+    if resolved_opts.get("static") and resolved_opts.get("dependencies"):
         package_store = resolve_package_store_directory(resolved_opts)
         if package_store.exists():
             for dep_name, dep_spec in resolved_opts["dependencies"].items():
@@ -1191,7 +1197,9 @@ def compile_solix_sources(
     if selected_entrypoint:
         compile_command.extend(["--entry", str(selected_entrypoint)])
 
-    link_mode = os.environ.get("SOLIX_LINK_MODE") or resolved_profile_options.get("link")
+    link_mode = os.environ.get("SOLIX_LINK_MODE") or (
+        "static" if resolved_profile_options.get("static") else "dynamic"
+    )
     if link_mode:
         compile_command.extend(["--link", str(link_mode)])
 
@@ -1359,7 +1367,9 @@ def stage_dependency_native_libraries(
     at runtime.
     """
     resolved_options = resolve_profile_options(manifest, profile)
-    link_mode = os.environ.get("SOLIX_LINK_MODE") or resolved_options.get("link")
+    link_mode = os.environ.get("SOLIX_LINK_MODE") or (
+        "static" if resolved_options.get("static") else "dynamic"
+    )
     if link_mode != "static":
         return []
 

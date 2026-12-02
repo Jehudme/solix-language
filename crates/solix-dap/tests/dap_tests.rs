@@ -717,7 +717,7 @@ fn test_dap_loads_slxp_package_forces_jit_off_and_stops_at_breakpoint() {
 
     assert_eq!(
         runtime_options.jit_mode,
-        JitMode::Off,
+        Some(JitMode::Off),
         "DAP sessions must force JitMode::Off for deterministic breakpoints"
     );
     assert!(
@@ -779,6 +779,7 @@ fn test_dap_stops_at_breakpoint_on_non_debug_profile_when_source_map_present() {
 
     let compilation_options = CompilationOptions::new()
         .with_profile(solix_compilation::BuildProfile::Release)
+        .with_debug_symbols(true)
         .with_inline_threshold(0)
         .with_bytecode_optimization(false)
         .with_package_metadata("rel_debug_syms", "0.1.0", "Main::main")

@@ -45,12 +45,14 @@ solix compile package [path] [options]
 | `--link <mode>` | | String | `"dynamic"` | Linking mode for dependencies and emission: `dynamic` (default) or `static`. |
 | `--static` | | Flag | `false` | Shorthand for static linking mode (`--link static`), merging dependencies into a single self-contained binary. |
 | `--no-verify` | | Flag | `false` | Bypasses dependency cryptographic SHA-256 checksum verification (visible alias `--ignore-checksum`). |
+| `--jit <mode>` | | String | Profile default | Stamps per-function Cranelift JIT mode (`off`, `tiered`, or `eager`) into compiled functions. |
+| `--disasm` | | Flag | Profile default | Writes human-readable `.slxasm` register VM disassembly alongside the emitted `.slxb`. |
 | `--pkg-dir <dir>` | | Path | `~/.solix/packages` | Root directory override for resolving package dependencies. |
 | `--install` | | Flag | `false` | Automatically installs the compiled binary container into the local package store upon success (alias `--sync`). |
 | `--force-install` | `-f` | Flag | `false` | Overwrites existing package artifacts when `--install` is active (alias `--force`). |
 
 > [!NOTE]
-> `solix compile package [path]` accepts `[path]` (default `.`), `-p/--profile`, `-o/--output`, `--pkg-dir`, `--check`, `--time`, `--metrics`, and `--no-verify`.
+> `solix compile package [path]` accepts `[path]` (default `.`), `-p/--profile`, `-o/--output`, `--pkg-dir`, `--check`, `--time`, `--metrics`, `--jit`, `--disasm`, and `--no-verify`.
 
 ---
 

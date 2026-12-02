@@ -3668,7 +3668,7 @@ impl VirtualMachine {
             not(target_family = "wasm")
         ))]
         if !SINGLE_STEP
-            && self.jit_mode != crate::options::JitMode::Off
+            && self.jit_mode != Some(crate::options::JitMode::Off)
             && let Some(jit_result) = crate::vm::jit::try_run_entry_jit(self, target_depth)
         {
             return jit_result.map_err(VmTrap::into_inner);
@@ -6640,7 +6640,8 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             if !SINGLE_STEP
-                && self.jit_mode != crate::options::JitMode::Off
+                && self.jit_mode != Some(crate::options::JitMode::Off)
+                && self.effective_jit_mode(call_func_id) != crate::options::JitMode::Off
                 && call_closure_addr == 0
                 && let Some(jit_ok) = crate::vm::jit::try_invoke_jit(
                     self,

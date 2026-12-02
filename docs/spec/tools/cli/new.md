@@ -116,9 +116,6 @@ profiles:
   release:
     entrypoint: Main::main
     optimization_level: 3
-    inline_threshold: 16
-    debug_symbols: false
-    static: true
     sources:
       - src
     platforms:
@@ -134,9 +131,6 @@ profiles:
   debug:
     entrypoint: Main::main
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
     sources:
       - src
     platforms:
@@ -152,9 +146,6 @@ profiles:
   test:
     entrypoint: TestRunner::test
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
     sources:
       - src
       - tests

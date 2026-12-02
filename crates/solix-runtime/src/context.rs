@@ -64,6 +64,8 @@ pub struct FunctionRuntimeMeta {
     pub has_references: bool,
     /// Whether this function has debug symbols (source map and/or local variables).
     pub has_debug_symbols: bool,
+    /// Per-function JIT execution policy compiled into this function.
+    pub jit_mode: crate::options::JitMode,
 }
 
 /// Central virtual machine execution context coordinating memory, loaded binaries, and symbols.
@@ -780,6 +782,7 @@ impl RuntimeContext {
                 trivial_leaf_imm,
                 has_references,
                 has_debug_symbols,
+                jit_mode: func.jit_mode,
             });
         }
 

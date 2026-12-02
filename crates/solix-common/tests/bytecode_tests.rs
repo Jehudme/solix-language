@@ -584,3 +584,85 @@ fn test_debug_metadata_lossless_roundtrip() {
     );
     assert_eq!(deserialized_function.local_variables[1].type_name, "int32");
 }
+
+#[test]
+fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation() {
+    use solix_common::bytecode::JitMode;
+    use solix_common::bytecode::binary::VERSION_MINOR;
+
+    let mut program = BinaryProgram::new();
+    assert_eq!(program.version_minor, VERSION_MINOR);
+    assert_eq!(program.version_minor, 1);
+
+    let mut off_fn = CompiledFunction::new("pkg::cold_fn", 0, 0, 1);
+    off_fn.jit_mode = JitMode::Off;
+    off_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+    let mut tiered_fn = CompiledFunction::new("pkg::tiered_fn", 0, 0, 1);
+    tiered_fn.jit_mode = JitMode::Tiered;
+    tiered_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+    let mut eager_fn = CompiledFunction::new("pkg::eager_fn", 0, 0, 1);
+    eager_fn.jit_mode = JitMode::Eager;
+    eager_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+    program.functions = vec![off_fn, tiered_fn, eager_fn];
+
+    let bytes = program.to_bytes();
+    let decoded = BinaryProgram::from_bytes(&bytes).expect("decode SLXB 1.1");
+    assert_eq!(decoded.functions[0].jit_mode, JitMode::Off);
+    assert_eq!(decoded.functions[1].jit_mode, JitMode::Tiered);
+    assert_eq!(decoded.functions[2].jit_mode, JitMode::Eager);
+
+    let manifest_only =
+        BinaryProgram::from_bytes_manifest_only(&bytes).expect("manifest-only decode SLXB 1.1");
+    assert_eq!(manifest_only.version_minor, 1);
+
+    // Build single-function binary with sentinel metadata marker to test SLXB 1.0 compat and corrupt byte
+    let mut single_prog = BinaryProgram::new();
+    single_prog.package_name = "PKG_SENTINEL".to_string();
+    let mut single_fn = CompiledFunction::new("pkg::only", 0, 0, 1);
+    single_fn.jit_mode = JitMode::Off;
+    single_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+    single_prog.functions.push(single_fn);
+
+    let single_bytes = single_prog.to_bytes();
+    let sentinel = [
+        12u8, 0, 0, 0, b'P', b'K', b'G', b'_', b'S', b'E', b'N', b'T', b'I', b'N', b'E', b'L',
+    ];
+    let sentinel_pos = single_bytes
+        .windows(sentinel.len())
+        .position(|window| window == sentinel)
+        .expect("locate sentinel before jit_mode byte");
+
+    // Negative: invalid jit_mode byte (>= 3) must fail with CorruptBinaryContainer
+    let mut corrupt_bytes = single_bytes.clone();
+    corrupt_bytes[sentinel_pos - 1] = 99;
+    let corrupt_err =
+        BinaryProgram::from_bytes(&corrupt_bytes).expect_err("reject invalid jit_mode");
+    match corrupt_err {
+        EmissionError::CorruptBinaryContainer { section, details } => {
+            assert_eq!(section, "Functions");
+            assert!(
+                details.contains("jit_mode"),
+                "unexpected details: {details}"
+            );
+        }
+        other => panic!("Expected CorruptBinaryContainer, got {other:?}"),
+    }
+
+    // Backward compatibility: SLXB v1.0 container (minor=0 without per-function jit_mode byte) defaults to Tiered
+    let mut v10_bytes = single_bytes.clone();
+    v10_bytes[6..8].copy_from_slice(&0u16.to_le_bytes());
+    v10_bytes.remove(sentinel_pos - 1);
+    let v10_decoded = BinaryProgram::from_bytes(&v10_bytes).expect("decode SLXB 1.0");
+    assert_eq!(v10_decoded.functions[0].jit_mode, JitMode::Tiered);
+}

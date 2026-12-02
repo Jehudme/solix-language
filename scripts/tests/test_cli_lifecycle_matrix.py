@@ -600,19 +600,26 @@ public class Main {
                 str(emitted_api_header_file),
                 "--inline-threshold",
                 "10",
+                "--jit",
+                "eager",
+                "--disasm",
                 "--link",
                 "static",
                 "--pkg-dir",
                 package_store_argument,
             ],
             working_directory=workspace_path,
-            step_description="Compile standalone source via 'solix compile source' with metrics and API emission",
+            step_description="Compile standalone source via 'solix compile source' with metrics, --jit, --disasm, and API emission",
             environment_variables=execution_environment,
         )
 
         if not compiled_standalone_binary.is_file():
             raise FileNotFoundError(
                 f"Compiled binary missing at {compiled_standalone_binary}"
+            )
+        if not compiled_standalone_binary.with_suffix(".slxasm").is_file():
+            raise FileNotFoundError(
+                f"Emitted disassembly missing at {compiled_standalone_binary.with_suffix('.slxasm')}"
             )
         if not emitted_api_header_file.is_file():
             raise FileNotFoundError(
@@ -701,11 +708,13 @@ public class Main {
                 "run",
                 "source",
                 str(standalone_source_file),
+                "--jit",
+                "off",
                 "--pkg-dir",
                 package_store_argument,
             ],
             working_directory=workspace_path,
-            step_description="Compile and execute source on-the-fly via 'solix run source'",
+            step_description="Compile and execute source on-the-fly via 'solix run source --jit off'",
             environment_variables=execution_environment,
         )
 

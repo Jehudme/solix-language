@@ -246,7 +246,7 @@ pub fn run_dependency_resolution(
     sorted_packages.sort_by(|package_a, package_b| package_a.0.cmp(&package_b.0));
 
     for (package_name, version, program, resolved_profile) in sorted_packages {
-        let should_embed_hash = context.options.embed_dependency_hashes
+        let should_embed_hash = context.options.verify_checksums
             && context.options.link_mode != crate::CompilationContext::LinkMode::Static;
         let package_sha256 = if should_embed_hash {
             program.compute_sha256()

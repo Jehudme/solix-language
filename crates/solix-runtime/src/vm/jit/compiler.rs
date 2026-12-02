@@ -20,6 +20,14 @@ pub(crate) fn ensure_compiled(
     func_id: u32,
 ) -> Option<(*const u8, JitFuncSig)> {
     let idx = func_id as usize;
+    if vm.effective_jit_mode(func_id) == crate::options::JitMode::Off {
+        if let Some(engine) = vm.jit_engine.as_mut()
+            && let Some(slot) = engine.slots.get_mut(idx)
+        {
+            slot.state = JitCompileState::Unsupported;
+        }
+        return None;
+    }
     let state = vm.jit_engine.as_ref()?.slots.get(idx)?.state;
     match state {
         JitCompileState::Compiled => {
@@ -102,6 +110,9 @@ pub(crate) fn ensure_compiled(
         }
     }
     for target_id in direct_callees {
+        if vm.effective_jit_mode(target_id) == crate::options::JitMode::Off {
+            continue;
+        }
         let should_precompile = vm
             .jit_engine
             .as_ref()

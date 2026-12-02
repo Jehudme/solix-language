@@ -3553,6 +3553,8 @@ profiles:
         force: false,
         check_env: true,
         target: None,
+        jit: None,
+        disasm: false,
     });
     assert!(
         build_result.is_ok(),

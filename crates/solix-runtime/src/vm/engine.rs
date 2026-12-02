@@ -130,8 +130,8 @@ pub struct VirtualMachine {
     pub arc_elided_ops_count: u64,
     /// Monomorphic call site inline caches mapping (function_id, pc) to expected vtable and target.
     pub monomorphic_call_caches: Vec<Vec<Option<MonomorphicCallSite>>>,
-    /// Cranelift JIT execution mode (`Off`, `Tiered`, `Eager`).
-    pub jit_mode: crate::options::JitMode,
+    /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
+    pub jit_mode: Option<crate::options::JitMode>,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
     #[cfg(all(
         feature = "jit",
@@ -155,6 +155,20 @@ impl MonomorphicCallSite {
 }
 
 impl VirtualMachine {
+    /// Returns the effective [`JitMode`](crate::options::JitMode) for `func_id`,
+    /// applying any global `--jit` runtime override over the function's compiled mode.
+    #[inline]
+    #[must_use]
+    pub fn effective_jit_mode(&self, func_id: u32) -> crate::options::JitMode {
+        if let Some(override_mode) = self.jit_mode {
+            return override_mode;
+        }
+        self.context
+            .function_meta
+            .get(func_id as usize)
+            .map_or(crate::options::JitMode::Tiered, |meta| meta.jit_mode)
+    }
+
     /// Constructs a new `VirtualMachine` instance from the given runtime context.
     ///
     /// # Errors

@@ -25,16 +25,12 @@ profiles:
   release:
     entrypoint: Main::main
     optimization_level: 3
-    inline_threshold: 16
-    debug_symbols: false
-    static: true
     platforms:
       - all
     sources:
       - src
     pre_compile:
       - cmake --version
-    post_compile: []
     natives:
       my_native:
         profile: release
@@ -49,9 +45,6 @@ profiles:
   debug:
     entrypoint: Main::main
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
     sources:
       - src
     platforms:
@@ -63,9 +56,6 @@ profiles:
   test:
     entrypoint: TestRunner::test
     optimization_level: 0
-    inline_threshold: 8
-    debug_symbols: true
-    static: false
     sources:
       - tests
     platforms:
@@ -109,10 +99,21 @@ Profiles govern compiler optimization, AST function inlining, debug symbol emiss
 
 #### Self-Contained Profile Rules (Zero Inheritance):
 1. **No `inherits`:** Every profile under `profiles.<name>` is completely self-contained. Declaring `inherits` in `manifest.yaml` is explicitly rejected with a schema error.
-2. **Baseline Defaults per Profile Name:** When fields are omitted in a profile:
-   * `release`: `optimization_level: 3`, `inline_threshold: 16`, `debug_symbols: false`, `static: true`, `link: "static"`, `sources: ["src"]`, `platforms: ["all"]`, `entrypoint: "Main::main"`, `verify_checksum: false`
-   * `debug`: `optimization_level: 0`, `inline_threshold: 8`, `debug_symbols: true`, `static: false`, `link: "dynamic"`, `sources: ["src"]`, `platforms: ["host"]`, `entrypoint: "Main::main"`, `verify_checksum: false`
-   * `test`: `optimization_level: 0`, `inline_threshold: 8`, `debug_symbols: true`, `static: false`, `link: "dynamic"`, `sources: ["src", "tests"]`, `platforms: ["host"]`, `entrypoint: "TestRunner::test"`, `verify_checksum: false`
+2. **Optimization-Level-Driven Defaults (`optimization_level: 0..=3`):** When `optimization_level` is omitted in a declared profile, it defaults to `0`. Any omitted compiler/linker setting is derived automatically from `optimization_level`, while any explicitly declared profile key overrides the derived value:
+   | Derived Field | `opt = 0` | `opt = 1` | `opt = 2` | `opt = 3` | Explicit Override |
+   |---|---|---|---|---|---|
+   | `inline_threshold` | `0` | `4` | `8` | `16` | `inline_threshold` |
+   | `debug_symbols` | `true` | `true` | `false` | `false` | `debug_symbols` |
+   | `static` | `false` | `false` | `true` | `true` | `static` |
+   | `emit_disassembly` | `true` | `false` | `false` | `false` | `emit_disassembly` |
+   | `jit_mode` | `"off"` | `"tiered"` | `"tiered"` | `"tiered"` | `jit_mode` |
+   | `bytecode_optimization` | `false` | `true` | `true` | `true` | *(driven by `optimization_level`)* |
+   | `verify_checksum` | `false` | `false` | `!static` | `!static` | `verify_checksum` |
+
+   Baseline structural defaults per profile name (`entrypoint`, `sources`, `platforms`):
+   * `release`: `sources: ["src"]`, `platforms: ["all"]`, `entrypoint: "Main::main"`
+   * `debug`: `sources: ["src"]`, `platforms: ["host"]`, `entrypoint: "Main::main"`
+   * `test`: `sources: ["src", "tests"]`, `platforms: ["host"]`, `entrypoint: "TestRunner::test"`
    * Custom profile names: use the debug baseline (`entrypoint: "Main::main"`, `sources: ["src"]`, `platforms: ["host"]`).
 3. **Profile Validation:** Requesting an undeclared custom profile name (not `release`, `debug`, or `test`) produces an immediate resolution error.
 
@@ -121,16 +122,13 @@ Profiles govern compiler optimization, AST function inlining, debug symbol emiss
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `entrypoint` | String | `"Main::main"` (`"TestRunner::test"` for `test`) | Canonical fully-qualified entry point method. |
-| `optimization_level` | Integer | `3` (`release`) / `0` (`debug`/`test`) | Bytecode optimizer level (`0..=3`). Alias: `opt_level`. |
-| `inline_threshold` | Integer | `16` (`release`) / `8` (`debug`/`test`) | Maximum statement count for AST inlining. |
-| `debug_symbols` | Boolean | `false` (`release`) / `true` (`debug`/`test`) | Emits source line mappings and debug symbols in `.slxb`. |
-| `static` | Boolean | `true` (`release`) / `false` (`debug`/`test`) | Static linking mode (relocates dependency bytecode). |
-| `link` | String | `"static"` (`release`) / `"dynamic"` (`debug`/`test`) | Linking mode for dependencies: `"dynamic"` or `"static"`. |
-| `emit_disassembly` | Boolean | `false` | Emits human-readable register VM disassembly files during compilation. |
-| `warnings_as_errors` | Boolean | `false` | Treats compiler warnings as fatal errors. |
-| `verify_checksum` | Boolean | `false` (static, `debug`, `test`) / `true` (dynamic `release`) | Validates dependency cryptographic SHA-256 hashes against pinned manifests (bypassed on static, debug, and test profiles for speed). |
-| `embed_hashes` | Boolean | `false` (static) / `verify_checksum` (dynamic) | Controls whether the compiler computes and embeds dependency SHA-256 hashes into compiled output for runtime verification (always skipped for statically embedded dependencies). |
-| `memory_limit_mb` | Integer | `None` | Maximum virtual heap allocation limit in megabytes. |
+| `optimization_level` | Integer | `0` | Bytecode optimizer level (`0..=3`, alias `opt_level`), driving derived defaults unless explicitly overridden. |
+| `inline_threshold` | Integer | Derived (`0`/`4`/`8`/`16`) | Maximum statement count for AST inlining. |
+| `debug_symbols` | Boolean | Derived (`opt <= 1`) | Emits source line mappings and debug symbols in `.slxb`. |
+| `static` | Boolean | Derived (`opt >= 2`) | Static linking mode (relocates dependency bytecode). |
+| `emit_disassembly` | Boolean | Derived (`opt == 0`) | Writes human-readable `.slxasm` register VM disassembly alongside `.slxb`. |
+| `jit_mode` | String | Derived (`"off"` at `opt == 0`, `"tiered"` for `opt >= 1`) | Per-function Cranelift JIT mode stamped into `.slxb` v1.1 (`"off"`, `"tiered"`, or `"eager"`). |
+| `verify_checksum` | Boolean | Derived (`opt >= 2 && !static`) | Validates and embeds dependency cryptographic SHA-256 hashes (automatically bypassed when `static: true` embeds dependencies directly). |
 | `sources` | List of Strings | `["src"]` (`["src", "tests"]` for `test`) | Recursive directory paths to discover `.slx` source files. |
 | `platforms` | List of Strings | `["all"]` (`release`) / `["host"]` (`debug`/`test`) | OS names or architecture targets (see Platform Expansion below). |
 | `pre_compile` | List of Strings | `[]` | Shell/tool commands run sequentially before native and Solix compilation. |
