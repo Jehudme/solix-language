@@ -218,10 +218,22 @@ jobs:
               --advisory-out "$RUNNER_TEMP/telemetry/sensitive_audit.md" || true
           fi
 
-          # 4. Cumulative Changelog since latest stable tag
+          # 4. Cumulative Changelog since latest stable tag & triggering commit metadata
           BASE_REF="${LATEST_STABLE_TAG:-HEAD~10}"
           export SHORT_SHA
           export LATEST_STABLE_TAG
+          UPDATED_AT=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          HEAD_SUBJECT=$(git log -1 --format='%s' HEAD || true)
+          HEAD_BODY_FIRST_LINE=$(git log -1 --format='%b' HEAD | sed '/^$/d' | head -n 1 || true)
+          HEAD_AUTHOR=$(git log -1 --format='%an' HEAD || true)
+          if [[ "$HEAD_SUBJECT" =~ ^Merge\ pull\ request\ (#[0-9]+)\ from\  ]] && [ -n "$HEAD_BODY_FIRST_LINE" ]; then
+            PR_NUM="${BASH_REMATCH[1]}"
+            MERGE_TITLE="${HEAD_BODY_FIRST_LINE} (${PR_NUM}) by ${HEAD_AUTHOR}"
+          elif [ -n "$HEAD_SUBJECT" ]; then
+            MERGE_TITLE="${HEAD_SUBJECT} by ${HEAD_AUTHOR}"
+          else
+            MERGE_TITLE="Commit ${SHORT_SHA}"
+          fi
           CHANGELOG_PREVIEW=$(git log --no-merges --format='- %s (%h)' "${BASE_REF}..HEAD" | head -n 40 || true)
           export CHANGELOG_PREVIEW
 
@@ -230,6 +242,8 @@ jobs:
             --repo-name "$REPO_NAME" \
             --short-sha "$SHORT_SHA" \
             --latest-stable-tag "${LATEST_STABLE_TAG:-}" \
+            --updated-at "$UPDATED_AT" \
+            --merge-title "$MERGE_TITLE" \
             --benchmark-report "$RUNNER_TEMP/telemetry/benchmark_report.md" \
             --coverage-report "$RUNNER_TEMP/telemetry/coverage_report.md" \
             --sensitive-audit "$RUNNER_TEMP/telemetry/sensitive_audit.md" \

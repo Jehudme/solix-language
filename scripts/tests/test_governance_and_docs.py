@@ -186,8 +186,12 @@ class CoverageSummaryRendererTests(unittest.TestCase):
             commit_short_hash="abc1234",
             latest_stable_tag="v1.9.0",
             changelog_preview="- Test commit description",
+            updated_at="2026-12-03 07:45:00 UTC",
+            merge_title="fix(ci): example PR (#999) by Jehudme",
         )
         self.assertIn("Solix Dev (Nightly) Build — `abc1234`", notes_content)
+        self.assertIn("**Last Updated (UTC):** 2026-12-03 07:45:00 UTC", notes_content)
+        self.assertIn("**Latest Merge / Commit:** fix(ci): example PR (#999) by Jehudme", notes_content)
         self.assertIn("Performance & Cross-Language Benchmarks", notes_content)
         self.assertIn("Cumulative Test Coverage", notes_content)
         self.assertIn("Sensitive Paths Modified Since v1.9.0", notes_content)
