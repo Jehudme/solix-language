@@ -205,9 +205,11 @@ impl VmDebugHook for DapController {
                     .get(function_id as usize)
                 {
                     let function_symbol = &compiled_function.symbol;
+                    let clean_symbol = function_symbol.split('(').next().unwrap_or(function_symbol);
                     for function_breakpoint in &mut self.function_breakpoints {
                         let matches_name = function_symbol == &function_breakpoint.function_name
-                            || function_symbol
+                            || clean_symbol == function_breakpoint.function_name
+                            || clean_symbol
                                 .ends_with(&format!("::{}", function_breakpoint.function_name));
 
                         if matches_name {

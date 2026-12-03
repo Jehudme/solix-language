@@ -4,7 +4,7 @@
 
 use crate::diagnostics::{
     binding_error_to_diagnostic, collect_dead_code_diagnostics, collect_unused_symbols_diagnostics,
-    lexing_error_to_diagnostic, parsing_error_to_diagnostic,
+    compilation_diagnostic_to_lsp, lexing_error_to_diagnostic, parsing_error_to_diagnostic,
 };
 use dashmap::DashMap;
 use solix_common::Span;
@@ -270,8 +270,9 @@ pub struct WorkspaceManager {
     /// Cached package namespace export indexes for fast autocompletion.
     package_export_index:
         std::sync::RwLock<HashMap<String, (PackageExportCacheKey, PackageNamespaceIndex)>>,
-    /// In-memory cache of resolved dependency programs to avoid disk re-scans.
-    cached_dependencies: DashMap<String, solix_common::bytecode::BinaryProgram>,
+    /// In-memory cache of resolved dependency programs keyed by `(package, profile, version, sha256)`.
+    cached_dependencies:
+        DashMap<(String, String, String, String), solix_common::bytecode::BinaryProgram>,
 }
 
 impl WorkspaceManager {
@@ -307,7 +308,9 @@ impl WorkspaceManager {
     pub fn cached_dependency_package_names(&self) -> Vec<String> {
         self.cached_dependencies
             .iter()
-            .map(|entry| entry.key().clone())
+            .map(|entry| entry.key().0.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect()
     }
 
@@ -898,21 +901,25 @@ impl WorkspaceManager {
         };
 
         let mut dependency_specs = Vec::new();
+        let mut manifest_package_name = String::new();
+        let mut manifest_target_kind = solix_common::TargetKind::default();
         if let Some(ref manifest_file_path) = manifest_path
             && let Ok(project_manifest) =
                 solix_common::project::ProjectManifest::from_file(manifest_file_path)
         {
-            for resolved_dependency in project_manifest.resolved_dependencies() {
-                if let Ok(parsed_version) =
-                    solix_common::solver::PackageVersion::parse(&resolved_dependency.version)
-                {
-                    let mut requirement = solix_common::solver::DependencyRequirement::new(
-                        resolved_dependency.package_name,
-                        parsed_version,
-                    );
-                    if !resolved_dependency.build_profile.is_empty() {
-                        requirement = requirement.with_profile(resolved_dependency.build_profile);
-                    }
+            manifest_package_name.clone_from(&project_manifest.configuration.name);
+            let profile_deps = if let Ok(debug_profile) = project_manifest.resolve_profile("debug")
+            {
+                manifest_target_kind = debug_profile.kind;
+                debug_profile.resolved_dependencies()
+            } else {
+                if let Ok(release_profile) = project_manifest.resolve_profile("release") {
+                    manifest_target_kind = release_profile.kind;
+                }
+                project_manifest.resolved_dependencies()
+            };
+            for resolved_dependency in profile_deps {
+                if let Ok(requirement) = resolved_dependency.to_requirement() {
                     dependency_specs.push(requirement);
                 }
             }
@@ -921,8 +928,26 @@ impl WorkspaceManager {
         // Pre-populate dependency_binaries from in-memory cache to avoid disk reads
         let mut cached_binaries = Vec::new();
         for dependency_spec in &dependency_specs {
-            if let Some(cached_binary) = self.cached_dependencies.get(&dependency_spec.name) {
-                cached_binaries.push(cached_binary.value().clone());
+            for cached_entry in &self.cached_dependencies {
+                let (cached_pkg, cached_profile, cached_ver, cached_sha) = cached_entry.key();
+                if cached_pkg != &dependency_spec.name {
+                    continue;
+                }
+                if let Some(ref req_profile) = dependency_spec.profile
+                    && !cached_profile.is_empty()
+                    && cached_profile != req_profile
+                {
+                    continue;
+                }
+                if !dependency_spec.sha256.is_empty() && cached_sha != &dependency_spec.sha256 {
+                    continue;
+                }
+                if solix_common::solver::PackageVersion::parse(cached_ver)
+                    .is_ok_and(|ver| ver.is_compatible_with(&dependency_spec.version))
+                {
+                    cached_binaries.push(cached_entry.value().clone());
+                    break;
+                }
             }
         }
 
@@ -930,6 +955,8 @@ impl WorkspaceManager {
         let mut options = CompilationOptions {
             profile: BuildProfile::Debug,
             codes: sources_map,
+            package_name: manifest_package_name,
+            target_kind: manifest_target_kind,
             dependency_specs,
             dependency_binaries: cached_binaries,
             implicit_link_dependency_binaries: false,
@@ -942,13 +969,22 @@ impl WorkspaceManager {
         let mut context = CompilationContext::new(options);
 
         // Pre-run dependency resolution phase to ingest manifest dependencies
-        let _ = solix_compilation::phases::dependency::run_dependency_resolution(&mut context);
+        let dep_resolution_errors =
+            solix_compilation::phases::dependency::run_dependency_resolution(&mut context)
+                .err()
+                .unwrap_or_default();
 
         // Cache any newly resolved dependency binaries in memory
         for binary_program in &context.options.dependency_binaries {
             if !binary_program.package_name.is_empty() {
+                let cache_entry_key = (
+                    binary_program.package_name.clone(),
+                    binary_program.build_profile.clone(),
+                    binary_program.package_version.clone(),
+                    binary_program.compute_sha256(),
+                );
                 self.cached_dependencies
-                    .insert(binary_program.package_name.clone(), binary_program.clone());
+                    .insert(cache_entry_key, binary_program.clone());
             }
         }
 
@@ -1003,6 +1039,15 @@ impl WorkspaceManager {
         }
 
         let target_source_text = context.sources[target_source_id as usize].clone();
+        for dep_err in &dep_resolution_errors {
+            if dep_err
+                .source_id()
+                .is_none_or(|source_id| source_id == target_source_id)
+            {
+                accumulated_diagnostics
+                    .push(compilation_diagnostic_to_lsp(&target_source_text, dep_err));
+            }
+        }
         for error in &target_parse_errors {
             let error_span = error.source_span();
             if error_span.offset() < target_source_text.len() {
@@ -1044,11 +1089,25 @@ impl WorkspaceManager {
             ast_cursor += 1;
 
             for (package_name, import_span) in new_extern_imports {
-                let _ = solix_compilation::phases::dependency::resolve_extern_import(
-                    &package_name,
-                    import_span,
-                    &mut context,
-                );
+                if let Err(extern_errors) =
+                    solix_compilation::phases::dependency::resolve_extern_import(
+                        &package_name,
+                        import_span,
+                        &mut context,
+                    )
+                {
+                    for extern_err in &extern_errors {
+                        if extern_err
+                            .source_id()
+                            .is_none_or(|source_id| source_id == target_source_id)
+                        {
+                            accumulated_diagnostics.push(compilation_diagnostic_to_lsp(
+                                &target_source_text,
+                                extern_err,
+                            ));
+                        }
+                    }
+                }
             }
         }
 

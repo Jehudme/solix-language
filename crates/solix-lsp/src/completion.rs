@@ -807,6 +807,9 @@ fn handle_scope_resolution_completion(
 
     let qualified_prefix = format!("{receiver_expr}::");
     for symbol in &semantic.symbol_table.symbols {
+        if symbol.source_id != snapshot.source_id && !symbol.is_public() {
+            continue;
+        }
         if symbol.fully_qualified_name.starts_with(&qualified_prefix) {
             let remaining = &symbol.fully_qualified_name[qualified_prefix.len()..];
             if !remaining.contains("::") && !remaining.is_empty() {
@@ -1152,10 +1155,15 @@ fn handle_import_completion(
             }
         }
 
-        if let Some(manifest) = workspace.project_manifest_for_uri(&snapshot.uri)
-            && !manifest.configuration.name.is_empty()
-        {
-            package_candidates.push(manifest.configuration.name);
+        if let Some(manifest) = workspace.project_manifest_for_uri(&snapshot.uri) {
+            if !manifest.configuration.name.is_empty() {
+                package_candidates.push(manifest.configuration.name.clone());
+            }
+            for dep in manifest.resolved_dependencies() {
+                if !dep.package_name.is_empty() {
+                    package_candidates.push(dep.package_name);
+                }
+            }
         }
 
         let mut seen_packages = std::collections::HashSet::new();

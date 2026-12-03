@@ -139,7 +139,7 @@ impl RuntimeContext {
         let mut symbol_to_vtable_id = HashMap::new();
         let mut all_functions = Vec::new();
         let mut all_classes = Vec::new();
-        let mut init_function_ids = Vec::new();
+        let mut binary_init_ids: Vec<Vec<u32>> = vec![Vec::new(); options.binaries.len()];
 
         let mut defined_functions: HashMap<String, String> = HashMap::new();
         let mut defined_classes: HashMap<String, String> = HashMap::new();
@@ -322,7 +322,9 @@ impl RuntimeContext {
             // Register static symbols
             for (symbol, local_slot) in &binary.static_symbols_map {
                 let global_slot = stat_offset + *local_slot;
-                symbol_to_static_slot.insert(symbol.clone(), global_slot);
+                symbol_to_static_slot
+                    .entry(symbol.clone())
+                    .or_insert(global_slot);
                 if !normalized_pkg.is_empty() {
                     for hash16 in &accepted_hash16_prefixes {
                         let hashed_static =
@@ -712,7 +714,7 @@ impl RuntimeContext {
 
                 // Detect @init functions
                 if solix_common::is_init_symbol(&compiled_function.symbol) {
-                    init_function_ids.push(global_function_id);
+                    binary_init_ids[binary_idx].push(global_function_id);
                 }
 
                 all_functions.push(relocated_function);
@@ -924,6 +926,8 @@ impl RuntimeContext {
             }
             mark_scalar_for_loops(&mut func.instructions);
         }
+
+        let init_function_ids = compute_topological_init_order(&options.binaries, &binary_init_ids);
 
         Ok(Self {
             options,
@@ -1445,6 +1449,73 @@ impl RuntimeContext {
     }
 }
 
+fn binary_satisfies_dependency_req(
+    candidate: &BinaryProgram,
+    requirement: &solix_common::solver::DependencyRequirement,
+) -> bool {
+    let cand_pkg = candidate.package_name.trim().replace('.', "::");
+    let req_pkg = requirement.name.trim().replace('.', "::");
+    if cand_pkg.is_empty() || cand_pkg != req_pkg {
+        return false;
+    }
+    if !requirement.sha256.is_empty() {
+        return candidate.compute_sha256() == requirement.sha256;
+    }
+    solix_common::solver::PackageVersion::parse(&candidate.package_version)
+        .is_ok_and(|ver| ver.is_compatible_with(&requirement.version))
+}
+
+fn visit_init_binary_post_order(
+    binary_idx: usize,
+    binaries: &[BinaryProgram],
+    binary_init_ids: &[Vec<u32>],
+    visiting: &mut [bool],
+    visited: &mut [bool],
+    ordered_inits: &mut Vec<u32>,
+) {
+    if visited[binary_idx] || visiting[binary_idx] {
+        return;
+    }
+    visiting[binary_idx] = true;
+    for dep_req in &binaries[binary_idx].export_manifest.dependencies {
+        if let Some((dep_idx, _)) = binaries.iter().enumerate().find(|&(cand_idx, cand_bin)| {
+            cand_idx != binary_idx && binary_satisfies_dependency_req(cand_bin, dep_req)
+        }) {
+            visit_init_binary_post_order(
+                dep_idx,
+                binaries,
+                binary_init_ids,
+                visiting,
+                visited,
+                ordered_inits,
+            );
+        }
+    }
+    visiting[binary_idx] = false;
+    visited[binary_idx] = true;
+    ordered_inits.extend_from_slice(&binary_init_ids[binary_idx]);
+}
+
+fn compute_topological_init_order(
+    binaries: &[BinaryProgram],
+    binary_init_ids: &[Vec<u32>],
+) -> Vec<u32> {
+    let mut visiting = vec![false; binaries.len()];
+    let mut visited = vec![false; binaries.len()];
+    let mut ordered_inits = Vec::new();
+    for binary_idx in 0..binaries.len() {
+        visit_init_binary_post_order(
+            binary_idx,
+            binaries,
+            binary_init_ids,
+            &mut visiting,
+            &mut visited,
+            &mut ordered_inits,
+        );
+    }
+    ordered_inits
+}
+
 fn cand_base_matches(cand_base: &str, normalized_base: &str) -> bool {
     cand_base == normalized_base
         || normalized_base.ends_with(&format!("::{cand_base}"))
@@ -1586,15 +1657,45 @@ fn verify_and_resolve_runtime_dependencies(
                         new_index,
                     ));
 
+                    let mut secondary_programs = solved_package.secondary_programs;
+                    let native_libraries = solved_package.native_libraries;
+
                     for transitive in &solved_package.program.export_manifest.dependencies {
                         work_queue.push_back((transitive.clone(), requirement.name.clone()));
                     }
 
                     options.binaries.push(solved_package.program);
-                    for secondary_program in solved_package.secondary_programs {
+                    for secondary_program in secondary_programs.drain(..) {
+                        let sec_index = options.binaries.len();
+                        let sec_pkg = secondary_program.package_name.trim().replace('.', "::");
+                        if !sec_pkg.is_empty() {
+                            let sec_ver = solix_common::solver::PackageVersion::parse(
+                                &secondary_program.package_version,
+                            )
+                            .unwrap_or_else(|_| solix_common::solver::PackageVersion::new(0, 1, 0));
+                            let sec_sha = secondary_program.compute_sha256();
+                            if !sec_sha.is_empty() {
+                                loaded_by_hash.insert(
+                                    (sec_pkg.clone(), sec_sha.clone()),
+                                    (sec_ver, sec_index),
+                                );
+                            }
+                            loaded_by_name
+                                .entry(sec_pkg)
+                                .or_default()
+                                .push((sec_ver, sec_sha, sec_index));
+                        }
+                        let sec_requester = if !secondary_program.package_name.is_empty() {
+                            secondary_program.package_name.clone()
+                        } else {
+                            requirement.name.clone()
+                        };
+                        for transitive in &secondary_program.export_manifest.dependencies {
+                            work_queue.push_back((transitive.clone(), sec_requester.clone()));
+                        }
                         options.binaries.push(secondary_program);
                     }
-                    for native_library_path in solved_package.native_libraries {
+                    for native_library_path in native_libraries {
                         if !options.native_libraries.contains(&native_library_path) {
                             options.native_libraries.push(native_library_path);
                         }

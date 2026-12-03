@@ -3374,16 +3374,22 @@ impl VirtualMachine {
                                 } else {
                                     let object_vtable_id =
                                         self.heap.read_u32(object_address).unwrap_or(0);
-                                    if let Some(target_class) =
-                                        self.context.all_classes.iter().find(|candidate| {
-                                            candidate.symbol == *type_symbol
-                                                || candidate
-                                                    .symbol
-                                                    .ends_with(&format!(".{type_symbol}"))
-                                                || candidate
-                                                    .symbol
-                                                    .ends_with(&format!("::{type_symbol}"))
-                                        })
+                                    if let Some((target_vtable_id, _)) =
+                                        self.context.resolve_vtable_info(type_symbol)
+                                    {
+                                        self.is_instance_of(object_vtable_id, target_vtable_id)
+                                    } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
+                                        .is_none()
+                                        && let Some(target_class) =
+                                            self.context.all_classes.iter().find(|candidate| {
+                                                candidate.symbol == *type_symbol
+                                                    || candidate
+                                                        .symbol
+                                                        .ends_with(&format!(".{type_symbol}"))
+                                                    || candidate
+                                                        .symbol
+                                                        .ends_with(&format!("::{type_symbol}"))
+                                            })
                                     {
                                         self.is_instance_of(
                                             object_vtable_id,
@@ -5715,8 +5721,20 @@ impl VirtualMachine {
                                     let is_valid_store = if (elem_type_tag & 0x80) == 0 {
                                         true
                                     } else {
-                                        let target_vtable_id = (elem_type_tag & 0x7F) as u32;
-                                        if let Value::Ref(assigned_address) = *val_ref
+                                        let vtable_u16 = unsafe {
+                                            u16::from_le(std::ptr::read_unaligned(
+                                                buf_ptr.add(arr_offset + 5).cast::<u16>(),
+                                            ))
+                                        }
+                                            as u32;
+                                        let target_vtable_id = if vtable_u16 > 0 {
+                                            vtable_u16
+                                        } else {
+                                            (elem_type_tag & 0x7F) as u32
+                                        };
+                                        if target_vtable_id == 0 {
+                                            true
+                                        } else if let Value::Ref(assigned_address) = *val_ref
                                             && assigned_address > 0
                                         {
                                             if let Ok(assigned_vtable_id) =
