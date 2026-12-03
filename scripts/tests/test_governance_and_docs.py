@@ -671,6 +671,59 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             [],
         )
 
+        # Pure dependency and action SHA bumps are exempted safely
+        self.assertTrue(doc_sync_check.is_pure_dependency_bump_diff("Cargo.lock"))
+        self.assertTrue(
+            doc_sync_check.is_pure_dependency_bump_diff(
+                "editors/vscode/package.json",
+                old_content='{"name": "solix", "dependencies": {"vscode-languageclient": "^11.0.0"}}',
+                new_content='{"name": "solix", "dependencies": {"vscode-languageclient": "^11.0.1"}}',
+            )
+        )
+        self.assertFalse(
+            doc_sync_check.is_pure_dependency_bump_diff(
+                "editors/vscode/package.json",
+                old_content='{"name": "solix", "version": "3.3.0", "dependencies": {"vscode-languageclient": "^11.0.0"}}',
+                new_content='{"name": "solix", "version": "3.4.0", "dependencies": {"vscode-languageclient": "^11.0.1"}}',
+            )
+        )
+        self.assertTrue(
+            doc_sync_check.is_pure_dependency_bump_diff(
+                ".github/workflows/ci.yml",
+                unified_diff=(
+                    "--- a/.github/workflows/ci.yml\n"
+                    "+++ b/.github/workflows/ci.yml\n"
+                    "@@ -189,1 +189,1 @@\n"
+                    "-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1\n"
+                    "+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2\n"
+                ),
+            )
+        )
+        self.assertFalse(
+            doc_sync_check.is_pure_dependency_bump_diff(
+                ".github/workflows/ci.yml",
+                unified_diff=(
+                    "--- a/.github/workflows/ci.yml\n"
+                    "+++ b/.github/workflows/ci.yml\n"
+                    "@@ -189,1 +189,2 @@\n"
+                    "-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1\n"
+                    "+        uses: other/action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2\n"
+                ),
+            )
+        )
+
+        dependabot_cfg = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        self.assertIn("cranelift:", dependabot_cfg)
+        self.assertIn("codeql-action:", dependabot_cfg)
+        self.assertIn("vscode-lsp-client:", dependabot_cfg)
+
+        automerge_cfg = (
+            REPO_ROOT / ".github" / "workflows" / "dependabot-auto-merge.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("pull_request_target:", automerge_cfg)
+        self.assertIn("workflow_run:", automerge_cfg)
+        self.assertIn("gh pr update-branch", automerge_cfg)
+
         forbidden_emojis = ("❌", "✅", "🎉", "🚀", "⚠", "🔴", "🟢", "📉")
         for script_rel_path in (
             "ci/doc_sync_check.py",

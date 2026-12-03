@@ -1,41 +1,83 @@
 name: Dependabot Auto-Merge
 
-run-name: "Dependabot Auto-Merge | PR #${{ github.event.pull_request.number }}"
+run-name: "Dependabot Auto-Merge | ${{ github.event_name }}"
 
 on:
   # zizmor: ignore[dangerous-triggers]
-  pull_request_target:
+  workflow_run:
+    workflows:
+      - Solix Continuous Integration
+    types:
+      - completed
+  push:
     branches:
       - dev
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   approve-and-arm-automerge:
-    name: Approve and Arm Auto-Merge for Passing Dependabot PRs
-    # Server-enforced PR author check (never checks out untrusted PR code)
+    name: Approve, Rebase & Arm Auto-Merge for Dependabot PRs
     if: >-
-      github.event.pull_request.user.login == 'dependabot[bot]'
-      && !github.event.pull_request.draft
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - name: Approve and enable auto-merge (waits for all required CI checks)
+      - name: Approve, arm auto-merge, and update behind Dependabot PRs
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO_NAME: ${{ github.repository }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::RELEASE_TOKEN secret is unavailable; skipping auto-merge."
+            echo "::warning::RELEASE_TOKEN secret is unavailable; skipping automated approval and merge."
             exit 0
           fi
-          gh pr review "$PR_URL" --approve --body "Automated approval for Dependabot update; auto-merge armed pending all required CI checks."
-          gh pr merge "$PR_URL" --auto --squash --delete-branch
+
+          dependabot_prs=$(gh pr list \
+            --repo "$REPO_NAME" \
+            --base dev \
+            --author "app/dependabot" \
+            --state open \
+            --json number,isDraft,reviewDecision,autoMergeRequest,mergeStateStatus,mergeable \
+            --jq '.[] | select(.isDraft == false) | @base64')
+
+          if [ -z "$dependabot_prs" ]; then
+            echo "No open non-draft Dependabot PRs targeting dev."
+            exit 0
+          fi
+
+          for encoded_pr in $dependabot_prs; do
+            pr_json=$(printf '%s' "$encoded_pr" | base64 --decode)
+            pr_number=$(printf '%s' "$pr_json" | jq -r '.number')
+            review_decision=$(printf '%s' "$pr_json" | jq -r '.reviewDecision // ""')
+            auto_merge_armed=$(printf '%s' "$pr_json" | jq -r '.autoMergeRequest != null')
+            merge_state=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // ""')
+            mergeable=$(printf '%s' "$pr_json" | jq -r '.mergeable // ""')
+
+            echo "Evaluating Dependabot PR #${pr_number} (review=${review_decision}, autoMerge=${auto_merge_armed}, state=${merge_state}, mergeable=${mergeable})..."
+
+            if [ "$review_decision" != "APPROVED" ]; then
+              gh pr review "$pr_number" --repo "$REPO_NAME" --approve \
+                --body "Automated approval for Dependabot update; auto-merge armed pending all required CI checks." || true
+            fi
+
+            if [ "$auto_merge_armed" != "true" ]; then
+              gh pr merge "$pr_number" --repo "$REPO_NAME" --auto --squash --delete-branch || true
+            fi
+
+            if [ "$merge_state" = "BEHIND" ]; then
+              if [ "$mergeable" = "CONFLICTING" ]; then
+                echo "PR #${pr_number} has merge conflicts; requesting @dependabot rebase."
+                gh pr comment "$pr_number" --repo "$REPO_NAME" --body "@dependabot rebase" || true
+              else
+                echo "PR #${pr_number} is BEHIND dev; updating branch to satisfy strict status check policy."
+                gh pr update-branch "$pr_number" --repo "$REPO_NAME" || \
+                  gh pr comment "$pr_number" --repo "$REPO_NAME" --body "@dependabot rebase" || true
+              fi
+            fi
+          done
