@@ -1070,6 +1070,8 @@ class SolixBenchCliTests(unittest.TestCase):
         self.assertIn("pr-benchmark:", ci_text)
         self.assertIn("benchmarks_needed", ci_text)
         self.assertIn("<!-- solix-pr-coverage -->", ci_text)
+        self.assertIn("<!-- solix-pr-benchmark -->", ci_text)
+        self.assertIn("Post or update sticky PR benchmark comment", ci_text)
         self.assertIn("Publish benchmark report to Step Summary", ci_text)
         self.assertIn(
             "pr-benchmark:\n    name: PR Performance Benchmark (vs dev)\n",
