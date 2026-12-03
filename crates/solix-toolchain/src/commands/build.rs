@@ -359,6 +359,15 @@ fn execute_declarative_build(
     }
 
     let (checksums, supported_platforms) = collect_native_checksums_and_platforms(&stage_bin_dir)?;
+    if !checksums.is_empty()
+        && let Ok(out_bytes) = fs::read(&out_slxb)
+        && let Ok(mut compiled_prog) = solix_common::bytecode::BinaryProgram::from_bytes(&out_bytes)
+    {
+        compiled_prog.native_library_checksums = checksums.clone();
+        if let Ok(rewritten_bytes) = compiled_prog.try_to_bytes() {
+            fs::write(&out_slxb, rewritten_bytes)?;
+        }
+    }
     let mut staged_manifest = manifest_data.clone();
     staged_manifest.extra_fields.clear();
     staged_manifest.native_library_checksums = checksums;
@@ -2123,15 +2132,8 @@ fn compile_solix_project_sources(
     let mut libs = Vec::new();
     collect_slxb_libs_recursively(stage_bin_dir, &mut libs);
 
-    let mut dep_specs = Vec::new();
-    for (dep_name, dep_spec) in &resolved_profile.dependencies {
-        let formatted = if dep_spec.profile.is_empty() {
-            format!("{dep_name}@{}", dep_spec.version)
-        } else {
-            format!("{dep_name}@{}#{}", dep_spec.version, dep_spec.profile)
-        };
-        dep_specs.push(formatted);
-    }
+    let dep_specs =
+        crate::commands::compile::format_manifest_dependency_specs(&resolved_profile.dependencies);
 
     let compiler_profile = if resolved_profile.name == "test" {
         "test".to_string()

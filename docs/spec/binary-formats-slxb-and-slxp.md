@@ -78,7 +78,7 @@ package.slxp (ZIP Container)
 ### Root Bytecode Layout & Minimal Packaged Manifest
 * The primary compiled program is packaged once directly at the root as `binaries.slxb` (without duplicate `bin/<name>.slxb` copies).
 * `manifest.yaml` inside `.slxp` is pruned to package identity (`configuration`), the single active profile's runtime metadata (`kind`, `entrypoint`, `dependencies`, `dynamic_libraries`), `supported_platforms`, and `native_library_checksums` (stripping unrelated profiles, `sources`, `natives`, hooks, and compile-only optimization flags). `SlxpPackage::inspect` and `SlxpPackage::extract_and_load` parse packaged manifests via `ProjectManifest::from_packaged_yaml_str` so single-profile non-`release` packages (such as `debug` or `test` builds) load cleanly, while retaining read-side fallback for legacy `bin/<name>.slxb` entries in older archives.
-* Secondary bundled libraries reside under `lib/` as needed.
+* Secondary bundled library containers (when explicitly bundled in fat/custom archives) reside under `lib/*.slxb`.
 * The VM loads root `binaries.slxb` into runtime memory directly from the package without requiring disk extraction.
 
 ### Native Loader & Isolation Policy

@@ -122,14 +122,14 @@ Every profile under `profiles.<profile_name>` is **strictly self-contained**:
 | `emit_disassembly` | Boolean | `true` (`opt == 0`) / `false` (`opt >= 1`) | Writes `.slxasm` disassembly artifacts alongside `.slxb` |
 | `jit_mode` | `"off"` \| `"tiered"` \| `"eager"` | `"off"` (`opt == 0`) / `"tiered"` (`opt >= 1`) | Per-function Cranelift JIT mode stamped into `.slxb` v1.1 |
 | `verify_checksum` | Boolean | `opt >= 2 && !static` | Validates and embeds SHA-256 dependency checksums (automatically bypassed when `static: true`) |
-| `sources` | List of Strings | `["src"]` | `["src"]` | `["src", "tests"]` | Directories scanned recursively for `.slx` files |
-| `platforms` | List of Strings | `["all"]` | `["host"]` | `["host"]` | Target OS tokens, `<os>-<arch>` pairs, or Rust triples |
-| `pre_compile` | List of Strings | `[]` | `[]` | `[]` | Commands executed sequentially before native & Solix compilation |
-| `post_compile` | List of Strings | `[]` | `[]` | `[]` | Commands executed sequentially after `.slxp` packaging |
-| `dependencies` | Mapping | `{}` | `{}` | `{}` | Profile-scoped dependency requirements |
-| `natives` | Mapping | `{}` | `{}` | `{}` | Auto-detected native subprojects compiled for this profile |
-| `libraries` | List of Strings | `[]` | `[]` | `[]` | Prebuilt native libraries verified in `bin/<target_triple>/` |
-| `dynamic_libraries` | List of Strings | `[]` | `[]` | `[]` | Runtime dynamic shared libraries staged alongside the package |
+| `sources` | List of Strings | `["src"]` (`["src", "tests"]` for `test`) | Directories scanned recursively for `.slx` files |
+| `platforms` | List of Strings | `["all"]` (`release`) / `["host"]` (`debug`/`test`) | Target OS tokens, `<os>-<arch>` pairs, or Rust triples |
+| `pre_compile` | List of Strings | `[]` | Commands executed sequentially before native & Solix compilation |
+| `post_compile` | List of Strings | `[]` | Commands executed sequentially after `.slxp` packaging |
+| `dependencies` | Mapping | `{}` | Profile-scoped dependency requirements (with `version`, `profile`, `visibility`) |
+| `natives` | Mapping | `{}` | Auto-detected native subprojects compiled for this profile |
+| `libraries` | List of Strings | `[]` | Prebuilt native libraries verified in `bin/<target_triple>/` |
+| `dynamic_libraries` | List of Strings | `[]` | Runtime dynamic shared libraries staged alongside the package |
 
 ---
 

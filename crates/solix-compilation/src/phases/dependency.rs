@@ -462,7 +462,10 @@ fn ingest_package_api_source(
             context,
             &source_code,
         ) {
-            lazy_ast.source_id = source_id;
+            crate::phases::parser::statements::remap_program_ast_source_id(
+                &mut lazy_ast,
+                source_id,
+            );
             context.ast[source_id as usize] = Some(lazy_ast);
             return Ok(());
         }
@@ -477,7 +480,10 @@ fn ingest_package_api_source(
         });
 
         if let Ok(mut deserialized_ast) = deserialized_result {
-            deserialized_ast.source_id = source_id;
+            crate::phases::parser::statements::remap_program_ast_source_id(
+                &mut deserialized_ast,
+                source_id,
+            );
             selectively_prune_ast(&mut deserialized_ast, package_name, context, &source_code);
             context.ast[source_id as usize] = Some(deserialized_ast);
             return Ok(());
@@ -672,6 +678,54 @@ fn collect_user_identifiers(context: &CompilationContext, target_set: &mut HashS
     }
 }
 
+fn strip_comments_and_strings(source_text: &str) -> String {
+    let bytes = source_text.as_bytes();
+    let mut sanitized = String::with_capacity(source_text.len());
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'/' {
+            idx += 2;
+            while idx < bytes.len() && bytes[idx] != b'\n' {
+                idx += 1;
+            }
+            sanitized.push(' ');
+        } else if bytes[idx] == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'*' {
+            idx += 2;
+            while idx + 1 < bytes.len() && !(bytes[idx] == b'*' && bytes[idx + 1] == b'/') {
+                idx += 1;
+            }
+            idx = (idx + 2).min(bytes.len());
+            sanitized.push(' ');
+        } else if bytes[idx] == b'"' || bytes[idx] == b'\'' {
+            let quote = bytes[idx];
+            idx += 1;
+            while idx < bytes.len() {
+                if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+                    idx += 2;
+                    continue;
+                }
+                if bytes[idx] == quote {
+                    idx += 1;
+                    break;
+                }
+                idx += 1;
+            }
+            sanitized.push(' ');
+        } else {
+            let ch = source_text[idx..].chars().next().unwrap_or(' ');
+            sanitized.push(ch);
+            idx += ch.len_utf8();
+        }
+    }
+    sanitized
+}
+
+fn import_matches_package_prefix(segments: &[&str], package_segments: &[&str]) -> bool {
+    !package_segments.is_empty()
+        && segments.len() >= package_segments.len()
+        && &segments[..package_segments.len()] == package_segments
+}
+
 fn scan_raw_source_imports(
     source_text: &str,
     package_name: &str,
@@ -679,7 +733,14 @@ fn scan_raw_source_imports(
     has_wildcard_import: &mut bool,
     imported_symbols: &mut HashSet<String>,
 ) {
-    for statement in source_text.split(';') {
+    let sanitized_source = strip_comments_and_strings(source_text);
+    let normalized_pkg = package_name.replace("::", ".");
+    let pkg_segments: Vec<&str> = normalized_pkg
+        .split('.')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    for statement in sanitized_source.split(';') {
         let trimmed = statement.trim();
         let rest = if let Some(after) = trimmed.strip_prefix("extern") {
             let after_ws = after.trim_start();
@@ -704,11 +765,11 @@ fn scan_raw_source_imports(
             .map(str::trim)
             .filter(|segment| !segment.is_empty())
             .collect();
-        if segments.first().copied() != Some(package_name) {
+        if !import_matches_package_prefix(&segments, &pkg_segments) {
             continue;
         }
         *has_any_package_import = true;
-        if segments.len() == 1 || segments.last().copied() == Some("*") {
+        if segments.len() == pkg_segments.len() || segments.last().copied() == Some("*") {
             *has_wildcard_import = true;
         } else if let Some(last_segment) = segments.last() {
             imported_symbols.insert(segments.join("::"));
@@ -724,6 +785,12 @@ fn collect_needed_seed_symbols(
     let mut has_wildcard_import = false;
     let mut imported_symbols = HashSet::default();
     let mut has_any_package_import = false;
+    let normalized_pkg = package_name.replace("::", ".");
+    let pkg_segments: Vec<&str> = normalized_pkg
+        .split('.')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
 
     for (source_idx, user_source_text) in context.sources.iter().enumerate() {
         if u16::try_from(source_idx).is_ok_and(|id| context.is_external_source(id)) {
@@ -731,22 +798,19 @@ fn collect_needed_seed_symbols(
         }
         if let Some(Some(user_ast)) = context.ast.get(source_idx) {
             for import_statement in &user_ast.imports {
-                if import_statement.path.is_empty() {
-                    continue;
-                }
-                let first_lexeme = context.get_lexeme(import_statement.path[0]);
-                if first_lexeme != package_name {
+                let symbol_segments: Vec<String> = import_statement
+                    .path
+                    .iter()
+                    .map(|span| context.get_lexeme(*span).to_string())
+                    .collect();
+                let seg_refs: Vec<&str> = symbol_segments.iter().map(String::as_str).collect();
+                if !import_matches_package_prefix(&seg_refs, &pkg_segments) {
                     continue;
                 }
                 has_any_package_import = true;
-                if import_statement.path.len() == 1 || import_statement.is_wildcard {
+                if symbol_segments.len() == pkg_segments.len() || import_statement.is_wildcard {
                     has_wildcard_import = true;
                 } else {
-                    let symbol_segments: Vec<String> = import_statement
-                        .path
-                        .iter()
-                        .map(|span| context.get_lexeme(*span).to_string())
-                        .collect();
                     imported_symbols.insert(symbol_segments.join("::"));
                     if let Some(last_segment) = symbol_segments.last() {
                         imported_symbols.insert(last_segment.clone());
@@ -870,6 +934,10 @@ fn selectively_prune_ast(
     let Some(mut needed_symbols) = collect_needed_seed_symbols(package_name, context) else {
         return;
     };
+
+    for alias in &ast.aliases {
+        collect_type_names(&alias.target_type, source_text, &mut needed_symbols);
+    }
 
     let core_namespace_prefix = format!("{package_name}::core");
 

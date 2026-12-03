@@ -462,10 +462,12 @@ public class Math {
     }
 }
 
-static int32 main() {
-    BinaryOp op = Math::add;
-    int32 result = op(10, 20); // 30
-    return result == 30 ? 0 : 1;
+public class Main {
+    public static int32 main() {
+        BinaryOp op = Math::add;
+        int32 result = op(10, 20); // 30
+        return result == 30 ? 0 : 1;
+    }
 }
 ```
 

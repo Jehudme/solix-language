@@ -722,7 +722,9 @@ fn validate_library_public_api_visibility(
                     }
                 }
                 Declaration::Field(field_decl) => {
-                    if field_decl.modifiers.contains(&Modifier::Public) {
+                    if field_decl.modifiers.contains(&Modifier::Public)
+                        || field_decl.modifiers.contains(&Modifier::Const)
+                    {
                         let field_name = span_lexeme(source_text, field_decl.name_span);
                         inspect_type_annotation_for_private_leak(
                             &field_decl.field_type,

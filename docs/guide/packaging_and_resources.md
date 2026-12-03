@@ -53,7 +53,7 @@ my_app.slxp
 
 | Path | Required | Purpose |
 |---|---|---|
-| `manifest.yaml` | **Yes** | Minimal packaged manifest retaining `configuration`, the active profile's runtime metadata (`entrypoint`, `dependencies`, `dynamic_libraries`), `supported_platforms`, and `native_library_checksums` (omitting unrelated profiles, `sources`, `natives`, hooks, and compile knobs; `manifest.toml` supported as legacy fallback). |
+| `manifest.yaml` | **Yes** | Minimal packaged manifest retaining `configuration`, the active profile's runtime metadata (`kind`, `entrypoint`, `dependencies`, `dynamic_libraries`), `supported_platforms`, and `native_library_checksums` (omitting unrelated profiles, `sources`, `natives`, hooks, and compile knobs; `manifest.toml` supported as legacy fallback). |
 | `binaries.slxb` | **Yes** | Single compiled bytecode binary container produced during project build located at the package root (without duplicate `bin/<name>.slxb` copies). |
 | `bin/<target>/` | Optional | Shared libraries loaded automatically by the runtime VM for the host architecture into the native registry. |
 | `resources/` | Optional | Static asset files mounted as the application resource root. |
@@ -114,7 +114,7 @@ When executing an `.slxp` package:
    - **Linux / macOS**: `/tmp/solix_pac/<app_name>_<sha256_short>/`
    - **Windows**: `%TEMP%\solix_pac\<app_name>_<sha256_short>\`
 3. If an identical package was previously unpacked and remains unmodified, extraction is skipped and execution begins immediately ($O(1)$ startup).
-4. All companion native shared libraries matching `__native_*` in `bin/<host_target>/` are automatically registered into `RuntimeOptions::native_libraries`.
+4. All companion native shared libraries matching `__native_*` in `bin/<target_triple>/` are automatically registered into `RuntimeOptions::native_libraries`.
 5. The `resources/` directory is mounted into `RuntimeOptions::resource_directory` and exported as `SOLIX_RESOURCE_ROOT`.
 6. The VM boots and executes the bundled root `binaries.slxb`.
 
@@ -128,7 +128,7 @@ To read bundled assets from inside your Solix program, import `solix.io.Resource
 import solix.core.String;
 import solix.io.Resource;
 
-class Main {
+public class Main {
     public static int32 main() {
         if (Resource::exists("config.json")) {
             String config_text = Resource::read_to_string("config.json");

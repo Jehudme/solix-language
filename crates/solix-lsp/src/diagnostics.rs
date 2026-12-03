@@ -5,7 +5,7 @@
 use solix_common::Span;
 use solix_compilation::phases::binder::symbols::SymbolTable;
 use solix_compilation::phases::parser::statements::{Declaration, ProgramAst, Statement};
-use solix_compilation::{BindingError, LexingError, ParsingError};
+use solix_compilation::{BindingError, CompilationDiagnostic, LexingError, ParsingError};
 use tower_lsp::lsp_types::{
     CodeDescription, Diagnostic, DiagnosticSeverity, DiagnosticTag, NumberOrString, Position,
     Range, Url,
@@ -96,7 +96,7 @@ pub fn make_code_description(error_code: &str) -> Option<CodeDescription> {
     let is_binder_300_code = error_code
         .strip_prefix('E')
         .and_then(|num_str| num_str.parse::<u32>().ok())
-        .is_some_and(|code_num| (301..=316).contains(&code_num));
+        .is_some_and(|code_num| (301..=328).contains(&code_num));
     let page = if error_code.starts_with("E00") {
         "lexer-errors.md"
     } else if error_code.starts_with("E01") {
@@ -186,6 +186,48 @@ pub fn binding_error_to_diagnostic(source_text: &str, error: &BindingError) -> D
         related_information: None,
         tags: None,
         data: None,
+    }
+}
+
+/// Converts a generic [`CompilationDiagnostic`] into an LSP [`Diagnostic`].
+#[must_use]
+pub fn compilation_diagnostic_to_lsp(
+    source_text: &str,
+    diagnostic: &CompilationDiagnostic,
+) -> Diagnostic {
+    match diagnostic {
+        CompilationDiagnostic::Lex(lex_err) => lexing_error_to_diagnostic(source_text, lex_err),
+        CompilationDiagnostic::Parse(parse_err) => {
+            parsing_error_to_diagnostic(source_text, parse_err)
+        }
+        CompilationDiagnostic::Bind(bind_err) => binding_error_to_diagnostic(source_text, bind_err),
+        CompilationDiagnostic::Located(located) => {
+            compilation_diagnostic_to_lsp(source_text, &located.diagnostic)
+        }
+        _ => {
+            let error_code = diagnostic.error_code();
+            let range = if let Some(source_span) = diagnostic.source_span() {
+                let start_offset = source_span.offset();
+                let end_offset = start_offset + source_span.len();
+                Range {
+                    start: byte_offset_to_position(source_text, start_offset),
+                    end: byte_offset_to_position(source_text, end_offset),
+                }
+            } else {
+                Range::new(Position::new(0, 0), Position::new(0, 0))
+            };
+            Diagnostic {
+                range,
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: Some(NumberOrString::String(error_code.to_string())),
+                code_description: make_code_description(error_code),
+                source: Some("solix".to_string()),
+                message: diagnostic.to_string(),
+                related_information: None,
+                tags: None,
+                data: None,
+            }
+        }
     }
 }
 

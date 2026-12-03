@@ -245,13 +245,23 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_jit_mode(resolved_prof.jit_mode);
     }
 
+    let effective_target_kind_hint = args
+        .kind
+        .as_deref()
+        .and_then(solix_common::TargetKind::parse_str)
+        .or_else(|| effective_resolved_profile.map(|resolved| resolved.kind));
+
     let effective_entry = args.entry.or_else(|| {
         effective_resolved_profile
             .and_then(|resolved| resolved.entrypoint.clone())
             .or_else(|| {
-                parent_manifest
-                    .as_ref()
-                    .and_then(|manifest| manifest.main_entrypoint())
+                if effective_target_kind_hint == Some(solix_common::TargetKind::Library) {
+                    None
+                } else {
+                    parent_manifest
+                        .as_ref()
+                        .and_then(|manifest| manifest.main_entrypoint())
+                }
             })
     });
 
@@ -361,7 +371,8 @@ pub(crate) fn execute_compile_source_with_resolved(
         }
     }
 
-    // 6. Register explicit dependency specifications (--deps <name>@<version>) or parent manifest dependencies
+    // 6. Register explicit dependency specifications (--deps <name>@<version>) and parent manifest dependencies
+    let mut explicit_dep_names = std::collections::HashSet::new();
     for dependency_specification in &args.deps {
         let requirement =
             DependencyRequirement::parse(dependency_specification).map_err(|parse_error| {
@@ -369,16 +380,18 @@ pub(crate) fn execute_compile_source_with_resolved(
                     "Invalid dependency requirement '{dependency_specification}': {parse_error}"
                 )
             })?;
+        explicit_dep_names.insert(requirement.name.clone());
         options = options.with_dependency_spec(requirement);
     }
 
-    if args.deps.is_empty()
-        && let Some(ref manifest) = parent_manifest
-    {
+    if let Some(ref manifest) = parent_manifest {
         let resolved_deps = manifest
             .resolved_dependencies_for_profile(&args.profile)
             .unwrap_or_else(|_| manifest.resolved_dependencies());
         for resolved_dependency in resolved_deps {
+            if explicit_dep_names.contains(&resolved_dependency.package_name) {
+                continue;
+            }
             let requirement = resolved_dependency
                 .to_requirement()
                 .map_err(|parse_error| {
@@ -697,6 +710,10 @@ pub fn execute_compile_package(args: CompilePackageArgs) -> Result<()> {
         &output_path,
         args.pkg_dir.as_deref(),
         args.check,
+        args.no_verify,
+        args.time,
+        args.metrics.as_deref(),
+        false,
         args.jit.as_deref(),
         args.kind.as_deref(),
         args.embed_ast,
@@ -715,6 +732,28 @@ pub fn execute_compile_package(args: CompilePackageArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Formats manifest profile dependencies into typed `--deps` specification strings,
+/// preserving build profile (`#<profile>`) and public visibility (`:public`).
+pub(crate) fn format_manifest_dependency_specs(
+    dependencies: &std::collections::BTreeMap<String, solix_common::project::DependencySpec>,
+) -> Vec<String> {
+    dependencies
+        .iter()
+        .map(|(dep_name, dep_spec)| {
+            let base = if dep_spec.profile.is_empty() {
+                format!("{dep_name}@{}", dep_spec.version)
+            } else {
+                format!("{dep_name}@{}#{}", dep_spec.version, dep_spec.profile)
+            };
+            if dep_spec.visibility.is_public() {
+                format!("{base}:public")
+            } else {
+                base
+            }
+        })
+        .collect()
 }
 
 /// Compiles a package's sources directly into a destination binary container (`binaries.slxb`).
@@ -736,6 +775,10 @@ pub fn execute_compile_package_to_output(
         output_slxb,
         pkg_dir_override,
         check_only,
+        false,
+        false,
+        None,
+        false,
         None,
         None,
         false,
@@ -754,6 +797,10 @@ fn execute_compile_package_to_output_with_overrides(
     output_slxb: &Path,
     pkg_dir_override: Option<&Path>,
     check_only: bool,
+    no_verify_flag: bool,
+    time_flag: bool,
+    metrics_format: Option<&str>,
+    metrics_json_flag: bool,
     jit_override: Option<&str>,
     kind_override: Option<&str>,
     embed_ast_flag: bool,
@@ -817,20 +864,7 @@ fn execute_compile_package_to_output_with_overrides(
         );
     }
 
-    let mut dep_specs = Vec::new();
-    for (dep_name, dep_spec) in &resolved_profile.dependencies {
-        let base = if dep_spec.profile.is_empty() {
-            format!("{dep_name}@{}", dep_spec.version)
-        } else {
-            format!("{dep_name}@{}#{}", dep_spec.version, dep_spec.profile)
-        };
-        let formatted = if dep_spec.visibility.is_public() {
-            format!("{base}:public")
-        } else {
-            base
-        };
-        dep_specs.push(formatted);
-    }
+    let dep_specs = format_manifest_dependency_specs(&resolved_profile.dependencies);
 
     let compiler_profile = if resolved_profile.name == "test" {
         "test".to_string()
@@ -855,9 +889,9 @@ fn execute_compile_package_to_output_with_overrides(
             profile: compiler_profile,
             emit_api: None,
             check: check_only,
-            time: false,
-            metrics: None,
-            metrics_json: false,
+            time: time_flag,
+            metrics: metrics_format.map(ToOwned::to_owned),
+            metrics_json: metrics_json_flag,
             inline_threshold: resolved_profile.inline_threshold,
             entry: resolved_profile.entrypoint.clone(),
             link: if resolved_profile.is_static {
@@ -869,7 +903,7 @@ fn execute_compile_package_to_output_with_overrides(
             pkg_dir: pkg_dir_override.map(Path::to_path_buf),
             install: false,
             force: false,
-            no_verify: !resolved_profile.verify_checksum,
+            no_verify: no_verify_flag || !resolved_profile.verify_checksum,
             jit: jit_override.map(ToOwned::to_owned),
             kind: kind_override.map(ToOwned::to_owned),
             embed_ast: embed_ast_flag,

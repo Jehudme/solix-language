@@ -97,8 +97,8 @@ my_app/
 │   ├── x86_64-apple-darwin/.gitkeep
 │   └── aarch64-apple-darwin/.gitkeep
 └── natives/
-    └── __native_my_app/      # Dual-mode native bridge (Cargo or CMake with __native_* prefix)
-        ├── Cargo.toml        # Declares [lib] name = "__native_my_app" and [features] solix-native
+    └── my_app_bridge/        # Dual-mode native bridge (Cargo or CMake)
+        ├── Cargo.toml        # Declares [lib] name = "__native_my_app_bridge" and [features] solix-native
         └── src/lib.rs        # Core Rust API + #[cfg(feature = "solix-native")] bridge
 ```
 

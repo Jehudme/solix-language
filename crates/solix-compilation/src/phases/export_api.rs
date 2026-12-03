@@ -154,10 +154,10 @@ impl<'a> ApiExportContext<'a> {
             TypeAnnotation::Generic {
                 base, arguments, ..
             } => {
-                let base_str = self.format_type_annotation(base, false);
+                let base_str = self.format_type_annotation(base, erase_private_refs);
                 let args_str = arguments
                     .iter()
-                    .map(|arg| self.format_type_annotation(arg, false))
+                    .map(|arg| self.format_type_annotation(arg, erase_private_refs))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("{base_str}<{args_str}>")
@@ -167,7 +167,7 @@ impl<'a> ApiExportContext<'a> {
                 depth,
                 ..
             } => {
-                let elem_str = self.format_type_annotation(element_type, false);
+                let elem_str = self.format_type_annotation(element_type, erase_private_refs);
                 format!("{elem_str}{}", "[]".repeat(*depth))
             }
             TypeAnnotation::Tuple { elements, .. } => {
@@ -187,10 +187,10 @@ impl<'a> ApiExportContext<'a> {
                 parameters,
                 ..
             } => {
-                let ret_str = self.format_type_annotation(return_type, false);
+                let ret_str = self.format_type_annotation(return_type, erase_private_refs);
                 let params_str = parameters
                     .iter()
-                    .map(|param| self.format_type_annotation(param, false))
+                    .map(|param| self.format_type_annotation(param, erase_private_refs))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("{ret_str}(*)({params_str})")

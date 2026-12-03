@@ -16,7 +16,7 @@ The `solix.system` package exposes deep runtime telemetry, heap inspection, and 
 ## 2. API Reference
 
 ```solix
-namespace solix.system;
+package solix.system;
 
 public class Vm {
     public static int64 get_metric(int32 metric_id);

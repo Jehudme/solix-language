@@ -104,7 +104,8 @@ fn symbol_matches_entrypoint(
             !candidate.is_empty()
                 && (*candidate == target_without_arity
                     || candidate.ends_with(&format!("::{target_without_arity}"))
-                    || target_without_arity.ends_with(&format!("::{candidate}")))
+                    || (!target_without_arity.contains("::")
+                        && target_without_arity.ends_with(&format!("::{candidate}"))))
         })
     } else {
         simple_name == "main"
@@ -604,13 +605,9 @@ enum ReachableAstNode {
 fn collect_polymorphic_method_names(
     asts: &[Option<ProgramAst>],
     sources: &[String],
-    is_external_source: &[bool],
 ) -> HashSet<String> {
     let mut names = HashSet::new();
-    for (source_index, ast_opt) in asts.iter().enumerate() {
-        if *is_external_source.get(source_index).unwrap_or(&false) {
-            continue;
-        }
+    for ast_opt in asts {
         let Some(ast) = ast_opt else {
             continue;
         };
@@ -682,6 +679,7 @@ fn has_local_ast_entrypoint(context: &CompilationContext) -> bool {
                     for member in &class_decl.members {
                         if let ClassMember::Method(method_decl) = member
                             && !method_decl.modifiers.contains(&Modifier::Extern)
+                            && method_decl.modifiers.contains(&Modifier::Static)
                         {
                             let method_name =
                                 extract_span_slice(method_decl.name_span, &context.sources);
@@ -738,8 +736,7 @@ pub fn enforce_and_prune_ast(context: &mut CompilationContext) -> Result<(), Emi
     let is_external_flags: Vec<bool> = (0..context.ast.len())
         .map(|source_index| context.is_external_source(source_index as u16))
         .collect();
-    let polymorphic_names =
-        collect_polymorphic_method_names(&context.ast, &sources_snapshot, &is_external_flags);
+    let polymorphic_names = collect_polymorphic_method_names(&context.ast, &sources_snapshot);
     let configured_entrypoint = context.options.entry_point.as_deref();
 
     let mut visited_nodes: HashSet<ReachableAstNode> = HashSet::new();

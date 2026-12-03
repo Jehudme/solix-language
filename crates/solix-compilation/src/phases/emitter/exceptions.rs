@@ -75,11 +75,11 @@ impl<'ctx> Emitter<'ctx> {
             let catch_reg = self.allocator.alloc_local(var_name)?;
             self.track_reference_register(catch_reg);
 
-            let type_sym = self.get_lexeme(catch.exception_type.span()).to_string();
-            let catch_type_symbol = if type_sym.is_empty() {
+            let raw_type_sym = self.get_lexeme(catch.exception_type.span()).to_string();
+            let catch_type_symbol = if raw_type_sym.is_empty() {
                 None
             } else {
-                Some(type_sym)
+                Some(self.mangle_extern_class_symbol(&raw_type_sym))
             };
 
             self.function

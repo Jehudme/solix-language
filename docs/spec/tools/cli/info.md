@@ -70,11 +70,11 @@ License:          Apache-2.0
 
 --- Contained Files (3) ---
   • manifest.yaml (size: 335B, compressed: 238B)
-  • bin/solix.slxb (size: 1568252B, compressed: 346873B)
+  • binaries.slxb (size: 1568252B, compressed: 346873B)
   • bin/x86_64-unknown-linux-gnu/libsolixlib_native.so (size: 936336B, compressed: 350746B)
 
 --- Compiled Binaries (1) ---
-  • bin/solix.slxb (profile: release, functions: 1872, classes: 134, static: 25B, SHA-256: 7251b9e23dfbb39087b5e6e8f4f37e9715b697e2f1d8cc395ac67cff6acd2b92)
+  • binaries.slxb (profile: release, functions: 1872, classes: 134, static: 25B, SHA-256: 7251b9e23dfbb39087b5e6e8f4f37e9715b697e2f1d8cc395ac67cff6acd2b92)
 ```
 
 ### 2. Binary Container (`.slxb`) Inspection

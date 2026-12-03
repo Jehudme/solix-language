@@ -576,6 +576,10 @@ pub(crate) fn try_invoke_jit(
     };
     jit_ctx.sync_to_vm(vm);
 
+    if vm.halted {
+        return Some(Ok(()));
+    }
+
     if jit_ctx.has_trap != 0 {
         let trap = jit_ctx
             .pending_trap
@@ -863,6 +867,12 @@ unsafe fn dispatch_func_from_jit_slow(
     {
         vm.register_stack.truncate(arg_start);
         ctx.set_trap(trap);
+        return 1;
+    }
+    if vm.halted {
+        vm.register_stack.truncate(arg_start);
+        ctx.has_trap = 1;
+        ctx.pending_trap = None;
         return 1;
     }
     unsafe { finish_jit_slow_return(ctx, vm, arg_start, out_ptr, ret_type_code) }

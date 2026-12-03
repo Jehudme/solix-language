@@ -180,7 +180,25 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                         )))?;
                         continue;
                     };
-                    let _ = created_vm.push_frame(entry_id, 0, &[]);
+                    let entry_args: Vec<Value> = if created_vm
+                        .context
+                        .all_functions
+                        .get(entry_id as usize)
+                        .is_some_and(|func_info| func_info.param_count >= 1)
+                    {
+                        if let Ok(arr_addr) = created_vm.heap.allocate(8, BlockTag::ArrayRef) {
+                            let _ = created_vm.heap.write_u32(arr_addr, 0);
+                            let _ = created_vm.heap.write_u8(arr_addr + 4, 8);
+                            let _ = created_vm.heap.write_u16(arr_addr + 5, 0);
+                            let _ = created_vm.heap.write_u8(arr_addr + 7, 13);
+                            vec![Value::Ref(arr_addr)]
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    let _ = created_vm.push_frame(entry_id, 0, &entry_args);
 
                     // Re-resolve any breakpoints registered before launch
                     for line_breakpoint in &mut controller.line_breakpoints {
@@ -1007,14 +1025,25 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                             .first()
                             .cloned()
                             .unwrap_or_else(|| format!("binary_{binary_idx}"));
+                        let has_source_maps = vm_ref.context.all_functions.iter().enumerate().any(
+                            |(func_idx, compiled_fn)| {
+                                !compiled_fn.source_map.is_empty()
+                                    && vm_ref
+                                        .context
+                                        .function_meta
+                                        .get(func_idx)
+                                        .is_some_and(|meta| meta.binary_id == binary_idx)
+                            },
+                        );
+                        let has_debug_symbols = loaded_binary.is_debug_profile || has_source_maps;
                         modules_list.push(Module {
                             id: dap::types::ModuleId::String(format!("mod_{binary_idx}")),
                             name: module_name,
                             path: loaded_binary.source_files.first().cloned(),
                             is_optimized: Some(!loaded_binary.is_debug_profile),
-                            is_user_code: Some(loaded_binary.is_debug_profile),
+                            is_user_code: Some(has_debug_symbols),
                             version: Some("2.0".to_string()),
-                            symbol_status: Some(if loaded_binary.is_debug_profile {
+                            symbol_status: Some(if has_debug_symbols {
                                 "Debug Symbols Loaded".to_string()
                             } else {
                                 "Release Optimized (Skipped)".to_string()
@@ -1185,6 +1214,20 @@ fn find_enclosing_project_root(target_path: &Path) -> Option<PathBuf> {
     None
 }
 
+fn collect_slx_files_recursive(dir: &Path, result: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        if entry_path.is_dir() {
+            collect_slx_files_recursive(&entry_path, result);
+        } else if entry_path.extension().and_then(|ext| ext.to_str()) == Some("slx") {
+            result.push(entry_path);
+        }
+    }
+}
+
 /// Sets up binary programs and runtime options for the given launch target.
 pub fn setup_runtime_for_target(
     target_path: &Path,
@@ -1233,16 +1276,15 @@ pub fn setup_runtime_for_target(
 
         let mut collected_sources = vec![(target_path.display().to_string(), source_content)];
         let project_root = find_enclosing_project_root(target_path);
-        // If part of an enclosing project, add sibling source files from src/
+        // If part of an enclosing project, recursively add sibling source files from src/
         if let Some(ref root_dir) = project_root {
             let src_directory = root_dir.join("src");
-            if src_directory.is_dir()
-                && let Ok(read_dir) = fs::read_dir(src_directory)
-            {
-                for entry_result in read_dir.flatten() {
-                    let sibling_path = entry_result.path();
+            if src_directory.is_dir() {
+                let mut sibling_paths = Vec::new();
+                collect_slx_files_recursive(&src_directory, &mut sibling_paths);
+                sibling_paths.sort();
+                for sibling_path in sibling_paths {
                     if sibling_path != target_path
-                        && sibling_path.extension().and_then(|ext| ext.to_str()) == Some("slx")
                         && let Ok(sibling_content) = fs::read_to_string(&sibling_path)
                     {
                         collected_sources
@@ -1279,6 +1321,27 @@ pub fn setup_runtime_for_target(
             .with_profile(solix_compilation::BuildProfile::Debug)
             .with_package_metadata(&package_name, package_version, "")
             .with_solver(solver);
+        if let Some(ref manifest) = manifest_package {
+            let debug_profile = manifest
+                .resolve_profile("debug")
+                .or_else(|_| manifest.resolve_profile("release"));
+            if let Ok(resolved_profile) = debug_profile {
+                compilation_options = compilation_options
+                    .with_target_kind(resolved_profile.kind)
+                    .with_entry_point(resolved_profile.entrypoint.clone());
+                for resolved_dep in resolved_profile.resolved_dependencies() {
+                    if let Ok(req) = resolved_dep.to_requirement() {
+                        compilation_options = compilation_options.with_dependency_spec(req);
+                    }
+                }
+            } else {
+                for resolved_dep in manifest.resolved_dependencies() {
+                    if let Ok(req) = resolved_dep.to_requirement() {
+                        compilation_options = compilation_options.with_dependency_spec(req);
+                    }
+                }
+            }
+        }
         for (source_name, content) in collected_sources {
             compilation_options = compilation_options.with_source(source_name, content);
         }

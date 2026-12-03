@@ -376,6 +376,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 || single_target.extension().is_some_and(|extension| {
                     !extension.eq_ignore_ascii_case("slx")
                         && !extension.eq_ignore_ascii_case("slxb")
+                        && !extension.eq_ignore_ascii_case("slxp")
                         && !extension.eq_ignore_ascii_case("slxarc")
                         && !extension.eq_ignore_ascii_case("slxpac")
                 }));
@@ -617,6 +618,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             .with_package_metadata(&inferred_package_name, package_version, "")
             .with_inline_threshold(args.inline_threshold)
             .with_emit_export_metadata(false)
+            .with_verify_checksums(!args.no_verify)
             .with_solver(solver.clone());
 
         let _ = needs_packages_or_manifest;
@@ -633,7 +635,14 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 manifest.resolve_profile(target_profile).ok()
             };
             if let Some(ref resolved_profile) = resolved_profile_config {
+                let link_mode = if resolved_profile.is_static {
+                    solix_compilation::LinkMode::Static
+                } else {
+                    solix_compilation::LinkMode::Dynamic
+                };
                 compilation_options = compilation_options
+                    .with_link_mode(link_mode)
+                    .with_inline_threshold(resolved_profile.inline_threshold)
                     .with_debug_symbols(resolved_profile.debug_symbols)
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
                     .with_jit_mode(resolved_profile.jit_mode);

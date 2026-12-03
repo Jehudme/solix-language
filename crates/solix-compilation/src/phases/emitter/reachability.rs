@@ -309,16 +309,11 @@ impl<'program> StaticLinker<'program> {
         let normalized = normalize_symbol(class_symbol);
         let base_symbol = normalized.split('<').next().unwrap_or(&normalized).trim();
         let visited_key = if hashed_dep.is_some() {
-            class_symbol
-                .split('<')
-                .next()
-                .unwrap_or(class_symbol)
-                .trim()
-                .to_string()
+            class_symbol.trim().to_string()
         } else if let Some(dep_idx) = effective_preferred_dep {
-            format!("dep#{dep_idx}::{base_symbol}")
+            format!("dep#{dep_idx}::{normalized}")
         } else {
-            base_symbol.to_string()
+            normalized.clone()
         };
         if base_symbol.is_empty() || !self.visited_type_symbols.insert(visited_key) {
             return;
@@ -330,7 +325,8 @@ impl<'program> StaticLinker<'program> {
                 .classes
                 .iter()
                 .find(|candidate| {
-                    normalize_symbol(&candidate.symbol) == base_symbol
+                    normalize_symbol(&candidate.symbol) == normalized
+                        || normalize_symbol(&candidate.symbol) == base_symbol
                         || class_symbol_matches(&candidate.symbol, base_symbol)
                 })
                 .map(|candidate| candidate.vtable_id)
@@ -346,7 +342,8 @@ impl<'program> StaticLinker<'program> {
                 .classes
                 .iter()
                 .find(|candidate| {
-                    normalize_symbol(&candidate.symbol) == base_symbol
+                    normalize_symbol(&candidate.symbol) == normalized
+                        || normalize_symbol(&candidate.symbol) == base_symbol
                         || class_symbol_matches(&candidate.symbol, base_symbol)
                 })
                 .map(|candidate| candidate.vtable_id)
@@ -1084,9 +1081,17 @@ impl<'program> StaticLinker<'program> {
         while let Some(func_idx) = self.work_queue.pop_front() {
             let return_type = self.program.functions[func_idx].return_type.clone();
             let parameter_types = self.program.functions[func_idx].parameter_types.clone();
+            let catch_type_symbols: Vec<String> = self.program.functions[func_idx]
+                .exception_handlers
+                .iter()
+                .filter_map(|handler| handler.catch_type_symbol.clone())
+                .collect();
             self.import_dep_classes_for_type(&return_type, None);
             for param_type in parameter_types {
                 self.import_dep_classes_for_type(&param_type, None);
+            }
+            for catch_symbol in catch_type_symbols {
+                self.import_dep_class_by_name(&catch_symbol, None);
             }
 
             let instructions = self.program.functions[func_idx].instructions.clone();
@@ -1138,16 +1143,36 @@ impl<'program> StaticLinker<'program> {
                     if instruction.src2() > 0 {
                         self.enqueue_class_methods(u32::from(instruction.src2()));
                     }
-                } else if (raw_op == OpCode::TupleInstanceof as u8
-                    || raw_op == OpCode::AllocArray as u8)
-                    && (instruction.flags() & 0x80) != 0
-                {
-                    let vtable_id = u32::from(instruction.flags() & 0x7F);
+                } else if raw_op == OpCode::TupleInstanceof as u8 {
+                    let vtable_id = self
+                        .tuple_instanceof_vts
+                        .get(&(func_idx, inst_pc))
+                        .copied()
+                        .unwrap_or_else(|| {
+                            if (instruction.flags() & 0x80) != 0 {
+                                u32::from(instruction.flags() & 0x7F)
+                            } else {
+                                0
+                            }
+                        });
+                    if vtable_id > 0 {
+                        self.enqueue_class_methods(vtable_id);
+                    }
+                } else if raw_op == OpCode::AllocArray as u8 && (instruction.flags() & 0x80) != 0 {
+                    let vtable_id = if instruction.src2() > 0 {
+                        u32::from(instruction.src2())
+                    } else {
+                        u32::from(instruction.flags() & 0x7F)
+                    };
                     if vtable_id > 0 {
                         self.enqueue_class_methods(vtable_id);
                     }
                 } else if raw_op == OpCode::CallInterface as u8 {
-                    let iface_id = u32::from(instruction.call_target() >> 8);
+                    let iface_id = self
+                        .call_interface_ifaces
+                        .get(&(func_idx, inst_pc))
+                        .copied()
+                        .unwrap_or_else(|| u32::from(instruction.call_target() >> 8));
                     if iface_id > 0 {
                         self.enqueue_class_methods(iface_id);
                     }

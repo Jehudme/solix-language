@@ -317,7 +317,7 @@ The production interpreter loop (`run_fast_trap::<false, TRACK_METRICS>`) implem
 For host embeddings, game engines, and long-running interactive processes, the Solix Virtual Machine supports a reusable multi-entrypoint lifecycle:
 
 1. **Construction & One-Time Static Initialization (`VirtualMachine::new_initialized` / `VirtualMachine::try_new`):**
-   - Allocates interned string constants on the `VirtualHeap`, propagating `RuntimeError::OutOfMemory` or memory-write failures immediately rather than substituting null pointers, and executes all module `@init` initializers once (`statics_initialized = true`), populating global/static slots without invoking `main()`.
+   - Allocates interned string constants on the `VirtualHeap`, propagating `RuntimeError::OutOfMemory` or memory-write failures immediately rather than substituting null pointers, and executes dependency `@init` initializers in topological post-order (dependencies before callers, including indexed `secondary_programs`) once (`statics_initialized = true`), populating global/static slots without invoking `main()`. For typed `throw` unwinding (`execute_throw`), hashed `catch_type_symbol` targets resolve through `resolve_vtable_info` alongside unhashed fallbacks, `SetArray` reads full 16-bit element vtable IDs from array headers (`payload + 5`), and JIT slow calls propagate `vm.halted` (`OpCode::Exit`) immediately back to the host.
 2. **Successive Entrypoint Invocations (`invoke_entry`):**
    - Validates that the target entrypoint is `public` and uses primitive, `string`, or 1D primitive array parameter/return types, executing the entrypoint while preserving `static_slots` and `VirtualHeap` state across calls.
 3. **Deterministic Shutdown & Cleanup (`shutdown` & `Drop`):**

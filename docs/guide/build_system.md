@@ -98,6 +98,15 @@ Set `--target host` (or `SOLIX_TARGET_TRIPLE=host`) during local development to 
 
 ---
 
+## 6. Target Kinds, Optimization Levels & Dependency Visibility
+
+Each profile under `profiles.<name>` derives sensible defaults from `kind` and `optimization_level` (`0..=3`):
+* **`kind`**: `"executable"` (default; requires an `entrypoint` such as `Main::main` and prunes dead local declarations in release builds) or `"library"` (omits entrypoint checks, enables `embed_ast` for `SLXAST01` metadata export, and enforces package ownership `E0326`).
+* **`optimization_level` (`0..=3`)**: Derives `inline_threshold` (`0`/`4`/`8`/`16`), `debug_symbols` (`true` for `0..=1`), `static` (`true` for `>= 2`), `emit_disassembly` (`true` for `0`), `jit_mode` (`"off"` vs `"tiered"`), `strip_dead_code`, and `verify_checksum` (`opt >= 2 && !static`), all individually overridable.
+* **Dependency `visibility`**: Entries default to `"private"` (encapsulated inside your binary/library); setting `visibility: public` re-exports that dependency's public types across package boundaries and validates chains for conflicts (`E0327`) or private leaks (`E0328`).
+
+---
+
 ## Related Documentation
 * [`manifest.yaml` Wiki Reference](../wiki/manifest.md)
 * [Formal `manifest.yaml` Specification](../spec/tools/cli/manifest.md)

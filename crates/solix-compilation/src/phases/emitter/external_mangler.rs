@@ -112,7 +112,12 @@ impl ExternalSymbolMangler {
         };
 
         for dep in dependency_binaries {
-            let pkg = dep.package_name.trim().replace('.', "::");
+            let raw_pkg = if !dep.package_name.trim().is_empty() {
+                dep.package_name.as_str()
+            } else {
+                dep.export_manifest.package_name.as_str()
+            };
+            let pkg = raw_pkg.trim().replace('.', "::");
             if pkg.is_empty() {
                 continue;
             }
