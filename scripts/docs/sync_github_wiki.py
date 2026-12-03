@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """One-Way GitHub Wiki Staging Generator from Solix `docs/` Source of Truth (MS063-T10).
 
-Reads user documentation (`docs/README.md`, `docs/guide/`, `docs/wiki/`,
-`docs/spec/`, and `docs/architecture/`) directly inside the repository without
+Reads user documentation (`docs/README.md`, `docs/guide/`,
+`docs/architecture/`, and `docs/spec/`) directly inside the repository without
 moving or deleting source files, flattens filenames cleanly for GitHub Wiki,
 rewrites internal relative links, builds `Home.md` and `_Sidebar.md`, and injects
 a release-version banner guiding older-version users to their Git tag's `/docs`
@@ -18,7 +18,7 @@ import shutil
 import tomllib
 
 
-MIRROR_DIRS = ("guide", "wiki", "spec", "architecture")
+MIRROR_DIRS = ("guide", "architecture", "spec")
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 
 

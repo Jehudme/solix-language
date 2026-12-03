@@ -11,7 +11,7 @@ Thank you for contributing to the **Solix Programming Language**! We welcome bug
    git fetch origin
    git checkout -b feat/short-description origin/dev
    ```
-2. **Use Conventional Commits:** Prefix commits as `<type>(<scope>): <imperative description>` (e.g., `feat(compiler): ...`, `fix(runtime): ...`, `docs(wiki): ...`).
+2. **Use Conventional Commits:** Prefix commits as `<type>(<scope>): <imperative description>` (e.g., `feat(compiler): ...`, `fix(runtime): ...`, `docs(spec): ...`).
 3. **Verify Locally Before Opening a PR:**
    ```bash
    cargo fmt --all -- --check

@@ -74,8 +74,7 @@ def check_subcommands_documented(
 ) -> list[str]:
     """Verifies that every active CLI subcommand is documented."""
     errors: list[str] = []
-    cli_spec_directory = docs_directory / "spec" / "tools" / "cli"
-    wiki_commands_directory = docs_directory / "wiki" / "commands"
+    cli_spec_directory = docs_directory / "spec" / "toolchain" / "commands"
     cli_readme_path = cli_spec_directory / "README.md"
     root_readme_path = repo_root / "README.md"
 
@@ -92,13 +91,11 @@ def check_subcommands_documented(
 
     for subcommand_name in subcommands:
         direct_spec = cli_spec_directory / f"{subcommand_name}.md"
-        direct_wiki = wiki_commands_directory / f"{subcommand_name}.md"
-        in_cli_readme = f"`{subcommand_name}`" in cli_readme_text
-        in_root_readme = f"`solix {subcommand_name}`" in root_readme_text
+        in_cli_readme = f"`solix {subcommand_name}`" in cli_readme_text or f"`{subcommand_name}`" in cli_readme_text
+        in_root_readme = f"`solix {subcommand_name}" in root_readme_text
 
         if not (
             direct_spec.exists()
-            or direct_wiki.exists()
             or in_cli_readme
             or in_root_readme
         ):
@@ -280,31 +277,25 @@ def extract_cli_long_flags(cli_file_path: Path) -> set[str]:
 
 
 def check_cli_flag_parity(cli_file_path: Path, docs_directory: Path) -> list[str]:
-    """Verifies every non-hidden CLI flag appears in both CLI specs and command wiki docs."""
+    """Verifies every non-hidden CLI flag appears in command specifications."""
     flags = extract_cli_long_flags(cli_file_path)
     if not flags:
         return []
 
-    spec_dir = docs_directory / "spec" / "tools" / "cli"
-    wiki_dir = docs_directory / "wiki" / "commands"
-    spec_corpus = "\n".join(
+    commands_dir = docs_directory / "spec" / "toolchain" / "commands"
+    if not commands_dir.is_dir():
+        return [f"CLI command specs directory missing at '{commands_dir}'"]
+
+    commands_corpus = "\n".join(
         path.read_text(encoding="utf-8")
-        for path in sorted(spec_dir.glob("*.md"))
-    )
-    wiki_corpus = "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in sorted(wiki_dir.glob("*.md"))
+        for path in sorted(commands_dir.glob("*.md"))
     )
 
     errors: list[str] = []
     for flag in sorted(flags):
-        if flag not in spec_corpus:
+        if flag not in commands_corpus:
             errors.append(
-                f"Active CLI flag '{flag}' missing from specification docs under '{spec_dir}'"
-            )
-        if flag not in wiki_corpus:
-            errors.append(
-                f"Active CLI flag '{flag}' missing from command wiki docs under '{wiki_dir}'"
+                f"Active CLI flag '{flag}' missing from command specification docs under '{commands_dir}'"
             )
     return errors
 
@@ -373,36 +364,53 @@ def extract_codebase_error_codes(repo_root: Path) -> tuple[dict[str, list[str]],
     return codes, duplicate_errors
 
 
-def extract_documented_error_codes(errors_dir: Path) -> set[str]:
-    """Extracts documented E/R codes from heading/table definitions under docs/wiki/errors/."""
+def extract_documented_error_codes(error_sources: Path | list[Path]) -> set[str]:
+    """Extracts documented E/R codes from heading/table definitions under error spec files."""
     documented: set[str] = set()
-    if not errors_dir.is_dir():
-        return documented
+    files: list[Path] = []
+    sources = [error_sources] if isinstance(error_sources, Path) else error_sources
+    for src in sources:
+        if src.is_dir():
+            files.extend(
+                doc_file
+                for doc_file in sorted(src.glob("*.md"))
+                if doc_file.name != "README.md"
+            )
+        elif src.is_file():
+            files.append(src)
 
     entry_re = re.compile(r"(?:^###\s+`?|\|\s*\*\*`)([ER]\d{4})\b", re.M)
-    for doc_file in sorted(errors_dir.glob("*.md")):
-        if doc_file.name == "README.md":
-            continue
+    for doc_file in files:
         for match in entry_re.finditer(doc_file.read_text(encoding="utf-8")):
             documented.add(match.group(1))
     return documented
 
 
+def _error_spec_sources(docs_directory: Path) -> list[Path]:
+    return [
+        docs_directory / "spec" / "compilation" / "diagnostics",
+        docs_directory / "spec" / "compilation" / "project_config" / "manifest_errors.md",
+        docs_directory / "spec" / "runtime" / "errors",
+        docs_directory / "spec" / "solixlib" / "errors",
+    ]
+
+
 def check_error_code_parity(repo_root: Path, docs_directory: Path) -> list[str]:
-    """Verifies bidirectional parity between codebase diagnostic codes and docs/wiki/errors/."""
+    """Verifies bidirectional parity between codebase diagnostic codes and spec error catalogs."""
     active_codes, errors = extract_codebase_error_codes(repo_root)
-    errors_dir = docs_directory / "wiki" / "errors"
-    documented_codes = extract_documented_error_codes(errors_dir)
+    error_sources = _error_spec_sources(docs_directory)
+    documented_codes = extract_documented_error_codes(error_sources)
 
     missing_docs = sorted(set(active_codes) - documented_codes)
     stale_docs = sorted(documented_codes - set(active_codes))
+    errors_scope = "docs/spec/{compilation,runtime,solixlib} error catalogs"
     for code in missing_docs:
         errors.append(
-            f"Active diagnostic code '{code}' ({', '.join(active_codes[code][:2])}) is missing from '{errors_dir}'"
+            f"Active diagnostic code '{code}' ({', '.join(active_codes[code][:2])}) is missing from '{errors_scope}'"
         )
     for code in stale_docs:
         errors.append(
-            f"Stale diagnostic code '{code}' documented in '{errors_dir}' has no active definition in codebase"
+            f"Stale diagnostic code '{code}' documented in '{errors_scope}' has no active definition in codebase"
         )
     return errors
 
@@ -490,9 +498,9 @@ def extract_ffi_vm_symbols(repo_root: Path) -> set[str]:
 
 
 def check_ffi_symbol_parity(repo_root: Path, docs_directory: Path) -> list[str]:
-    """Verifies exported `solix_vm_*` symbols match `docs/wiki/ffi/c-cpp-sdk.md`."""
+    """Verifies exported `solix_vm_*` symbols match `docs/spec/runtime/ffi/c_sdk.md`."""
     expected_symbols = extract_ffi_vm_symbols(repo_root)
-    c_sdk_doc = docs_directory / "wiki" / "ffi" / "c-cpp-sdk.md"
+    c_sdk_doc = docs_directory / "spec" / "runtime" / "ffi" / "c_sdk.md"
     if not c_sdk_doc.is_file():
         return [f"FFI C SDK reference doc missing at '{c_sdk_doc}'"]
 
@@ -506,11 +514,42 @@ def check_ffi_symbol_parity(repo_root: Path, docs_directory: Path) -> list[str]:
     return errors
 
 
+def check_architecture_spec_structure(docs_directory: Path) -> list[str]:
+    """Enforces GL-0010 / GL-0012 standard headers, bidirectional refs, and no docs/wiki split."""
+    errors: list[str] = []
+    if (docs_directory / "wiki").exists():
+        errors.append("Legacy 'docs/wiki/' directory must not exist; unify specs under 'docs/spec/'")
+
+    required_markers = (
+        "**Tier**",
+        "**Architecture**",
+        "**Status**",
+        "**Last Verified**",
+        "## Summary",
+        "## References",
+        "### Uses / Redirects To",
+        "### Used By / Referenced From",
+    )
+    for tier_dir in ("architecture", "spec"):
+        base_dir = docs_directory / tier_dir
+        if not base_dir.is_dir():
+            errors.append(f"Required documentation tier directory missing: '{base_dir}'")
+            continue
+        for md_file in sorted(base_dir.rglob("*.md")):
+            text = md_file.read_text(encoding="utf-8")
+            for marker in required_markers:
+                if marker not in text:
+                    errors.append(f"{md_file}: Missing mandatory section/metadata marker '{marker}'")
+    return errors
+
+
 def main():
     repo_root = Path(__file__).resolve().parent.parent.parent
     docs_directory = repo_root / "docs"
     cli_source_file = repo_root / "crates" / "solix-toolchain" / "src" / "cli.rs"
-    manifest_doc_file = docs_directory / "spec" / "tools" / "cli" / "manifest.md"
+    manifest_doc_file = (
+        docs_directory / "spec" / "compilation" / "project_config" / "manifest_schema.md"
+    )
 
     if not docs_directory.exists():
         print(f"Error: Docs directory not found at '{docs_directory}'")
@@ -591,7 +630,15 @@ def main():
     if ffi_symbol_errors:
         all_verification_failures.extend(ffi_symbol_errors)
     else:
-        print("   [PASS] All exported solix_vm_* helpers match C/C++ SDK wiki.")
+        print("   [PASS] All exported solix_vm_* helpers match spec/runtime/ffi/c_sdk.md.")
+
+    # 9. Verify unified architecture/spec headers & bidirectional references
+    print("9. Checking standard headers, bidirectional references & unified structure...")
+    structure_errors = check_architecture_spec_structure(docs_directory)
+    if structure_errors:
+        all_verification_failures.extend(structure_errors)
+    else:
+        print("   [PASS] Unified architecture/spec headers & bidirectional references verified.")
 
     # Summary
     if all_verification_failures:

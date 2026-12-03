@@ -13,7 +13,7 @@ use tower_lsp::lsp_types::{
 
 /// Base URL for canonical repository documentation of error codes.
 pub const ERROR_WIKI_BASE_URL: &str =
-    "https://github.com/Jehudme/solix-language/blob/master/docs/wiki/errors/";
+    "https://github.com/Jehudme/solix-language/blob/master/docs/spec/";
 
 /// Converts a 0-based byte offset within a source string into an LSP 0-based [`Position`].
 ///
@@ -93,20 +93,31 @@ pub fn make_code_description_for_page(page: &str, error_code: &str) -> Option<Co
 /// Generates a canonical documentation [`CodeDescription`] for an error code if valid.
 #[must_use]
 pub fn make_code_description(error_code: &str) -> Option<CodeDescription> {
-    let is_binder_300_code = error_code
+    let parsed_e_num = error_code
         .strip_prefix('E')
-        .and_then(|num_str| num_str.parse::<u32>().ok())
-        .is_some_and(|code_num| (301..=328).contains(&code_num));
+        .and_then(|num_str| num_str.parse::<u32>().ok());
     let page = if error_code.starts_with("E00") {
-        "lexer-errors.md"
+        "compilation/diagnostics/lexer_errors.md"
     } else if error_code.starts_with("E01") {
-        "parser-errors.md"
-    } else if error_code.starts_with("E02") || is_binder_300_code {
-        "binder-errors.md"
-    } else if error_code.starts_with("E03") {
-        "runtime-errors.md"
+        "compilation/diagnostics/parser_errors.md"
+    } else if error_code.starts_with("E02")
+        || parsed_e_num.is_some_and(|code_num| (315..=328).contains(&code_num))
+    {
+        "compilation/diagnostics/binder_errors.md"
+    } else if parsed_e_num
+        .is_some_and(|code_num| (301..=314).contains(&code_num) || code_num == 9001)
+    {
+        "compilation/diagnostics/emission_errors.md"
+    } else if parsed_e_num.is_some_and(|code_num| (330..=334).contains(&code_num)) {
+        "solixlib/errors/stdlib_errors.md"
+    } else if error_code == "E0341" {
+        "runtime/errors/cycle_config.md"
+    } else if error_code.starts_with("E04") {
+        "compilation/project_config/manifest_errors.md"
+    } else if error_code.starts_with("R00") {
+        "runtime/errors/runtime_traps.md"
     } else {
-        "README.md"
+        "compilation/diagnostics/README.md"
     };
     make_code_description_for_page(page, error_code)
 }
@@ -128,7 +139,10 @@ pub fn lexing_error_to_diagnostic(source_text: &str, error: &LexingError) -> Dia
         },
         severity: Some(DiagnosticSeverity::ERROR),
         code: Some(NumberOrString::String(error_code.to_string())),
-        code_description: make_code_description_for_page("lexer-errors.md", error_code),
+        code_description: make_code_description_for_page(
+            "compilation/diagnostics/lexer_errors.md",
+            error_code,
+        ),
         source: Some("solix".to_string()),
         message: error.to_string(),
         related_information: None,
@@ -154,7 +168,10 @@ pub fn parsing_error_to_diagnostic(source_text: &str, error: &ParsingError) -> D
         },
         severity: Some(DiagnosticSeverity::ERROR),
         code: Some(NumberOrString::String(error_code.to_string())),
-        code_description: make_code_description_for_page("parser-errors.md", error_code),
+        code_description: make_code_description_for_page(
+            "compilation/diagnostics/parser_errors.md",
+            error_code,
+        ),
         source: Some("solix".to_string()),
         message: error.to_string(),
         related_information: None,
@@ -180,7 +197,10 @@ pub fn binding_error_to_diagnostic(source_text: &str, error: &BindingError) -> D
         },
         severity: Some(DiagnosticSeverity::ERROR),
         code: Some(NumberOrString::String(error_code.to_string())),
-        code_description: make_code_description_for_page("binder-errors.md", error_code),
+        code_description: make_code_description_for_page(
+            "compilation/diagnostics/binder_errors.md",
+            error_code,
+        ),
         source: Some("solix".to_string()),
         message: error.to_string(),
         related_information: None,

@@ -213,10 +213,12 @@ class StaticDocsAndWikiPortalTests(unittest.TestCase):
             )
             self.assertGreater(summary["page_count"], 50)
             self.assertTrue((out_dir / "index.html").is_file())
-            self.assertTrue((out_dir / "guide" / "01_getting_started.html").is_file())
-            self.assertTrue((out_dir / "guide" / "build_system.html").is_file())
-            self.assertTrue((out_dir / "spec" / "disassembly-format-slxasm.html").is_file())
-            self.assertTrue((out_dir / "spec" / "tools" / "cli" / "wiki.html").is_file())
+            self.assertTrue((out_dir / "guide" / "01_installation.html").is_file())
+            self.assertTrue((out_dir / "architecture" / "language.html").is_file())
+            self.assertTrue((out_dir / "architecture" / "toolchain.html").is_file())
+            self.assertTrue((out_dir / "spec" / "compilation" / "outputs" / "slxasm_disassembly.html").is_file())
+            self.assertTrue((out_dir / "spec" / "toolchain" / "commands" / "wiki.html").is_file())
+            self.assertFalse((out_dir / "wiki").exists())
             self.assertFalse((out_dir / "features").exists())
             self.assertFalse((out_dir / "overview").exists())
             self.assertFalse((out_dir / "internals").exists())
@@ -231,8 +233,8 @@ class StaticDocsAndWikiPortalTests(unittest.TestCase):
             self.assertIn('href="guide/index.html"', index_html)
             self.assertNotIn('href="guide/README.md"', index_html)
             guide_index_html = (out_dir / "guide" / "index.html").read_text(encoding="utf-8")
-            self.assertIn('href="01_getting_started.html"', guide_index_html)
-            self.assertNotIn('href="01_getting_started.md"', guide_index_html)
+            self.assertIn('href="01_installation.html"', guide_index_html)
+            self.assertNotIn('href="01_installation.md"', guide_index_html)
 
             search_js = (out_dir / "assets" / "search_index.js").read_text(encoding="utf-8")
             self.assertTrue(search_js.startswith("window.SOLIX_DOCS_INDEX = "))
@@ -666,7 +668,7 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
         self.assertEqual(len(lsp_src_violations), 1)
         self.assertEqual(
             doc_sync_check.check_trigger_matrix(
-                ["crates/solix-lsp/src/server.rs", "docs/wiki/commands/lsp.md"]
+                ["crates/solix-lsp/src/server.rs", "docs/spec/toolchain/commands/lsp.md"]
             ),
             [],
         )
@@ -792,6 +794,7 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
         self.assertEqual(verify_docs.check_error_code_parity(REPO_ROOT, REPO_ROOT / "docs"), [])
         self.assertEqual(verify_docs.check_diagnostic_message_hygiene(REPO_ROOT), [])
         self.assertEqual(verify_docs.check_ffi_symbol_parity(REPO_ROOT, REPO_ROOT / "docs"), [])
+        self.assertEqual(verify_docs.check_architecture_spec_structure(REPO_ROOT / "docs"), [])
 
         # Synthetic negative cases must be rejected cleanly.
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -801,17 +804,16 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             (root / "crates" / "solix-toolchain" / "src").mkdir(parents=True)
             (root / "crates" / "solix-runtime" / "src" / "native").mkdir(parents=True)
             (root / "ffi" / "c" / "include").mkdir(parents=True)
-            (root / "docs" / "wiki" / "errors").mkdir(parents=True)
-            (root / "docs" / "wiki" / "commands").mkdir(parents=True)
-            (root / "docs" / "wiki" / "ffi").mkdir(parents=True)
-            (root / "docs" / "spec" / "tools" / "cli").mkdir(parents=True)
+            (root / "docs" / "spec" / "compilation" / "diagnostics").mkdir(parents=True)
+            (root / "docs" / "spec" / "toolchain" / "commands").mkdir(parents=True)
+            (root / "docs" / "spec" / "runtime" / "ffi").mkdir(parents=True)
 
             # 1. Missing error code, stale doc error code, duplicate formal code, and {:?} / manifest.toml leak
             (root / "crates" / "solix-compilation" / "src" / "diagnostics" / "binding.rs").write_text(
                 '#[error("Bad: {candidates:?}")]\n#[diagnostic(code(solix::b), help("Check manifest.toml"))]\nSelf::Missing => "E0299"\nSelf::Dup => "E0299"\n',
                 encoding="utf-8",
             )
-            (root / "docs" / "wiki" / "errors" / "binder-errors.md").write_text(
+            (root / "docs" / "spec" / "compilation" / "diagnostics" / "binder_errors.md").write_text(
                 "### `E0002`: Removed Code\n",
                 encoding="utf-8",
             )
@@ -829,25 +831,24 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
                 "pub struct RunArgs {\n    #[arg(long)]\n    pub cycle_threshold: usize,\n}\n",
                 encoding="utf-8",
             )
-            (root / "docs" / "spec" / "tools" / "cli" / "run.md").write_text("# empty\n", encoding="utf-8")
-            (root / "docs" / "wiki" / "commands" / "run.md").write_text("# empty\n", encoding="utf-8")
+            (root / "docs" / "spec" / "toolchain" / "commands" / "run.md").write_text("# empty\n", encoding="utf-8")
             cli_errs = verify_docs.check_cli_flag_parity(
                 root / "crates" / "solix-toolchain" / "src" / "cli.rs", root / "docs"
             )
-            self.assertEqual(len(cli_errs), 2)
+            self.assertEqual(len(cli_errs), 1)
             self.assertTrue(all("--cycle-threshold" in msg for msg in cli_errs))
 
             # 3. Missing FFI symbol & stale term pattern
             (root / "crates" / "solix-runtime" / "src" / "native" / "ffi.rs").write_text(
                 'pub unsafe extern "C" fn solix_vm_get_field_i32() {}\n', encoding="utf-8"
             )
-            (root / "docs" / "wiki" / "ffi" / "c-cpp-sdk.md").write_text(
+            (root / "docs" / "spec" / "runtime" / "ffi" / "c_sdk.md").write_text(
                 "Uses `solix_vm_get_field` on Solix v2.0\n", encoding="utf-8"
             )
             ffi_errs = verify_docs.check_ffi_symbol_parity(root, root / "docs")
             self.assertTrue(any("solix_vm_get_field_i32" in msg for msg in ffi_errs))
             term_errs = verify_docs.check_deprecated_terms(
-                [root / "docs" / "wiki" / "ffi" / "c-cpp-sdk.md"]
+                [root / "docs" / "spec" / "runtime" / "ffi" / "c_sdk.md"]
             )
             self.assertTrue(any("solix_vm_get_field" in msg for msg in term_errs))
             self.assertTrue(any("Solix v2.0" in msg for msg in term_errs))
