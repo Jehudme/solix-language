@@ -5,30 +5,39 @@
 | **Tier** | Category Overview |
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-runtime/src/vm/jit/`](../../../../../../crates/solix-runtime/src/vm/jit/) |
+| **Source Scope** | [`crates/solix-runtime/src/vm/jit/`](../../../../../crates/solix-runtime/src/vm/jit/) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
-Optional Cranelift `0.138` native JIT engine compiling hot eligible Solix bytecode functions on `x86_64` and `aarch64`.
+
+The Cranelift JIT engine is an optional native code generator built on Cranelift `0.138` that compiles hot, statically typable Solix bytecode functions into host machine code on `x86_64` and `aarch64` non-WebAssembly targets. Rather than replacing the [Interpreter Dispatch](../interpreter.md) loop, the JIT operates as a selective accelerator: cold, variadic, exception-handling, or dynamically typed functions remain in the bytecode interpreter, while eligible hot functions transition transparently to native execution with zero source-level changes.
+
+At runtime, the JIT subsystem is divided into three tightly coordinated layers. First, [JIT Compilation Eligibility & Modes](eligibility.md) governs target-architecture gating, `JitMode::{Off, Tiered, Eager}` compilation thresholds, `JitFunctionSlot` state transitions, and fixed-point register type inference. Second, [Cranelift `0.138` IR Translation & Optimizations](codegen.md) lowers verified register operations into unboxed SSA Cranelift IR with inline bump allocation, inline ARC reference-counting fast paths, tail-recursion loops, and monomorphic vtable guards. Third, [JIT Slow-Path C-ABI Bridge (`JitContext`)](slow_path_bridge.md) defines the `#[repr(C)]` execution context and `extern "C"` trampolines that synchronize bump-allocator state, delegate complex calls or cold deallocations back to `VirtualMachine`, and propagate `VmTrap` errors cleanly.
+
+> [!NOTE]
+> Source-level debugging sessions under [DAP Launch](../../../toolchain/services/dap/launch.md) disable JIT compilation (`JitMode::Off`) so breakpoints, step hooks, and frame inspection operate deterministically on bytecode instructions.
+
+---
 
 ## JIT Subsystems
 
 | Spec | Focus |
 | :--- | :--- |
-| [Eligibility & Modes](eligibility.md) | `JitMode` policies & per-function eligibility checks |
-| [Cranelift Codegen](codegen.md) | Cranelift `0.138` lowering, tail-recursion & inline ARC fast paths |
-| [Slow-Path Bridge](slow_path_bridge.md) | `JitContext` C-ABI & slow-path runtime helpers |
+| [Eligibility & Modes](eligibility.md) | Target gating, `JitMode` thresholds, `JitFunctionSlot` states, and register type inference |
+| [Cranelift Codegen](codegen.md) | Cranelift `0.138` lowering, `BlockOptState`, inline bump allocation, ARC fast paths, and vtable guards |
+| [Slow-Path Bridge](slow_path_bridge.md) | `JitContext` layout, heap synchronization, `solix_rt_*` C-ABI trampolines, and `VmTelemetry` |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [JIT Compilation Eligibility & Modes](eligibility.md) — Documents target-gating (`x86_64`/`aarch64` non-Wasm under `jit` feature), function eligib
-- [Cranelift `0.138` IR Translation & Optimizations](codegen.md) — Specifies Cranelift `0.138` `FunctionBuilder` codegen (`MemFlagsData`, `BlockArg`, explici
-- [JIT Slow-Path C-ABI Bridge (`JitContext`)](slow_path_bridge.md) — Defines `JitContext` struct fields (`has_trap`, `vm_ptr`, `heap_ptr`, `cycle_collector_ena
-- [Memory Model](../../memory/README.md) — Inline ARC & cycle collector invariants.
+- [JIT Compilation Eligibility & Modes](eligibility.md) — Specifies target/feature gating, `JitMode::{Off, Tiered, Eager}` thresholds, and `infer_signature_and_types` rules.
+- [Cranelift `0.138` IR Translation & Optimizations](codegen.md) — Details Cranelift `0.138` `FunctionBuilder` lowering, inline bump allocation, ARC fast paths, and optimization passes.
+- [JIT Slow-Path C-ABI Bridge (`JitContext`)](slow_path_bridge.md) — Defines `JitContext`, `solix_rt_*` runtime trampolines, trap propagation, and telemetry counters.
+- [Memory Model](../../memory/README.md) — Defines `BlockHeader`, `BlockTag`, `MAX_REF_COUNT`, and cycle-collector invariants relied upon by JIT inline paths.
 
 ### Used By / Referenced From
-- [Execution Index](../README.md) — Dispatches compiled functions when present.
-- [DAP Launch](../../../toolchain/services/dap/launch.md) — Disables JIT during source debugging.
+- [Execution Index](../README.md) — Invokes `try_invoke_jit` and `try_run_entry_jit` from the VM execution pipeline.
+- [Interpreter Dispatch](../interpreter.md) — Calls into the JIT engine at call boundaries and resumes interpretation on fallback.
+- [DAP Launch](../../../toolchain/services/dap/launch.md) — Forces `JitMode::Off` when attaching the Debug Adapter Protocol controller.
