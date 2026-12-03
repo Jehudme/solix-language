@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.4.0] - 2026-12-03
+
+### Bug Fixes
+
+- *(ci)* Fix dependabot auto-merge, grouping, doc_sync_check, and BEHIND rebases
+- *(ci)* Post sticky benchmark comment directly on same-repo PRs
+
+### Continuous Integration
+
+- *(deps)* Bump zizmor-action, codeql-action, and vscode-languageclient
+
+### Documentation
+
+- *(guide)* Rewrite streamlined guides, root README, and fix relative link depths
+- *(spec)* Author unified CICD workflows, gates, benchmarks, and publishing specs
+- *(spec)* Author unified solixlib standard library specifications
+- *(spec)* Author unified toolchain CLI, store, tools, and services specs
+- *(spec)* Author unified runtime VM architecture specifications
+- *(spec)* Author unified compilation architecture specifications
+- *(spec)* Author unified language architecture specifications
+- *(architecture)* Add root hub, architecture overviews, and spec index
+- *(guidelines)* Establish common standard, 6 architecture rulesets, and audit protocol
+
+### Features
+
+- *(deps)* Upgrade cranelift workspace crates to 0.138.0
+- *(ci)* Add UTC timestamp and merge title to dev release notes
+
+### Miscellaneous Tasks
+
+- *(docs)* Update doc gates, wiki HTML builder, LSP URLs, and remove docs_legacy
+- *(docs)* Temporarily move legacy docs to docs_legacy for overhaul
+
 ## [3.3.0] - 2026-12-03
 
 ### Bug Fixes
