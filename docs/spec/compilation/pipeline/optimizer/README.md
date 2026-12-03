@@ -5,38 +5,46 @@
 | **Tier** | Category Overview |
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-compilation/src/phases/optimizer/`](../../../../../../crates/solix-compilation/src/phases/optimizer/) |
+| **Source Scope** | [`crates/solix-compilation/src/phases/optimizer/`](../../../../../crates/solix-compilation/src/phases/optimizer/) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
-Indexes AST-level and bytecode-level optimization passes executed under `optimization_level >= 1` and executable release builds.
+
+The Solix compiler organizes optimization across three coordinated stages of the compilation pipeline rather than a single monolithic pass. During semantic binding, [`GenericBlueprintRegistry`](monomorphizer.md) instantiates concrete specializations of generic classes on demand so downstream layout, type checking, and bytecode emission operate exclusively on monomorphic types with known field offsets and vtable identifiers. Before bytecode emission begins, [`AstInlinerPhase`](ast_inliner.md) expands eligible small functions, methods, and local lambdas at the AST level up to `CompilationOptions::inline_threshold`, while [`enforce_and_prune_ast`](dead_code_elimination.md) validates executable entrypoints and strips unreachable local declarations when `strip_dead_code` is enabled.
+
+After `EmitterPhase` lowers the typed AST into register-based virtual machine instructions, [`BytecodeOptimizerPhase`](bytecode_optimizer.md) executes a multi-round optimization pipeline over each `CompiledFunction`. This post-emission stage begins with flow-sensitive [escape analysis and scalar replacement](escape_analysis.md) (`apply_scalar_replacement` and `apply_arc_elision`) to eliminate non-escaping `POD` heap allocations and redundant `IncRef`/`DecRef` pairs, then converges peephole, copy-propagation, superinstruction-fusion, and [loop optimization](loop_optimization.md) passes alongside exact relative-branch and exception-table recalculation.
+
+Pass activation and aggressiveness are governed by `CompilationOptions::optimization_level` (`0..=3`), `inline_threshold`, `bytecode_optimization`, and `strip_dead_code`. When compiling `executable` targets or running static linking, post-emission reachability in `reachability.rs` complements AST pruning by rewriting external calls to direct calls and compacting vtables across linked dependencies.
+
+> [!NOTE]
+> Preset defaults for `inline_threshold`, `bytecode_optimization`, and `strip_dead_code` across debug and release builds are defined in [Optimization Presets](../../project_config/optimization_presets.md) and [Target Kinds](../../project_config/target_kinds.md).
 
 ## Optimization Passes
 
 | Pass | Phase Stage | Target |
 | :--- | :--- | :--- |
-| [AST Inliner](ast_inliner.md) | Pre-Emission AST | Expands eligible bodies up to `inline_threshold` |
-| [Monomorphizer](monomorphizer.md) | Binder / Pre-Emission | Specializes generic classes & methods |
-| [Bytecode Optimizer](bytecode_optimizer.md) | Post-Emission Bytecode | Peepholes, jump threading & modulo magic |
-| [Loop Optimization](loop_optimization.md) | Bytecode Optimizer | LICM & additive recursion lowering |
-| [Escape Analysis](escape_analysis.md) | Pre/Post-Emission | `FLAG_MOVE` & elided ARC refcount traffic |
-| [Dead Code Elimination](dead_code_elimination.md) | Emission Reachability | Strips unreachable declarations on executables |
+| [Generic Blueprint Monomorphizer](monomorphizer.md) | Binder (`GenericBlueprintRegistry`) | Specializes generic classes on demand and enforces `E0216`, `E0297`, and `E0318` |
+| [AST Function & Method Inliner](ast_inliner.md) | Pre-Emission AST (`AstInlinerPhase`) | Expands eligible bodies up to `CompilationOptions::inline_threshold` |
+| [ARC Escape Analysis & Scalar Replacement](escape_analysis.md) | Post-Emission Bytecode (`escape_analysis.rs`) | Performs `NoEscape` SRA on `POD` aggregates and elides paired `IncRef`/`DecRef` ops |
+| [Bytecode Peephole Optimizer](bytecode_optimizer.md) | Post-Emission Bytecode (`BytecodeOptimizerPhase`) | Executes copy propagation, superinstruction fusion, `ModI32Imm`, and leaf inlining |
+| [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md) | Post-Emission Bytecode (`bytecode_optimizer.rs`) | Rotates loops, hoists invariants, marks array fills, and flattens additive recursion |
+| [AST & Bytecode Dead Code Elimination](dead_code_elimination.md) | Pre-Emission & Static Linker (`ast_dce.rs`, `reachability.rs`) | Enforces `E0310` entrypoints and prunes unreachable declarations and functions |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [AST Function & Method Inliner (`ast_inliner.rs`)](ast_inliner.md) — Inlines small/eligible functions marked `inline` or below `CompilationOptions::inline_thre
-- [Generic Blueprint Monomorphizer (`monomorphizer.rs`)](monomorphizer.md) — Instantiates specialized concrete classes and methods from generic templates (`<Type>`) on
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Executes constant folding, dead jump threading, register copy propagation, post-LICM `AddB
-- [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md) — Hoists loop-invariant computations, flattens binary additive self-recursion into accumulat
-- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md) — Identifies non-escaping local temporaries and ownership transfers (`FLAG_MOVE`) to elimina
-- [AST & Bytecode Dead Code Elimination (`ast_dce.rs`, `reachability.rs`)](dead_code_elimination.md) — Prunes unreferenced classes, static globals, methods, and unreachable functions when compi
-- [Optimization Presets](../../project_config/optimization_presets.md) — Controls pass activation (`0..=3`).
-- [Target Kinds](../../project_config/target_kinds.md) — Determines `strip_dead_code` defaults.
+- [Generic Blueprint Monomorphizer (`monomorphizer.rs`)](monomorphizer.md) — Specifies on-demand generic class specialization, name mangling, bounds checking, and depth enforcement (`E0318`).
+- [AST Function & Method Inliner (`ast_inliner.rs`)](ast_inliner.md) — Specifies pre-emission AST inlining eligibility, guard-return flattening, `inline_threshold`, and `MAX_INLINE_DEPTH` bounds.
+- [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md) — Specifies `EscapeCategory` classification, scalar replacement of non-escaping `POD` objects, and ARC elision.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Specifies convergent peephole optimization, superinstruction fusion, leaf inlining, and tail-call lowering.
+- [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md) — Specifies loop rotation, loop-invariant constant hoisting, `ForLoopI32` array-fill marking, and additive recursion lowering.
+- [AST & Bytecode Dead Code Elimination (`ast_dce.rs`, `reachability.rs`)](dead_code_elimination.md) — Specifies entrypoint validation (`E0310`), AST reachability pruning, and static-linker bytecode compaction.
+- [Optimization Presets](../../project_config/optimization_presets.md) — Defines how optimization levels `0..=3` derive `inline_threshold` and `bytecode_optimization`.
+- [Target Kinds](../../project_config/target_kinds.md) — Defines how `executable` vs `library` targets derive `strip_dead_code` defaults.
 
 ### Used By / Referenced From
-- [Pipeline Index](../README.md) — Standard compilation pipeline.
-- [Emitter Index](../emitter/README.md) — Emits optimized bytecode streams.
-- [Generics Guide](../../../../guide/10_generics.md) — Monomorphization showcase.
+- [Pipeline Index](../README.md) — Places `AstInlinerPhase` and `BytecodeOptimizerPhase` within the end-to-end compilation phase sequence.
+- [Emitter Index](../emitter/README.md) — Documents `ast_dce.rs` and `reachability.rs` alongside bytecode emission and static linking.
+- [Generics Guide](../../../../guide/10_generics.md) — Provides user-facing `.slx` examples of generic classes instantiated by the monomorphizer.
