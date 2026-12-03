@@ -33,9 +33,9 @@ package my_app.core;
 ### Uses / Redirects To
 - [Declarations Index](README.md) — Parent declarations group.
 - [Static Type System](../../types.md) — Type annotations in declarations.
-- [Manifest Schema](../../compilation/project_config/manifest_schema.md) — Package name ownership rules.
+- [Manifest Schema](../../../compilation/project_config/manifest_schema.md) — Package name ownership rules.
 - [Import Declaration](import.md) — Consuming package namespaces.
-- [Binder Symbol Discovery](../../compilation/pipeline/binder/symbol_discovery.md) — Registers module symbol paths.
+- [Binder Symbol Discovery](../../../compilation/pipeline/binder/symbol_discovery.md) — Registers module symbol paths.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

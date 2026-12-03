@@ -24,7 +24,7 @@ Associates compiled AST spans and bytecode source maps with `SourceId` indices a
 ### Uses / Redirects To
 - [Inputs Index](README.md) — Parent inputs group.
 - [Pipeline Index](../pipeline/README.md) — Pipeline stages consuming inputs.
-- [Language Architecture](../../architecture/language.md) — Surface language semantics.
+- [Language Architecture](../../../architecture/language.md) — Surface language semantics.
 
 ### Used By / Referenced From
 - [Inputs Index](README.md) — Parent inputs group.

@@ -36,7 +36,7 @@ public static int32 instance_count = 0;
 - [Static Type System](../../types.md) — Type annotations in declarations.
 - [Class Declaration](class.md) — Enclosing object type.
 - [Weak Modifier](../../modifiers/weak.md) — Non-owning `weak` reference fields.
-- [Static Layout Emitter](../../compilation/pipeline/emitter/static_layout.md) — Global `static` slot indices & `@init`.
+- [Static Layout Emitter](../../../compilation/pipeline/emitter/static_layout.md) — Global `static` slot indices & `@init`.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

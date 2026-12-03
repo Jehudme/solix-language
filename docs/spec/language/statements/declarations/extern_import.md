@@ -34,7 +34,7 @@ extern import physics_lib.Body;
 - [Declarations Index](README.md) — Parent declarations group.
 - [Static Type System](../../types.md) — Type annotations in declarations.
 - [Import Declaration](import.md) — Standard module import syntax.
-- [Dependency Solver](../../compilation/dependency_system/solver.md) — Version/profile dependency graph resolution.
+- [Dependency Solver](../../../compilation/dependency_system/solver.md) — Version/profile dependency graph resolution.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

@@ -35,8 +35,8 @@ import solix.collections.List as ArrayList;
 - [Declarations Index](README.md) — Parent declarations group.
 - [Static Type System](../../types.md) — Type annotations in declarations.
 - [Package Declaration](package.md) — Target package namespace.
-- [Dependency Resolution Phase](../../compilation/pipeline/dependency_resolution.md) — Resolves imported external symbols.
-- [Visibility Rules](../../compilation/project_config/visibility_rules.md) — Rejects `private` transitive leaks (`E0327`).
+- [Dependency Resolution Phase](../../../compilation/pipeline/dependency_resolution.md) — Resolves imported external symbols.
+- [Visibility Rules](../../../compilation/project_config/visibility_rules.md) — Rejects `private` transitive leaks (`E0327`).
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

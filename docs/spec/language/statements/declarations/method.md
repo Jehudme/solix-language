@@ -37,7 +37,7 @@ public int32 add_values(int32 left_val, int32 right_val) {
 - [Static Type System](../../types.md) — Type annotations in declarations.
 - [Return Statement](../control_flow/return.md) — Returning values to callers.
 - [Entry Resolution](../../../runtime/loader/entry_resolution.md) — `Main::main` entrypoint discovery.
-- [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md) — Function bytecode & register lowering.
+- [Bytecode Emitter](../../../compilation/pipeline/emitter/bytecode_emitter.md) — Function bytecode & register lowering.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

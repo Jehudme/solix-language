@@ -37,7 +37,7 @@ public Vector2 operator +(Vector2 right_vec) {
 - [Static Type System](../../types.md) — Type annotations in declarations.
 - [Binary Expression](../../expressions/binary.md) — Dispatches binary ops to overloads.
 - [Unary Expression](../../expressions/unary.md) — Dispatches unary/inc/dec ops.
-- [Binder Call Normalization](../../compilation/pipeline/binder/call_normalization.md) — Lowers operator usage to method calls.
+- [Binder Call Normalization](../../../compilation/pipeline/binder/call_normalization.md) — Lowers operator usage to method calls.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

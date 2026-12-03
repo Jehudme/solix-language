@@ -34,7 +34,7 @@ alias IntList = solix::collections::List<int32>;
 - [Declarations Index](README.md) — Parent declarations group.
 - [Static Type System](../../types.md) — Type annotations in declarations.
 - [Static Type System](../../types.md) — Target type annotations.
-- [API Export](../../compilation/pipeline/emitter/api_export.md) — Preserves public aliases in `.slxast`.
+- [API Export](../../../compilation/pipeline/emitter/api_export.md) — Preserves public aliases in `.slxast`.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

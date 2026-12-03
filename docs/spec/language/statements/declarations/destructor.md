@@ -37,7 +37,7 @@ dtor_decl ::= "~" ClassIdent "(" ")" block ;
 - [Static Type System](../../types.md) — Type annotations in declarations.
 - [ARC Memory Model](../../../runtime/memory/arc.md) — Zero-refcount destructor invocation.
 - [Exception Unwinding](../../../runtime/memory/unwinding.md) — RAII destructor drops on `throw` unwind.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — `E0320` destructor diagnostic.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — `E0320` destructor diagnostic.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.

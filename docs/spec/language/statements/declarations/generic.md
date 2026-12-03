@@ -35,8 +35,8 @@ public class Box<ValueType> {
 ### Uses / Redirects To
 - [Declarations Index](README.md) — Parent declarations group.
 - [Static Type System](../../types.md) — Type annotations in declarations.
-- [Monomorphizer Pass](../../compilation/pipeline/optimizer/monomorphizer.md) — Compile-time concrete specialization.
-- [Binder Errors](../../compilation/diagnostics/binder_errors.md) — `E0318` generic mismatch errors.
+- [Monomorphizer Pass](../../../compilation/pipeline/optimizer/monomorphizer.md) — Compile-time concrete specialization.
+- [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — `E0318` generic mismatch errors.
 
 ### Used By / Referenced From
 - [Declarations Index](README.md) — Parent declarations group.
