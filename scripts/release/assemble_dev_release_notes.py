@@ -47,6 +47,8 @@ def assemble_dev_release_notes(
     coverage_report_path: Optional[Path] = None,
     sensitive_audit_path: Optional[Path] = None,
     changelog_preview: str = "",
+    updated_at: str = "",
+    merge_title: str = "",
 ) -> str:
     """Combines individual subsystem telemetry files into full release notes markdown."""
     benchmark_markdown = read_report_section(
@@ -65,8 +67,14 @@ def assemble_dev_release_notes(
 
     stable_reference_label = latest_stable_tag.strip() if latest_stable_tag.strip() else "Initial Release"
     formatted_changelog = changelog_preview.strip() if changelog_preview.strip() else "- Development iterations on dev trunk"
+    updated_at_label = updated_at.strip() if updated_at.strip() else "Automated CI Build"
+    merge_title_label = merge_title.strip() if merge_title.strip() else f"Commit `{commit_short_hash}`"
 
     return f"""# Solix Dev (Nightly) Build — `{commit_short_hash}`
+
+- **Last Updated (UTC):** {updated_at_label}
+- **Latest Merge / Commit:** {merge_title_label}
+- **Commit SHA:** `{commit_short_hash}`
 
 > [!NOTE]
 > This is an automated rolling development build tracking the latest verified state of the `dev` branch.
@@ -105,6 +113,8 @@ def parse_cli_arguments(argument_list: Optional[list[str]] = None) -> argparse.N
     parser.add_argument("--repo-name", type=str, default="Jehudme/solix-language", help="GitHub repository name")
     parser.add_argument("--short-sha", type=str, required=True, help="Short commit SHA")
     parser.add_argument("--latest-stable-tag", type=str, default="", help="Latest stable release tag")
+    parser.add_argument("--updated-at", type=str, default="", help="UTC build or commit timestamp")
+    parser.add_argument("--merge-title", type=str, default="", help="Latest merge PR or commit title")
     parser.add_argument("--benchmark-report", type=Path, default=None, help="Path to benchmark markdown report")
     parser.add_argument("--coverage-report", type=Path, default=None, help="Path to coverage markdown report")
     parser.add_argument("--sensitive-audit", type=Path, default=None, help="Path to sensitive audit markdown")
@@ -124,6 +134,8 @@ def main(argument_list: Optional[list[str]] = None) -> int:
         coverage_report_path=parsed_arguments.coverage_report,
         sensitive_audit_path=parsed_arguments.sensitive_audit,
         changelog_preview=parsed_arguments.changelog_preview,
+        updated_at=parsed_arguments.updated_at,
+        merge_title=parsed_arguments.merge_title,
     )
     parsed_arguments.output.parent.mkdir(parents=True, exist_ok=True)
     parsed_arguments.output.write_text(assembled_markdown, encoding="utf-8")
