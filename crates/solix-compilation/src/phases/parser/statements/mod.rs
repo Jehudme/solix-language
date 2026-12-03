@@ -6,12 +6,14 @@ pub mod control_flow;
 pub mod declarations;
 pub mod expressions;
 pub mod modules;
+pub mod span_remap;
 pub mod types;
 
 pub use control_flow::*;
 pub use declarations::*;
 pub use expressions::*;
 pub use modules::*;
+pub use span_remap::remap_program_ast_source_id;
 pub use types::*;
 
 use crate::phases::lexing::Span;

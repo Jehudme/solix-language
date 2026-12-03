@@ -2330,9 +2330,15 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
         if source_name == target_name {
             return true;
         }
+        let source_norm = source_name.replace('.', "::");
+        let target_norm = target_name.replace('.', "::");
+        if source_norm == target_norm {
+            return true;
+        }
         let source_clean = source_name.rsplit(['.', ':']).next().unwrap_or(source_name);
         let target_clean = target_name.rsplit(['.', ':']).next().unwrap_or(target_name);
-        if source_clean == target_clean {
+        let both_qualified = source_norm.contains("::") && target_norm.contains("::");
+        if !both_qualified && source_clean == target_clean {
             return true;
         }
 
