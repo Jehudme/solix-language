@@ -20,11 +20,11 @@ The Solix compiler translates source code into compact binary containers (`.slxb
 
 ### Clean and Explicit Scope Syntax
 Solix enforces clear visual separation between namespaces, types, and instance members:
-* **Scope Resolution (`::`)**: Used strictly for namespace paths, types, static methods, and enum variants (e.g. `std::io::Console::write_line`, `solix::collections::List`, `Color::RED`, `GameState::PLAYING`).
+* **Scope Resolution (`::`)**: Used strictly for namespace paths, types, static methods, and enum variants (e.g. `solix::io::Console::println`, `solix::collections::List`, `Color::RED`, `GameState::PLAYING`).
 * **Member Access (`.`)**: Used strictly for instance fields, object properties, and instance method invocations (e.g. `player.health`, `particle.update(delta_time)`).
 
 ### All-in-One Unified Toolchain
-Developing with Solix requires no external build tools, Makefiles, or complicated configuration. The single, consolidated `solix` executable manages the entire development lifecycle: package creation (`solix new package`, `solix new native`), compilation (`solix compile source`, `solix compile package`), package builds (`solix build`), execution (`solix run package`, `solix run source`), code formatting (`solix fmt`), API documentation generation (`solix doc`), bundled offline documentation (`solix wiki`), package management (`solix install`, `solix uninstall`, `solix export`, `solix list`), and editor language intelligence (`solix lsp`, `solix dap`).
+Developing with Solix requires no external build tools, Makefiles, or complicated configuration. The single, consolidated `solix` executable manages the entire development lifecycle: package creation & initialization (`solix new package`, `solix new native`, `solix init`), dependency management (`solix add`), validation (`solix check`), compilation (`solix compile source`, `solix compile package`), package builds (`solix build`), execution (`solix run package`, `solix run source`, `solix test`), code formatting (`solix fmt`), API documentation generation (`solix doc`), bundled offline documentation (`solix wiki`), package management (`solix install`, `solix uninstall`, `solix export`, `solix list`), and editor language intelligence (`solix lsp`, `solix dap`).
 
 ---
 
@@ -123,14 +123,18 @@ The single `solix` executable manages all phases of project development, compila
 | Command | Purpose | Example |
 |:---|:---|:---|
 | `solix new` | Scaffolds a new package or native project | `solix new package my_game` |
+| `solix init` | Initializes a `manifest.yaml` in an existing directory | `solix init --kind library` |
+| `solix add` | Adds or updates a dependency requirement (with optional `--visibility`) | `solix add solix@3.2.0 --visibility public` |
+| `solix check` | Runs semantic, type, and dependency checks without emitting binaries | `solix check` |
 | `solix compile` | Compiles `.slx` source files or packages into `.slxb` | `solix compile source src/main.slx -o bin/app.slxb` |
 | `solix build` | Builds a package into an isolated `.slxp` bundle with `--platform` target support | `solix build --profile release --platform x86_64-unknown-linux-gnu` |
 | `solix run` | Executes `.slxp` packages, `.slxb` binaries, or `.slx` source files | `solix run package build/release/my_game.slxp` |
+| `solix test` | Builds and executes the project `test` profile (`TestRunner::test`) | `solix test` |
 | `solix clean` | Cleans package build artifacts (`build/`) or caches (`.cache/`) | `solix clean --cache-only` |
 | `solix install` | Installs `.slxp` packages, `.slxb` binaries, or VS Code extension | `solix install package build/release/my_game.slxp` |
 | `solix uninstall` | Removes packages or binaries from the local store | `solix uninstall package raylib` |
 | `solix export` | Exports installed packages or binaries to a destination | `solix export package raylib --output dist/` |
-| `solix list` | Lists all installed items with `KIND` (`package` / `binaries`), sizes, and digests | `solix list --json` |
+| `solix list` | Lists all installed items with `KIND` (`package` / `binaries`), `TARGET` (`executable` / `library`), sizes, and digests | `solix list --json` |
 | `solix info` | Inspects container metadata, disassembly, or exported APIs | `solix info build/release/app.slxp` |
 | `solix lsp` | Starts the standard Language Server Protocol (LSP 3.17) | `solix lsp --stdio` |
 | `solix dap` | Starts the Debug Adapter Protocol (DAP) service | `solix dap --port 45678` |

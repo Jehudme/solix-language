@@ -11,7 +11,7 @@ Solix documentation is organized into four user-facing pillars plus contributor 
 | Pillar | Purpose | Target Audience | Entry Point |
 | :--- | :--- | :--- | :--- |
 | **User Guides** | Tutorials covering syntax, OOP, ARC, native FFI, build system, packaging, and editor integration | Application & library developers | [Guides Overview](guide/README.md) |
-| **Reference Wiki** | Fast dictionary lookups for all keywords, primitive types, CLI commands, and error codes (`E0000`–`R0024`) | Everyday Solix developers & IDE users | [Wiki Overview](wiki/README.md) |
+| **Reference Wiki** | Fast dictionary lookups for all keywords, primitive types, CLI commands, and error codes (`E0000`–`R0027`) | Everyday Solix developers & IDE users | [Wiki Overview](wiki/README.md) |
 | **Formal Specifications** | Normative lexical, type, ISA, `.slxasm` disassembly, `.slxb`/`.slxp` container, statement, stdlib, and CLI/LSP contracts | Compiler/VM engineers & tool authors | [Specs Overview](spec/README.md) |
 | **Architecture Deep Dives** | Internal compiler pipeline phases, binder layout/VTable passes, VirtualHeap allocator, ARC cycle collection, and zero-cost unwinding | Runtime & systems contributors | [Architecture Overview](architecture/README.md) |
 | **Engineering Guidelines** | Contributor governance, Rust safety (`GL-0011`), testing matrices, branching, and release automation | Repository maintainers & contributors | [Guidelines Overview](guidelines/README.md) |

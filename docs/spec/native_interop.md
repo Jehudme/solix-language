@@ -4,9 +4,9 @@
 
 * **Specification ID:** SPEC-0011
 * **Scope:** Native Interoperability, FFI SDKs (`ffi/c`, `ffi/rust`), ABI & Dynamic Shared Libraries (`crates/solix-runtime/src/native/`)
-* **Status:** Final Normative Standard (SDK Release `3.1.1`)
+* **Status:** Final Normative Standard (SDK Release `3.2.0`)
 * **Implementation Source:** [`crates/solix-runtime/src/native/ffi.rs`](../../crates/solix-runtime/src/native/ffi.rs)
-* **SDK Version Constant:** `SOLIX_FFI_VERSION` (`3.1.1`), `SOLIX_FFI_VERSION_MAJOR` (3)
+* **SDK Version Constant:** `SOLIX_FFI_VERSION` (`3.2.0`), `SOLIX_FFI_VERSION_MAJOR` (3)
 
 ---
 
@@ -147,9 +147,9 @@ The C/C++ FFI SDK header (`solix_ffi.h`) defines compile-time SemVer preprocesso
 
 ```c
 #define SOLIX_FFI_VERSION_MAJOR 3
-#define SOLIX_FFI_VERSION_MINOR 1
-#define SOLIX_FFI_VERSION_PATCH 1
-#define SOLIX_FFI_VERSION       "3.1.1"
+#define SOLIX_FFI_VERSION_MINOR 2
+#define SOLIX_FFI_VERSION_PATCH 0
+#define SOLIX_FFI_VERSION       "3.2.0"
 ```
 
 During initialization, native extension modules can verify that the runtime major and minor versions satisfy their structural expectations. Automated CTest suites dynamically validate that `SOLIX_FFI_VERSION` correctly formats `SOLIX_FFI_VERSION_MAJOR`, `SOLIX_FFI_VERSION_MINOR`, and `SOLIX_FFI_VERSION_PATCH` without requiring hardcoded patch numbers.

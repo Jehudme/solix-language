@@ -448,7 +448,7 @@ public class FileStream {
    }
 
    public class DerivedResource extends BaseResource {
-       public ~DerivedResource() {
+       ~DerivedResource() {
            Console::println("Derived cleaned up");
        }
    }
@@ -491,7 +491,7 @@ When a parent object containing reference-type fields is destroyed, the runtime 
 
 ```solix
 public class Buffer {
-    public ~Buffer() {
+    ~Buffer() {
         Console::println("Buffer memory released");
     }
 }
@@ -503,7 +503,7 @@ public class Worker {
         this.buffer = new Buffer();
     }
 
-    public ~Worker() {
+    ~Worker() {
         Console::println("Worker shutting down");
     }
 }

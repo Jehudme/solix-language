@@ -32,7 +32,7 @@ Each diagnostic report records the following properties:
 - `source_path`: The file path or source identifier (never empty; defaults to `<unknown>` only when no source context exists).
 - `line`: 1-indexed row number where the error was encountered.
 - `column`: 1-indexed column number pointing to the beginning of the offending token or character.
-- `code`: Structured diagnostic code (`E0001`–`E0099` Lexer, `E0100`–`E0200` Parser, `E0201`–`E0299` & `E0315`–`E0324` Binder, `E0301`–`E0314` Emission, `E0330`–`E0341` Stdlib/CLI, `E0401`–`E0405` Manifest, `R0000`–`R0027` Runtime).
+- `code`: Structured diagnostic code (`E0001`–`E0099` Lexer, `E0100`–`E0200` Parser, `E0201`–`E0299` & `E0315`–`E0328` Binder, `E0301`–`E0314` Emission, `E0330`–`E0341` Stdlib/CLI, `E0401`–`E0405` Manifest, `R0000`–`R0027` Runtime).
 - `severity`: Severity level (`ERROR`, `WARNING`, `NOTE`).
 - `message`: Clear, human-readable description of the error.
 

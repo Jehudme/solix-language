@@ -260,7 +260,7 @@ solix run src/main.slx -- --verbose --input data.txt
 To compile source files directly into a standalone binary container (`.slxb`):
 
 ```bash
-solix compile src/main.slx -o bin/hello_solix.slxb
+solix compile source src/main.slx -o bin/hello_solix.slxb
 ```
 
 Execute the compiled container:
@@ -268,19 +268,26 @@ Execute the compiled container:
 solix run bin/hello_solix.slxb
 ```
 
-### Useful Compilation Flags
-- **`--check`**: Validates syntax and semantic types without generating bytecode:
+### Useful Compilation & Check Flags
+- **`solix check` / `--check`**: Validates syntax, semantic types, dependency visibility (`E0327`/`E0328`), and root package ownership (`E0326`) without writing `.slxb` output:
   ```bash
-  solix compile src/main.slx --check
+  solix check
+  solix compile source src/main.slx --check
   ```
-- **`--static`**: Merges external dependencies statically, producing a self-contained binary:
+- **`--link static` / `--link dynamic`**: Controls whether dependencies are embedded statically (`static`) into a single binary or linked externally (`dynamic`).
+- **`--kind executable|library` & `--embed-ast` / `--strip-dead-code`**: Configures target kind (library builds embed `SLXAST01` API metadata without requiring a `main` entrypoint; executable release builds prune unreachable local declarations unless disabled).
+- **`--jit off|tiered|eager` & `--disasm`**: Configures Cranelift JIT mode stamped into the `.slxb` binary and optionally emits `.slxasm` disassembly artifacts.
+- **`--metrics`**: Prints compiler throughput and phase timings (`text` or `json`):
   ```bash
-  solix compile src/main.slx -d math_utils@0.1.0 --static -o bin/bundled.slxb
+  solix compile source src/main.slx --metrics
   ```
-- **`--metrics`**: Prints compiler throughput and phase timings:
-  ```bash
-  solix compile src/main.slx --metrics
-  ```
+
+### Dependency Visibility (`solix add --visibility`)
+Dependencies in `manifest.yaml` default to `visibility: private` (encapsulated within your crate/library). When authoring a `kind: library` package whose public API exposes types from a dependency, declare an unbroken chain of `visibility: public` via `solix add` or `manifest.yaml`:
+```bash
+solix add math_utils@0.1.0 --visibility public
+```
+If a library exports a private dependency type in a `public` signature (`E0328`) or re-exports conflicting versions along public chains (`E0327`), `solix check` and `solix build` reject the build at compile time.
 
 ---
 
@@ -307,29 +314,28 @@ Execute the package directly with `solix run`:
 solix run build/release/hello_solix.slxp
 ```
 
-The VM runtime automatically extracts the manifest, stages native libraries in memory, configures resource access, and executes the active profile's `entrypoint` method (`Main::main` by default).
+The VM runtime automatically extracts the manifest, stages native libraries in memory, configures resource access, and executes the active profile's `entrypoint` method (`Main::main` by default; omitting it on an `executable` binary raises `R0008`).
 
 ---
 
-## Running Tests (`solix run --test`)
+## Running Tests (`solix test`)
 
 Every project scaffolded by `solix new` includes a test suite in `tests/test_main.slx`:
 
 ```solix
-class TestRunner {
+public class TestRunner {
     public static int32 test() {
         return 0;
     }
 }
 ```
 
-To build and run tests:
+To build and run tests in one step:
 
 ```bash
-# Build test package
+solix test
+# Or manually build & execute the test profile:
 solix build --test
-
-# Execute test suite entrypoint
 solix run --test build/test/hello_solix.slxp
 ```
 
@@ -419,10 +425,10 @@ solix list --json
 Output:
 ```text
 Installed Solix Packages (/home/user/.solix/packages):
-NAME             VERSION    KIND     PROFILE  PLATFORMS                    SIZE       INSTALLED AT         SHA256          SOURCE
----------------- ---------- -------- -------- ---------------------------- ---------- -------------------- --------------- --------------------
-raylib           6.0.1      package  release  linux-aarch64, linux-x86_... 6.1 MB     2026-11-27T20:22:30Z 6b7598ca762a... -
-solix            2.2.1      package  release  linux-aarch64, linux-x86_... 3.5 MB     2026-11-27T20:22:30Z 7f68a3f21a59... -
+NAME             VERSION    KIND     TARGET      PROFILE  PLATFORMS                    SIZE       INSTALLED AT         SHA256          SOURCE
+---------------- ---------- -------- ----------- -------- ---------------------------- ---------- -------------------- --------------- --------------------
+raylib           6.0.1      package  library     release  linux-aarch64, linux-x86_... 6.1 MB     2026-11-27T20:22:30Z 6b7598ca762a... -
+solix            2.2.1      package  library     release  linux-aarch64, linux-x86_... 3.5 MB     2026-11-27T20:22:30Z 7f68a3f21a59... -
 ```
 
 ### 4. Inspect Packages & Modules (`solix info`)

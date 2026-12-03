@@ -27,10 +27,9 @@ ImportDeclaration
 ## 3. Semantics & Compiler Rules
 
 - After `import solix.io.Console;`, the name `Console` resolves to `solix.io.Console` within the file.
-- If two imports introduce the same simple name, the compiler raises **E0440** (`ambiguous type name`); use fully qualified names to disambiguate.
-- Unused imports generate **W0309** (`unused import`) by default.
-- Wildcard imports never cause conflicts by themselves; a conflict only arises when a simple name is ambiguous between two or more in-scope types.
-- Types in the current package and types in `solix.core` are always in scope without an explicit import.
+- If an import targets an undeclared or unresolved external package/symbol, the compiler raises **E0232** (`UndeclaredImportPackage`) or **E0201** (`UndefinedSymbol`).
+- Wildcard imports bring all public types in the named package into scope; if two imported packages conflict across public visibility chains, the compiler raises **E0327** (`VisiblePackageConflict`).
+- Types in the current package are directly visible inside the same package; types from external packages require explicit `import` declarations.
 
 ## 4. Code Examples
 
@@ -87,10 +86,10 @@ public class DataStore {
 
 | Mistake | Compiler Diagnostic |
 |---------|---------------------|
-| `import` placed after a type declaration | **E0441** `'import' declarations must appear before any type declarations` |
-| Two imports resolve to the same simple name | **E0440** `ambiguous type name 'List': imported from 'solix.collections' and 'solix.util'` |
-| Unused import | **W0309** `unused import 'solix.io.FileReader'` |
-| Importing a non-existent type or package | **E0442** `cannot resolve import 'solix.bogus.Foo'` |
+| Importing an undeclared or missing external package | **E0232** `cannot resolve imported package` |
+| Importing an undefined symbol from a package | **E0201** `undefined symbol` |
+| Re-exporting conflicting versions along `visibility: public` chains | **E0327** `visible package conflict` |
+| `import` placed after a type declaration | **E0101–E0199** Parser ordering diagnostic |
 
 ## 6. Related Keywords & Guides
 

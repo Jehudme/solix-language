@@ -313,27 +313,29 @@ public class ScopedLock {
         Console::println("Lock acquired: ".concat(this.name));
     }
 
-    public ~ScopedLock() {
+    ~ScopedLock() {
         Console::println("Lock released: ".concat(this.name));
     }
 }
 
-public void do_risky_task() {
-    ScopedLock lock = new ScopedLock("db_lock");
-    
-    // An error occurs inside the operation:
-    throw new IOException("Database connection lost");
-    
-    // Even though do_risky_task() does not catch the exception,
-    // ~ScopedLock() runs automatically during stack unwinding!
-}
+public class RiskyApp {
+    public static void do_risky_task() {
+        ScopedLock lock = new ScopedLock("db_lock");
 
-public void main() {
-    try {
-        do_risky_task();
-    } catch (IOException ex) {
-        // At this point, "Lock released: db_lock" has ALREADY executed!
-        Console::println("Handling error: ".concat(ex.get_message()));
+        // An error occurs inside the operation:
+        throw new IOException("Database connection lost");
+
+        // Even though do_risky_task() does not catch the exception,
+        // ~ScopedLock() runs automatically during stack unwinding!
+    }
+
+    public static void main() {
+        try {
+            do_risky_task();
+        } catch (IOException ex) {
+            // At this point, "Lock released: db_lock" has ALREADY executed!
+            Console::println("Handling error: ".concat(ex.get_message()));
+        }
     }
 }
 ```
@@ -350,6 +352,6 @@ This guarantees that resources (file descriptors, locks, sockets, memory buffers
 ### Further Reading
 - [`try` Keyword Reference](../wiki/keywords/control_flow/try.md): Protected execution scopes and exception interception.
 - [`throw` Keyword Reference](../wiki/keywords/control_flow/throw.md): Raising exceptions and propagating error states.
-- [Runtime Error Directory](../wiki/errors/runtime-errors.md): Complete index of runtime exception codes (`R0001`–`R0024`).
+- [Runtime Error Directory](../wiki/errors/runtime-errors.md): Complete index of runtime exception codes (`R0000`–`R0027`).
 - [Formal Exception Specification](../spec/statements/control_flow/try_catch_finally_statement.md): VM unwinding tables and cleanup opcodes.
 

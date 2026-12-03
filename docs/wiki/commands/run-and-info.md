@@ -93,8 +93,9 @@ solix info bin/app.slxb
 # Inspect a package container (manifest, files, native libraries, binaries)
 solix info build/release/my_game.slxp
 
-# Print reconstructed Solix API interface for a library
-solix info ~/.solix/packages/math_utils/1.0.0/math_utils.slxb --api
+# Print reconstructed Solix API interface for an installed or file binary
+solix info math_utils --api
+solix info ~/.solix/packages/math_utils-release@1.0.0/math_utils.slxb --api
 
 # Disassemble bytecode to inspect low-level 64-bit Register VM instructions
 solix info bin/app.slxb --disasm

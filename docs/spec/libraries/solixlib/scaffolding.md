@@ -47,6 +47,7 @@ configuration:
 
 profiles:
   release:
+    kind: library
     optimization_level: 3
     inline_threshold: 16
     debug_symbols: false
@@ -61,6 +62,7 @@ profiles:
         docker: true
 
   debug:
+    kind: library
     optimization_level: 0
     inline_threshold: 8
     debug_symbols: true
@@ -78,7 +80,7 @@ profiles:
 
 ## 4. Native Companion Plugin (`natives/solixlib_native`)
 
-The native companion library (`solixlib_native`) builds through `solix build` using the Rust FFI SDK (`solix-ffi`) and outputs platform-indexed shared libraries (`libsolixlib_native.so`, `solixlib_native.dll`, `libsolixlib_native.dylib`) under `build/<profile>/stage/bin/<target_triple>/` before packaging into the `.slxp` archive.
+The native companion library (`solixlib_native`) builds through `solix build` using the Rust FFI SDK (`solix-ffi`) and outputs `__native_*`-prefixed shared libraries (`lib__native_solixlib.so`, `__native_solixlib.dll`, `lib__native_solixlib.dylib`) under `build/.cache/stage/<profile>/bin/<target_triple>/` before packaging into the `.slxp` archive.
 
 ---
 

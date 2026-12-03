@@ -61,7 +61,7 @@ Padding bytes are inserted automatically if a field's offset does not align with
 **Example — `Rectangle` (two `float64` fields):**
 ```text
 Address - 8 : [ size: 24 bytes ]
-Address - 4 : [ BlockTag::Object (4 bits) | ref_count (28 bits) ]
+Address - 4 : [ BlockTag::Object (4 bits) | gc_color (2 bits) | ref_count (26 bits) ]
 Address + 0 : VTable ID (8 bytes)
 Address + 8 : width (8-byte float64)
 Address + 16: height (8-byte float64)
@@ -244,7 +244,7 @@ public class ScopedConnection {
     }
 
     // Destructor: runs immediately when ref_count reaches 0
-    public ~ScopedConnection() {
+    ~ScopedConnection() {
         if (this.connection_id != 0) {
             Console::println("Connection closed");
             this.connection_id = 0;
@@ -252,15 +252,16 @@ public class ScopedConnection {
     }
 }
 
-// Scoped Usage
-public void process_request() {
-    // 1. Acquired on scope entry
-    ScopedConnection conn = new ScopedConnection(101);
+public class ConnectionWorker {
+    public static void process_request() {
+        // 1. Acquired on scope entry
+        ScopedConnection conn = new ScopedConnection(101);
 
-    // 2. Used during method execution
-    do_work();
+        // 2. Used during method execution
+        do_work();
 
-    // 3. conn goes out of scope -> ~ScopedConnection() runs immediately here!
+        // 3. conn goes out of scope -> ~ScopedConnection() runs immediately here!
+    }
 }
 ```
 

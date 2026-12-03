@@ -71,7 +71,7 @@ solix new native c_bridge --project . --lang c
 Dual-mode layout ensures that:
 * **Outside `solix build`:** `cargo build` / `cargo test` and `cmake` / `ctest` compile your C, C++, or Rust library cleanly with zero Solix dependency.
 * **Inside `solix build`:** Solix automatically detects `Cargo.toml` (passing `--features solix-native` and `SOLIX_NATIVE_BUILD=1`) or `CMakeLists.txt` (passing `-DSOLIX_NATIVE_BUILD=ON` and `SOLIX_NATIVE_BUILD=1`) with zero manual `type` field in `manifest.yaml`.
-* **Standalone `solix-ffi` Crate:** The `solix-ffi` SDK located in `ffi/rust` is packaged as an independent, self-contained crate (version 3.1.1, edition 2024). It can be consumed via Git dependency or local patch in containerized compilation pipelines.
+* **Standalone `solix-ffi` Crate:** The `solix-ffi` SDK located in `ffi/rust` is packaged as an independent, self-contained crate (version 3.2.0, edition 2024). It can be consumed via Git dependency or local patch in containerized compilation pipelines.
 
 ### 3.1. Option A — Rust Native Bridge (`ffi/rust`, `solix-ffi`)
 

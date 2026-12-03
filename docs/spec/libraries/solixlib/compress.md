@@ -12,7 +12,7 @@ The `solix.compress` package provides standard buffer compression and decompress
 ## 2. API Reference
 
 ```solix
-namespace solix.compress;
+package solix.compress;
 
 public class Gzip {
     public static char[] compress(char[] data);

@@ -24,17 +24,19 @@ The `if` statement evaluates a `bool` condition and executes the body if the con
 ```solix
 import solix.io.Console;
 
-public void classify_score(int32 score) {
-    if (score >= 90) {
-        Console::println("Grade: A");
-    } else if (score >= 80) {
-        Console::println("Grade: B");
-    } else if (score >= 70) {
-        Console::println("Grade: C");
-    } else if (score >= 60) {
-        Console::println("Grade: D");
-    } else {
-        Console::println("Grade: F");
+public class ScoreClassifier {
+    public static void classify_score(int32 score) {
+        if (score >= 90) {
+            Console::println("Grade: A");
+        } else if (score >= 80) {
+            Console::println("Grade: B");
+        } else if (score >= 70) {
+            Console::println("Grade: C");
+        } else if (score >= 60) {
+            Console::println("Grade: D");
+        } else {
+            Console::println("Grade: F");
+        }
     }
 }
 ```
@@ -42,6 +44,7 @@ public void classify_score(int32 score) {
 Conditions must be of type `bool`; there is no implicit conversion from integers or pointers.
 
 ```solix
+// Inside a method or function body:
 int32 x_coord = 5;
 if (x_coord)         { }   // Compile error — int32 is not bool
 if (x_coord != 0)    { }   // Correct

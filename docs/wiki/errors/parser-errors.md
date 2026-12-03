@@ -497,20 +497,26 @@ This section documents all syntax diagnostics emitted by [`crates/solix-compilat
 * **Help:** Did you mean '{suggestion}'?
 * **Bad Code:**
   ```solix
-  public static int32 main() {
-      whilje(!WindowShouldClose()) {
-          draw_frame();
+  public class Main {
+      public static void init_audio() {}
+      public static int32 main() {
+          whilje (!WindowShouldClose()) {
+              draw_frame();
+          }
+          return 0;
       }
-      return 0;
   }
   ```
 * **Fixed Code:**
   ```solix
-  public static int32 main() {
-      while (!WindowShouldClose()) {
-          draw_frame();
+  public class Main {
+      public static void init_audio() {}
+      public static int32 main() {
+          while (!WindowShouldClose()) {
+              draw_frame();
+          }
+          return 0;
       }
-      return 0;
   }
   ```
 
