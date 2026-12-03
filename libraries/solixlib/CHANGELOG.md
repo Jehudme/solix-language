@@ -2,6 +2,16 @@
 
 All notable changes to this Solix package are documented in this file.
 
+## [2.3.0] - 2026-12-03
+
+### Bug Fixes
+
+- *(runtime,toolchain)* Resolve qualified native symbols and standalone root packages
+
+### Features
+
+- *(toolchain)* Wire --kind, --embed-ast, --strip-dead-code, info/list kind display, and lib manifests
+
 ## [2.2.1] - 2026-11-27
 
 ### Bug Fixes
