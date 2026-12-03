@@ -5,58 +5,75 @@
 | **Tier** | Category Overview |
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-lsp/src/`](../../../../../../crates/solix-lsp/src/) |
+| **Source Scope** | [`crates/solix-lsp/src/`](../../../../../crates/solix-lsp/src/) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
-Specifies every JSON-RPC capability and IDE feature implemented by `solix-lsp`.
 
-## Capabilities
+The `solix-lsp` crate implements Solix's Language Server Protocol 3.17 backend on top of `tower-lsp`, providing real-time IDE intelligence for single-file scripts and multi-file `manifest.yaml` projects. Built with `#![forbid(unsafe_code)]`, the server maintains live in-memory document overlays and debounced compilation snapshots so editors receive up-to-date diagnostics, type-aware completions, hover metadata, and structural navigation even while the user is actively typing incomplete code.
 
-- [LSP Server Protocol & Lifecycle (`server.rs`)](protocol.md) — Implements `tower-lsp` `LanguageServer` initialization, `ServerCapabilities` negotiation, incremental text document sync, and `Cargo`/store dependency loading.
-- [Workspace & Manifest Resolution (`workspace.rs`)](workspace.md) — Discovers enclosing `manifest.yaml`, loads active profile sources & dependencies using `CompilationPipeline::lsp()` with `implicit_link_dependency_binaries = false` so explicit `import` errors match CLI compilation.
-- [Context-Aware Auto-Completion (`completion.rs`)](completion.md) — Suggests scope-qualified (`::`) static members/enums, instance (`.`) members, importable packages, local symbols, and keywords.
-- [Type & Documentation Hover (`hover.rs`)](hover.md) — Displays inferred `BindingArtifacts::node_types`, resolved signatures, doc comments, and primitive/generic types under cursor spans.
-- [Call Parameter Signature Help (`signature_help.rs`)](signature_help.md) — Tracks active parameter index inside function, method, and constructor argument lists.
-- [Inline Type & Parameter Inlay Hints (`inlay_hints.rs`)](inlay_hints.md) — Renders inferred lambda types and call-argument parameter labels within editor viewports.
-- [Quick-Fix Code Actions (`code_actions.rs`)](code_actions.md) — Proposes quick fixes such as adding missing `import` declarations or correcting `::` vs `.` access diagnostics.
-- [Executable Main & Test CodeLens (`code_lens.rs`)](code_lens.md) — Emits clickable `Run` / `Debug` / `Run Test` CodeLens actions above `Main::main` and `test_*` methods.
-- [Diagnostic Mapping & Doc Anchors (`diagnostics.rs`)](diagnostics.md) — Translates `LexingError`, `ParsingError`, `BindingError`, and `ManifestError` into LSP `Diagnostic` ranges with clickable `CodeDescription` URLs pointing into `docs/spec/` error tables.
-- [Go-To Definition & References (`navigation.rs`)](navigation.md) — Resolves cross-file and library-header (`SLXAST01`) definitions and all reference spans via `resolved_symbols`.
-- [Workspace Symbol Rename (`rename.rs`)](rename.md) — Prepares and applies validated workspace edits when renaming local variables, methods, classes, and fields.
-- [Semantic Syntax Highlighting (`semantic_tokens.rs`)](semantic_tokens.md) — Classifies types, interfaces, enums, statics, functions, parameters, and modifiers into LSP delta-encoded semantic tokens.
-- [Document & Workspace Symbols (`symbols.rs`)](symbols.md) — Indexes outline hierarchies (`DocumentSymbol`) and workspace symbol search (`workspace/symbol`).
-- [Type & Call Hierarchy (`hierarchy.rs`)](hierarchy.md) — Resolves superclass/interface supertypes/subtypes and incoming/outgoing call trees.
-- [Code Folding Ranges (`folding.rs`)](folding.md) — Computes foldable regions for imports, classes, methods, blocks, and multi-line comments.
-- [Smart AST Selection Ranges (`selection_range.rs`)](selection_range.md) — Computes nested AST parent expansion ranges for smart editor selection.
-- [LSP Formatting Integration (`formatter.rs`)](formatter_integration.md) — Applies `solix-lsp` formatting rules on `textDocument/formatting` matching `solix fmt` byte-for-byte.
+At the core of the server's responsiveness is a split between immediate lexical overlays and resilient semantic caching. In [LSP Server Protocol & Lifecycle](protocol.md), incoming `didOpen`, `didChange`, and `didSave` notifications synchronize editor buffers and schedule debounced background compilation on blocking worker threads, while [Workspace & Manifest Resolution](workspace.md) drives the compiler's lexing, resilient parsing, dependency resolution, and semantic binding passes. Whenever a syntax error prevents a clean re-bind, the workspace manager retains the last-known-good `BoundSemanticSnapshot` so interactive queries like [Type & Documentation Hover](hover.md) and [Context-Aware Auto-Completion](completion.md) continue operating seamlessly.
+
+> [!IMPORTANT]
+> `solix-lsp` configures `CompilationOptions` with `implicit_link_dependency_binaries = false` during workspace analysis so that missing `import` declarations surface the exact same binding errors in the editor as during `solix build`. See [Workspace & Manifest Resolution](workspace.md) and the [Compilation Pipeline](../../../compilation/pipeline/README.md) for the underlying semantic analysis contract.
+
+## Core Protocol, Workspace & Intelligence Capabilities
+
+The capabilities below form the foundation of `solix-lsp`—handling JSON-RPC lifecycle negotiation, multi-file workspace state, diagnostic translation, type-driven code intelligence, and symbol navigation.
+
+| Capability | Source Module | Primary JSON-RPC Methods | Specification |
+| :--- | :--- | :--- | :--- |
+| **Protocol & Lifecycle** | [`server.rs`](../../../../../crates/solix-lsp/src/server.rs) | `initialize`, `initialized`, `shutdown`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didSave`, `textDocument/didClose`, `workspace/didChangeWatchedFiles` | [protocol.md](protocol.md) |
+| **Workspace & Manifest** | [`workspace.rs`](../../../../../crates/solix-lsp/src/workspace.rs) | Internal state (`WorkspaceManager`, `AnalysisSnapshot`, `BoundSemanticSnapshot`) | [workspace.md](workspace.md) |
+| **Diagnostics & Doc Anchors** | [`diagnostics.rs`](../../../../../crates/solix-lsp/src/diagnostics.rs) | `textDocument/publishDiagnostics` (push) | [diagnostics.md](diagnostics.md) |
+| **Context-Aware Completion** | [`completion.rs`](../../../../../crates/solix-lsp/src/completion.rs) | `textDocument/completion`, `completionItem/resolve` | [completion.md](completion.md) |
+| **Type & Layout Hover** | [`hover.rs`](../../../../../crates/solix-lsp/src/hover.rs) | `textDocument/hover` | [hover.md](hover.md) |
+| **Signature Help** | [`signature_help.rs`](../../../../../crates/solix-lsp/src/signature_help.rs) | `textDocument/signatureHelp` | [signature_help.md](signature_help.md) |
+| **Navigation & Links** | [`navigation.rs`](../../../../../crates/solix-lsp/src/navigation.rs) | `textDocument/definition`, `textDocument/typeDefinition`, `textDocument/implementation`, `textDocument/references`, `textDocument/documentHighlight`, `textDocument/documentLink` | [navigation.md](navigation.md) |
+| **Document & Workspace Symbols** | [`symbols.rs`](../../../../../crates/solix-lsp/src/symbols.rs) | `textDocument/documentSymbol`, `workspace/symbol` | [symbols.md](symbols.md) |
+| **Semantic Tokens** | [`semantic_tokens.rs`](../../../../../crates/solix-lsp/src/semantic_tokens.rs) | `textDocument/semanticTokens/full`, `textDocument/semanticTokens/range` | [semantic_tokens.md](semantic_tokens.md) |
+
+## Refactoring, Structural & Formatting Capabilities
+
+In addition to core analysis and navigation, `solix-lsp` exposes editor productivity features for inline hints, automated quick fixes, executable CodeLens triggers, safe workspace renaming, hierarchical browsing, and canonical formatting.
+
+| Capability | Source Module | Primary JSON-RPC Methods | Specification |
+| :--- | :--- | :--- | :--- |
+| **Inlay Hints** | [`inlay_hints.rs`](../../../../../crates/solix-lsp/src/inlay_hints.rs) | `textDocument/inlayHint` | [inlay_hints.md](inlay_hints.md) |
+| **Code Actions** | [`code_actions.rs`](../../../../../crates/solix-lsp/src/code_actions.rs) | `textDocument/codeAction` | [code_actions.md](code_actions.md) |
+| **CodeLens** | [`code_lens.rs`](../../../../../crates/solix-lsp/src/code_lens.rs) | `textDocument/codeLens` | [code_lens.md](code_lens.md) |
+| **Workspace Rename** | [`rename.rs`](../../../../../crates/solix-lsp/src/rename.rs) | `textDocument/prepareRename`, `textDocument/rename` | [rename.md](rename.md) |
+| **Call & Type Hierarchy** | [`hierarchy.rs`](../../../../../crates/solix-lsp/src/hierarchy.rs) | `textDocument/prepareCallHierarchy`, `callHierarchy/incomingCalls`, `callHierarchy/outgoingCalls`, `textDocument/prepareTypeHierarchy`, `typeHierarchy/supertypes`, `typeHierarchy/subtypes` | [hierarchy.md](hierarchy.md) |
+| **Folding Ranges** | [`folding.rs`](../../../../../crates/solix-lsp/src/folding.rs) | `textDocument/foldingRange` | [folding.md](folding.md) |
+| **Selection Ranges** | [`selection_range.rs`](../../../../../crates/solix-lsp/src/selection_range.rs) | `textDocument/selectionRange` | [selection_range.md](selection_range.md) |
+| **Formatting Integration** | [`formatter.rs`](../../../../../crates/solix-lsp/src/formatter.rs) | `textDocument/formatting`, `textDocument/rangeFormatting`, `textDocument/onTypeFormatting` | [formatter_integration.md](formatter_integration.md) |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [LSP Server Protocol & Lifecycle (`server.rs`)](protocol.md) — Implements `tower-lsp` `LanguageServer` initialization, `ServerCapabilities` negotiation, 
-- [Workspace & Manifest Resolution (`workspace.rs`)](workspace.md) — Discovers enclosing `manifest.yaml`, loads active profile sources & dependencies using `Co
-- [Context-Aware Auto-Completion (`completion.rs`)](completion.md) — Suggests scope-qualified (`::`) static members/enums, instance (`.`) members, importable p
-- [Type & Documentation Hover (`hover.rs`)](hover.md) — Displays inferred `BindingArtifacts::node_types`, resolved signatures, doc comments, and p
-- [Call Parameter Signature Help (`signature_help.rs`)](signature_help.md) — Tracks active parameter index inside function, method, and constructor argument lists.
-- [Inline Type & Parameter Inlay Hints (`inlay_hints.rs`)](inlay_hints.md) — Renders inferred lambda types and call-argument parameter labels within editor viewports.
-- [Quick-Fix Code Actions (`code_actions.rs`)](code_actions.md) — Proposes quick fixes such as adding missing `import` declarations or correcting `::` vs `.
-- [Executable Main & Test CodeLens (`code_lens.rs`)](code_lens.md) — Emits clickable `Run` / `Debug` / `Run Test` CodeLens actions above `Main::main` and `test
-- [Diagnostic Mapping & Doc Anchors (`diagnostics.rs`)](diagnostics.md) — Translates `LexingError`, `ParsingError`, `BindingError`, and `ManifestError` into LSP `Di
-- [Go-To Definition & References (`navigation.rs`)](navigation.md) — Resolves cross-file and library-header (`SLXAST01`) definitions and all reference spans vi
-- [Workspace Symbol Rename (`rename.rs`)](rename.md) — Prepares and applies validated workspace edits when renaming local variables, methods, cla
-- [Semantic Syntax Highlighting (`semantic_tokens.rs`)](semantic_tokens.md) — Classifies types, interfaces, enums, statics, functions, parameters, and modifiers into LS
-- [Document & Workspace Symbols (`symbols.rs`)](symbols.md) — Indexes outline hierarchies (`DocumentSymbol`) and workspace symbol search (`workspace/sym
-- [Type & Call Hierarchy (`hierarchy.rs`)](hierarchy.md) — Resolves superclass/interface supertypes/subtypes and incoming/outgoing call trees.
-- [Code Folding Ranges (`folding.rs`)](folding.md) — Computes foldable regions for imports, classes, methods, blocks, and multi-line comments.
-- [Smart AST Selection Ranges (`selection_range.rs`)](selection_range.md) — Computes nested AST parent expansion ranges for smart editor selection.
-- [LSP Formatting Integration (`formatter.rs`)](formatter_integration.md) — Applies `solix-lsp` formatting rules on `textDocument/formatting` matching `solix fmt` byt
-- [Compilation Pipeline](../../../compilation/pipeline/README.md) — Shared semantic analysis engine.
-- [Formatter Tool](../../tools/formatter.md) — Shared formatting implementation.
+- [LSP Server Protocol & Lifecycle](protocol.md) — Specifies `tower-lsp` initialization, `ServerCapabilities` negotiation, debounced document synchronization, and JSON-RPC request dispatch.
+- [Workspace & Manifest Resolution](workspace.md) — Specifies `WorkspaceManager`, `manifest.yaml` discovery, dependency caching, and resilient `AnalysisSnapshot` retention.
+- [Diagnostic Mapping & Doc Anchors](diagnostics.md) — Specifies UTF-16 position conversion, compiler diagnostic translation, dead-code/unused-symbol hints, and `CodeDescription` URL routing.
+- [Context-Aware Auto-Completion](completion.md) — Specifies `.` instance/postfix completion, `::` scope completion, `import` path completion, and `completionItem/resolve`.
+- [Type & Documentation Hover](hover.md) — Specifies signature formatting, ARC `sizeof`/field-offset metadata, and doc comment extraction for `textDocument/hover`.
+- [Call Parameter Signature Help](signature_help.md) — Specifies AST and lexical fallback call detection for overload-aware `textDocument/signatureHelp`.
+- [Go-To Definition & References](navigation.md) — Specifies definition chaining, type definition, implementation, references, document highlights, and `res://` document links.
+- [Document & Workspace Symbols](symbols.md) — Specifies hierarchical `DocumentSymbol` outlines and `workspace/symbol` fuzzy search.
+- [Semantic Syntax Highlighting](semantic_tokens.md) — Specifies the 17-type, 4-modifier semantic token legend and delta-encoded token emission.
+- [Inline Type & Parameter Inlay Hints](inlay_hints.md) — Specifies viewport-bounded parameter and type inlay hints.
+- [Quick-Fix Code Actions](code_actions.md) — Specifies diagnostic-driven quick fixes for imports and access delimiters.
+- [Executable Main & Test CodeLens](code_lens.md) — Specifies `Run`, `Debug`, and `Run Test` CodeLens generation.
+- [Workspace Symbol Rename](rename.md) — Specifies `prepareRename` validation and cross-file `WorkspaceEdit` generation.
+- [Type & Call Hierarchy](hierarchy.md) — Specifies call graph and class/interface inheritance hierarchy resolution.
+- [Code Folding Ranges](folding.md) — Specifies foldable AST and comment block ranges.
+- [Smart AST Selection Ranges](selection_range.md) — Specifies nested AST parent expansion ranges.
+- [LSP Formatting Integration](formatter_integration.md) — Specifies full-document, range, and on-type formatting parity with `solix fmt`.
+- [Compilation Pipeline](../../../compilation/pipeline/README.md) — Documents the underlying lexing, resilient parsing, dependency resolution, and semantic binding passes invoked by `solix-lsp`.
+- [Formatter Tool](../../tools/formatter.md) — Documents the canonical formatting engine shared with `solix fmt`.
 
 ### Used By / Referenced From
-- [Services Index](../README.md) — Parent editor services group.
-- [LSP Command](../../commands/lsp.md) — Launches server.
-- [VS Code Extension](../vscode/extension.md) — Primary LSP client.
+- [Services Index](../README.md) — Parent editor intelligence services index grouping LSP, DAP, and VS Code specifications.
+- [LSP Command](../../commands/lsp.md) — Documents the `solix lsp` CLI entrypoint that runs `run_stdio_server`.
+- [VS Code Extension](../vscode/extension.md) — Documents the primary LSP client that spawns and communicates with `solix-lsp`.
