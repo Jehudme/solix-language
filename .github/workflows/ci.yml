@@ -704,6 +704,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      issues: write
     steps:
       - name: Checkout pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -829,3 +830,48 @@ jobs:
           path: ${{ runner.temp }}/pr-bench/
           if-no-files-found: ignore
           retention-days: 1
+
+      - name: Post or update sticky PR benchmark comment
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          report_file = Path(os.environ["RUNNER_TEMP"]) / "pr-bench" / "report.md"
+          if not report_file.is_file():
+              raise SystemExit(0)
+          benchmark_markdown = report_file.read_text(encoding="utf-8")
+          comment_body = f"<!-- solix-pr-benchmark -->\n## PR Benchmark Report (vs dev)\n\n{benchmark_markdown}"
+          repository_name = os.environ["REPO_NAME"]
+          pull_request_number = os.environ["PR_NUMBER"]
+
+          try:
+              comments_raw = subprocess.check_output(
+                  ["gh", "api", "--paginate", f"repos/{repository_name}/issues/{pull_request_number}/comments"],
+                  text=True,
+              )
+              comments_payload = json.loads(comments_raw)
+              existing_comment_identifier = None
+              for current_comment in comments_payload:
+                  if "<!-- solix-pr-benchmark -->" in (current_comment.get("body") or ""):
+                      existing_comment_identifier = current_comment["id"]
+                      break
+
+              if existing_comment_identifier:
+                  subprocess.run(
+                      ["gh", "api", "--method", "PATCH", f"repos/{repository_name}/issues/comments/{existing_comment_identifier}", "-f", f"body={comment_body}"],
+                      check=True,
+                  )
+              else:
+                  subprocess.run(
+                      ["gh", "api", "--method", "POST", f"repos/{repository_name}/issues/{pull_request_number}/comments", "-f", f"body={comment_body}"],
+                      check=True,
+                  )
+          except subprocess.CalledProcessError as called_process_error:
+              print(f"[NOTICE] Unable to post benchmark comment: {called_process_error}")
+          PY
