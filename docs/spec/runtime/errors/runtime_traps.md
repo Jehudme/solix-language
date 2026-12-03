@@ -5,52 +5,144 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-runtime/src/exceptions/errors.rs`](../../../../../crates/solix-runtime/src/exceptions/errors.rs) |
+| **Source Scope** | [`crates/solix-runtime/src/exceptions/errors.rs`](../../../../crates/solix-runtime/src/exceptions/errors.rs) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
-Exhaustive reference of every `RuntimeErrorCode` (`R0000`–`R0027`) returned by `VirtualMachine` and surfaced by the Solix CLI.
 
-| Code | Rust Variant | Condition |
-| :--- | :--- | :--- |
-| **`R0000`** | `Success` | Clean zero-status completion. |
-| **`R0001`** | `OutOfMemory` | out of memory: failed to allocate {requested} bytes ({available} bytes available) |
-| **`R0002`** | `StackOverflow` | Explicit VM termination or runtime status code. |
-| **`R0003`** | `DivideByZero` | division by zero |
-| **`R0004`** | `IndexOutOfBounds` | index out of bounds: index {index} is invalid for collection of length {length} |
-| **`R0005`** | `NullReferenceAccess` | null reference dereference |
-| **`R0006`** | `InvalidCast` | invalid cast: cannot cast instance of '{from}' to '{to}' |
-| **`R0007`** | `FunctionNotFound` | function not found: '{symbol_or_id}' |
-| **`R0008`** | `EntryPointNotFound` | entry point '{symbol}' not found in loaded binaries |
-| **`R0009`** | `InvalidInstruction` | invalid instruction at PC {pc}: raw value 0x{raw:016X} |
-| **`R0010`** | `InvalidOpCode` | unrecognized opcode byte 0x{opcode:02X} at PC {pc} |
-| **`R0011`** | `InvalidFieldOffset` | invalid field offset {offset} for object of instance size {object_size} |
-| **`R0012`** | `InvalidStaticOffset` | invalid static slot offset {offset} (total static partition size {total_static}) |
-| **`R0013`** | `BinaryLoadError` | binary load error: {reason} |
-| **`R0014`** | `UserException` | unhandled exception: {message} |
-| **`R0015`** | `NativeFunctionError` | native call error in '{name}': {reason} |
-| **`R0016`** | `SecurityViolation` | security violation: {action} is prohibited in sandboxed mode |
-| **`R0017`** | `TypeMismatch` | type mismatch: expected {expected}, found {found} |
-| **`R0018`** | `AssertionFailed` | assertion failed: {message} |
-| **`R0019`** | `MemoryLeak` | memory leak detected: {unallocated_count} live allocations remaining:\n{report} |
-| **`R0020`** | `InvalidEntryPointSignature` | invalid entry point signature in '{symbol}': {reason} |
-| **`R0021`** | `ExplicitExit` | Program called exit(code) with non-zero status. |
-| **`R0022`** | `SharedLibraryError` | SharedLibraryException: Failed to load library '{path}': {reason} |
-| **`R0023`** | `DependencyError` | DependencyException: {reason} |
-| **`R0024`** | `DuplicateSymbolDefinition` | Explicit VM termination or runtime status code. |
-| **`R0025`** | `NativeLibraryChecksumMismatch` | Explicit VM termination or runtime status code. |
-| **`R0026`** | `InvalidOperand` | invalid operand for {operation}: {reason} |
-| **`R0027`** | `ArrayStoreMismatch` | Explicit VM termination or runtime status code. |
+`RuntimeError` and `RuntimeErrorCode` (`R0000`–`R0027`) form the complete, deterministic failure taxonomy of the Solix virtual machine, binary loader, and FFI subsystem. Defined under `#![forbid(unsafe_code)]` in `crates/solix-runtime/src/exceptions/errors.rs`, `RuntimeError` captures structured diagnostic context (such as requested byte counts, offending program counters, symbol names, and class vtable IDs), while `RuntimeErrorCode` projects every variant onto a stable `#[repr(i32)]` exit code (`0` through `27`) and canonical `"R00xx"` identifier.
+
+During bytecode execution, trappable conditions such as division by zero (`R0003`), out-of-bounds indexing (`R0004`), null dereference (`R0005`), invalid casts (`R0006`), or explicit `throw` statements (`R0014`) first consult the active function's exception handler table via [Stack Unwinding](../memory/unwinding.md). Only when no matching `catch` handler exists on the call stack—or when an unrecoverable loader, verification, memory-safety, or FFI error occurs—does [`VirtualMachine::run`](../embedding/virtual_machine.md) unwind to the host and return the `RuntimeError` to the embedder or CLI.
+
+> [!IMPORTANT]
+> Two `RuntimeError` variants map onto existing numeric codes rather than allocating separate numbers: `RuntimeError::Exit { code: 0 }` maps to `R0000` (`Success`), and `RuntimeError::InvalidVTableAccess` maps to `R0006` (`InvalidCast`).
+
+## Execution & Termination Codes (`R0000`–`R0027`)
+
+### `R0000` — `Success`
+
+`R0000` (exit code `0`) represents normal, trap-free completion of a Solix program. It is returned when the entry point returns `void` or `0`, or when guest code invokes `exit(0)` (`RuntimeError::Exit { code: 0 }`). No recovery action is required; host embedders calling [`VirtualMachine::execute`](../embedding/virtual_machine.md) observe `0`.
+
+### `R0001` — `OutOfMemory`
+
+`RuntimeError::OutOfMemory { requested, available }` (exit code `1`) is raised by [`VirtualHeap`](../memory/virtual_heap.md) when an allocation request (object, array, string, tuple, closure, or constant-pool string interning during `VirtualMachine::try_new`) cannot be satisfied within the configured `heap_size` capacity even after free-block coalescing. To recover, either increase `RuntimeOptions::heap_size` (default `64 MiB`), break reference cycles earlier via [`Cycle Collector`](../memory/cycle_collector.md) tuning, or reduce peak live object retention in guest code.
+
+### `R0002` — `StackOverflow`
+
+`RuntimeError::StackOverflow { current_depth, max_depth }` (exit code `2`) triggers in `VirtualMachine::push_frame` when `call_frames.len()` reaches `RuntimeOptions::max_call_stack_depth` (default `65_536`). This prevents unbounded host stack or `register_stack` growth from infinite or deeply nested recursion. Recovery requires eliminating unbounded recursion in guest code (or leveraging tail calls) or raising `max_call_stack_depth` via `RuntimeOptions::with_max_call_stack_depth` / CLI `--max-stack`.
+
+### `R0003` — `DivideByZero`
+
+`RuntimeError::DivideByZero` (exit code `3`) is raised by integer division and modulo instructions when the right-hand divisor operand evaluates to `0`. If enclosed in a `try` block, the exception is catchable through [Stack Unwinding](../memory/unwinding.md); otherwise it terminates execution. Guard divisors against zero before dividing.
+
+### `R0004` — `IndexOutOfBounds`
+
+`RuntimeError::IndexOutOfBounds { index, length }` (exit code `4`) triggers when an array, string, or tuple element access—or host register inspection via `VirtualMachine::get_reg` / `set_reg`—attempts to read or write an index `< 0` or `>= length`. Catchable in `try`/`catch`; recover by validating collection bounds against `.length` prior to indexing.
+
+### `R0005` — `NullReferenceAccess`
+
+`RuntimeError::NullReferenceAccess` (exit code `5`) is raised when bytecode attempts to read/write a field, invoke a virtual/interface method, or index an array/tuple on a `Value::Null` (or address `0`) reference, or when `VirtualMachine::current_frame` / `pop_frame` is called on an empty call stack. Catchable in guest `try`/`catch`; recover by performing null checks before dereferencing nullable references.
+
+### `R0006` — `InvalidCast`
+
+`RuntimeError::InvalidCast { from, to }` (exit code `6`) triggers on `CastCheck` when a runtime object's class (`from`) is neither identical to, a subclass of, nor an implementer of the target class/interface (`to`). `RuntimeError::InvalidVTableAccess { vtable_id }` also maps to `R0006` when a vtable lookup encounters an unregistered or out-of-range `vtable_id`. Catchable in `try`/`catch`; recover by guarding downcasts with `instanceof` before casting.
+
+### `R0007` — `FunctionNotFound`
+
+`RuntimeError::FunctionNotFound { symbol_or_id }` (exit code `7`) is raised when `VirtualMachine::push_frame`, `CallDirect`, or dynamic symbol lookup references a function ID or symbol that does not exist in `RuntimeContext::all_functions` or `symbol_to_function_id`. This typically indicates a mismatched binary or missing native registration; verify all required `.slxb` modules and host native functions are attached to `RuntimeOptions`.
+
+### `R0008` — `EntryPointNotFound`
+
+`RuntimeError::EntryPointNotFound { symbol }` (exit code `8`) occurs when [`VirtualMachine::run`](../embedding/virtual_machine.md) or `invoke_entry` cannot resolve the program's entry point (`Main::main` by default, or the symbol passed to `RuntimeOptions::with_entry_point` / CLI `--entry`). Recover by defining a `public static` entry function or specifying the exact qualified symbol via `--entry`.
+
+### `R0009` — `InvalidInstruction`
+
+`RuntimeError::InvalidInstruction { pc, raw }` (exit code `9`) triggers during decoding or [Bytecode Verification](../loader/bytecode_verifier.md) when a 64-bit instruction word at program counter `pc` has invalid operand encoding or reserved bits. Because Tier 1 verification rejects malformed binaries at `RuntimeContext::new`, `R0009` indicates a corrupted `.slxb` artifact or invalid in-memory `BinaryProgram`; recompile the source `.slx` files cleanly.
+
+### `R0010` — `InvalidOpCode`
+
+`RuntimeError::InvalidOpCode { pc, opcode }` (exit code `10`) is raised when the decoder or verifier encounters an unrecognized 8-bit `opcode` byte at `pc`. Like `R0009`, this indicates binary corruption or a compiler/runtime version mismatch; rebuild the `.slxb` binary with the matching `solix` toolchain.
+
+### `R0011` — `InvalidFieldOffset`
+
+`RuntimeError::InvalidFieldOffset { offset, object_size }` (exit code `11`) triggers in safe-mode field reads/writes or FFI field accessors when a byte `offset` falls outside `[0, object_size)` for the target object instance. Recompile dependent modules together so class layouts match across binaries.
+
+### `R0012` — `InvalidStaticOffset`
+
+`RuntimeError::InvalidStaticOffset { offset, total_static }` (exit code `12`) is raised by `GetStatic`, `SetStatic`, or `VirtualMachine::get_static` / `set_static` when `offset >= total_static`. Ensure all modules are linked into the same `RuntimeContext` so static slot relocation assigns valid global offsets.
+
+### `R0013` — `BinaryLoadError`
+
+`RuntimeError::BinaryLoadError { reason }` (exit code `13`) is emitted during `RuntimeOptions::with_binary_bytes`, `RuntimeContext::load_binary_file`, relocation, or Tier 1 verification whenever `.slxb` deserialization fails, magic/version headers are invalid, `vtable_id` exceeds `MAX_TABLE_ID` (`65_536`), or a relocated `CallInterface` interface ID exceeds `255`. Verify the `.slxb` file path, permissions, and compiler version.
+
+### `R0014` — `UserException`
+
+`RuntimeError::UserException { message }` (exit code `14`) is raised when guest Solix code executes a `throw` statement whose exception is not caught by any enclosing `try`/`catch` block along the call stack. Inspect the exception message and stack trace, or handle the exception in a `catch` block.
+
+### `R0015` — `NativeFunctionError`
+
+`RuntimeError::NativeFunctionError { name, reason }` (exit code `15`) triggers when a registered Rust `NativeFunction` or C-ABI native function fails during invocation or returns an error status. Inspect the native function `name` and `reason` in the host callback or native library implementation.
+
+### `R0016` — `SecurityViolation`
+
+`RuntimeError::SecurityViolation { action }` (exit code `16`) is raised when guest code or a builtin attempts a privileged operation (such as host filesystem access or non-sandboxed native execution) while `RuntimeOptions::sandboxed` is `true`. Disable sandbox mode only for trusted binaries, or avoid restricted host operations in sandboxed workloads.
+
+### `R0017` — `TypeMismatch`
+
+`RuntimeError::TypeMismatch { expected, found }` (exit code `17`) occurs when an instruction or host bridge receives a `Value` variant whose runtime tag does not match `expected` (for example, passing a reference where an integer is required). Recompile with type-checking enabled or fix host `invoke_entry` argument types.
+
+### `R0018` — `AssertionFailed`
+
+`RuntimeError::AssertionFailed { message }` (exit code `18`) is raised when a guest `assert` statement evaluates to `false`. Catchable in test harnesses or `try`/`catch`; inspect the assertion `message` and failing predicate.
+
+### `R0019` — `MemoryLeak`
+
+`RuntimeError::MemoryLeak { unallocated_count, report }` (exit code `19`) is returned by `VirtualMachine::verify_clean_memory()` (and `VirtualHeap::verify_clean_memory()`) during shutdown audits if live guest allocations remain unfreed after releasing `static_slots` and `interned_string_addrs`. Enable [`Cycle Collector`](../memory/cycle_collector.md) (`cycle_collector: true`) or call `collect_cycles()` before shutdown to reclaim cyclic graphs.
+
+### `R0020` — `InvalidEntryPointSignature`
+
+`RuntimeError::InvalidEntryPointSignature { symbol, param_count, reason }` (exit code `20`) triggers in `VirtualMachine::validate_cli_entry_point` (requiring `public`, `int32` or `void` return, and `()` or single `char[]`/`string[]`/`char[][]` parameter) or `VirtualMachine::invoke_entry` (requiring `public` visibility, matching `args.len()`, and primitive/`string`/1D-array types). Update the entry point signature or passed arguments to match the contract.
+
+### `R0021` — `ExplicitExit`
+
+`RuntimeError::Exit { code }` with `code != 0` maps to `R0021` (`ExplicitExit`, exit code `21`), indicating that guest code explicitly terminated the VM via `exit(code)` with a non-zero status. Inspect the guest `code` to diagnose the application-level failure.
+
+### `R0022` — `SharedLibraryError`
+
+`RuntimeError::SharedLibraryError { path, reason }` (exit code `22`) is raised by [`RuntimeContext::new`](../embedding/runtime_context.md) or `SharedLibraryLoader` when loading a native `.so`/`.dll`/`.dylib` at `path` fails (missing file, ABI incompatibility, or unresolved symbol). Verify the library path, target architecture, and exported C symbols.
+
+### `R0023` — `DependencyError`
+
+`RuntimeError::DependencyError { reason }` (exit code `23`) occurs during `verify_and_resolve_runtime_dependencies` in `RuntimeContext::new` when a required package dependency cannot be resolved by the `ModuleSolver`, fails SemVer compatibility (`PackageVersion::is_compatible_with`), or fails SHA-256 verification. Install or bundle the matching dependency version.
+
+### `R0024` — `DuplicateSymbolDefinition`
+
+`RuntimeError::DuplicateSymbolDefinition { kind, symbol, first_module, second_module }` (exit code `24`) is raised by [`RuntimeContext::new`](../embedding/runtime_context.md) when two distinct loaded modules define the same non-synthetic, non-generic static variable, class, or function `symbol`. Namespace conflicting definitions under distinct packages or remove duplicate `.slxb` inputs.
+
+### `R0025` — `NativeLibraryChecksumMismatch`
+
+`RuntimeError::NativeLibraryChecksumMismatch { path, expected, actual }` (exit code `25`) triggers in `RuntimeContext::new` when `verify_checksums` is `true` and the SHA-256 digest of the native shared library at `path` does not match `expected` from `BinaryProgram::native_library_checksums`. Rebuild or re-bundle the native library with its matching `.slxb` manifest; `--no-verify` bypasses this check only for local debugging.
+
+### `R0026` — `InvalidOperand`
+
+`RuntimeError::InvalidOperand { operation, reason }` (exit code `26`) is raised when an instruction or native helper receives an invalid operand value (such as a negative allocation length or invalid bit shift/conversion input). Validate operands in guest code prior to the operation.
+
+### `R0027` — `ArrayStoreMismatch`
+
+`RuntimeError::ArrayStoreMismatch { assigned_class, array_element_class }` (exit code `27`) triggers during array element store checks when guest code attempts to store an object instance of class `assigned_class` into an `ArrayRef` whose covariant element class `array_element_class` is not a supertype or implemented interface of `assigned_class`. Ensure stored elements are compatible with the array's runtime element type.
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Runtime Errors Index](README.md) — Parent runtime errors group.
-- [Interpreter Dispatch](../execution/interpreter.md) — Produces fast-path `VmTrap` values.
-- [Virtual Heap](../memory/virtual_heap.md) — Raises `R0001` OOM traps.
+- [Runtime Errors Index](README.md) — Parent runtime errors group indexing `R0000`–`R0027` and `E0341`.
+- [Virtual Machine Lifecycle (`VirtualMachine`)](../embedding/virtual_machine.md) — Maps `RuntimeError` into `execute()` exit codes and runs `verify_clean_memory()`.
+- [Interpreter Dispatch](../execution/interpreter.md) — Raises fast-path traps (`R0003`–`R0006`, `R0026`, `R0027`) during instruction execution.
+- [Virtual Heap](../memory/virtual_heap.md) — Raises `R0001` (`OutOfMemory`) and `R0019` (`MemoryLeak`).
+- [Stack Unwinding](../memory/unwinding.md) — Intercepts trappable `RuntimeError` values when a matching `catch` handler exists.
 
 ### Used By / Referenced From
 - [Runtime Errors Index](README.md) — Parent runtime errors group.
-- [Execution Index](../execution/README.md) — Trap conditions during execution.
+- [Execution Index](../execution/README.md) — Summarizes trap conditions encountered during bytecode dispatch.
+- [Coordinated Binary Context (`RuntimeContext`)](../embedding/runtime_context.md) — Raises loader, dependency, checksum, and duplicate-symbol traps (`R0013`, `R0022`–`R0025`).

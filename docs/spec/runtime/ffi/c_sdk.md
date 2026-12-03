@@ -5,59 +5,95 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`ffi/c/include/solix_ffi.h`](../../../../../ffi/c/include/solix_ffi.h), [`crates/solix-runtime/src/native/ffi.rs`](../../../../../crates/solix-runtime/src/native/ffi.rs) |
+| **Source Scope** | [`ffi/c/include/solix_ffi.h`](../../../../ffi/c/include/solix_ffi.h), [`ffi/c/CMakeLists.txt`](../../../../ffi/c/CMakeLists.txt), [`crates/solix-runtime/src/native/ffi.rs`](../../../../crates/solix-runtime/src/native/ffi.rs) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
-Single-header C11 / C++17 SDK exporting `SolixCValue`, `SolixVmContext`, helper constructors, and all 29 `solix_vm_*` runtime bridge helpers.
+
+The C/C++ FFI SDK (`SOLIX_FFI_VERSION` `"3.4.0"`) is a single-header C11 and C++17 interface library (`ffi/c/include/solix_ffi.h`) exposed via the CMake `INTERFACE` target `solix::ffi` (`solix_ffi`). It gives C and C++ native extensions binary-exact `SolixCValue` constructors and extractors, `SolixVmContext` sentinel validation, symbol-registration macros (`SOLIX_REGISTER_MODULE` and `SOLIX_EXPORT_NATIVES_BEGIN` / `SOLIX_EXPORT_NATIVE` / `SOLIX_EXPORT_NATIVES_END`), and 29 null-safe `static inline` `solix_vm_*` wrappers over the host runtime's C-ABI bridge.
+
+Because `solix_ffi.h` wraps every `SolixVmContext` function pointer in a `static inline` helper that checks `ctx != NULL`, verifies the underlying function pointer is non-null, and guards against zero guest addresses (`0`), C and C++ plugin authors avoid raw vtable indexing errors and unaligned layout bugs. At compile time, `solix_ffi.h` enforces `_Static_assert` (C11) or `static_assert` (C++17) invariants verifying `sizeof(SolixCValue) == 16` and exact byte offsets (`tag` at `0`, `flags` at `4`, `payload` at `8`), guaranteeing ABI parity with [ABI Contract](abi_contract.md).
 
 > [!IMPORTANT]
-> C/C++ native libraries compile as shared libraries prefixed `__native_<name>` (or `lib__native_<name>`) and link via `ffi/c/CMakeLists.txt` (`solix::ffi`).
+> C/C++ native libraries compile as shared libraries prefixed `__native_<name>` (or `lib__native_<name>`) and link against `solix::ffi` via `ffi/c/CMakeLists.txt` so [Native Library Loader](native_loader.md) discovers them automatically under `bin/<target_triple>/`.
 
-## Exported `solix_vm_*` Runtime Helpers (29)
+## CMake Target & Compiler Compliance
 
-| Helper Symbol | Contract |
-| :--- | :--- |
-| `solix_vm_context_from_ptr` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_read_bytes` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_alloc_string_len` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_alloc_string` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_read_string_alloc` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_alloc_chars` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_alloc_byte_array` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_alloc_array` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_array_len` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_array_get_u64` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_array_set_u64` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_get_class_vtable_id` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_alloc_object` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_get_field_i32` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_set_field_i32` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_read_field_u64` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_write_field_u64` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_get_field_i32_by_index` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_set_field_i32_by_index` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_get_field_i32_by_offset` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_set_field_i32_by_offset` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_read_field_u64_by_index` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_write_field_u64_by_index` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_read_field_u64_by_offset` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_write_field_u64_by_offset` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_get_metric` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_collect_cycles` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_set_cycle_threshold` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
-| `solix_vm_set_error` | Stable C-ABI vtable helper in `solix_ffi.h` & `native/ffi.rs` |
+`ffi/c/CMakeLists.txt` defines `solix_ffi` as an `INTERFACE` library aliased as `solix::ffi` that exports `ffi/c/include` and defines `SOLIX_FFI_SDK_VERSION="3.4.0"`. When `SOLIX_FFI_BUILD_TESTS` is enabled (or when `solix_ffi` is the top-level CMake project), CTest compiles `tests/test_c_ffi.c` with strict C11 (`C_STANDARD 11`, `C_EXTENSIONS OFF`) and `tests/test_cpp_ffi.cpp` with strict C++17 (`CXX_STANDARD 17`, `CXX_EXTENSIONS OFF`), enforcing `-Wall -Wextra -Werror` (or `/W4 /WX` on MSVC).
+
+For symbol visibility across platforms, `solix_ffi.h` defines `SOLIX_FFI_EXPORT` as `__declspec(dllexport)` on Windows (`_WIN32` / `__CYGWIN__`) and `__attribute__((visibility("default")))` on GCC and Clang, paired with `SOLIX_FFI_EXTERN_C` (`extern "C"` under C++) so exported entrypoints avoid C++ name mangling.
+
+## `SolixCValue` Constructors, Extractors & Registration Macros
+
+Plugin functions accept `(void* vm_context, const SolixCValue* arguments, uint32_t argument_count, SolixCValue* out_error)` (`SolixNativeFunctionPtr` / `NativeCFunctionPtr`) and construct or unpack 16-byte tagged values using inline helpers:
+
+* **Constructors:** `solix_cvalue_null()`, `solix_cvalue_bool(bool)`, `solix_cvalue_i32(int32_t)` (sign-extended to 64 bits), `solix_cvalue_i64(int64_t)`, `solix_cvalue_f64(double)` (copied via `memcpy` to avoid strict-aliasing UB), `solix_cvalue_ref(uint32_t)`, and `solix_cvalue_fnptr(uint32_t)`.
+* **Extractors & Predicates:** `solix_cvalue_is_null(SolixCValue)` (returns `true` for `SOLIX_TAG_NULL` or `SOLIX_TAG_REF` with `payload == 0`), `solix_cvalue_as_bool(SolixCValue)`, `solix_cvalue_as_i32(SolixCValue)`, `solix_cvalue_as_i64(SolixCValue)`, `solix_cvalue_as_f64(SolixCValue)`, `solix_cvalue_as_ref(SolixCValue)`, and `solix_cvalue_as_fnptr(SolixCValue)`.
+
+To export symbols for [Native Library Loader](native_loader.md), plugins either declare a static `SolixNativeEntry[]` table and invoke `SOLIX_REGISTER_MODULE(table_array)` or use the imperative block macros `SOLIX_EXPORT_NATIVES_BEGIN()`, `SOLIX_EXPORT_NATIVE(symbol_name, fn_ptr)`, and `SOLIX_EXPORT_NATIVES_END()`. Both forms emit the `solix_register_natives(void* collector_context, SolixRegisterCallback register_callback)` entrypoint and guard against null host pointers before registering each `(symbol, function_pointer)` pair.
+
+## Context Validation, String & Array `solix_vm_*` Helpers
+
+Every native invocation begins by validating the opaque `vm_context` pointer with `solix_vm_context_from_ptr(raw_vm_context)`. This helper returns `NULL` if `raw_vm_context == NULL`, `ctx->magic != SOLIX_VM_CONTEXT_MAGIC` (`0x534F4C4958564D43`), or `ctx->vm_ptr == NULL`. Once validated, plugins read and allocate guest strings and arrays through the following helpers:
+
+* **Guest Byte & String Access:** `solix_vm_read_bytes(ctx, source_address, out_buffer, capacity)` reads raw UTF-8 bytes from `BlockTag::String` or elements from `BlockTag::ArrayRef` (transcoding `char[]` Unicode scalar values where `type_tag == 12` and `element_size >= 4` into UTF-8) and returns the total byte length. `solix_vm_read_string_alloc(ctx, heap_address, out_length)` queries the length by passing `(NULL, 0)`, allocates a NUL-terminated buffer via `malloc(total_len + 1)`, and populates it; the caller owns the returned `char*` and must release it with `free()`.
+* **String & Buffer Allocation:** `solix_vm_alloc_string_len(ctx, text, byte_count)` allocates a `BlockTag::String` on the guest ARC heap; `solix_vm_alloc_string(ctx, text)` computes `strlen(text)` (treating `NULL` as `""`) and delegates to `solix_vm_alloc_string_len`; `solix_vm_alloc_chars(ctx, text, char_count)` allocates a `char[]` (`SOLIX_ARRAY_TAG_CHAR = 12`); and `solix_vm_alloc_byte_array(ctx, raw_bytes, byte_count)` allocates an `int8[]` (`SOLIX_ARRAY_TAG_I8 = 1`).
+* **Typed Array Operations:** `solix_vm_alloc_array(ctx, element_count, type_tag)` allocates an `ArrayRef` using `SOLIX_ARRAY_TAG_*` constants (`1`..`13`). `solix_vm_array_len(ctx, array_address)` returns the element count (or string byte length). `solix_vm_array_get_u64(ctx, array_address, element_index)` and `solix_vm_array_set_u64(ctx, array_address, element_index, raw_value)` read and write 64-bit element slots (automatically normalizing `float32[]` where `type_tag == 9`).
+
+## Object Allocation, Field Access & Runtime Control Helpers
+
+To instantiate and mutate Solix class instances from C or C++, plugins resolve the runtime class VTable via `solix_vm_get_class_vtable_id(ctx, class_name)` (which searches the active frame's `binary_id` first before falling back to `all_classes`) and allocate the instance with `solix_vm_alloc_object(ctx, class_vtable_id, field_count)`. Object fields can then be read or written using explicit index, explicit byte-offset, or legacy polymorphic helpers.
+
+> [!WARNING]
+> Legacy helpers `solix_vm_get_field_i32`, `solix_vm_set_field_i32`, `solix_vm_read_field_u64`, and `solix_vm_write_field_u64` disambiguate field index versus byte offset using numeric thresholds (`< 8` for 32-bit helpers, `< 64` for 64-bit helpers). Always prefer the explicit `*_by_index` and `*_by_offset` variants on classes with 8 or more fields or small byte offsets.
+
+For runtime diagnostics, ARC cycle tuning, and exception propagation, `solix_ffi.h` exposes `solix_vm_get_metric(ctx, metric_id)` (evaluating VM metrics `0..=55`), `solix_vm_collect_cycles(ctx)` (triggering synchronous Bacon & Rajan cycle collection and returning reclaimed count), `solix_vm_set_cycle_threshold(ctx, threshold)` (clamped to `>= 1`), and `solix_vm_set_error(raw_vm_context, out_error, message)` (allocating a guest error string into `*out_error`, or falling back to `solix_cvalue_bool(false)` if heap allocation or context validation fails).
+
+## Complete `solix_vm_*` Export & Helper Inventory (29)
+
+| Helper Symbol | Kind | Contract Summary |
+| :--- | :--- | :--- |
+| `solix_vm_context_from_ptr` | Header Inline | Validates `magic == SOLIX_VM_CONTEXT_MAGIC` and non-null `vm_ptr`. |
+| `solix_vm_read_bytes` | Exported + Inline | Copies guest `String`, `char[]` (UTF-8 transcoded), or `int8[]` bytes into `out_buffer`. |
+| `solix_vm_alloc_string_len` | Header Inline | Allocates a `BlockTag::String` of `byte_count` bytes on the guest ARC heap. |
+| `solix_vm_alloc_string` | Exported + Inline | Allocates a `BlockTag::String` from a NUL-terminated C string (or `ptr, len` in Rust). |
+| `solix_vm_read_string_alloc` | Header Inline | Heap-allocates a NUL-terminated C string via `malloc()`; caller must `free()`. |
+| `solix_vm_alloc_chars` | Exported + Inline | Allocates a `char[]` (`type_tag = 12`, `elem_size = 8`) from UTF-8 bytes. |
+| `solix_vm_alloc_byte_array` | Exported + Inline | Allocates an `int8[]` (`type_tag = 1`, `elem_size = 8`) from raw bytes. |
+| `solix_vm_alloc_array` | Exported + Inline | Allocates an `ArrayRef` of `element_count` slots with `SOLIX_ARRAY_TAG_*`. |
+| `solix_vm_array_len` | Exported + Inline | Returns element count of an `ArrayRef` or byte length of a `String`. |
+| `solix_vm_array_get_u64` | Exported + Inline | Reads an element at `element_index` as 64-bit bits (normalizing `float32[]`). |
+| `solix_vm_array_set_u64` | Exported + Inline | Writes 64-bit bits into an array element at `element_index`. |
+| `solix_vm_get_class_vtable_id` | Exported + Inline | Resolves class `vtable_id` by qualified or simple name (active binary first). |
+| `solix_vm_alloc_object` | Exported + Inline | Allocates a `BlockTag::Object` with `class_vtable_id` and `field_count` slots. |
+| `solix_vm_get_field_i32` | Exported + Inline | Legacy 32-bit signed field read (index `< 8` or byte offset `>= 8`). |
+| `solix_vm_set_field_i32` | Exported + Inline | Legacy 32-bit signed field write (index `< 8` or byte offset `>= 8`). |
+| `solix_vm_read_field_u64` | Exported + Inline | Legacy 64-bit normalized field read (index `< 64` or byte offset). |
+| `solix_vm_write_field_u64` | Exported + Inline | Legacy 64-bit normalized field write (index `< 64` or byte offset). |
+| `solix_vm_get_field_i32_by_index` | Exported + Inline | Reads a 32-bit signed field by explicit 0-based `field_index`. |
+| `solix_vm_set_field_i32_by_index` | Exported + Inline | Writes a 32-bit signed field by explicit 0-based `field_index`. |
+| `solix_vm_get_field_i32_by_offset` | Exported + Inline | Reads a 32-bit signed field by explicit `byte_offset`. |
+| `solix_vm_set_field_i32_by_offset` | Exported + Inline | Writes a 32-bit signed field by explicit `byte_offset`. |
+| `solix_vm_read_field_u64_by_index` | Exported + Inline | Reads a 64-bit (or width-normalized sub-64-bit) field by 0-based `field_index`. |
+| `solix_vm_write_field_u64_by_index` | Exported + Inline | Writes a 64-bit (or width-normalized sub-64-bit) field by 0-based `field_index`. |
+| `solix_vm_read_field_u64_by_offset` | Exported + Inline | Reads a 64-bit (or width-normalized sub-64-bit) field by `byte_offset`. |
+| `solix_vm_write_field_u64_by_offset` | Exported + Inline | Writes a 64-bit (or width-normalized sub-64-bit) field by `byte_offset`. |
+| `solix_vm_get_metric` | Exported + Inline | Evaluates a runtime execution or environment metric (`0..=55`). |
+| `solix_vm_collect_cycles` | Exported + Inline | Triggers synchronous Bacon & Rajan cycle collection and returns reclaimed count. |
+| `solix_vm_set_cycle_threshold` | Exported + Inline | Sets the cycle collector candidate threshold (clamped to `>= 1`). |
+| `solix_vm_set_error` | Header Inline | Allocates a guest error string into `*out_error` (falls back to `false` bool tag). |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [FFI Index](README.md) — Parent FFI architecture.
-- [ABI Contract](abi_contract.md) — Underlying `#[repr(C)]` layouts.
-- [Native Loader](native_loader.md) — Shared library initialization & symbol probe.
+- [FFI Index](README.md) — Parent FFI specification index.
+- [ABI Contract](abi_contract.md) — Specifies `SolixCValue`, `SolixVmContext`, and `SOLIX_ARRAY_TAG_*` layouts mirrored in `solix_ffi.h`.
+- [Native Loader](native_loader.md) — Discovers `__native_<name>` shared libraries and invokes `solix_register_natives`.
+- [Host Callbacks](host_callbacks.md) — Explains `out_error` propagation triggered by `solix_vm_set_error`.
 
 ### Used By / Referenced From
-- [FFI Index](README.md) — Parent FFI group.
-- [Native C Guide](../../../guide/12_native_c.md) — Tutorial using `solix_ffi.h`.
-- [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Tests C/C++ FFI parity.
+- [FFI Index](README.md) — Parent FFI group indexing the C/C++ SDK.
+- [Native C Guide](../../../guide/12_native_c.md) — Step-by-step tutorial for building a C11/C++17 extension with `solix_ffi.h`.
+- [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Executes C11 and C++17 `solix::ffi` test suites and `solix_vm_*` parity checks.
