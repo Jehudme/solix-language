@@ -1005,6 +1005,51 @@ public class Gate {
     enc_ctx
         .execute()
         .expect("library using private dependency privately must compile cleanly");
+    let enc_prog = enc_ctx.emission_artifacts.expect("enc artifacts").program;
+
+    // Downstream consumer importing encapsulated wrapper_lib (with private SecretToken field!)
+    // must compile cleanly without wrapper_lib's private dependency secret_mod being visible.
+    let mut app_solver = InMemoryModuleSolver::new();
+    app_solver.add_package(SolvedPackage::new(
+        "secret_mod",
+        PackageVersion::new(1, 0, 0),
+        solix_common::ModuleSolver::resolve_compatible(
+            solver_arc.as_ref(),
+            "secret_mod",
+            PackageVersion::new(1, 0, 0),
+        )
+        .expect("secret_mod in solver")
+        .program,
+    ));
+    app_solver.add_package(SolvedPackage::new(
+        "wrapper_lib",
+        PackageVersion::new(1, 0, 0),
+        enc_prog,
+    ));
+    let downstream_src = r#"
+import wrapper_lib.Gate;
+
+public class Main {
+    public static int32 main() {
+        Gate gate = new Gate();
+        return gate.read_code();
+    }
+}
+"#;
+    let mut downstream_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_link_mode(solix_compilation::CompilationContext::LinkMode::Static)
+            .with_dependency_spec(DependencyRequirement::new(
+                "wrapper_lib",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(Arc::new(app_solver))
+            .with_source("downstream.slx", downstream_src),
+    );
+    downstream_ctx
+        .execute()
+        .expect("downstream consumer of wrapper_lib with erased private field must compile and link cleanly");
+    assert!(!downstream_ctx.visible_packages.contains_key("secret_mod"));
 
     // 3. Positive B: elevating dependency to `visibility: public` allows public API re-export cleanly.
     let mut pub_ctx = CompilationContext::new(
@@ -1023,4 +1068,446 @@ public class Gate {
     pub_ctx
         .execute()
         .expect("library marking dependency visibility=public must re-export SecretToken cleanly");
+}
+
+#[test]
+fn test_issue_395_deep_mixed_dag_convergence_and_conflict_edge_cases() {
+    let common_v100 = create_dummy_library_binary("common_leaf", "1.0.0", Vec::new(), "common_fn");
+
+    // mid_diamond publicly re-exports common_leaf
+    let mid_diamond = create_dummy_library_binary(
+        "mid_diamond",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("common_leaf", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "mid_fn",
+    );
+
+    // priv_branch hides mid_diamond; pub_branch exposes it cleanly
+    let priv_branch = create_dummy_library_binary(
+        "priv_branch",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("mid_diamond", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Private),
+        ],
+        "priv_fn",
+    );
+    let pub_branch = create_dummy_library_binary(
+        "pub_branch",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("mid_diamond", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "pub_fn",
+    );
+
+    // 4-level chain with an interior private break: A(pub) -> B(priv) -> C(pub) -> D(pub)
+    let deep_leaf = create_dummy_library_binary("deep_leaf", "1.0.0", Vec::new(), "deep_fn");
+    let chain_charlie = create_dummy_library_binary(
+        "chain_charlie",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("deep_leaf", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "charlie_fn",
+    );
+    let chain_bravo = create_dummy_library_binary(
+        "chain_bravo",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("chain_charlie", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "bravo_fn",
+    );
+    let chain_alpha = create_dummy_library_binary(
+        "chain_alpha",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("chain_bravo", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Private),
+        ],
+        "alpha_fn",
+    );
+
+    // Divergent 3-level diamond: core_shared@1.0.0 vs core_shared@2.0.0
+    let shared_v1 = create_dummy_library_binary("core_shared", "1.0.0", Vec::new(), "shared_fn");
+    let shared_v2 = create_dummy_library_binary("core_shared", "2.0.0", Vec::new(), "shared_fn");
+    let hop_left = create_dummy_library_binary(
+        "hop_left",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("core_shared", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "hop_left_fn",
+    );
+    let hop_right = create_dummy_library_binary(
+        "hop_right",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("core_shared", PackageVersion::new(2, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "hop_right_fn",
+    );
+    let root_left_pub = create_dummy_library_binary(
+        "root_left",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("hop_left", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "root_left_fn",
+    );
+    let root_left_priv = create_dummy_library_binary(
+        "root_left_isolated",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("hop_left", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Private),
+        ],
+        "root_left_fn",
+    );
+    let root_right_pub = create_dummy_library_binary(
+        "root_right",
+        "1.0.0",
+        vec![
+            DependencyRequirement::new("hop_right", PackageVersion::new(1, 0, 0))
+                .with_visibility(solix_common::DependencyVisibility::Public),
+        ],
+        "root_right_fn",
+    );
+
+    let mut solver = InMemoryModuleSolver::new();
+    for (name, ver, prog) in [
+        ("common_leaf", PackageVersion::new(1, 0, 0), common_v100),
+        ("mid_diamond", PackageVersion::new(1, 0, 0), mid_diamond),
+        ("priv_branch", PackageVersion::new(1, 0, 0), priv_branch),
+        ("pub_branch", PackageVersion::new(1, 0, 0), pub_branch),
+        ("deep_leaf", PackageVersion::new(1, 0, 0), deep_leaf),
+        ("chain_charlie", PackageVersion::new(1, 0, 0), chain_charlie),
+        ("chain_bravo", PackageVersion::new(1, 0, 0), chain_bravo),
+        ("chain_alpha", PackageVersion::new(1, 0, 0), chain_alpha),
+        ("core_shared", PackageVersion::new(1, 0, 0), shared_v1),
+        ("core_shared", PackageVersion::new(2, 0, 0), shared_v2),
+        ("hop_left", PackageVersion::new(1, 0, 0), hop_left),
+        ("hop_right", PackageVersion::new(1, 0, 0), hop_right),
+        ("root_left", PackageVersion::new(1, 0, 0), root_left_pub),
+        (
+            "root_left_isolated",
+            PackageVersion::new(1, 0, 0),
+            root_left_priv,
+        ),
+        ("root_right", PackageVersion::new(1, 0, 0), root_right_pub),
+    ] {
+        solver.add_package(SolvedPackage::new(name, ver, prog));
+    }
+    let solver_arc = Arc::new(solver);
+
+    // 1. Convergent diamond in BOTH declaration orders (priv first vs pub first)
+    let convergent_src = r#"
+import priv_branch.*;
+import pub_branch.*;
+import mid_diamond.*;
+import common_leaf.*;
+
+public class App {
+    public static int32 main() {
+        return priv_fn(1, 2) + pub_fn(3, 4) + mid_fn(5, 6) + common_fn(7, 8);
+    }
+}
+"#;
+    for (first_dep, second_dep) in [("priv_branch", "pub_branch"), ("pub_branch", "priv_branch")] {
+        let mut ctx = CompilationContext::new(
+            CompilationOptions::new()
+                .with_source("convergent.slx", convergent_src)
+                .with_dependency_spec(DependencyRequirement::new(
+                    first_dep,
+                    PackageVersion::new(1, 0, 0),
+                ))
+                .with_dependency_spec(DependencyRequirement::new(
+                    second_dep,
+                    PackageVersion::new(1, 0, 0),
+                ))
+                .with_solver(solver_arc.clone()),
+        );
+        ctx.execute().unwrap_or_else(|errs| {
+            panic!("convergent diamond ({first_dep}, {second_dep}) must succeed cleanly: {errs:?}")
+        });
+        assert!(ctx.visible_packages.contains_key("mid_diamond"));
+        assert!(ctx.visible_packages.contains_key("common_leaf"));
+    }
+
+    // 2. 4-level break: chain_alpha -> chain_bravo(private) -> chain_charlie(public) -> deep_leaf(public)
+    for hidden_target in ["chain_bravo", "chain_charlie", "deep_leaf"] {
+        let forbidden_src = format!(
+            "import chain_alpha.*;\nimport {hidden_target}.*;\npublic class App {{\n    public static int32 main() {{ return alpha_fn(1, 2); }}\n}}\n"
+        );
+        let mut ctx = CompilationContext::new(
+            CompilationOptions::new()
+                .with_source("forbidden.slx", forbidden_src)
+                .with_dependency_spec(
+                    DependencyRequirement::new("chain_alpha", PackageVersion::new(1, 0, 0))
+                        .with_visibility(solix_common::DependencyVisibility::Public),
+                )
+                .with_solver(solver_arc.clone()),
+        );
+        let errs = ctx.execute().unwrap_err();
+        assert!(
+            errs.iter().any(|diag| diag.error_code() == "E0232"),
+            "hidden 4-level target '{hidden_target}' must fail import with E0232, got: {errs:?}"
+        );
+    }
+
+    // 3. 3-level public divergence triggers E0327, while isolating left edge succeeds cleanly
+    let empty_app = r#"
+import root_left.*;
+import root_right.*;
+public class App {
+    public static int32 main() { return root_left_fn(1, 2) + root_right_fn(3, 4); }
+}
+"#;
+    let mut conflict_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("conflict.slx", empty_app)
+            .with_dependency_spec(DependencyRequirement::new(
+                "root_left",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_dependency_spec(DependencyRequirement::new(
+                "root_right",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(solver_arc.clone()),
+    );
+    let conflict_errs = conflict_ctx
+        .execute()
+        .expect_err("3-level public diamond with core_shared@1 vs @2 must fail E0327");
+    assert!(
+        conflict_errs
+            .iter()
+            .any(|diag| diag.error_code() == "E0327"),
+        "Expected E0327 VisiblePackageConflict, got: {conflict_errs:?}"
+    );
+
+    let isolated_app = r#"
+import root_left_isolated.*;
+import root_right.*;
+import core_shared.*;
+public class App {
+    public static int32 main() { return root_left_fn(1, 2) + root_right_fn(3, 4) + shared_fn(5, 6); }
+}
+"#;
+    let mut isolated_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("isolated.slx", isolated_app)
+            .with_dependency_spec(DependencyRequirement::new(
+                "root_left_isolated",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_dependency_spec(DependencyRequirement::new(
+                "root_right",
+                PackageVersion::new(1, 0, 0),
+            ))
+            .with_solver(solver_arc),
+    );
+    isolated_ctx
+        .execute()
+        .expect("breaking one intermediate edge to private resolves 3-level diamond cleanly");
+    assert_eq!(
+        isolated_ctx.visible_packages["core_shared"].version,
+        PackageVersion::new(2, 0, 0)
+    );
+}
+
+#[test]
+fn test_issue_395_library_e0328_leak_matrix_generics_inheritance_fields() {
+    let base_source = r#"
+package priv_kit;
+
+public interface SecretContract {
+    int32 score();
+}
+
+public class SecretBase {
+    public int32 rank;
+    public SecretBase(int32 initial_rank) {
+        this.rank = initial_rank;
+    }
+}
+
+public class Box<ItemType> {
+    public ItemType inner;
+    public Box(ItemType initial_inner) {
+        this.inner = initial_inner;
+    }
+}
+"#;
+    let mut base_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("priv_kit", "1.0.0", "Private base kit")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_source("priv_kit.slx", base_source),
+    );
+    base_ctx.execute().expect("compile priv_kit");
+    let base_prog = base_ctx
+        .emission_artifacts
+        .expect("priv_kit artifacts")
+        .program;
+    let base_hash = base_prog.compute_sha256();
+
+    // Intermediate mid_kit publicly re-exports priv_kit to test 2-hop unbroken public API export
+    let mut mid_solver = InMemoryModuleSolver::new();
+    mid_solver.add_package(SolvedPackage::new(
+        "priv_kit",
+        PackageVersion::new(1, 0, 0),
+        base_prog.clone(),
+    ));
+    let mid_source = r#"
+package mid_kit;
+import priv_kit.SecretBase;
+
+public class MidCarrier {
+    public static int32 mid_val(SecretBase item) {
+        return item.rank;
+    }
+}
+"#;
+    let mut mid_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("mid_kit", "1.0.0", "Public mid re-exporter")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("priv_kit", PackageVersion::new(1, 0, 0))
+                    .with_sha256(base_hash.clone())
+                    .with_visibility(solix_common::DependencyVisibility::Public),
+            )
+            .with_solver(Arc::new(mid_solver))
+            .with_source("mid_kit.slx", mid_source),
+    );
+    mid_ctx.execute().expect("compile mid_kit");
+    let mid_prog = mid_ctx
+        .emission_artifacts
+        .expect("mid_kit artifacts")
+        .program;
+    let mid_hash = mid_prog.compute_sha256();
+
+    let mut solver = InMemoryModuleSolver::new();
+    solver.add_package(SolvedPackage::new(
+        "priv_kit",
+        PackageVersion::new(1, 0, 0),
+        base_prog,
+    ));
+    solver.add_package(SolvedPackage::new(
+        "mid_kit",
+        PackageVersion::new(1, 0, 0),
+        mid_prog,
+    ));
+    let solver_arc = Arc::new(solver);
+
+    // 4 distinct E0328 leak shapes: public field, base class, implemented interface, generic type arg
+    let leak_variants = [
+        (
+            "public_field",
+            r#"
+package facade;
+import priv_kit.SecretBase;
+public class Exported {
+    public SecretBase exposed_field;
+    public Exported(SecretBase item) { this.exposed_field = item; }
+}
+"#,
+        ),
+        (
+            "inheritance",
+            r#"
+package facade;
+import priv_kit.SecretBase;
+public class Exported extends SecretBase {
+    public Exported() : super(5) {}
+}
+"#,
+        ),
+        (
+            "interface_impl",
+            r#"
+package facade;
+import priv_kit.SecretContract;
+public class Exported implements SecretContract {
+    public int32 score() { return 42; }
+}
+"#,
+        ),
+        (
+            "generic_arg",
+            r#"
+package facade;
+import priv_kit.Box;
+import priv_kit.SecretBase;
+public class Exported {
+    public static Box<SecretBase> make_box() { return new Box<SecretBase>(new SecretBase(9)); }
+}
+"#,
+        ),
+    ];
+
+    for (case_label, src) in leak_variants {
+        let mut ctx = CompilationContext::new(
+            CompilationOptions::new()
+                .with_package_metadata("facade", "1.0.0", "Facade")
+                .with_target_kind(solix_common::TargetKind::Library)
+                .with_emit_export_metadata(true)
+                .with_dependency_spec(
+                    DependencyRequirement::new("priv_kit", PackageVersion::new(1, 0, 0))
+                        .with_sha256(base_hash.clone())
+                        .with_visibility(solix_common::DependencyVisibility::Private),
+                )
+                .with_solver(solver_arc.clone())
+                .with_source(format!("{case_label}.slx"), src),
+        );
+        let errs = ctx
+            .execute()
+            .expect_err(&format!("case '{case_label}' must fail with E0328"));
+        assert!(
+            errs.iter().any(|diag| diag.error_code() == "E0328"),
+            "case '{case_label}' expected exact E0328, got: {errs:?}"
+        );
+    }
+
+    // Positive multi-hop unbroken public chain: top_facade -> mid_kit(public) -> priv_kit(public)
+    let multi_hop_src = r#"
+package top_facade;
+import mid_kit.MidCarrier;
+import priv_kit.SecretBase;
+
+public class TopApi {
+    public static int32 read_via_mid(SecretBase item) {
+        return MidCarrier.mid_val(item);
+    }
+}
+"#;
+    let mut top_ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_package_metadata("top_facade", "1.0.0", "Top multi-hop facade")
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("mid_kit", PackageVersion::new(1, 0, 0))
+                    .with_sha256(mid_hash)
+                    .with_visibility(solix_common::DependencyVisibility::Public),
+            )
+            .with_solver(solver_arc)
+            .with_source("top.slx", multi_hop_src),
+    );
+    top_ctx
+        .execute()
+        .expect("2-hop unbroken public chain must allow public re-export of SecretBase");
 }

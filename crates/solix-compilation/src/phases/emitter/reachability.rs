@@ -112,6 +112,8 @@ struct StaticLinker<'program> {
     work_queue: VecDeque<usize>,
     imported_functions: HashMap<(usize, usize), usize>,
     imported_classes: HashMap<(usize, u32), u32>,
+    imported_class_sha256: HashMap<u32, String>,
+    dep_sha256_by_idx: Vec<String>,
     visited_type_symbols: HashSet<String>,
     dep_static_bases: HashMap<usize, u32>,
     dep_source_bases: HashMap<usize, u16>,
@@ -141,6 +143,10 @@ impl<'program> StaticLinker<'program> {
             .max()
             .unwrap_or(0);
         let next_vtable_id = max_vtable_id.max(max_iface_id).saturating_add(1);
+        let dep_sha256_by_idx = dependency_programs
+            .iter()
+            .map(BinaryProgram::compute_sha256)
+            .collect();
 
         Self {
             program,
@@ -150,6 +156,8 @@ impl<'program> StaticLinker<'program> {
             work_queue: VecDeque::new(),
             imported_functions: HashMap::new(),
             imported_classes: HashMap::new(),
+            imported_class_sha256: HashMap::new(),
+            dep_sha256_by_idx,
             visited_type_symbols: HashSet::new(),
             dep_static_bases: HashMap::new(),
             dep_source_bases: HashMap::new(),
@@ -238,6 +246,17 @@ impl<'program> StaticLinker<'program> {
         let base_slot = self.program.static_space_size;
         let dep_program = &self.dependency_programs[dep_idx];
         self.program.static_space_size += dep_program.static_space_size;
+        let dep_sha256 = self
+            .dep_sha256_by_idx
+            .get(dep_idx)
+            .map(String::as_str)
+            .unwrap_or("");
+        let dep_pkg_normalized = dep_program.package_name.trim().replace('.', "::");
+        let dep_hash16 = if dep_sha256.is_empty() {
+            ""
+        } else {
+            solix_common::sha256_prefix_16(dep_sha256)
+        };
 
         for (symbol, local_slot) in &dep_program.static_symbols_map {
             let relocated_slot = base_slot + *local_slot;
@@ -250,6 +269,13 @@ impl<'program> StaticLinker<'program> {
                 self.program
                     .static_symbols_map
                     .push((symbol.clone(), relocated_slot));
+            }
+            if !dep_pkg_normalized.is_empty() && !dep_hash16.is_empty() {
+                let mangled_global =
+                    solix_common::mangle_external_symbol(&dep_pkg_normalized, dep_hash16, symbol);
+                self.program
+                    .static_symbols_map
+                    .push((mangled_global, relocated_slot));
             }
         }
         self.dep_static_bases.insert(dep_idx, base_slot);
@@ -289,25 +315,12 @@ impl<'program> StaticLinker<'program> {
                 .unwrap_or(class_symbol)
                 .trim()
                 .to_string()
+        } else if let Some(dep_idx) = effective_preferred_dep {
+            format!("dep#{dep_idx}::{base_symbol}")
         } else {
             base_symbol.to_string()
         };
         if base_symbol.is_empty() || !self.visited_type_symbols.insert(visited_key) {
-            return;
-        }
-
-        if hashed_dep.is_none()
-            && let Some(existing_vt) = self
-                .program
-                .classes
-                .iter()
-                .find(|candidate| {
-                    normalize_symbol(&candidate.symbol) == base_symbol
-                        || class_symbol_matches(&candidate.symbol, base_symbol)
-                })
-                .map(|candidate| candidate.vtable_id)
-        {
-            self.enqueue_class_methods(existing_vt);
             return;
         }
 
@@ -324,6 +337,21 @@ impl<'program> StaticLinker<'program> {
             && let Some(new_vt) = self.import_dep_class(dep_idx, dep_vt)
         {
             self.enqueue_class_methods(new_vt);
+            return;
+        }
+
+        if effective_preferred_dep.is_none()
+            && let Some(existing_vt) = self
+                .program
+                .classes
+                .iter()
+                .find(|candidate| {
+                    normalize_symbol(&candidate.symbol) == base_symbol
+                        || class_symbol_matches(&candidate.symbol, base_symbol)
+                })
+                .map(|candidate| candidate.vtable_id)
+        {
+            self.enqueue_class_methods(existing_vt);
             return;
         }
 
@@ -387,8 +415,14 @@ impl<'program> StaticLinker<'program> {
         }
         let target_suffix = format!("::{target_bare}");
         let mut matched: Vec<(usize, Type, Vec<Type>)> = Vec::new();
+        let candidate_deps: Vec<(usize, &BinaryProgram)> =
+            if let Ok(Some(exact_dep_idx)) = self.find_hash_matched_dep(symbol) {
+                vec![(exact_dep_idx, &self.dependency_programs[exact_dep_idx])]
+            } else {
+                self.dependency_programs.iter().enumerate().collect()
+            };
 
-        for (dep_idx, dep_program) in self.dependency_programs.iter().enumerate() {
+        for (dep_idx, dep_program) in candidate_deps {
             for exported_func in &dep_program.export_manifest.exported_functions {
                 let fn_bare = bare_normalized_symbol(&exported_func.symbol);
                 let fn_simple = bare_normalized_symbol(&exported_func.simple_name);
@@ -464,14 +498,23 @@ impl<'program> StaticLinker<'program> {
             .iter()
             .find(|candidate| candidate.vtable_id == dep_vtable_id)?;
 
-        // Reuse already-present class if normalized symbol matches cleanly (e.g. shared diamond dep).
+        // Reuse already-imported class only if it originated from a binary with the identical SHA-256 digest
+        // so multiple cohabiting versions/builds with the same class symbol stay isolated with distinct VTables.
+        let dep_sha256 = self
+            .dep_sha256_by_idx
+            .get(dep_idx)
+            .map(String::as_str)
+            .unwrap_or("");
         let normalized_dep_sym = normalize_symbol(&dep_class.symbol);
-        if let Some(existing_class) = self
-            .program
-            .classes
-            .iter()
-            .find(|candidate| normalize_symbol(&candidate.symbol) == normalized_dep_sym)
-        {
+        if let Some(existing_class) = self.program.classes.iter().find(|candidate| {
+            normalize_symbol(&candidate.symbol) == normalized_dep_sym
+                && self
+                    .imported_class_sha256
+                    .get(&candidate.vtable_id)
+                    .is_some_and(|existing_sha| {
+                        !existing_sha.is_empty() && existing_sha == dep_sha256
+                    })
+        }) {
             let existing_id = existing_class.vtable_id;
             self.imported_classes
                 .insert((dep_idx, dep_vtable_id), existing_id);
@@ -482,6 +525,8 @@ impl<'program> StaticLinker<'program> {
         self.next_vtable_id = self.next_vtable_id.saturating_add(1);
         self.imported_classes
             .insert((dep_idx, dep_vtable_id), new_vtable_id);
+        self.imported_class_sha256
+            .insert(new_vtable_id, dep_sha256.to_string());
 
         let mut cloned_class: CompiledClass = dep_class.clone();
         cloned_class.vtable_id = new_vtable_id;

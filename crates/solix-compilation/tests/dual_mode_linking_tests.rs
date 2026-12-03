@@ -1427,3 +1427,399 @@ public class Main {
         Value::I32(140)
     );
 }
+
+#[test]
+fn test_issue_395_complex_4_level_4_copy_stateful_hierarchy_dynamic_and_static() {
+    use solix_common::DependencyVisibility;
+    use solix_common::solver::{
+        DependencyRequirement, InMemoryModuleSolver, PackageVersion, SolvedPackage,
+    };
+    use std::sync::Arc;
+
+    // Helper: compiles a stateful library copy of `core_state` with mutable static fields,
+    // constructors, instance state, and virtual/override dispatch sharing identical symbol names.
+    let compile_core_state = |ver_str: &str, init_hits: i32, base_bonus: i32| {
+        let source = format!(
+            r#"
+package core_state;
+
+public class CoreCounter {{
+    public static int32 total_hits = {init_hits};
+    public int32 step;
+
+    public CoreCounter(int32 initial_step) {{
+        this.step = initial_step;
+    }}
+
+    public virtual int32 compute(int32 delta) {{
+        return this.step + delta + {base_bonus};
+    }}
+}}
+
+public class DerivedCounter extends CoreCounter {{
+    public DerivedCounter(int32 initial_step) : super(initial_step) {{}}
+
+    public override int32 compute(int32 delta) {{
+        CoreCounter::total_hits = CoreCounter::total_hits + 1;
+        return this.step + delta + {base_bonus} + CoreCounter::total_hits;
+    }}
+}}
+"#
+        );
+        let mut ctx = CompilationContext::new(
+            CompilationOptions::new()
+                .with_package_metadata("core_state", ver_str, "Stateful core counter")
+                .with_target_kind(solix_common::TargetKind::Library)
+                .with_emit_export_metadata(true)
+                .with_source("core_state.slx", source),
+        );
+        ctx.execute().expect("compile core_state variant");
+        ctx.emission_artifacts.expect("core artifacts").program
+    };
+
+    // 4 distinct builds across 3 versions (including 2 builds under identical 1.2.0)
+    let core_v1 = compile_core_state("1.0.0", 10, 100);
+    let core_v12_alpha = compile_core_state("1.2.0", 20, 200);
+    let core_v12_beta = compile_core_state("1.2.0", 30, 300);
+    let core_v2 = compile_core_state("2.0.0", 40, 400);
+
+    let hash_v1 = core_v1.compute_sha256();
+    let hash_v12_alpha = core_v12_alpha.compute_sha256();
+    let hash_v12_beta = core_v12_beta.compute_sha256();
+    let hash_v2 = core_v2.compute_sha256();
+    assert_ne!(hash_v12_alpha, hash_v12_beta);
+
+    let compile_lib = |pkg_name: &str,
+                       source_code: &str,
+                       deps: Vec<DependencyRequirement>,
+                       binaries: &[BinaryProgram]| {
+        let mut local_solver = InMemoryModuleSolver::new();
+        for dep_bin in binaries {
+            let ver = PackageVersion::parse(&dep_bin.package_version)
+                .unwrap_or_else(|_| PackageVersion::new(1, 0, 0));
+            local_solver.add_package(SolvedPackage::new(
+                dep_bin.package_name.clone(),
+                ver,
+                dep_bin.clone(),
+            ));
+        }
+        let mut opts = CompilationOptions::new()
+            .with_package_metadata(pkg_name, "1.0.0", pkg_name)
+            .with_target_kind(solix_common::TargetKind::Library)
+            .with_emit_export_metadata(true)
+            .with_solver(Arc::new(local_solver))
+            .with_source(format!("{pkg_name}.slx"), source_code);
+        for dep in deps {
+            opts = opts.with_dependency_spec(dep);
+        }
+        let mut ctx = CompilationContext::new(opts);
+        ctx.execute()
+            .unwrap_or_else(|errs| panic!("failed to compile {pkg_name}: {errs:?}"));
+        ctx.emission_artifacts.expect("lib artifacts").program
+    };
+
+    // Level 3: leaf_v1 privately wraps v1; leaf_v12b publicly wraps v1.2-beta; leaf_v2 publicly wraps v2
+    let leaf_v1 = compile_lib(
+        "leaf_v1",
+        r#"
+package leaf_v1;
+import core_state.CoreCounter;
+import core_state.DerivedCounter;
+
+public class LeafOne {
+    public static int32 eval_leaf() {
+        CoreCounter poly_counter = new DerivedCounter(2);
+        return poly_counter.compute(3);
+    }
+}
+"#,
+        vec![
+            DependencyRequirement::new("core_state", PackageVersion::new(1, 0, 0))
+                .with_sha256(hash_v1.clone())
+                .with_visibility(DependencyVisibility::Private),
+        ],
+        std::slice::from_ref(&core_v1),
+    );
+
+    let leaf_v12b = compile_lib(
+        "leaf_v12b",
+        r#"
+package leaf_v12b;
+import core_state.CoreCounter;
+import core_state.DerivedCounter;
+
+public class LeafTwelveBeta {
+    public static int32 eval_twelve_beta() {
+        CoreCounter poly_counter = new DerivedCounter(4);
+        return poly_counter.compute(5);
+    }
+}
+"#,
+        vec![
+            DependencyRequirement::new("core_state", PackageVersion::new(1, 2, 0))
+                .with_sha256(hash_v12_beta.clone())
+                .with_visibility(DependencyVisibility::Public),
+        ],
+        std::slice::from_ref(&core_v12_beta),
+    );
+
+    let leaf_v2 = compile_lib(
+        "leaf_v2",
+        r#"
+package leaf_v2;
+import core_state.CoreCounter;
+import core_state.DerivedCounter;
+
+public class LeafTwo {
+    public static int32 eval_two() {
+        CoreCounter poly_counter = new DerivedCounter(6);
+        return poly_counter.compute(7);
+    }
+}
+"#,
+        vec![
+            DependencyRequirement::new("core_state", PackageVersion::new(2, 0, 0))
+                .with_sha256(hash_v2.clone())
+                .with_visibility(DependencyVisibility::Public),
+        ],
+        std::slice::from_ref(&core_v2),
+    );
+
+    let wrap_v12b = compile_lib(
+        "wrap_v12b",
+        r#"
+package wrap_v12b;
+import leaf_v12b.LeafTwelveBeta;
+
+public class WrapTwelveBeta {
+    public static int32 call_wrapped() {
+        return LeafTwelveBeta.eval_twelve_beta();
+    }
+}
+"#,
+        vec![
+            DependencyRequirement::new("leaf_v12b", PackageVersion::new(1, 0, 0))
+                .with_sha256(leaf_v12b.compute_sha256())
+                .with_visibility(DependencyVisibility::Private),
+        ],
+        &[leaf_v12b.clone(), core_v12_beta.clone()],
+    );
+
+    let wrap_v2 = compile_lib(
+        "wrap_v2",
+        r#"
+package wrap_v2;
+import leaf_v2.LeafTwo;
+
+public class WrapTwo {
+    public static int32 call_wrapped() {
+        return LeafTwo.eval_two();
+    }
+}
+"#,
+        vec![
+            DependencyRequirement::new("leaf_v2", PackageVersion::new(1, 0, 0))
+                .with_sha256(leaf_v2.compute_sha256())
+                .with_visibility(DependencyVisibility::Private),
+        ],
+        &[leaf_v2.clone(), core_v2.clone()],
+    );
+
+    // Level 2: bridge_alpha exposes leaf_v1 publicly AND hides core_state@1.2.0 alpha privately;
+    //          bridge_beta combines wrap_v12b and wrap_v2 (whose private edges stopped leaf_v12b/leaf_v2 public exports).
+    let bridge_alpha = compile_lib(
+        "bridge_alpha",
+        r#"
+package bridge_alpha;
+import core_state.CoreCounter;
+import core_state.DerivedCounter;
+import leaf_v1.LeafOne;
+
+public class AlphaService {
+    public static int32 eval_alpha() {
+        CoreCounter poly_counter = new DerivedCounter(1);
+        int32 alpha_val = poly_counter.compute(2);
+        return alpha_val + LeafOne.eval_leaf();
+    }
+}
+"#,
+        vec![
+            DependencyRequirement::new("leaf_v1", PackageVersion::new(1, 0, 0))
+                .with_sha256(leaf_v1.compute_sha256())
+                .with_visibility(DependencyVisibility::Public),
+            DependencyRequirement::new("core_state", PackageVersion::new(1, 2, 0))
+                .with_sha256(hash_v12_alpha.clone())
+                .with_visibility(DependencyVisibility::Private),
+        ],
+        &[leaf_v1.clone(), core_v1.clone(), core_v12_alpha.clone()],
+    );
+
+    let bridge_beta = compile_lib(
+        "bridge_beta",
+        r#"
+package bridge_beta;
+import wrap_v12b.WrapTwelveBeta;
+import wrap_v2.WrapTwo;
+
+public class BetaService {
+    public static int32 eval_beta() {
+        return WrapTwelveBeta.call_wrapped() + WrapTwo.call_wrapped();
+    }
+}
+"#,
+        vec![
+            DependencyRequirement::new("wrap_v12b", PackageVersion::new(1, 0, 0))
+                .with_sha256(wrap_v12b.compute_sha256())
+                .with_visibility(DependencyVisibility::Private),
+            DependencyRequirement::new("wrap_v2", PackageVersion::new(1, 0, 0))
+                .with_sha256(wrap_v2.compute_sha256())
+                .with_visibility(DependencyVisibility::Private),
+        ],
+        &[
+            wrap_v12b.clone(),
+            wrap_v2.clone(),
+            leaf_v12b.clone(),
+            leaf_v2.clone(),
+            core_v12_beta.clone(),
+            core_v2.clone(),
+        ],
+    );
+
+    // Combined solver holds ALL 11 binaries (including all 4 distinct SHA-256 copies of `core_state`)
+    let mut combined_solver = InMemoryModuleSolver::new();
+    for (name, ver, bin) in [
+        ("core_state", PackageVersion::new(1, 0, 0), core_v1),
+        ("core_state", PackageVersion::new(1, 2, 0), core_v12_alpha),
+        ("core_state", PackageVersion::new(1, 2, 0), core_v12_beta),
+        ("core_state", PackageVersion::new(2, 0, 0), core_v2),
+        ("leaf_v1", PackageVersion::new(1, 0, 0), leaf_v1),
+        ("leaf_v12b", PackageVersion::new(1, 0, 0), leaf_v12b),
+        ("leaf_v2", PackageVersion::new(1, 0, 0), leaf_v2),
+        ("wrap_v12b", PackageVersion::new(1, 0, 0), wrap_v12b),
+        ("wrap_v2", PackageVersion::new(1, 0, 0), wrap_v2),
+        (
+            "bridge_alpha",
+            PackageVersion::new(1, 0, 0),
+            bridge_alpha.clone(),
+        ),
+        (
+            "bridge_beta",
+            PackageVersion::new(1, 0, 0),
+            bridge_beta.clone(),
+        ),
+    ] {
+        combined_solver.add_package(SolvedPackage::new(name, ver, bin));
+    }
+    let solver_arc = Arc::new(combined_solver);
+
+    // Level 1: host_app directly imports core_state@1.0.0 (hash_v1), bridge_alpha (public -> exposes leaf_v1!),
+    //          and bridge_beta (private -> isolates leaf_v12b, leaf_v2, core_v12_beta, core_v2).
+    let app_src = r#"
+package host_app;
+import core_state.CoreCounter;
+import core_state.DerivedCounter;
+import bridge_alpha.AlphaService;
+import bridge_beta.BetaService;
+import leaf_v1.LeafOne;
+
+public class Main {
+    public static int32 main() {
+        CoreCounter direct_v1 = new DerivedCounter(8);
+        int32 part_direct = direct_v1.compute(9);
+        int32 part_alpha = AlphaService.eval_alpha();
+        int32 part_beta = BetaService.eval_beta();
+        int32 part_reexported = LeafOne.eval_leaf();
+        return part_direct + part_alpha + part_beta + part_reexported;
+    }
+}
+"#;
+    // Expected deterministic sum with independent static `total_hits` per SHA-256:
+    // 1. part_direct (v1, first increment total_hits 10->11): 8 + 9 + 100 + 11 = 128
+    // 2. part_alpha:
+    //    - alpha_val (v12_alpha, total_hits 20->21): 1 + 2 + 200 + 21 = 224
+    //    - LeafOne.eval_leaf (v1, total_hits 11->12): 2 + 3 + 100 + 12 = 117 -> part_alpha = 341
+    // 3. part_beta:
+    //    - LeafTwelveBeta (v12_beta, total_hits 30->31): 4 + 5 + 300 + 31 = 340
+    //    - LeafTwo (v2, total_hits 40->41): 6 + 7 + 400 + 41 = 454 -> part_beta = 794
+    // 4. part_reexported (v1, total_hits 12->13): 2 + 3 + 100 + 13 = 118
+    // Total = 128 + 341 + 794 + 118 = 1381
+    let expected_total = Value::I32(1381);
+
+    let build_app_opts = |profile: BuildProfile, link_mode: LinkMode| {
+        CompilationOptions::new()
+            .with_profile(profile)
+            .with_package_metadata("host_app", "1.0.0", "Complex 4-level host")
+            .with_link_mode(link_mode)
+            .with_verify_checksums(true)
+            .with_dependency_spec(
+                DependencyRequirement::new("core_state", PackageVersion::new(1, 0, 0))
+                    .with_sha256(hash_v1.clone()),
+            )
+            .with_dependency_spec(
+                DependencyRequirement::new("bridge_alpha", PackageVersion::new(1, 0, 0))
+                    .with_sha256(bridge_alpha.compute_sha256())
+                    .with_visibility(DependencyVisibility::Public),
+            )
+            .with_dependency_spec(
+                DependencyRequirement::new("bridge_beta", PackageVersion::new(1, 0, 0))
+                    .with_sha256(bridge_beta.compute_sha256())
+                    .with_visibility(DependencyVisibility::Private),
+            )
+            .with_solver(solver_arc.clone())
+            .with_source("main.slx", app_src)
+    };
+
+    // Check visible dictionary boundaries + Dynamic execution (verify_checksums = true)
+    let mut dyn_ctx =
+        CompilationContext::new(build_app_opts(BuildProfile::Debug, LinkMode::Dynamic));
+    dyn_ctx
+        .execute()
+        .expect("dynamic compilation of 4-level 4-copy hierarchy must succeed");
+    assert!(dyn_ctx.visible_packages.contains_key("leaf_v1"));
+    assert!(!dyn_ctx.visible_packages.contains_key("leaf_v12b"));
+    assert!(!dyn_ctx.visible_packages.contains_key("leaf_v2"));
+    assert_eq!(dyn_ctx.visible_packages["core_state"].sha256, hash_v1);
+    assert_eq!(
+        dyn_ctx.options.dependency_binaries.len(),
+        11,
+        "all 11 distinct SHA-256 dependency binaries across all 5 levels must be mounted"
+    );
+
+    let dyn_program = dyn_ctx.emission_artifacts.expect("dyn artifacts").program;
+    let rt_dyn = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(dyn_program)
+            .with_entry_point("host_app::Main::main")
+            .with_verify_checksums(true)
+            .with_solver(solver_arc.clone()),
+    )
+    .expect("construct RuntimeContext for 4-level dynamic hierarchy");
+    let mut dyn_vm = VirtualMachine::new(rt_dyn);
+    assert_eq!(
+        dyn_vm.run().expect("run 4-level dynamic hierarchy"),
+        expected_total
+    );
+
+    // Check Static linking execution (verify_checksums = true)
+    let mut static_ctx =
+        CompilationContext::new(build_app_opts(BuildProfile::Release, LinkMode::Static));
+    static_ctx
+        .execute()
+        .expect("static linking of 4-level 4-copy hierarchy must succeed");
+    let static_program = static_ctx
+        .emission_artifacts
+        .expect("static artifacts")
+        .program;
+    let rt_static = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(static_program)
+            .with_entry_point("host_app::Main::main")
+            .with_verify_checksums(true),
+    )
+    .expect("construct RuntimeContext for 4-level static hierarchy");
+    let mut static_vm = VirtualMachine::new(rt_static);
+    assert_eq!(
+        static_vm.run().expect("run 4-level static hierarchy"),
+        expected_total
+    );
+}

@@ -8,11 +8,15 @@
 
 use crate::CompilationContext::CompilationContext;
 use crate::phases::binder::passes::pass1_symbol_discovery::compute_effective_package;
+use crate::phases::binder::symbols::SymbolTable;
+use crate::phases::binder::type_resolver::resolve_type_annotation;
 use crate::phases::lexing::Span;
 use crate::phases::parser::statements::declarations::{
     ClassDeclaration, ClassMember, Declaration, EnumDeclaration, FieldDeclaration,
     GenericParameter, InterfaceDeclaration, MethodDeclaration, Modifier, Parameter,
 };
+use crate::phases::parser::statements::types::TypeAnnotation;
+use solix_common::Type;
 
 fn get_span_text(span: Span, source: &str) -> &str {
     let start_index = span.start as usize;
@@ -42,46 +46,199 @@ fn extract_namespace_path(spans: &[Span], source_text: &str) -> String {
     segments.join("::")
 }
 
-fn format_generic_parameters(parameters: &[GenericParameter], source_text: &str) -> String {
-    if parameters.is_empty() {
-        return String::new();
-    }
-    let formatted: Vec<String> = parameters
-        .iter()
-        .map(|parameter| {
-            let parameter_name = get_span_text(parameter.name_span, source_text);
-            if parameter.is_variadic {
-                format!("{parameter_name}...")
-            } else if !parameter.bounds.is_empty() {
-                let bounds_str = parameter
-                    .bounds
-                    .iter()
-                    .map(|bound| get_span_text(bound.span(), source_text))
-                    .collect::<Vec<_>>()
-                    .join(" + ");
-                format!("{parameter_name} : {bounds_str}")
-            } else {
-                parameter_name.to_string()
-            }
-        })
-        .collect();
-    format!("<{}>", formatted.join(", "))
+struct ApiExportContext<'a> {
+    compilation: &'a CompilationContext,
+    symbol_table: Option<&'a SymbolTable>,
+    source_id: u16,
+    source_text: &'a str,
+    is_debug: bool,
 }
 
-fn format_parameters(parameters: &[Parameter], source_text: &str) -> String {
-    parameters
-        .iter()
-        .map(|parameter| {
-            let type_string = get_span_text(parameter.param_type.span(), source_text);
-            let name_string = get_span_text(parameter.name_span, source_text);
-            if parameter.is_variadic {
-                format!("{type_string}... {name_string}")
-            } else {
-                format!("{type_string} {name_string}")
+impl<'a> ApiExportContext<'a> {
+    fn is_from_private_dependency(symbol_name: &str, compilation: &CompilationContext) -> bool {
+        let Some((root_pkg, _)) = symbol_name.split_once("::") else {
+            return false;
+        };
+        compilation
+            .visible_packages
+            .get(root_pkg)
+            .is_some_and(|entry| !entry.is_public_reexport)
+    }
+
+    fn type_references_private_dep(&self, resolved: &Type) -> bool {
+        match resolved {
+            Type::Class {
+                symbol_name,
+                type_arguments,
             }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+            | Type::Interface {
+                symbol_name,
+                type_arguments,
+            } => {
+                Self::is_from_private_dependency(symbol_name, self.compilation)
+                    || type_arguments
+                        .iter()
+                        .any(|arg| self.type_references_private_dep(arg))
+            }
+            Type::Enum { symbol_name } => {
+                Self::is_from_private_dependency(symbol_name, self.compilation)
+            }
+            Type::Alias {
+                alias_name,
+                target_type,
+            } => {
+                Self::is_from_private_dependency(alias_name, self.compilation)
+                    || self.type_references_private_dep(target_type)
+            }
+            Type::Array { element_type, .. } => self.type_references_private_dep(element_type),
+            Type::Tuple(elements) => elements
+                .iter()
+                .any(|elem| self.type_references_private_dep(elem)),
+            Type::FunctionPointer {
+                parameter_types,
+                return_type,
+            } => {
+                self.type_references_private_dep(return_type)
+                    || parameter_types
+                        .iter()
+                        .any(|param| self.type_references_private_dep(param))
+            }
+            _ => false,
+        }
+    }
+
+    fn format_type_annotation(
+        &self,
+        annotation: &TypeAnnotation,
+        erase_private_refs: bool,
+    ) -> String {
+        let Some(sym_table) = self.symbol_table else {
+            return get_span_text(annotation.span(), self.source_text).to_string();
+        };
+
+        if erase_private_refs {
+            let resolved_full =
+                resolve_type_annotation(self.source_id, self.source_text, annotation, sym_table);
+            if self.type_references_private_dep(&resolved_full) {
+                return if resolved_full.is_reference_type() {
+                    "string".to_string()
+                } else {
+                    "int32".to_string()
+                };
+            }
+        }
+
+        match annotation {
+            TypeAnnotation::Primitive { .. } => {
+                get_span_text(annotation.span(), self.source_text).to_string()
+            }
+            TypeAnnotation::Named { .. } => {
+                match resolve_type_annotation(
+                    self.source_id,
+                    self.source_text,
+                    annotation,
+                    sym_table,
+                ) {
+                    Type::Class { symbol_name, .. } => {
+                        if symbol_name == "std.string" {
+                            "string".to_string()
+                        } else {
+                            symbol_name
+                        }
+                    }
+                    Type::Interface { symbol_name, .. } | Type::Enum { symbol_name } => symbol_name,
+                    Type::Alias { alias_name, .. } => alias_name,
+                    _ => get_span_text(annotation.span(), self.source_text).to_string(),
+                }
+            }
+            TypeAnnotation::Generic {
+                base, arguments, ..
+            } => {
+                let base_str = self.format_type_annotation(base, false);
+                let args_str = arguments
+                    .iter()
+                    .map(|arg| self.format_type_annotation(arg, false))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{base_str}<{args_str}>")
+            }
+            TypeAnnotation::Array {
+                element_type,
+                depth,
+                ..
+            } => {
+                let elem_str = self.format_type_annotation(element_type, false);
+                format!("{elem_str}{}", "[]".repeat(*depth))
+            }
+            TypeAnnotation::Tuple { elements, .. } => {
+                if elements.is_empty() {
+                    "tuple".to_string()
+                } else {
+                    let elems_str = elements
+                        .iter()
+                        .map(|elem| self.format_type_annotation(elem, erase_private_refs))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("tuple<{elems_str}>")
+                }
+            }
+            TypeAnnotation::FunctionPointer {
+                return_type,
+                parameters,
+                ..
+            } => {
+                let ret_str = self.format_type_annotation(return_type, false);
+                let params_str = parameters
+                    .iter()
+                    .map(|param| self.format_type_annotation(param, false))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{ret_str}(*)({params_str})")
+            }
+        }
+    }
+
+    fn format_generic_parameters(&self, parameters: &[GenericParameter]) -> String {
+        if parameters.is_empty() {
+            return String::new();
+        }
+        let formatted: Vec<String> = parameters
+            .iter()
+            .map(|parameter| {
+                let parameter_name = get_span_text(parameter.name_span, self.source_text);
+                if parameter.is_variadic {
+                    format!("{parameter_name}...")
+                } else if !parameter.bounds.is_empty() {
+                    let bounds_str = parameter
+                        .bounds
+                        .iter()
+                        .map(|bound| self.format_type_annotation(bound, false))
+                        .collect::<Vec<_>>()
+                        .join(" + ");
+                    format!("{parameter_name} : {bounds_str}")
+                } else {
+                    parameter_name.to_string()
+                }
+            })
+            .collect();
+        format!("<{}>", formatted.join(", "))
+    }
+
+    fn format_parameters(&self, parameters: &[Parameter]) -> String {
+        parameters
+            .iter()
+            .map(|parameter| {
+                let type_string = self.format_type_annotation(&parameter.param_type, false);
+                let name_string = get_span_text(parameter.name_span, self.source_text);
+                if parameter.is_variadic {
+                    format!("{type_string}... {name_string}")
+                } else {
+                    format!("{type_string} {name_string}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 fn append_declaration_modifiers(
@@ -119,6 +276,10 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
     }
     header_output.push('\n');
     let is_debug = context.options.profile == crate::CompilationContext::BuildProfile::Debug;
+    let symbol_table = context
+        .binding_artifacts
+        .as_ref()
+        .map(|artifacts| &artifacts.symbol_table);
 
     for (source_index, ast_option) in context.ast.iter().enumerate() {
         let Ok(source_id) = u16::try_from(source_index) else {
@@ -135,6 +296,13 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
         let source_code = match context.sources.get(source_index) {
             Some(code) => code.as_str(),
             None => continue,
+        };
+        let export_ctx = ApiExportContext {
+            compilation: context,
+            symbol_table,
+            source_id,
+            source_text: source_code,
+            is_debug,
         };
 
         let file_package = if let Some(package_statement) = &program_ast.package {
@@ -169,7 +337,8 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
                 String::new()
             };
 
-            let target_type = get_span_text(alias_statement.target_type.span(), source_code);
+            let target_type =
+                export_ctx.format_type_annotation(&alias_statement.target_type, false);
             header_output.push_str(&format!(
                 "alias {qualified_name}{generic_part} = {target_type};\n\n"
             ));
@@ -183,8 +352,7 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
                         &mut header_output,
                         class_declaration,
                         &file_package,
-                        source_code,
-                        is_debug,
+                        &export_ctx,
                     );
                 }
                 Declaration::Interface(interface_declaration) => {
@@ -192,7 +360,7 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
                         &mut header_output,
                         interface_declaration,
                         &file_package,
-                        source_code,
+                        &export_ctx,
                     );
                 }
                 Declaration::Enum(enum_declaration) => {
@@ -208,8 +376,7 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
                         &mut header_output,
                         method_declaration,
                         &file_package,
-                        source_code,
-                        is_debug,
+                        &export_ctx,
                     );
                 }
                 Declaration::Field(field_declaration) => {
@@ -217,8 +384,7 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
                         &mut header_output,
                         field_declaration,
                         &file_package,
-                        source_code,
-                        is_debug,
+                        &export_ctx,
                     );
                 }
                 _ => {}
@@ -233,9 +399,10 @@ fn emit_class_header(
     output_buffer: &mut String,
     class_declaration: &ClassDeclaration,
     file_package: &str,
-    source_code: &str,
-    is_debug: bool,
+    export_ctx: &ApiExportContext<'_>,
 ) {
+    let source_code = export_ctx.source_text;
+    let is_debug = export_ctx.is_debug;
     if class_declaration.modifiers.contains(&Modifier::Extern) {
         return;
     }
@@ -260,19 +427,24 @@ fn emit_class_header(
     };
 
     let is_generic_class = !class_declaration.generic_params.is_empty();
-    let generics_string = format_generic_parameters(&class_declaration.generic_params, source_code);
+    let generics_string = export_ctx.format_generic_parameters(&class_declaration.generic_params);
 
     let super_clause = class_declaration
         .super_class
         .as_ref()
-        .map(|super_type| format!(" extends {}", get_span_text(super_type.span(), source_code)))
+        .map(|super_type| {
+            format!(
+                " extends {}",
+                export_ctx.format_type_annotation(super_type, false)
+            )
+        })
         .unwrap_or_default();
 
     let implements_clause = if !class_declaration.interfaces.is_empty() {
         let interface_names = class_declaration
             .interfaces
             .iter()
-            .map(|interface_type| get_span_text(interface_type.span(), source_code))
+            .map(|interface_type| export_ctx.format_type_annotation(interface_type, false))
             .collect::<Vec<_>>()
             .join(", ");
         format!(" implements {interface_names}")
@@ -294,6 +466,7 @@ fn emit_class_header(
         match member {
             ClassMember::Field(field_declaration) => {
                 let is_static = field_declaration.modifiers.contains(&Modifier::Static);
+                let is_private_field = field_declaration.modifiers.contains(&Modifier::Private);
                 if is_static
                     && !field_declaration.modifiers.contains(&Modifier::Public)
                     && !field_declaration.modifiers.contains(&Modifier::Protected)
@@ -312,8 +485,8 @@ fn emit_class_header(
                         Modifier::Const,
                     ],
                 );
-                let field_type_str =
-                    get_span_text(field_declaration.field_type.span(), source_code);
+                let field_type_str = export_ctx
+                    .format_type_annotation(&field_declaration.field_type, is_private_field);
                 let field_name_str = get_span_text(field_declaration.name_span, source_code);
                 output_buffer.push_str(&format!("{field_type_str} {field_name_str};\n"));
             }
@@ -351,10 +524,10 @@ fn emit_class_header(
                     ],
                 );
                 let return_type_str =
-                    get_span_text(method_declaration.return_type.span(), source_code);
+                    export_ctx.format_type_annotation(&method_declaration.return_type, false);
                 let method_generics =
-                    format_generic_parameters(&method_declaration.generic_params, source_code);
-                let parameters_str = format_parameters(&method_declaration.parameters, source_code);
+                    export_ctx.format_generic_parameters(&method_declaration.generic_params);
+                let parameters_str = export_ctx.format_parameters(&method_declaration.parameters);
 
                 if should_preserve_body {
                     if let Some(body_block) = &method_declaration.body {
@@ -387,7 +560,7 @@ fn emit_class_header(
                     &[Modifier::Public, Modifier::Protected, Modifier::Inline],
                 );
                 let parameters_str =
-                    format_parameters(&constructor_declaration.parameters, source_code);
+                    export_ctx.format_parameters(&constructor_declaration.parameters);
                 if is_generic_class {
                     let body_str = get_span_text(constructor_declaration.body.span, source_code);
                     output_buffer.push_str(&format!("{class_name}({parameters_str}) {body_str}\n"));
@@ -414,9 +587,8 @@ fn emit_class_header(
                     &[Modifier::Public, Modifier::Protected, Modifier::Static],
                 );
                 let return_type_str =
-                    get_span_text(operator_declaration.return_type.span(), source_code);
-                let parameters_str =
-                    format_parameters(&operator_declaration.parameters, source_code);
+                    export_ctx.format_type_annotation(&operator_declaration.return_type, false);
+                let parameters_str = export_ctx.format_parameters(&operator_declaration.parameters);
                 if is_generic_class {
                     let body_str = get_span_text(operator_declaration.body.span, source_code);
                     output_buffer.push_str(&format!(
@@ -444,8 +616,9 @@ fn emit_interface_header(
     output_buffer: &mut String,
     interface_declaration: &InterfaceDeclaration,
     file_package: &str,
-    source_code: &str,
+    export_ctx: &ApiExportContext<'_>,
 ) {
+    let source_code = export_ctx.source_text;
     if interface_declaration.modifiers.contains(&Modifier::Extern)
         || !interface_declaration.modifiers.contains(&Modifier::Public)
     {
@@ -462,12 +635,12 @@ fn emit_interface_header(
     };
 
     let generics_string =
-        format_generic_parameters(&interface_declaration.generic_params, source_code);
+        export_ctx.format_generic_parameters(&interface_declaration.generic_params);
     let extends_clause = if !interface_declaration.super_interfaces.is_empty() {
         let parent_names = interface_declaration
             .super_interfaces
             .iter()
-            .map(|super_iface| get_span_text(super_iface.span(), source_code))
+            .map(|super_iface| export_ctx.format_type_annotation(super_iface, false))
             .collect::<Vec<_>>()
             .join(", ");
         format!(" extends {parent_names}")
@@ -482,9 +655,9 @@ fn emit_interface_header(
 
     for method in &interface_declaration.methods {
         let method_name = get_span_text(method.name_span, source_code);
-        let return_type_str = get_span_text(method.return_type.span(), source_code);
-        let method_generics = format_generic_parameters(&method.generic_params, source_code);
-        let parameters_str = format_parameters(&method.parameters, source_code);
+        let return_type_str = export_ctx.format_type_annotation(&method.return_type, false);
+        let method_generics = export_ctx.format_generic_parameters(&method.generic_params);
+        let parameters_str = export_ctx.format_parameters(&method.parameters);
         output_buffer.push_str(&format!(
             "    {return_type_str} {method_name}{method_generics}({parameters_str});\n"
         ));
@@ -536,9 +709,10 @@ fn emit_top_level_method(
     output_buffer: &mut String,
     method_declaration: &MethodDeclaration,
     file_package: &str,
-    source_code: &str,
-    is_debug: bool,
+    export_ctx: &ApiExportContext<'_>,
 ) {
+    let source_code = export_ctx.source_text;
+    let is_debug = export_ctx.is_debug;
     if method_declaration.modifiers.contains(&Modifier::Extern)
         || (!is_debug && !method_declaration.modifiers.contains(&Modifier::Public))
     {
@@ -554,9 +728,9 @@ fn emit_top_level_method(
         format!("{effective_package}::{func_name}")
     };
 
-    let return_type_str = get_span_text(method_declaration.return_type.span(), source_code);
-    let generics_str = format_generic_parameters(&method_declaration.generic_params, source_code);
-    let parameters_str = format_parameters(&method_declaration.parameters, source_code);
+    let return_type_str = export_ctx.format_type_annotation(&method_declaration.return_type, false);
+    let generics_str = export_ctx.format_generic_parameters(&method_declaration.generic_params);
+    let parameters_str = export_ctx.format_parameters(&method_declaration.parameters);
 
     let has_variadic_param = method_declaration
         .parameters
@@ -589,9 +763,10 @@ fn emit_top_level_field(
     output_buffer: &mut String,
     field_declaration: &FieldDeclaration,
     file_package: &str,
-    source_code: &str,
-    is_debug: bool,
+    export_ctx: &ApiExportContext<'_>,
 ) {
+    let source_code = export_ctx.source_text;
+    let is_debug = export_ctx.is_debug;
     let is_const = field_declaration.modifiers.contains(&Modifier::Const);
     if field_declaration.modifiers.contains(&Modifier::Extern)
         || (!is_debug && !is_const && !field_declaration.modifiers.contains(&Modifier::Public))
@@ -608,7 +783,7 @@ fn emit_top_level_field(
         format!("{effective_package}::{field_name}")
     };
 
-    let field_type_str = get_span_text(field_declaration.field_type.span(), source_code);
+    let field_type_str = export_ctx.format_type_annotation(&field_declaration.field_type, false);
     let const_prefix = if is_const { "const " } else { "" };
     output_buffer.push_str(&format!(
         "extern {const_prefix}{field_type_str} {qualified_name};\n\n"
