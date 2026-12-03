@@ -66,7 +66,7 @@ cranelift-codegen = "0.116"
 cranelift-frontend = "0.116"
 cranelift-jit = "0.116"
 cranelift-module = "0.116"
-cranelift-native = "0.116"
+cranelift-native = "0.138"
 
 [workspace.metadata.dist]
 cargo-dist-version = "0.28.0"
