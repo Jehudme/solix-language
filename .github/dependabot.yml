@@ -9,6 +9,16 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
+    groups:
+      cranelift:
+        patterns:
+          - "cranelift*"
+      clap:
+        patterns:
+          - "clap*"
+      serde:
+        patterns:
+          - "serde*"
     ignore:
       - dependency-name: "bincode"
         versions: [">= 2.0.0"]
@@ -28,6 +38,19 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
+      actions-core:
+        patterns:
+          - "actions/*"
+      security-tools:
+        patterns:
+          - "zizmorcore/*"
+          - "rhysd/*"
+          - "EmbarkStudios/*"
+          - "rustsec/*"
     labels:
       - "dependencies"
       - "sensitive"
@@ -44,6 +67,15 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    groups:
+      vscode-lsp-client:
+        patterns:
+          - "vscode-languageclient*"
+          - "vscode-languageserver*"
+      typescript-and-types:
+        patterns:
+          - "typescript"
+          - "@types/*"
     labels:
       - "dependencies"
       - "P2"
