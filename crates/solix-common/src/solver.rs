@@ -225,6 +225,19 @@ pub struct DependencyRequirement {
     pub visibility: DependencyVisibility,
 }
 
+fn split_trailing_visibility_token(raw: &str) -> (&str, Option<DependencyVisibility>) {
+    if let Some((prefix, suffix)) = raw.rsplit_once(':')
+        && let Some(vis) = DependencyVisibility::parse_str(suffix)
+    {
+        return (prefix.trim(), Some(vis));
+    }
+    (raw.trim(), None)
+}
+
+fn is_likely_sha256_token(token: &str) -> bool {
+    token.len() >= 16 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 impl DependencyRequirement {
     /// Creates a new dependency requirement.
     pub fn new(name: impl Into<String>, version: PackageVersion) -> Self {
@@ -268,14 +281,7 @@ impl DependencyRequirement {
     /// Returns a [`SolverError`] if the format is invalid or version parsing fails.
     pub fn parse(specification: &str) -> Result<Self, SolverError> {
         let initial_trimmed = specification.trim();
-        let (trimmed_spec, visibility) =
-            if let Some(prefix) = initial_trimmed.strip_suffix(":public") {
-                (prefix.trim(), DependencyVisibility::Public)
-            } else if let Some(prefix) = initial_trimmed.strip_suffix(":private") {
-                (prefix.trim(), DependencyVisibility::Private)
-            } else {
-                (initial_trimmed, DependencyVisibility::Private)
-            };
+        let (trimmed_spec, trailing_vis) = split_trailing_visibility_token(initial_trimmed);
         let parts: Vec<&str> = trimmed_spec.split('@').collect();
 
         if parts.len() != 2 {
@@ -294,18 +300,26 @@ impl DependencyRequirement {
         }
 
         // Check if colon (':') separates profile, or fallback to -debug, -release, -test profile suffix
-        let (package_name, name_profile) =
-            if let Some((base_name, colon_profile)) = raw_name.split_once(':') {
-                (base_name.trim(), Some(colon_profile.trim().to_string()))
-            } else if let Some(stripped_name) = raw_name.strip_suffix("-debug") {
-                (stripped_name, Some("debug".to_string()))
-            } else if let Some(stripped_name) = raw_name.strip_suffix("-release") {
-                (stripped_name, Some("release".to_string()))
-            } else if let Some(stripped_name) = raw_name.strip_suffix("-test") {
-                (stripped_name, Some("test".to_string()))
-            } else {
-                (raw_name, None)
-            };
+        let (package_name, name_profile) = if let Some((base_name, colon_profile)) =
+            raw_name.split_once(':')
+        {
+            let profile_trimmed = colon_profile.trim();
+            if profile_trimmed.is_empty() || profile_trimmed.contains(':') {
+                return Err(SolverError::InvalidVersionString {
+                    raw: specification.to_string(),
+                    reason: "Dependency profile after ':' cannot be empty or malformed".to_string(),
+                });
+            }
+            (base_name.trim(), Some(profile_trimmed.to_string()))
+        } else if let Some(stripped_name) = raw_name.strip_suffix("-debug") {
+            (stripped_name, Some("debug".to_string()))
+        } else if let Some(stripped_name) = raw_name.strip_suffix("-release") {
+            (stripped_name, Some("release".to_string()))
+        } else if let Some(stripped_name) = raw_name.strip_suffix("-test") {
+            (stripped_name, Some("test".to_string()))
+        } else {
+            (raw_name, None)
+        };
 
         if package_name.is_empty() {
             return Err(SolverError::InvalidVersionString {
@@ -315,41 +329,65 @@ impl DependencyRequirement {
         }
 
         // Handle # after version: can be #<profile>, #<sha256>, or #<profile>#<sha256>
-        let (version_str, hash_profile, sha256_str) = if let Some((version_part, hash_part)) =
-            parts[1].split_once('#')
-        {
-            let trimmed_hash = hash_part.trim();
-            if let Some((profile_part, sha_part)) = trimmed_hash.split_once('#') {
-                (
-                    version_part.trim(),
-                    Some(profile_part.trim().to_string()),
-                    sha_part.trim().to_string(),
-                )
-            } else if trimmed_hash == "debug" || trimmed_hash == "release" || trimmed_hash == "test"
-            {
-                (
-                    version_part.trim(),
-                    Some(trimmed_hash.to_string()),
-                    String::new(),
-                )
+        let (version_str_raw, hash_profile, sha256_str) =
+            if let Some((version_part, hash_part)) = parts[1].split_once('#') {
+                let trimmed_hash = hash_part.trim();
+                if trimmed_hash.is_empty() {
+                    return Err(SolverError::InvalidVersionString {
+                        raw: specification.to_string(),
+                        reason: "Empty profile or checksum segment after '#'".to_string(),
+                    });
+                }
+                if let Some((profile_part, sha_part)) = trimmed_hash.split_once('#') {
+                    let trimmed_prof = profile_part.trim();
+                    let trimmed_sha = sha_part.trim();
+                    if trimmed_prof.is_empty() || trimmed_sha.is_empty() {
+                        return Err(SolverError::InvalidVersionString {
+                            raw: specification.to_string(),
+                            reason: "Malformed '#profile#sha256' dependency modifier".to_string(),
+                        });
+                    }
+                    (
+                        version_part.trim(),
+                        Some(trimmed_prof.to_string()),
+                        trimmed_sha.to_string(),
+                    )
+                } else if !is_likely_sha256_token(trimmed_hash) {
+                    (
+                        version_part.trim(),
+                        Some(trimmed_hash.to_string()),
+                        String::new(),
+                    )
+                } else {
+                    (version_part.trim(), None, trimmed_hash.to_string())
+                }
             } else {
-                (version_part.trim(), None, trimmed_hash.to_string())
-            }
-        } else {
-            (parts[1].trim(), None, String::new())
-        };
-
-        let (version_clean, colon_version_profile) =
-            if let Some((clean_ver, profile_after_colon)) = version_str.split_once(':') {
-                (
-                    clean_ver.trim(),
-                    Some(profile_after_colon.trim().to_string()),
-                )
-            } else {
-                (version_str, None)
+                (parts[1].trim(), None, String::new())
             };
 
-        let effective_profile = name_profile.or(colon_version_profile).or(hash_profile);
+        // Allow `:public` / `:private` directly on version segment before `#` (e.g. `pkg@1.0.0:public#debug`)
+        let (version_without_vis, inline_vis) = split_trailing_visibility_token(version_str_raw);
+        let visibility = trailing_vis
+            .or(inline_vis)
+            .unwrap_or(DependencyVisibility::Private);
+
+        let (version_clean, colon_version_profile) =
+            if let Some((clean_ver, profile_after_colon)) = version_without_vis.split_once(':') {
+                let profile_trimmed = profile_after_colon.trim();
+                if profile_trimmed.is_empty() || profile_trimmed.contains(':') {
+                    return Err(SolverError::InvalidVersionString {
+                        raw: specification.to_string(),
+                        reason: "Invalid trailing ':' profile modifier".to_string(),
+                    });
+                }
+                (clean_ver.trim(), Some(profile_trimmed.to_string()))
+            } else {
+                (version_without_vis, None)
+            };
+
+        // Explicit `#profile` / `:profile` takes precedence over `-debug`/`-release`/`-test` suffix
+        // on the package name (which may be part of a package's actual name like `my-test`).
+        let effective_profile = hash_profile.or(colon_version_profile).or(name_profile);
         let parsed_version = PackageVersion::parse_constraint(version_clean)?;
 
         Ok(Self {
@@ -364,10 +402,18 @@ impl DependencyRequirement {
 
 impl fmt::Display for DependencyRequirement {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let base_name = if let Some(ref profile) = self.profile {
+        let is_standard_profile =
+            matches!(self.profile.as_deref(), Some("debug" | "release" | "test"));
+        let base_name = if is_standard_profile && let Some(ref profile) = self.profile {
             format!("{}-{}", self.name, profile)
         } else {
             self.name.clone()
+        };
+        let custom_profile_suffix = if !is_standard_profile && let Some(ref profile) = self.profile
+        {
+            format!("#{profile}")
+        } else {
+            String::new()
         };
         let visibility_suffix = if self.visibility.is_public() {
             ":public"
@@ -377,13 +423,13 @@ impl fmt::Display for DependencyRequirement {
         if self.sha256.is_empty() {
             write!(
                 formatter,
-                "{}@{}{visibility_suffix}",
+                "{}@{}{custom_profile_suffix}{visibility_suffix}",
                 base_name, self.version
             )
         } else {
             write!(
                 formatter,
-                "{}@{}#{}{visibility_suffix}",
+                "{}@{}{custom_profile_suffix}#{}{visibility_suffix}",
                 base_name, self.version, self.sha256
             )
         }
@@ -602,12 +648,21 @@ impl ModuleSolver for InMemoryModuleSolver {
     ) -> Result<SolvedPackage, SolverError> {
         if !expected_sha256.is_empty()
             && let Some(package_entries) = self.packages.get(package_name)
-            && let Some(matched) = package_entries.iter().find(|candidate| {
-                candidate.version.is_compatible_with(&min_version)
-                    && candidate.program.compute_sha256() == expected_sha256
-            })
         {
-            return Ok(matched.clone());
+            let mut matches: Vec<&SolvedPackage> = package_entries
+                .iter()
+                .filter(|candidate| {
+                    candidate.version.is_compatible_with(&min_version)
+                        && candidate
+                            .program
+                            .compute_sha256()
+                            .eq_ignore_ascii_case(expected_sha256)
+                })
+                .collect();
+            matches.sort_by_key(|entry| entry.version);
+            if let Some(best) = matches.last() {
+                return Ok((*best).clone());
+            }
         }
         self.resolve_compatible(package_name, min_version)
     }
@@ -925,10 +980,15 @@ impl ClientModuleSolver {
         }
 
         if archive_candidate.exists() {
-            let extraction_folder_name = version_dir
+            let folder_raw = version_dir
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_else(|| format!("{package_name}-{version}"));
+            let extraction_folder_name = if folder_raw.starts_with(package_name) {
+                folder_raw
+            } else {
+                format!("{package_name}-{folder_raw}")
+            };
             let extraction_target = self.native_cache_directory.join(extraction_folder_name);
 
             // 1. Check authenticated extraction cache first to avoid re-inflating archive
@@ -936,102 +996,134 @@ impl ClientModuleSolver {
                 self.package_cache
                     .get_cached_binary(package_name, version, &archive_candidate)
             {
-                let mut discovered_libs = Vec::new();
-                let candidate_dirs = [
-                    &extraction_target,
-                    &extraction_target.join("bin"),
-                    &extraction_target.join("lib"),
-                ];
-                for candidate_dir in candidate_dirs {
-                    if candidate_dir.exists()
-                        && candidate_dir.is_dir()
-                        && let Ok(entries) = std::fs::read_dir(candidate_dir)
-                    {
-                        for entry in entries.flatten() {
-                            let entry_path = entry.path();
-                            let entry_name = entry.file_name();
-                            let entry_name_str = entry_name.to_string_lossy();
-                            if entry_name_str.starts_with('.') || entry_name_str.ends_with(".tmp") {
-                                continue;
-                            }
-                            if entry_path.is_file()
-                                && entry_path
-                                    .extension()
-                                    .and_then(|ext| ext.to_str())
-                                    .is_some_and(|ext_str| {
-                                        ext_str.eq_ignore_ascii_case("so")
-                                            || ext_str.eq_ignore_ascii_case("dll")
-                                            || ext_str.eq_ignore_ascii_case("dylib")
-                                    })
-                            {
-                                let is_declared =
-                                    cached_program.dynamic_libraries.iter().any(|declared| {
-                                        crate::project::matches_declared_dynamic_library(
-                                            &entry_name_str,
-                                            declared,
-                                        )
-                                    });
-                                if crate::project::is_solix_native_module_name(&entry_name_str)
-                                    || is_declared
+                let inspection_opt = crate::project::SlxpPackage::inspect(&archive_candidate).ok();
+                let manifest_opt = inspection_opt
+                    .as_ref()
+                    .and_then(|insp| insp.manifest.as_ref());
+                let has_secondary_binaries = inspection_opt.as_ref().is_some_and(|insp| {
+                    insp.file_entries.iter().any(|entry| {
+                        entry.path.starts_with("lib/") && entry.path.ends_with(".slxb")
+                    })
+                });
+                let empty_checksums = std::collections::HashMap::new();
+                let manifest_checksums = manifest_opt
+                    .map(|manifest| &manifest.native_library_checksums)
+                    .unwrap_or(&empty_checksums);
+
+                if !has_secondary_binaries {
+                    let mut discovered_libs = Vec::new();
+                    let candidate_dirs = [
+                        &extraction_target,
+                        &extraction_target.join("bin"),
+                        &extraction_target.join("lib"),
+                    ];
+                    for candidate_dir in candidate_dirs {
+                        if candidate_dir.exists()
+                            && candidate_dir.is_dir()
+                            && let Ok(entries) = std::fs::read_dir(candidate_dir)
+                        {
+                            for entry in entries.flatten() {
+                                let entry_path = entry.path();
+                                let entry_name = entry.file_name();
+                                let entry_name_str = entry_name.to_string_lossy();
+                                if entry_name_str.starts_with('.')
+                                    || entry_name_str.ends_with(".tmp")
                                 {
-                                    discovered_libs.push(entry_path);
+                                    continue;
+                                }
+                                if entry_path.is_file()
+                                    && entry_path
+                                        .extension()
+                                        .and_then(|ext| ext.to_str())
+                                        .is_some_and(|ext_str| {
+                                            ext_str.eq_ignore_ascii_case("so")
+                                                || ext_str.eq_ignore_ascii_case("dll")
+                                                || ext_str.eq_ignore_ascii_case("dylib")
+                                        })
+                                {
+                                    let is_declared =
+                                        cached_program.dynamic_libraries.iter().any(|declared| {
+                                            crate::project::matches_declared_dynamic_library(
+                                                &entry_name_str,
+                                                declared,
+                                            )
+                                        });
+                                    if crate::project::is_solix_native_module_name(&entry_name_str)
+                                        || is_declared
+                                    {
+                                        discovered_libs.push(entry_path);
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                let has_applicable_checksum = self.verify_checksums
-                    && cached_program
-                        .native_library_checksums
-                        .keys()
-                        .any(|key| crate::project::native_checksum_key_applies_to_host(key));
+                    let has_program_checksum = self.verify_checksums
+                        && cached_program
+                            .native_library_checksums
+                            .keys()
+                            .any(|key| crate::project::native_checksum_key_applies_to_host(key));
+                    let has_manifest_checksum = self.verify_checksums
+                        && manifest_checksums
+                            .keys()
+                            .any(|key| crate::project::native_checksum_key_applies_to_host(key));
+                    let needs_host_natives = has_program_checksum
+                        || has_manifest_checksum
+                        || inspection_opt
+                            .as_ref()
+                            .is_some_and(|insp| !insp.native_libraries.is_empty());
 
-                let expected_checksums_satisfied = !has_applicable_checksum
-                    || (!discovered_libs.is_empty()
-                        && discovered_libs.iter().all(|lib_path| {
-                            let file_name = lib_path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or("");
-                            crate::project::resolve_expected_native_checksum(
-                                &cached_program.native_library_checksums,
-                                file_name,
-                                None,
+                    let expected_checksums_satisfied = (!has_program_checksum
+                        && !has_manifest_checksum)
+                        || (!discovered_libs.is_empty()
+                            && discovered_libs.iter().all(|lib_path| {
+                                let file_name = lib_path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("");
+                                crate::project::resolve_expected_native_checksum(
+                                    manifest_checksums,
+                                    file_name,
+                                    None,
+                                )
+                                .or_else(|| {
+                                    crate::project::resolve_expected_native_checksum(
+                                        &cached_program.native_library_checksums,
+                                        file_name,
+                                        None,
+                                    )
+                                })
+                                .is_some_and(|expected_hash| {
+                                    crate::hash::sha256_file(lib_path)
+                                        .is_ok_and(|actual_hash| actual_hash == expected_hash)
+                                })
+                            }));
+
+                    let cache_valid = (!needs_host_natives || !discovered_libs.is_empty())
+                        && expected_checksums_satisfied;
+
+                    if cache_valid {
+                        if let Some(manifest) = manifest_opt {
+                            crate::project::validate_archive_host_compatibility(
+                                manifest,
+                                &archive_candidate.display().to_string(),
                             )
-                            .is_some_and(|expected_hash| {
-                                crate::hash::sha256_file(lib_path)
-                                    .is_ok_and(|actual_hash| actual_hash == expected_hash)
-                            })
-                        }));
-
-                let cache_valid = if cached_program.native_library_checksums.is_empty() {
-                    true
-                } else {
-                    expected_checksums_satisfied
-                };
-
-                if cache_valid {
-                    if let Ok(inspection) = crate::project::SlxpPackage::inspect(&archive_candidate)
-                        && let Some(ref manifest) = inspection.manifest
-                    {
-                        crate::project::validate_archive_host_compatibility(
-                            manifest,
-                            &archive_candidate.display().to_string(),
-                        )
-                        .map_err(|error| SolverError::ExtractionError {
-                            reason: format!(
-                                "Archive compatibility check failed for '{}': {error}",
-                                archive_candidate.display()
-                            ),
-                        })?;
+                            .map_err(|error| {
+                                SolverError::ExtractionError {
+                                    reason: format!(
+                                        "Archive compatibility check failed for '{}': {error}",
+                                        archive_candidate.display()
+                                    ),
+                                }
+                            })?;
+                        }
+                        let mut solved_package =
+                            SolvedPackage::new(package_name, version, cached_program);
+                        for lib_path in discovered_libs {
+                            solved_package = solved_package.with_native_library(lib_path);
+                        }
+                        return Ok(solved_package);
                     }
-                    let mut solved_package =
-                        SolvedPackage::new(package_name, version, cached_program);
-                    for lib_path in discovered_libs {
-                        solved_package = solved_package.with_native_library(lib_path);
-                    }
-                    return Ok(solved_package);
                 }
             }
 
@@ -1280,22 +1372,30 @@ impl ModuleSolver for ClientModuleSolver {
                 } else {
                     (package_name, None)
                 };
-            if let Ok(mut discovered) = self.scan_installed_versions(base_name, req_profile) {
-                discovered.sort_by(|(version_a, dir_a), (version_b, dir_b)| {
-                    version_b.cmp(version_a).then_with(|| {
-                        installed_profile_rank(dir_b).cmp(&installed_profile_rank(dir_a))
-                    })
-                });
-                for (candidate_version, candidate_dir) in discovered {
-                    if !candidate_version.is_compatible_with(&min_version) {
-                        continue;
-                    }
-                    if let Ok(candidate_pkg) =
-                        self.load_package_from_dir(base_name, candidate_version, &candidate_dir)
-                        && candidate_pkg.program.compute_sha256() == expected_sha256
-                    {
-                        return Ok(candidate_pkg);
-                    }
+            let mut matching_candidates: Vec<(PackageVersion, PathBuf)> = self
+                .scan_all_installed_candidates()
+                .into_iter()
+                .filter(|candidate| {
+                    candidate.package_name == base_name
+                        && req_profile.is_none_or(|prof| candidate.profile == prof)
+                        && candidate.version.is_compatible_with(&min_version)
+                })
+                .map(|candidate| (candidate.version, candidate.dir_path))
+                .collect();
+            matching_candidates.sort_by(|(version_a, dir_a), (version_b, dir_b)| {
+                version_b
+                    .cmp(version_a)
+                    .then_with(|| installed_profile_rank(dir_b).cmp(&installed_profile_rank(dir_a)))
+            });
+            for (candidate_version, candidate_dir) in matching_candidates {
+                if let Ok(candidate_pkg) =
+                    self.load_package_from_dir(base_name, candidate_version, &candidate_dir)
+                    && candidate_pkg
+                        .program
+                        .compute_sha256()
+                        .eq_ignore_ascii_case(expected_sha256)
+                {
+                    return Ok(candidate_pkg);
                 }
             }
         }

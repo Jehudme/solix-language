@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// Fast zero-clap parser for direct `solix run [OPTIONS] <BINARIES>... [-- <ARGS>...]` invocations.
 /// Falls back to full `clap::Parser` on help, version, unknown flags, or parse errors.
 fn try_parse_fast_run_args() -> Option<RunArgs> {
-    let mut os_args = std::env::args_os();
+    let mut os_args = std::env::args_os().peekable();
     let _bin_name = os_args.next()?;
     let subcmd = os_args.next()?;
     if subcmd.to_str()? != "run" {
@@ -104,12 +104,35 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
             "--verbose" | "-v" | "--gc-stats" => run_args.verbose = true,
             "--metrics-json" => run_args.metrics_json = true,
             "--metrics" => {
-                run_args.metrics = Some("text".to_string());
+                if let Some(next_peek) = os_args.peek().and_then(|val| val.to_str())
+                    && (next_peek == "text" || next_peek == "json")
+                {
+                    let fmt_str = next_peek.to_string();
+                    let _ = os_args.next();
+                    run_args.metrics = Some(fmt_str);
+                } else {
+                    run_args.metrics = Some("text".to_string());
+                }
             }
             "--no-verify" | "--ignore-checksum" | "--yolo" => run_args.no_verify = true,
-            "--test" => run_args.test = true,
-            "--debug" => run_args.debug = true,
-            "--release" => run_args.release = true,
+            "--test" => {
+                if run_args.debug || run_args.release {
+                    return None;
+                }
+                run_args.test = true;
+            }
+            "--debug" => {
+                if run_args.test || run_args.release {
+                    return None;
+                }
+                run_args.debug = true;
+            }
+            "--release" => {
+                if run_args.test || run_args.debug {
+                    return None;
+                }
+                run_args.release = true;
+            }
             "--lib" | "-l" => {
                 let next_val = os_args.next()?;
                 run_args.libs.push(PathBuf::from(next_val));

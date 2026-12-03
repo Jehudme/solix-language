@@ -1398,9 +1398,60 @@ struct ExtractedArchiveCacheMeta {
     binary_cache_files: Vec<PathBuf>,
     secondary_binary_cache_files: Vec<PathBuf>,
     native_libraries: Vec<PathBuf>,
+    #[serde(default)]
+    native_entry_names: std::collections::HashMap<PathBuf, String>,
     extracted_files: Vec<PathBuf>,
     resource_files: Vec<PathBuf>,
     resource_total_bytes: u64,
+}
+
+fn verify_extracted_native_checksums(
+    candidate_paths: &[PathBuf],
+    manifest_option: Option<&ProjectManifest>,
+    binaries: &[BinaryProgram],
+    native_entry_names: &std::collections::HashMap<PathBuf, String>,
+) -> Result<(), EmissionError> {
+    let empty_checksums = std::collections::HashMap::new();
+    let manifest_checksums = manifest_option
+        .map(|manifest| &manifest.native_library_checksums)
+        .unwrap_or(&empty_checksums);
+    let binary_checksums = binaries
+        .first()
+        .map(|binary| &binary.native_library_checksums)
+        .unwrap_or(&empty_checksums);
+
+    for candidate_path in candidate_paths {
+        let file_name = candidate_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let preferred_entry = native_entry_names.get(candidate_path).map(String::as_str);
+        let expected_checksum =
+            resolve_expected_native_checksum(manifest_checksums, file_name, preferred_entry)
+                .or_else(|| {
+                    resolve_expected_native_checksum(binary_checksums, file_name, preferred_entry)
+                });
+
+        if let Some(expected) = expected_checksum {
+            let actual = crate::hash::sha256_file(candidate_path).map_err(|io_error| {
+                EmissionError::ContainerSerializationFailed {
+                    reason: format!(
+                        "failed to hash extracted native library '{}': {io_error}",
+                        candidate_path.display()
+                    ),
+                }
+            })?;
+            if actual != expected {
+                return Err(EmissionError::ContainerSerializationFailed {
+                    reason: format!(
+                        "native library checksum verification failed for '{}': expected {expected}, found {actual}",
+                        candidate_path.display()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn archive_metadata_fingerprint(archive_path: &Path) -> Option<(u64, u128)> {
@@ -1730,6 +1781,18 @@ impl SlxpPackage {
             }
 
             if cache_hit_ok {
+                if let Some(ref manifest) = cached_meta.manifest {
+                    validate_archive_host_compatibility(
+                        manifest,
+                        &archive_path.display().to_string(),
+                    )?;
+                }
+                verify_extracted_native_checksums(
+                    &cached_meta.native_libraries,
+                    cached_meta.manifest.as_ref(),
+                    &cached_binaries,
+                    &cached_meta.native_entry_names,
+                )?;
                 return Ok(LoadedSlxp {
                     manifest: cached_meta.manifest,
                     binaries: cached_binaries,
@@ -1881,7 +1944,10 @@ impl SlxpPackage {
                 })?;
                 secondary_binaries.push(binary);
             } else if (entry_name.starts_with("bin/") || entry_name.starts_with("lib/"))
-                && entry_name.ends_with(host_extension)
+                && entry_name
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(host_extension))
             {
                 let relative_parts: Vec<&str> =
                     if let Some(stripped) = entry_name.strip_prefix("bin/") {
@@ -2027,54 +2093,13 @@ impl SlxpPackage {
             validate_archive_host_compatibility(manifest, &archive_path.display().to_string())?;
         }
 
-        // Verify native library checksums against manifest and binary metadata
-        let empty_checksums = std::collections::HashMap::new();
-        let manifest_checksums = manifest_option
-            .as_ref()
-            .map(|manifest| &manifest.native_library_checksums)
-            .unwrap_or(&empty_checksums);
-        let binary_checksums = binaries
-            .first()
-            .map(|binary| &binary.native_library_checksums)
-            .unwrap_or(&empty_checksums);
-
-        for extracted_file_path in &extracted_files {
-            let file_name = extracted_file_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("");
-            let preferred_entry = native_entry_names
-                .get(extracted_file_path)
-                .map(String::as_str);
-            let expected_checksum =
-                resolve_expected_native_checksum(manifest_checksums, file_name, preferred_entry)
-                    .or_else(|| {
-                        resolve_expected_native_checksum(
-                            binary_checksums,
-                            file_name,
-                            preferred_entry,
-                        )
-                    });
-
-            if let Some(expected) = expected_checksum {
-                let actual = crate::hash::sha256_file(extracted_file_path).map_err(|io_error| {
-                    EmissionError::ContainerSerializationFailed {
-                        reason: format!(
-                            "failed to hash extracted native library '{}': {io_error}",
-                            extracted_file_path.display()
-                        ),
-                    }
-                })?;
-                if actual != expected {
-                    return Err(EmissionError::ContainerSerializationFailed {
-                        reason: format!(
-                            "native library checksum verification failed for '{}': expected {expected}, found {actual}",
-                            extracted_file_path.display()
-                        ),
-                    });
-                }
-            }
-        }
+        // Verify native library checksums against manifest and binary metadata (excluding resource files)
+        verify_extracted_native_checksums(
+            &candidate_native_libraries,
+            manifest_option.as_ref(),
+            &binaries,
+            &native_entry_names,
+        )?;
 
         for (entry_name, binary_bytes) in pending_bin_slxb {
             // `solix build` writes `bin/<pkg>.slxb` as a legacy copy alongside root `binaries.slxb`;
@@ -2193,6 +2218,7 @@ impl SlxpPackage {
                     binary_cache_files,
                     secondary_binary_cache_files,
                     native_libraries: native_libraries.clone(),
+                    native_entry_names,
                     extracted_files: extracted_files.clone(),
                     resource_files: resource_files.clone(),
                     resource_total_bytes,

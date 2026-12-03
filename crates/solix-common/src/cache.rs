@@ -136,7 +136,14 @@ impl PackageCache for NoopPackageCache {
 }
 
 type CachedBinaryEntry = (String, BinaryProgram, Vec<u8>);
-type CacheMap = HashMap<(String, PackageVersion), CachedBinaryEntry>;
+type CacheMap = HashMap<(String, PackageVersion, String), CachedBinaryEntry>;
+
+fn archive_cache_discriminator(source_archive_path: &Path) -> String {
+    let raw_path = source_archive_path.to_string_lossy();
+    let digest = sha256_bytes(raw_path.as_bytes());
+    let hex_digest = crate::hash::format_hex_digest(&digest);
+    hex_digest.chars().take(16).collect()
+}
 
 /// Hermetic in-memory package cache used for high-speed unit tests without disk I/O.
 #[derive(Debug, Default)]
@@ -172,7 +179,11 @@ impl PackageCache for InMemoryPackageCache {
             }
         })?;
 
-        let cache_key = (package_name.to_string(), version);
+        let cache_key = (
+            package_name.to_string(),
+            version,
+            archive_cache_discriminator(source_archive_path),
+        );
         if let Some((stored_sha256, program, _raw_bytes)) = read_guard.get(&cache_key)
             && stored_sha256 == &expected_sha256
         {
@@ -198,7 +209,11 @@ impl PackageCache for InMemoryPackageCache {
             }
         })?;
 
-        let cache_key = (package_name.to_string(), version);
+        let cache_key = (
+            package_name.to_string(),
+            version,
+            archive_cache_discriminator(source_archive_path),
+        );
         write_guard.insert(
             cache_key,
             (archive_sha256, program.clone(), raw_binary_bytes.to_vec()),
@@ -240,8 +255,15 @@ impl FilesystemPackageCache {
         &self.cache_root
     }
 
-    fn package_entry_dir(&self, package_name: &str, version: PackageVersion) -> PathBuf {
-        self.cache_root.join(format!("{package_name}-{version}"))
+    fn package_entry_dir(
+        &self,
+        package_name: &str,
+        version: PackageVersion,
+        source_archive_path: &Path,
+    ) -> PathBuf {
+        let discriminator = archive_cache_discriminator(source_archive_path);
+        self.cache_root
+            .join(format!("{package_name}-{version}-{discriminator}"))
     }
 }
 
@@ -252,7 +274,7 @@ impl PackageCache for FilesystemPackageCache {
         version: PackageVersion,
         source_archive_path: &Path,
     ) -> Result<Option<BinaryProgram>, EmissionError> {
-        let entry_dir = self.package_entry_dir(package_name, version);
+        let entry_dir = self.package_entry_dir(package_name, version, source_archive_path);
         let meta_file = entry_dir.join("meta.json");
         let binary_file = entry_dir.join("bin").join(format!("{package_name}.slxb"));
 
@@ -334,7 +356,7 @@ impl PackageCache for FilesystemPackageCache {
         _program: &BinaryProgram,
         raw_binary_bytes: &[u8],
     ) -> Result<(), EmissionError> {
-        let entry_dir = self.package_entry_dir(package_name, version);
+        let entry_dir = self.package_entry_dir(package_name, version, source_archive_path);
         let bin_dir = entry_dir.join("bin");
 
         fs::create_dir_all(&bin_dir).map_err(|io_error| {

@@ -640,30 +640,38 @@ pub fn format_iso8601_timestamp(unix_seconds: u64) -> String {
 /// - Legacy fallback: `<name>-<profile>@<version>` where profile is `release`, `debug`, or `test`.
 #[must_use]
 pub fn parse_package_spec(specification: &str) -> (String, Option<String>, Option<String>) {
-    let trimmed_spec = specification.trim();
+    let mut trimmed_spec = specification.trim();
+    if let Some((prefix, suffix)) = trimmed_spec.rsplit_once(':')
+        && solix_common::DependencyVisibility::parse_str(suffix).is_some()
+    {
+        trimmed_spec = prefix.trim();
+    }
 
     // Check if colon (':') separates profile
     if let Some((before_colon, after_colon)) = trimmed_spec.split_once(':') {
+        let non_empty_profile = {
+            let trimmed_prof = after_colon.trim();
+            (!trimmed_prof.is_empty()).then(|| trimmed_prof.to_string())
+        };
         if let Some((left_part, right_version)) = before_colon.split_once('@') {
             // Case: name@version:profile
             let package_name = left_part.trim().to_string();
             let version_filter = Some(right_version.trim().to_string());
-            let profile_filter = Some(after_colon.trim().to_string());
-            return (package_name, profile_filter, version_filter);
+            return (package_name, non_empty_profile, version_filter);
         }
 
         if let Some((profile_part, right_version)) = after_colon.split_once('@') {
             // Case: name:profile@version
             let package_name = before_colon.trim().to_string();
-            let profile_filter = Some(profile_part.trim().to_string());
+            let prof_trimmed = profile_part.trim();
+            let profile_filter = (!prof_trimmed.is_empty()).then(|| prof_trimmed.to_string());
             let version_filter = Some(right_version.trim().to_string());
             return (package_name, profile_filter, version_filter);
         }
 
         // Case: name:profile
         let package_name = before_colon.trim().to_string();
-        let profile_filter = Some(after_colon.trim().to_string());
-        return (package_name, profile_filter, None);
+        return (package_name, non_empty_profile, None);
     }
 
     // No colon present: check for '@' (version delimiter)
