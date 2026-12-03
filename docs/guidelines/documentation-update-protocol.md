@@ -20,13 +20,13 @@ No pull request with substantive code or workflow changes **SHALL** be merged wi
 ## 2. Normative Invariants & Core Principles
 
 1. **Zero-Drift Parity Gate:** Any pull request modifying source code in `crates/`, `ffi/`, `libraries/solixlib/`, `editors/vscode/`, `scripts/`, or `.github/` (outside pure dependency/action SHA bumps exempted by `doc_sync_check.py`) **MUST** update the synchronized documentation paths in the same pull request.
-2. **Six-Rule Structural Compliance:** Every modified doc under `docs/` **MUST** obey:
-   * Strict Single-Subject (no `&` topic bundles).
-   * Current-State-Only prose (no historical version comparisons).
-   * Standard Header Block + GitHub Callout banners (`architecture/` and `spec/`).
-   * Symmetric `## References` (`Uses / Redirects To` and `Used By / Referenced From`).
-   * Zero invalid Solix syntax and zero `GL-0011` single-letter identifiers.
-   * Zero deprecated terms or stale `docs/wiki/` paths.
+2. **Prose-First & Structural Compliance:** Every modified doc under `docs/` **MUST** obey:
+   * Strict Single-Subject (no `&` topic bundles outside `README.md` indexes).
+   * Multi-paragraph explanatory `## Summary` detailing scope, design rationale (`why`), and operational mechanics (`how`) with zero 1-to-3 sentence stubs or duplicated body text.
+   * Prose-first explanations for all module specs and architectures (reserving lists/tables for `README.md` indexes and explicit schemas explained in prose).
+   * Gradual narrative redirections via inline links and callout banners (`> [!NOTE]`, `> [!IMPORTANT]`, etc.) explaining what each linked doc covers, paired with symmetric `## References` (`Uses / Redirects To` and `Used By / Referenced From`).
+   * Huge, end-to-end architecture monographs (`docs/architecture/<arch>.md`) thoroughly documenting all subsystem stages and boundaries.
+   * Current-State-Only prose (no historical version comparisons), valid `GL-0011`-compliant Solix syntax, and zero deprecated terms or `docs/wiki/` paths.
 3. **Diagnostic & Symbol Parity:**
    * All `E0000`–`E9001` and `R0000`–`R0027` error codes across `crates/` and `libraries/solixlib/` **MUST** have bidirectional 1:1 coverage in `docs/spec/compilation/diagnostics/`, `docs/spec/compilation/project_config/manifest_errors.md`, `docs/spec/runtime/errors/`, and `docs/spec/solixlib/errors/`.
    * All `Commands` variants and visible `--long` flags in `crates/solix-toolchain/src/cli.rs` **MUST** match `docs/spec/toolchain/commands/*.md`.

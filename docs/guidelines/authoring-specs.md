@@ -11,69 +11,77 @@
 
 ## 1. Executive Summary & Purpose
 
-All documentation under `docs/architecture/` and `docs/spec/` inherits the Universal Header, Callouts, Current-State-Only, Single-Subject, and Bidirectional Cross-Reference rules from [GL-0010](authoring-docs.md). On top of those common rules, each of the **six domain architectures** requires concrete, domain-specific facts so every reader finds unambiguous normative contracts without guessing implementation behavior.
+All documentation under `docs/architecture/` and `docs/spec/` inherits the Universal Header, Multi-Paragraph Prose Summary, Prose-First Explanation Rule, Gradual Narrative Redirection, Current-State-Only, Single-Subject, and Bidirectional Cross-Reference rules from [GL-0010](authoring-docs.md). On top of those common standards, each of the **six domain architectures** requires exhaustive, source-grounded technical explanations so every reader discovers unambiguous contracts, end-to-end mechanics, design rationale, and exact edge-case behavior without guessing.
+
+Rather than delegating prematurely with a brief abstract, architecture documents serve as comprehensive project-wide systems references, while leaf specifications deliver authoritative subsystem-level contracts written in cohesive technical prose.
 
 ---
 
 ## 2. Normative Invariants & Shared Structural Rules
 
-1. **Top-Down Architecture Decomposition:**
-   * `docs/architecture/<arch>.md` **MUST** explain what the domain architecture is, why it exists, its high-level component diagram (`mermaid` or ASCII), and routing links to `docs/spec/<arch>/README.md`, peer architectures, and relevant tutorials in `docs/guide/`. It **MUST NOT** duplicate leaf option flags, byte offsets, or exhaustive API tables.
-   * Every folder under `docs/spec/<arch>/` **MUST** expose a `README.md` summarizing the category contract and indexing every child spec or subfolder.
-2. **Zero Raw Rust Implementation Dumps:** Specifications **MUST** capture contracts, grammars, byte layouts, algorithms, diagnostics, and invariants concisely without pasting multi-line Rust function bodies.
-3. **Normative Precedence:** When prose conflicts with compiler/runtime invariants, source crates are inspected alongside [GL-0013](documentation-update-protocol.md) to eliminate drift immediately.
+1. **Exhaustive Domain Architecture Monographs (`docs/architecture/<arch>.md`):**
+   * Each domain architecture file (`language.md`, `compilation.md`, `runtime.md`, `toolchain.md`, `solixlib.md`, `cicd.md`) **MUST** be a comprehensive architectural treatise explaining the entire subsystem end-to-end across substantive multi-paragraph sections (at minimum 180+ lines of architectural depth).
+   * An architecture monograph **MUST** explain what every major layer does, why the boundaries and invariants exist (such as crate isolation, `#![forbid(unsafe_code)]` safety walls, deterministic ARC, or content-addressed identity), how data structures evolve across stages, how failures propagate, and how peer architectures interact.
+   * Architecture documents use clean Mermaid architecture diagrams paired with thorough explanatory paragraphs, weaving gradual inline and `> [!NOTE]` redirects to leaf specifications in `docs/spec/<arch>/` whenever a reader needs exact grammars, opcode tables, flag contracts, or per-class API signatures.
+2. **Category Index `README.md` Pages (`docs/spec/<arch>/README.md` & Subfolder `README.md`s):**
+   * Every folder under `docs/spec/<arch>/` **MUST** open with multi-paragraph summary prose explaining what the subsystem category governs as a cohesive whole and how its parts fit together.
+   * After that narrative overview, category `README.md` pages **MAY** provide structured directory trees and Markdown tables indexing every child document and subfolder cleanly.
+3. **Deep Prose Leaf Specifications (Never Repeated Stubs or Bare Bullet Summaries):**
+   * Every leaf spec under `docs/spec/<arch>/` **MUST** contain a multi-paragraph `## Summary` covering scope, design rationale (`why`), operational mechanics (`how`), and gradual redirects to prerequisite or downstream specs.
+   * Leaf spec body sections **MUST NOT** summarize the module using bare bullet lists or restate `## Summary`; they **MUST** explain algorithms, state transitions, invariants, diagnostics, and edge cases in full paragraphs, supported by verified code/grammar/ABI blocks.
+4. **Zero Raw Rust Implementation Dumps:** Specifications **MUST** capture contracts, algorithms, invariants, bit layouts, grammars, and failure modes accurately in architectural prose and structural diagrams without pasting verbatim multi-line Rust function implementations.
 
 ---
 
 ## 3. Exhaustive Architecture-Specific Rulesets
 
 ### 3.1 Language Architecture (`architecture/language.md` -> `spec/language/`)
-Every Language specification **MUST** contain:
-1. **Syntax / EBNF Grammar:** Exact formal grammar block matching `crates/solix-compilation/src/phases/lexing/` and `parser/`.
-2. **Permitted Contexts & Modifiers:** Explicit table of valid declarations/expressions, modifier compatibility (`public`, `private`, `protected`, `internal`, `static`, `const`, `virtual`, `override`, `abstract`, `inline`, `extern`, `weak`, `native`), and forbidden modifier combinations.
-3. **Typing & Evaluation Semantics:** Compile-time type rules, implicit/explicit coercion rules, operand evaluation order, scope/ARC lifetime semantics, and determinism guarantees.
-4. **Canonical Valid & Invalid Examples:** Minimal verified `GL-0011`-compliant Solix snippet demonstrating valid use plus an `Anti-Pattern` snippet citing exact diagnostic codes (`E00xx`, `E01xx`, `E02xx`, `E03xx`).
-5. **Cross-Architecture Delegation (`## References`):** Links into `spec/compilation/` (parsing, binding, lowering) and `spec/runtime/` (execution, heap layout, unwinding).
+Every Language specification **MUST** explain in cohesive technical prose alongside formal syntax blocks:
+1. **Formal Grammar & Lexical Contract:** Exact EBNF production rules matching `crates/solix-compilation/src/phases/lexing/` and `parser/`, written alongside prose explaining associativity, precedence, delimiters, and token constraints.
+2. **Contextual Rules & Modifier Interactions:** Narrative explanation detailing every valid declaration/statement/expression context, how visibility and dispatch/storage modifiers (`public`, `private`, `protected`, `internal`, `static`, `const`, `virtual`, `override`, `abstract`, `final`, `inline`, `extern`, `weak`, `native`) compose or conflict, and why forbidden modifier combinations are rejected.
+3. **Static Typing, Evaluation Order & Ownership Semantics:** Multi-paragraph explanation covering type inference/checking rules, widening/narrowing coercions, left-to-right operand evaluation, heap vs stack representation, ARC reference counting triggers, and deterministic destruction guarantees.
+4. **Verified Valid & Invalid Examples:** Runnable `GL-0011`-compliant `.slx` examples paired with narrative explanations of both idiomatic usage and concrete `Anti-Pattern` failure cases naming the exact emitted diagnostic code (`E00xx`, `E01xx`, `E02xx`, `E03xx`).
+5. **Gradual Cross-Architecture Delegation:** Narrative transitions linking smoothly into `spec/compilation/` (parsing, semantic binder passes, optimizer, bytecode emission) and `spec/runtime/` (ISA instructions, vtable dispatch, ARC heap, cycle collection, stack unwinding).
 
 ### 3.2 Compilation Architecture (`architecture/compilation.md` -> `spec/compilation/`)
-Every Compilation specification (`project_config/`, `dependency_system/`, `inputs/`, `pipeline/`, `bundling/`, `outputs/`, `diagnostics/`) **MUST** specify:
-1. **Inputs Consumed & Outputs Produced:** Exact Rust types (`CompilationOptions`, `ProgramAst`, `BinaryProgram`, `.slxb` sections, `.slxp` ZIP layout, `manifest.yaml` keys) and pre/post-conditions.
-2. **Enforced Invariants & Pass Ordering:** Exact phase or pass order, visibility checks (`private` vs `public`), checksum verification rules, optimization profile matrix (`0..=3`), and AST-vs-bytecode contracts.
-3. **Emitted Diagnostic Codes:** Every `E00xx`–`E0405` / `E9001` error variant triggered by the component with condition and remediation.
-4. **Source Entrypoints:** Exact crate and module paths under `crates/solix-common/` and `crates/solix-compilation/`.
+Every Compilation specification (`project_config/`, `dependency_system/`, `inputs/`, `pipeline/`, `bundling/`, `outputs/`, `diagnostics/`) **MUST** specify in detailed paragraphs:
+1. **Inputs, Data Structures & Outputs:** Exact Rust pipeline types (`CompilationOptions`, `ProgramAst`, `BinaryProgram`, `.slxb` section encoding, `.slxp` ZIP container layout, `manifest.yaml` keys) with narrative explanations of their ownership boundaries and invariants.
+2. **Pass Ordering & Semantic Invariants:** Step-by-step explanation of phase ordering (`DependencyPhase` -> `LexingPhase` -> `ParsingPhase` -> `Binder` Passes 1–6 -> `Optimizer` -> `Emitter` + `StaticLinker` + `ExportApi`), `private` vs `public` transitive visibility checks, SHA-256 verification gates, and `optimization_level` (`0..=3`) preset derivations.
+3. **Emitted Diagnostic Codes:** Thorough explanation of each diagnostic condition (`E0000`–`E0405`, `E9001`), why the compiler rejects that construct, and how developers resolve it.
+4. **Source Entrypoints:** Verified crate and module paths under `crates/solix-common/` and `crates/solix-compilation/`.
 
 ### 3.3 Runtime Architecture (`architecture/runtime.md` -> `spec/runtime/`)
-Every Runtime specification (`loader/`, `execution/`, `memory/`, `ffi/`, `embedding/`, `errors/`) **MUST** specify:
-1. **Safety & Memory Model Boundary:** Explicit distinction between safe Rust (`#![forbid(unsafe_code)]`) crates/modules and `#![deny(unsafe_op_in_unsafe_fn)]` fast paths or C-ABI FFI leaves (`vm::fast`, `vm::jit`, `native::ffi`).
-2. **Exact Bit/Byte Layouts & Formats:** Exact header widths, tag encodings, 8-byte instruction formats (`Format A/B/C/Call`), `BlockHeader` layout, 32-byte `CallFrame` fields, and `Value` representation.
-3. **Fast-Path vs Slow-Path & JIT Eligibility:** Explicit eligibility limits (e.g., parameter limits, loop heuristics, `MonomorphicCallSite`, `JitMode`), quickening preconditions, and ARC/cycle-collector interactions.
-4. **Trap Conditions (`R0000`–`R0027`) & C-ABI Contracts:** Every `RuntimeErrorCode` (`R00xx`) exit/trap trigger plus all exported `solix_vm_*` / `SolixFfiValue` ABI symbols.
+Every Runtime specification (`loader/`, `execution/`, `memory/`, `ffi/`, `embedding/`, `errors/`) **MUST** provide full prose explanations alongside exact binary schemas:
+1. **Memory-Safety Boundary:** Clear explanation separating `#![forbid(unsafe_code)]` verification/container crates from `#![deny(unsafe_op_in_unsafe_fn)]` VM hot loops, Cranelift JIT execution, and C-ABI FFI boundaries, including the `// SAFETY:` invariants upholding soundness.
+2. **Exact Bit/Byte Layouts & Execution Mechanics:** Detailed prose and structural diagrams explaining 8-byte instruction word encodings (`Format A/B/C/Call`), `BlockHeader` layout (`64`-bit header with refcount/cycle/weak metadata), `32`-byte `CallFrame` register windows, tagged/unboxed `Value` representation, and vtable dispatch.
+3. **Fast-Path, Quickening & Cranelift JIT Contracts:** Narrative explanation of bytecode quickening (`CallVirtualDirect`, monomorphic inline caches, field/jump superinstructions), JIT compilation eligibility thresholds and `JitMode::{Off, Tiered, Eager}`, slow-path VM fallbacks, and register state synchronization.
+4. **Trap Semantics (`R0000`–`R0027`) & C-ABI Native Bridge:** Explanations of every `RuntimeErrorCode` trap, unwinding table resolution, cycle-collector configuration (`E0341`), and all `solix_vm_*` / `solix-ffi` marshaling helpers.
 
 ### 3.4 Toolchain Architecture (`architecture/toolchain.md` -> `spec/toolchain/`)
-Every Toolchain specification (`cli/`, `store/`, `commands/`, `tools/`, `services/{lsp,dap,vscode}`) **MUST** specify:
-1. **Exact Command Synopsis & `clap` Contract:** Verbatim command syntax, every positional argument, every `--long` / short flag, default values, accepted enum values, and process exit behavior matching `crates/solix-toolchain/src/cli.rs`.
-2. **Store / Cache / Asset Side Effects:** Exact filesystem interactions (`~/.solix/packages/<name>-<profile>@<version>/`, `registry.json`, `.cache/`, embedded stdlib bootstrap).
-3. **Protocol & IDE Contracts (Services):** Exact JSON-RPC capabilities, LSP methods, DAP requests/events, and VS Code settings/commands.
-4. **Clean Delegation:** CLI commands **MUST** delegate compilation/bundling internals to `spec/compilation/` and execution/VM internals to `spec/runtime/` rather than duplicating compiler/VM prose.
+Every Toolchain specification (`cli/`, `store/`, `commands/`, `tools/`, `services/{lsp,dap,vscode}`) **MUST** specify cleanly without dumping unformatted flag lists:
+1. **Command Purpose, Invocation & Flag Mechanics:** Verbatim `Synopsis` plus full narrative paragraphs explaining what the subcommand accomplishes, how its pipeline stages execute, and how **every** positional argument and `--long`/short `clap` flag works (including default values, interactions with `manifest.yaml`, and exit codes) matching `crates/solix-toolchain/src/cli.rs`.
+2. **Filesystem Store, Cache & Embedded Asset Mechanics:** Step-by-step prose detailing `~/.solix/packages/<name>-<profile>@<version>/` layout, `registry.json` metadata, sidecar extraction caches, ZIP-Slip validation, and offline stdlib/VS Code extension materialization.
+3. **IDE & Protocol Subsystem Behavior:** Comprehensive explanations of LSP 3.17 incremental document state, resilient AST fallbacks, diagnostics URL mapping, DAP launch/breakpoint controller state, and VS Code extension activation/grammar contracts.
+4. **Strict Domain Delegation:** CLI commands explain CLI ergonomics and process orchestration while gradually redirecting readers to `spec/compilation/` for build/compile internals and `spec/runtime/` for VM execution semantics.
 
 ### 3.5 Solixlib Architecture (`architecture/solixlib.md` -> `spec/solixlib/`)
-Every Solixlib module specification (`packaging/`, `core/`, `collections/`, `io/`, `json/`, `compress/`, `crypto/`, `math/`, `net/`, `system/`, `time/`, `errors/`) **MUST** specify:
-1. **Exact Package & Import Path:** Exact `package solix.<mod>;` and exported public class/interface/enum names matching `libraries/solixlib/src/`.
-2. **Public API Surface:** Constructors, properties, static (`::`) methods, and instance (`.`) methods with Solix parameter and return types.
-3. **Thrown Exceptions & Error Codes:** Exact exception types and structured diagnostic codes (`E0330`–`E0334`) raised on invalid input or OS failure.
-4. **Native Backing Boundary:** Whether behavior is pure Solix or backed by `__native_solixlib` intrinsics (`libraries/solixlib/natives/solixlib_native/`).
+Every Solixlib specification (`packaging/`, `core/`, `collections/`, `io/`, `json/`, `compress/`, `crypto/`, `math/`, `net/`, `system/`, `time/`, `errors/`) **MUST** explain thoroughly:
+1. **Package Scope, Types & Ownership Model:** Exact `package solix.<mod>;` declaration and public classes/interfaces/enums matching `libraries/solixlib/src/`, accompanied by multi-paragraph explanations of how values are constructed, copied/retained under ARC, and finalized (`~ClassName()`).
+2. **Complete Exported API Walkthrough:** Full prose documentation of constructors, properties, static (`::`) methods, and instance (`.`) methods with exact parameter/return types and behavioral edge cases (without dedup bugs or arbitrary truncation).
+3. **Error Conditions & Diagnostic Codes (`E0330`–`E0334`):** Narrative explanation of raised exceptions and structured `E033x` diagnostics across read-only `mount://` writes, runtime limits, and invalid inputs.
+4. **Pure Solix vs `__native_solixlib` Boundary:** Explicit explanation of which methods stay in pure Solix bytecode versus delegating via `private static native` into `libraries/solixlib/natives/solixlib_native/`.
 
 ### 3.6 CICD Architecture (`architecture/cicd.md` -> `spec/cicd/`)
-Every CICD specification (`workflows/`, `verification/`, `benchmarks/`, `publishing/`) **MUST** specify:
-1. **GitHub Event Triggers & Branch Scope:** Exact triggers (`pull_request`, `push`, `workflow_run`, `workflow_dispatch`, `schedule`), branch filters, and path-gating behavior (`detect_changed_subsystems.py`).
-2. **Security, Permissions & Secrets:** Explicit `permissions:` block, SHA-pinned third-party actions policy, `CODEOWNERS` / `pr_risk_audit.py` rules, and required secrets (`RELEASE_TOKEN`, `CARGO_REGISTRY_TOKEN`).
-3. **Script CLI Flags, Inputs & Artifacts:** Exact Python script entrypoints under `scripts/{ci,bench,docs,release,tests}/`, their CLI arguments, produced artifacts/sticky comments, and failure gates.
+Every CICD specification (`workflows/`, `verification/`, `benchmarks/`, `publishing/`) **MUST** document in comprehensive operational prose:
+1. **Event Triggers, Concurrency & Branch Gating:** Full explanation of `pull_request`, `push`, `workflow_run`, `workflow_dispatch`, and `schedule` workflows, `detect_changed_subsystems.py` path-gating optimization, and `strict_required_status_checks_policy` handling (including Dependabot branch rebases).
+2. **Supply-Chain Security & Permissions Model:** Explicit analysis of least-privilege `permissions:` scopes, mandatory 40-char SHA pinning enforced by `zizmor`, `cargo-deny`/`cargo-audit`/CodeQL security jobs, `pr_risk_audit.py` advisories, and protected secrets (`RELEASE_TOKEN`, `CARGO_REGISTRY_TOKEN`).
+3. **Verification, Benchmark & Publishing Mechanics:** Thorough walkthroughs of CI script flags, sticky PR benchmark comparison comments (`<!-- solix-pr-benchmark -->`), rolling `dev` Pre-Release note assembly, Docker universal library builds, and the `dev -> master` release train (`prepare_release_train.py`).
 
 ---
 
 ## 4. Authoring Workflow
 
-Authors create `docs/architecture/<arch>.md`, create category `README.md` files under `docs/spec/<arch>/`, populate single-subject leaves satisfying the matching Section 3 ruleset, and cross-link upstream and downstream references cleanly.
+Authors build each domain starting from an exhaustive Domain Architecture monograph in `docs/architecture/<arch>.md`, maintain multi-paragraph category `README.md` indexes in `docs/spec/<arch>/`, author rich narrative leaf specifications adhering strictly to Section 3 and [GL-0010](authoring-docs.md), and connect every related concept symmetrically through inline explanations, alert callouts, and `## References`.
 
 ---
 
@@ -91,12 +99,13 @@ Authors create `docs/architecture/<arch>.md`, create category `README.md` files 
 
 ## 6. Anti-Patterns & Counter-Examples
 
-1. **Undocumented Flag Default in `commands/build.md`:** Listing `--profile` without noting the exact default `clap` behavior leaves users guessing why debug vs release builds behave differently. **Fix:** Include a complete Flags table listing flag, type, default, and interaction.
-2. **Placing `manifest.yaml` Schema Under `toolchain/`:** Project configuration controls dependency resolution, profiles, targets, and emitter options in `solix-compilation`. **Fix:** Document `manifest.yaml` under `spec/compilation/project_config/` and link to it from `spec/toolchain/commands/`.
-3. **Combining Multiple Exceptions or Classes in One Solixlib Leaf:** Bundling `File`, `Directory`, and `Path` in one file obscures per-class static methods. **Fix:** Use `spec/solixlib/io/README.md` with dedicated single-subject leaves `file.md`, `directory.md`, and `path.md`.
+1. **50-Line Architecture Summary Stub:** Summarizing `compilation.md` or `runtime.md` with three sentences and three bullet points leaves contributors blind to how compiler passes, memory layouts, and VM loops actually interlock. **Fix:** Write full architectural sections explaining every layer cleanly in prose, weaving gradual inline and `> [!NOTE]` links to child specs.
+2. **Undocumented Flag Default in `commands/build.md`:** Listing flags as a bare comma-separated string leaves users guessing why debug and release builds diverge. **Fix:** Explain every flag's purpose, default value, interactions, and failure behavior in clear prose alongside the synopsis.
+3. **Summary Repetition Inside Leaf Spec Body:** Copying `## Summary` word-for-word under `## Phase Contract` adds zero specification value. **Fix:** Use `## Summary` for multi-paragraph overview (`what`/`why`/`how`), then dedicate body sections to formal grammars, algorithms, layouts, edge cases, and examples.
+4. **Bare Reference Link Dumps:** Ending a short page with a wall of unmotivated links forces users to read blindly. **Fix:** Introduce each companion document naturally inside the narrative prose or `> [!NOTE]` callouts right where the concept branches.
 
 ---
 
 ## 7. Compliance & Enforcement
 
-Non-compliant specifications fail automated verification in `verify_docs.py`, `verify_doc_links.py`, or `doc_sync_check.py`, or are blocked during pull request review under [GL-0013](documentation-update-protocol.md).
+Non-compliant architectures and specifications fail structural depth, prose parity, CLI flag parity, error-code parity, FFI symbol parity, or link integrity checks in `scripts/ci/verify_docs.py`, `scripts/ci/verify_doc_links.py`, and `scripts/ci/doc_sync_check.py` ([GL-0013](documentation-update-protocol.md)).
