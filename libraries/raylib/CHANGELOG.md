@@ -2,6 +2,16 @@
 
 All notable changes to this Solix package are documented in this file.
 
+## [6.2.0] - 2026-12-03
+
+### Bug Fixes
+
+- *(raylib)* Mutate nested struct fields in-place in writeback helpers to eliminate memory leak (#373)
+
+### Features
+
+- *(toolchain)* Wire --kind, --embed-ast, --strip-dead-code, info/list kind display, and lib manifests
+
 ## [6.1.0] - 2026-11-28
 
 ### Features

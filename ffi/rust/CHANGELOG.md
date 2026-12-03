@@ -2,6 +2,81 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [3.3.0] - 2026-12-03
+
+### Bug Fixes
+
+- *(runtime,lsp,dap)* Topological @init order, 16-bit array/JIT fixes, visibility/dep LSP parity, and DAP launch/breakpoints
+- *(compilation)* Remap Span.id in SLXAST01, harden StaticLinker/ast_dce/E0328, and mangle catch symbols
+- *(common,toolchain)* Preserve :public visibility, harden cache/solver/spec parsing, and forward CLI flags
+- *(compiler)* Qualify public re-exports in api_header and isolate StaticLinker classes by SHA-256
+- *(dap,common)* Infer package metadata in DAP launches and align DAP RPC test
+- *(runtime,toolchain)* Resolve qualified native symbols and standalone root packages
+- *(dbg)* Load .slxp packages, force JitMode::Off, and relax debug_symbols gate
+- *(compiler)* Reject non-side-effecting expression statements
+- *(raylib)* Mutate nested struct fields in-place in writeback helpers to eliminate memory leak (#373)
+
+### Continuous Integration
+
+- *(deps)* Align setup-node version comment with v7.1.0 commit
+
+### Documentation
+
+- Synchronize guides, specs, wiki, guidelines, and README with audit findings
+- Document dependency visibility, visible package dictionary, and error codes
+- Specify content-addressed symbols, root ownership, and E0326
+- Document target kind, AST DCE, StaticLinker tree-shaking, info/list columns, and E0325
+- *(specs)* Document slim .slxp archive layout and minimal packaged manifest
+- *(specs)* Document optimization-level profile defaults, SLXB v1.1, and per-function JitMode
+- *(docs)* Clarify R0008 EntryPointNotFound without script fallback
+- *(specs)* Document top-level declaration grammar and R0008 enforcement
+- *(docs)* Document DAP .slxp loading and interpreter mode
+- *(docs)* Clarify exact semver tag comments for pinned actions
+- *(specs)* Document E0324 invalid expression statement and emitter guard
+
+### Features
+
+- Implement dependency visibility, visible dictionary, and multi-version cohabitation
+- *(runtime)* Content-addressed SHA-256 module namespacing, --no-verify aliases, and binary-scoped vtable lookup
+- *(compilation)* Root-package ownership E0326, @-prefixed synthetic symbols, and content-addressed extern mangling
+- *(common)* Cache single-pass content_sha256 and add canonical @/hash symbol helpers
+- *(toolchain)* Wire --kind, --embed-ast, --strip-dead-code, info/list kind display, and lib manifests
+- *(compilation)* Add AST DCE, entrypoint guardrails, E0325 check, and demand-driven StaticLinker
+- *(common)* Add TargetKind enum, SLXB flags, and derived profile defaults
+- *(toolchain)* Emit minimal packaged manifest and single binaries.slxb in .slxp archives
+- *(toolchain)* Wire --jit, --disasm, and slim manifest templates
+- *(runtime)* Dispatch per-function JitMode with optional global VM override
+- *(compiler)* Wire JitMode stamping and debug symbol stripping into compilation
+- *(common)* Add JitMode, SLXB v1.1 per-function encoding, and opt-level profile defaults
+- *(runtime)* Enforce EntryPointNotFound when no entrypoint exists
+- *(compiler)* Remove root_statements and reject loose top-level statements
+
+### Miscellaneous Tasks
+
+- *(test)* Satisfy clippy::cloned-ref-to-slice-refs in stress test
+- *(test)* Satisfy clippy::manual_contains in dependency_phase_tests
+- *(deps)* Update yanked pin-project-lite to v0.2.19
+- *(deps)* Bump toml from 1.2.1+spec-1.1.0 to 1.2.2+spec-1.1.0 (#382)
+- *(deps)* Bump zip from 9.7.0 to 9.8.2 (#387)
+- *(deps)* Bump anyhow from 1.0.104 to 1.0.105 (#376)
+- *(deps)* Bump smallvec from 1.16.4 to 1.16.6 (#385)
+- *(deps)* Bump clap from 4.6.7 to 4.6.9 (#377)
+
+### Style
+
+- Apply rustfmt across #391 changes
+
+### Testing
+
+- Add positive and negative tests for dependency visibility and cohabitation
+- Add exhaustive positive and negative tests for content-addressed symbols
+- Add exhaustive positive and negative tests for target kind, AST DCE, E0310, E0325, and StaticLinker
+- *(toolchain)* Verify slim .slxp archive entries and single-profile non-release packaging
+- *(toolchain)* Add opt-level profile, SLXB 1.1 JitMode, and mixed-profile JIT tests
+- *(compiler)* Add top-level statement rejection and R0008 entrypoint tests
+- *(dbg)* Test .slxp launch, non-debug-profile breakpoints, and invalid targets
+- *(compiler)* Add positive and negative E0324 expression statement tests
+
 ## [3.2.0] - 2026-11-28
 
 ### Bug Fixes
