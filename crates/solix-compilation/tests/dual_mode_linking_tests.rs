@@ -1538,7 +1538,7 @@ public class LeafOne {
                 .with_sha256(hash_v1.clone())
                 .with_visibility(DependencyVisibility::Private),
         ],
-        &[core_v1.clone()],
+        std::slice::from_ref(&core_v1),
     );
 
     let leaf_v12b = compile_lib(
@@ -1560,7 +1560,7 @@ public class LeafTwelveBeta {
                 .with_sha256(hash_v12_beta.clone())
                 .with_visibility(DependencyVisibility::Public),
         ],
-        &[core_v12_beta.clone()],
+        std::slice::from_ref(&core_v12_beta),
     );
 
     let leaf_v2 = compile_lib(
@@ -1582,7 +1582,7 @@ public class LeafTwo {
                 .with_sha256(hash_v2.clone())
                 .with_visibility(DependencyVisibility::Public),
         ],
-        &[core_v2.clone()],
+        std::slice::from_ref(&core_v2),
     );
 
     let wrap_v12b = compile_lib(
