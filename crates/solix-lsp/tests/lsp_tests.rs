@@ -259,7 +259,7 @@ fn test_feature_08_error_wiki_links() {
     let href = diag.code_description.unwrap().href;
     assert_eq!(
         href.as_str(),
-        "https://github.com/Jehudme/solix-language/blob/master/docs/wiki/errors/parser-errors.md#e0101"
+        "https://github.com/Jehudme/solix-language/blob/master/docs/spec/compilation/diagnostics/parser_errors.md#e0101"
     );
 }
 
@@ -1836,13 +1836,26 @@ fn test_quick_fix_e0212_missing_return_and_override_and_wiki_routing() {
         "E0284 must not emit an override quick fix"
     );
 
-    // E0306 binder error must route to binder-errors.md
+    // E0306 emission error and E0322 binder error must route to their respective spec pages
     let e0306_desc = solix_lsp::diagnostics::make_code_description("E0306")
         .expect("expected code description for E0306");
     assert!(
-        e0306_desc.href.as_str().contains("binder-errors.md#e0306"),
-        "E0306 should link to binder-errors.md#e0306, got {}",
+        e0306_desc
+            .href
+            .as_str()
+            .contains("compilation/diagnostics/emission_errors.md#e0306"),
+        "E0306 should link to compilation/diagnostics/emission_errors.md#e0306, got {}",
         e0306_desc.href
+    );
+    let e0322_desc = solix_lsp::diagnostics::make_code_description("E0322")
+        .expect("expected code description for E0322");
+    assert!(
+        e0322_desc
+            .href
+            .as_str()
+            .contains("compilation/diagnostics/binder_errors.md#e0322"),
+        "E0322 should link to compilation/diagnostics/binder_errors.md#e0322, got {}",
+        e0322_desc.href
     );
 }
 

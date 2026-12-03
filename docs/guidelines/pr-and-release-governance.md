@@ -84,6 +84,6 @@ Every PR targeting `dev`, push to `dev`, and scheduled weekly security run execu
 
 ## 4. Documentation Source-of-Truth & Versioned `solix wiki`
 
-User documentation (`docs/guide/`, `docs/wiki/`, `docs/spec/`, `docs/architecture/`) **MUST** remain inside the main Git repository (`GL-0013`).
+User documentation (`docs/guide/`, `docs/architecture/`, `docs/spec/`, `docs/spec/`, `docs/architecture/`) **MUST** remain inside the main Git repository (`GL-0013`).
 * Every `solix` release builds [`scripts/docs/build_docs_site.py`](../../scripts/docs/build_docs_site.py) to bundle static HTML + offline `search_index.js` directly inside `crates/solix-toolchain/assets/docs/` (serving `solix wiki` locally without internet or an HTTP daemon), alongside universal cross-platform default libraries (`solix-release`, `raylib-release` built directly across all 5 desktop targets inside Docker containers on a single runner into universal `bin/<target_triple>/` archives). Versioned CLI auto-bootstrap overrides stale default packages in `~/.solix/packages/` automatically on version upgrades.
 * Optional one-way GitHub Wiki mirroring ([`scripts/docs/sync_github_wiki.py`](../../scripts/docs/sync_github_wiki.py)) runs during releases and injects a version header directing older-version users to their Git tag's `/docs` tree or local `solix wiki` command.

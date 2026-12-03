@@ -1,26 +1,48 @@
-# Solix Language Documentation Hub
+# Solix Documentation Hub
 
-Welcome to the documentation for **Solix**, an ahead-of-time compiled, memory-safe, statically typed programming language powered by a deterministic Automatic Reference Counting (ARC) memory model and a 64-bit register-based virtual machine.
+| Field | Value |
+| :--- | :--- |
+| **Tier** | Documentation Hub |
+| **Architecture** | All (`language`, `compilation`, `runtime`, `toolchain`, `solixlib`, `cicd`) |
+| **Status** | Normative Reference |
+| **Source Scope** | [`crates/`](../crates/), [`ffi/`](../ffi/), [`libraries/solixlib/`](../libraries/solixlib/), [`scripts/`](../scripts/) |
+| **Last Verified** | `2026-12-03` |
 
----
+## Summary
+Central navigation portal organizing Solix learning tutorials (`guide/`), top-level system architectures (`architecture/`), single-subject specifications (`spec/`), and contributor engineering standards (`guidelines/`).
 
-## Documentation Pillars
-
-Solix documentation is organized into four user-facing pillars plus contributor engineering governance:
-
-| Pillar | Purpose | Target Audience | Entry Point |
-| :--- | :--- | :--- | :--- |
-| **User Guides** | Tutorials covering syntax, OOP, ARC, native FFI, build system, packaging, and editor integration | Application & library developers | [Guides Overview](guide/README.md) |
-| **Reference Wiki** | Fast dictionary lookups for all keywords, primitive types, CLI commands, and error codes (`E0000`–`R0027`) | Everyday Solix developers & IDE users | [Wiki Overview](wiki/README.md) |
-| **Formal Specifications** | Normative lexical, type, ISA, `.slxasm` disassembly, `.slxb`/`.slxp` container, statement, stdlib, and CLI/LSP contracts | Compiler/VM engineers & tool authors | [Specs Overview](spec/README.md) |
-| **Architecture Deep Dives** | Internal compiler pipeline phases, binder layout/VTable passes, VirtualHeap allocator, ARC cycle collection, and zero-cost unwinding | Runtime & systems contributors | [Architecture Overview](architecture/README.md) |
-| **Engineering Guidelines** | Contributor governance, Rust safety (`GL-0011`), testing matrices, branching, and release automation | Repository maintainers & contributors | [Guidelines Overview](guidelines/README.md) |
+> [!TIP]
+> New to Solix? Follow the step-by-step tutorials in [User Guides](guide/README.md), starting with [Installation](guide/01_installation.md), and use the [Architectures Hub](architecture/README.md) whenever you need exact specifications or internal mechanics.
 
 ---
 
-## Core Language & Runtime Highlights
+## Documentation Structure
 
-- **Deterministic Memory Safety Without GC Pauses:** Compile-time ARC tracking, immediate segregated free-list recycling, RAII destructors (`~ClassName()`), `weak` cycle breaking, and a synchronous Bacon & Rajan cycle collector.
-- **64-Bit Register Virtual Machine:** Fixed-width 8-byte instructions with sliding register windows, superinstructions, dynamic quickening, and zero-cost table-driven exception unwinding.
-- **Native C/C++ & Rust Interoperability:** Safe C-ABI FFI SDKs (`ffi/c` `solix::ffi` and `ffi/rust` `solix-ffi`) with dual-mode CMake/Cargo builds packaged cleanly inside multi-platform `.slxp` packages ([FFI Wiki](wiki/ffi/README.md)).
-- **Integrated Toolchain:** A single `solix` CLI handles project scaffolding (`solix new`, `solix new native`), pure-Rust declarative builds (`manifest.yaml`), execution, packaging, LSP 3.17 IDE intelligence, DAP debugging, and this offline documentation portal (`solix wiki`).
+```text
+docs/
+├── README.md             # Master Documentation Hub
+├── guide/                # Concise hands-on tutorials & language showcases
+├── architecture/         # 6 Domain Architectures (high-level design & subsystem routing)
+├── spec/                 # Single-subject specifications grouped by architecture
+└── guidelines/           # Engineering, naming, testing & zero-drift doc governance
+```
+
+| Section | Purpose | Entrypoint |
+| :--- | :--- | :--- |
+| **User Guides** | Hands-on installation, everyday CLI usage, and concise feature showcases | [docs/guide/](guide/README.md) |
+| **Architectures** | System-level conceptual boundaries and cross-subsystem navigation | [docs/architecture/](architecture/README.md) |
+| **Specifications** | Single-subject normative contracts for grammar, compiler, VM, CLI, stdlib & CI/CD | [docs/spec/](spec/README.md) |
+| **Guidelines** | Commit, branching, Rust safety (`GL-0011`), release & documentation standards | [docs/guidelines/](guidelines/README.md) |
+
+---
+
+## References
+
+### Uses / Redirects To
+- [User Guides Index](guide/README.md) — Step-by-step onboarding and language showcase tutorials.
+- [Architectures Index](architecture/README.md) — Conceptual entrypoints for all six Solix domain architectures.
+- [Specifications Index](spec/README.md) — Complete normative specification directory tree.
+- [Engineering Guidelines Suite](guidelines/README.md) — Contributor governance and pre-merge audit rules.
+
+### Used By / Referenced From
+- [Repository Root README](../README.md) — Primary repository landing documentation.

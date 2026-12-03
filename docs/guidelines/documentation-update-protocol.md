@@ -1,133 +1,99 @@
-# Mandatory Pre-Merge Git-Diff Documentation Audit Protocol
+# Mandatory Pre-Merge Documentation Audit Protocol
 
 ## Document Metadata
-
 * **Guideline ID:** GL-0013
-* **Scope:** Repository-Wide Pre-Merge Quality Gate (`crates/`, `libraries/`, `docs/`)
+* **Scope:** Repository-Wide Pre-Merge Quality Gate (`.github/`, `crates/`, `ffi/`, `libraries/`, `editors/vscode/`, `scripts/`, `docs/`)
 * **Status:** Final Implementation Standard
-* **Audience:** Core Systems Engineers, Compiler Architects, PR Reviewers, Autonomous Agents
+* **Audience:** Core Systems Engineers, Maintainers, PR Reviewers, Autonomous Agents
 * **Normative Conformance:** RFC 2119 / RFC 8174 (`MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHALL NOT`, `SHOULD`, `SHOULD NOT`, `RECOMMENDED`, `MAY`, `OPTIONAL`)
 
 ---
 
 ## 1. Executive Summary & Purpose
 
-A fundamental vulnerability of software engineering is asynchronous documentation drift: code is modified to add flags, change bytecode lowering, or refine type rules, but documentation is deferred, forgotten, or updated superficially. Within a few release cycles, documentation drifts from truth to historical fiction.
+Code changes without synchronized documentation cause silent divergence across specifications, CLI help references, diagnostic links, and user tutorials. This protocol establishes a **Mandatory Pre-Merge Documentation Audit** backed by `scripts/ci/doc_sync_check.py`, `scripts/ci/verify_docs.py`, `scripts/ci/verify_doc_links.py`, and `scripts/docs/build_docs_site.py`.
 
-This protocol enforces a **Hard Pre-Merge Gate**: before any topic branch or pull request can be merged into `dev`, the author **MUST** run a Git-diff analysis against `origin/dev`, evaluate the **Strict Cross-Update Trigger Matrix**, and verify that all affected specifications, guides, and wiki entries are fully synchronized within the exact same pull request.
+No pull request with substantive code or workflow changes **SHALL** be merged without passing this audit cleanly.
 
 ---
 
 ## 2. Normative Invariants & Core Principles
 
-All contributors and CI verification pipelines **MUST** enforce the following rules:
-
-1. **The Git-Diff Analysis Command:**
-   Before marking any milestone issue complete or submitting a pull request, the author **MUST** execute:
-   ```bash
-   git diff origin/dev...HEAD --stat
-   git diff origin/dev...HEAD --name-only -- crates/ libraries/
-   ```
-   to inventory all touched Rust crates, diagnostics, AST nodes, opcodes, and CLI flags.
-2. **Zero-Drift Enforcement Gate:**
-   If a Rust source file in `crates/` or standard library Solix file in `libraries/solixlib/` is modified, the corresponding documentation tiers defined in the Trigger Matrix **MUST** be updated in the same branch. Commits modifying functionality without matching documentation updates will be rejected at code review.
-3. **Automated Documentation Sync Check:**
-   Every pull request **MUST** pass the automated documentation synchronization verification script:
-   ```bash
-   python3 scripts/ci/doc_sync_check.py --base origin/dev
-   ```
-4. **Link Integrity & Automated Drift Verification Mandate:**
-   All markdown links across `docs/` and `README.md` **MUST** resolve to valid files, all active CLI subcommands and manifest sections must be fully documented, and zero deprecated terms may be present. This is strictly verified via:
-   ```bash
-   python3 scripts/ci/verify_docs.py
-   ```
-5. **No Single-Letter Variables Mandate (GL-0011):**
-   All code snippets in updated documentation **MUST NOT** use single-letter variable names (`x`, `y`, `i`, `n`, `s`, `v`, `e`). Every identifier must be descriptive (`coord_x`, `coord_y`, `index`, `item_count`, `error_val`).
-6. **No Legacy Syntax or Debug Leaks in Documentation & Diagnostics:**
-   All new and updated documentation **MUST** use modern Solix v3 semantics:
-   * Scope resolution `::` for static methods, static fields, and enums (`Math::sin`, `Color::Red`).
-   * `.slxb` and `.slxp` container extensions.
-   * `manifest.yaml` (legacy `manifest.toml`) package metadata.
-   * Canonical unique diagnostic error codes (`E0000`–`E0405`, `E9001`, `R0000`–`R0027`) with user-facing `Display` formatting (`GL-0011` Diagnostic Hygiene Rule — zero `{:?}` leaks).
-   * Complete CLI flag parity between `crates/solix-toolchain/src/cli.rs` and both `docs/spec/tools/cli/*.md` and `docs/wiki/commands/*.md`, and exact FFI symbol parity between `ffi/c/include/solix_ffi.h` / `crates/solix-runtime/src/native/ffi.rs` and `docs/wiki/ffi/c-cpp-sdk.md`.
+1. **Zero-Drift Parity Gate:** Any pull request modifying source code in `crates/`, `ffi/`, `libraries/solixlib/`, `editors/vscode/`, `scripts/`, or `.github/` (outside pure dependency/action SHA bumps exempted by `doc_sync_check.py`) **MUST** update the synchronized documentation paths in the same pull request.
+2. **Six-Rule Structural Compliance:** Every modified doc under `docs/` **MUST** obey:
+   * Strict Single-Subject (no `&` topic bundles).
+   * Current-State-Only prose (no historical version comparisons).
+   * Standard Header Block + GitHub Callout banners (`architecture/` and `spec/`).
+   * Symmetric `## References` (`Uses / Redirects To` and `Used By / Referenced From`).
+   * Zero invalid Solix syntax and zero `GL-0011` single-letter identifiers.
+   * Zero deprecated terms or stale `docs/wiki/` paths.
+3. **Diagnostic & Symbol Parity:**
+   * All `E0000`–`E9001` and `R0000`–`R0027` error codes across `crates/` and `libraries/solixlib/` **MUST** have bidirectional 1:1 coverage in `docs/spec/compilation/diagnostics/`, `docs/spec/compilation/project_config/manifest_errors.md`, `docs/spec/runtime/errors/`, and `docs/spec/solixlib/errors/`.
+   * All `Commands` variants and visible `--long` flags in `crates/solix-toolchain/src/cli.rs` **MUST** match `docs/spec/toolchain/commands/*.md`.
+   * All exported `solix_vm_*` FFI helpers in `ffi/c/include/solix_ffi.h` and `crates/solix-runtime/src/native/ffi.rs` **MUST** match `docs/spec/runtime/ffi/c_sdk.md`.
+4. **Offline Portal Build Parity:** `scripts/docs/build_docs_site.py` **MUST** build the entire offline HTML portal (`guide/`, `architecture/`, `spec/`, excluding `guidelines/`) with zero warnings or missing search targets before merge.
 
 ---
 
 ## 3. Strict Cross-Update Trigger Matrix
 
-When `git diff origin/dev...HEAD` reveals modifications in any left-hand subsystem, the author **MUST** inspect and synchronize the corresponding documentation tiers:
-
-| Modified Subsystem / Path | Inspect & Update in `docs/wiki/` | Inspect & Update in `docs/spec/` | Inspect & Update in `docs/guide/` & `docs/architecture/` |
-| :--- | :--- | :--- | :--- |
-| **CLI Arguments & Flags**<br>`crates/solix-toolchain/src/cli.rs`<br>`crates/solix-toolchain/src/commands/` | `docs/wiki/commands/*.md` | `docs/spec/tools/cli/*.md` (`new.md`, `compile.md`, `build.md`, `run.md`, `info.md`, `install.md`, `uninstall.md`, `list.md`, `manifest.md`) | `docs/guide/01_getting_started.md` |
-| **Lexer & Tokens**<br>`crates/solix-compilation/src/phases/lexing/` | `docs/wiki/keywords/`<br>`docs/wiki/primitives/`<br>`docs/wiki/errors/lexer-errors.md` | `docs/spec/lexical.md` | `docs/guide/02_variables_and_types.md` |
-| **Parser & AST Nodes**<br>`crates/solix-compilation/src/phases/parser/` | `docs/wiki/errors/parser-errors.md` (`E0101`–`E0200`) | `docs/spec/statements/*.md` | Relevant guides in `docs/guide/02..07` |
-| **Type Binder & Semantics**<br>`crates/solix-compilation/src/phases/binder/` | `docs/wiki/errors/binder-errors.md` (`E0201`–`E0299`, `E0315`–`E0328`) | `docs/spec/types.md` | `docs/architecture/binder_passes.md`<br>`docs/guide/04_classes_and_oop.md` |
-| **Emitter & Bytecode Codegen**<br>`crates/solix-compilation/src/phases/emitter/` | N/A | `docs/spec/vm_isa.md`<br>`docs/spec/disassembly-format-slxasm.md`<br>`docs/spec/statements/*.md` (Register VM lowering listings) | `docs/architecture/pipeline.md` |
-| **Register VM & Opcodes**<br>`crates/solix-runtime/src/vm/`<br>`crates/solix-common/src/bytecode/` | `docs/wiki/errors/runtime-errors.md` (`R0000`–`R0027`) | `docs/spec/vm_isa.md` | `docs/architecture/memory_model.md`<br>`docs/architecture/arc_internals.md`<br>`docs/architecture/exception_unwinding.md`<br>`docs/guide/05_memory_management_and_arc.md` |
-| **Native Interop & FFI**<br>`crates/solix-runtime/src/native/`<br>`ffi/` | `docs/wiki/ffi/*.md` | `docs/spec/native_interop.md` | `docs/guide/09_native_plugins.md` |
-| **Standard Library**<br>`libraries/solixlib/src/` | N/A | `docs/spec/libraries/solixlib/*.md` | `docs/guide/` (relevant guides) |
-| **Project Manifest & Scaffolding**<br>`crates/solix-toolchain/assets/scripts/solix_(scaffold\|build).py`<br>`crates/solix-toolchain/src/commands/new.rs`<br>`crates/solix-common/src/project.rs` | `docs/wiki/commands/package-commands.md` | `docs/spec/tools/cli/new.md`<br>`docs/spec/tools/cli/manifest.md` | `docs/guide/01_getting_started.md`<br>`docs/guide/packaging_and_resources.md` |
-| **Diagnostics & Error Codes**<br>`crates/*/src/diagnostics/`<br>`crates/solix-runtime/src/exceptions/errors.rs` | `docs/wiki/errors/*.md` (`E0000`–`E0405`, `E9001`, `R0000`–`R0027`) | `docs/spec/diagnostics.md` | Relevant subsystem architecture/guide docs |
-| **VS Code Extension & Grammars**<br>`editors/vscode/(src\|syntaxes\|package.json\|README.md)` | N/A | N/A | `docs/guide/editors_vscode.md`<br>`editors/vscode/README.md` |
-| **LSP & Formatting Subsystem**<br>`crates/solix-lsp/src/`<br>`crates/solix-toolchain/src/commands/(lsp\|fmt).rs` | `docs/wiki/commands/lsp.md`<br>`docs/wiki/commands/fmt.md` | `docs/spec/tools/lsp/protocol.md`<br>`docs/spec/tools/cli/fmt.md` | `docs/guide/editors_vscode.md` |
-| **Benchmarks & Telemetry**<br>`scripts/bench/*.py` | N/A | N/A | `docs/guide/benchmarks.md` |
-| **CI Workflows & Release Governance**<br>`.github/workflows/`<br>`scripts/(ci\|docs\|release)/*.py` | N/A | `docs/spec/tools/cli/wiki.md` | `CONTRIBUTING.md`<br>`docs/guidelines/pr-and-release-governance.md`<br>`docs/guidelines/branching-conventions.md`<br>`docs/guide/release.md` |
-
-> [!NOTE]
-> User-facing documentation (`docs/guide/`, `docs/wiki/`, `docs/spec/`, `docs/architecture/`) **MUST** remain inside the main Git repository. [`scripts/docs/build_docs_site.py`](../../../scripts/docs/build_docs_site.py) compiles these files into the offline `solix wiki` bundle matching every binary release version, and optional one-way GitHub Wiki mirroring reads from this Git Single Source of Truth.
+| Modified Subsystem / Path Pattern | Required `docs/architecture/` & `docs/spec/` Targets | Synchronized `docs/guide/` / Governance Targets |
+| :--- | :--- | :--- |
+| **CLI Driver & Subcommands**<br>`crates/solix-toolchain/src/(cli\|commands\|main\|diagnostics).rs` | `docs/spec/toolchain/cli/`, `docs/spec/toolchain/commands/*.md` | `docs/guide/01_installation.md`, `docs/guide/02_cli_overview.md` |
+| **Package Store, Cache & Bootstrap**<br>`crates/solix-toolchain/src/(registry\|solver\|cache\|assets).rs`, `crates/solix-common/src/(cache\|solver\|hash).rs` | `docs/spec/toolchain/store/`, `docs/spec/compilation/dependency_system/` | `docs/guide/01_installation.md` |
+| **Lexer & Tokens**<br>`crates/solix-compilation/src/phases/lexing/` | `docs/spec/language/lexical.md`, `docs/spec/compilation/pipeline/lexer.md`, `docs/spec/compilation/diagnostics/lexer_errors.md` | `docs/guide/04_variables_and_types.md` |
+| **Parser & AST**<br>`crates/solix-compilation/src/phases/parser/` | `docs/spec/language/statements/`, `docs/spec/language/expressions/`, `docs/spec/compilation/pipeline/parser.md`, `docs/spec/compilation/diagnostics/parser_errors.md` | `docs/guide/04..10` |
+| **Binder, Types & Semantics**<br>`crates/solix-compilation/src/phases/binder/` | `docs/spec/language/types.md`, `docs/spec/language/modifiers/`, `docs/spec/compilation/pipeline/binder/`, `docs/spec/compilation/diagnostics/binder_errors.md` | `docs/guide/04..10` |
+| **Optimizer & Emitter**<br>`crates/solix-compilation/src/phases/(optimizer\|emitter)/` | `docs/spec/compilation/pipeline/(optimizer\|emitter)/`, `docs/spec/compilation/outputs/`, `docs/spec/compilation/diagnostics/emission_errors.md` | `docs/architecture/compilation.md`, `docs/guide/10_generics.md` |
+| **Project Manifest, Config & Bundling**<br>`crates/solix-common/src/project.rs`, `crates/solix-compilation/src/manifest.rs`, `crates/solix-toolchain/src/commands/build.rs` | `docs/spec/compilation/project_config/`, `docs/spec/compilation/bundling/` | `docs/guide/11_native_rust.md`, `docs/guide/12_native_c.md` |
+| **Register VM, JIT, Memory & Bytecode**<br>`crates/solix-runtime/src/(vm\|memory\|objects\|value\|verifier\|context\|options).rs`, `crates/solix-common/src/bytecode/` | `docs/spec/runtime/(loader\|execution\|memory\|embedding)/`, `docs/spec/runtime/errors/runtime_traps.md` | `docs/architecture/runtime.md`, `docs/guide/07_memory_and_arc.md`, `docs/guide/08_error_handling.md` |
+| **Native Interop & FFI SDKs**<br>`crates/solix-runtime/src/native/`, `ffi/` | `docs/spec/runtime/ffi/` | `docs/guide/11_native_rust.md`, `docs/guide/12_native_c.md` |
+| **Diagnostics Definitions**<br>`crates/(solix-common\|solix-compilation)/src/diagnostics/`, `crates/solix-runtime/src/exceptions/` | `docs/spec/compilation/diagnostics/`, `docs/spec/compilation/project_config/manifest_errors.md`, `docs/spec/runtime/errors/` | `crates/solix-lsp/src/diagnostics.rs` (when error page URLs change) |
+| **Solixlib Standard Library**<br>`libraries/solixlib/` | `docs/spec/solixlib/`, `docs/architecture/solixlib.md` | `docs/guide/03_hello_world.md` |
+| **LSP, DAP, Formatter, Doc & Wiki Tools**<br>`crates/(solix-lsp\|solix-dap)/src/`, `crates/solix-toolchain/src/commands/(fmt\|doc\|wiki\|lsp\|dap).rs` | `docs/spec/toolchain/tools/`, `docs/spec/toolchain/services/(lsp\|dap)/` | `docs/architecture/toolchain.md` |
+| **VS Code Extension & Grammars**<br>`editors/vscode/(src\|syntaxes\|package.json\|README.md)` | `docs/spec/toolchain/services/vscode/`, `editors/vscode/README.md` | `docs/architecture/toolchain.md` |
+| **CI/CD Workflows & Governance Scripts**<br>`.github/(workflows\|actions)/`, `.github/dependabot.yml`, `scripts/` | `docs/spec/cicd/`, `docs/architecture/cicd.md` | `CONTRIBUTING.md`, `docs/guidelines/pr-and-release-governance.md`, `docs/guidelines/documentation-update-protocol.md` |
 
 ---
 
-## 4. Post-Milestone Synchronization Workflow
+## 4. Mandatory Pre-Merge Execution Protocol
 
-At the conclusion of each milestone or Wave 1 integration PR (`feature/* -> dev`):
+Every contributor or autonomous agent **MUST** run the following sequence cleanly after the final edit:
 
-```mermaid
-flowchart TD
-    DiffStep["git diff origin/dev...HEAD --name-only"] --> IdentifyStep["Identify Modified Subsystems"]
-    IdentifyStep --> MatrixStep["Lookup in Trigger Matrix"]
-    MatrixStep --> UpdateDocs["Update Affected Docs (Guide, Spec, Wiki, Architecture)"]
-    UpdateDocs --> RunSync["Run python3 scripts/ci/doc_sync_check.py --base origin/dev"]
-    RunSync --> RunLinks["Run python3 scripts/ci/verify_doc_links.py"]
-    RunLinks --> DoublePass["Run cargo test & strict cargo clippy"]
-    DoublePass --> SubmitPr["Commit & Submit PR Targeting dev"]
-```
-
-### Step 1: Git-Diff Inventory
 ```bash
+# 1. Inspect touched subsystems relative to dev trunk
 git diff origin/dev...HEAD --name-only
-```
-Review the list of changed files in `crates/`, `libraries/`, `scripts/`, and `.github/workflows/`.
 
-### Step 2: Trigger Evaluation
-Match each modified file against Section 3's Trigger Matrix. For example, if `crates/solix-toolchain/src/cli.rs` was modified:
-- Ensure `docs/spec/tools/cli/` has up-to-date specs for all added/modified flags.
-- Ensure `docs/wiki/commands/` reflects all added/modified flags.
-- Ensure `docs/guide/01_getting_started.md` documents the practical developer usage.
+# 2. Enforce Trigger Matrix, pure dependency bump checks, and GL-0011 hygiene
+python3 scripts/ci/doc_sync_check.py --base origin/dev --all-docs
 
-### Step 3: Run Automated Sync & Parity Checkers
-```bash
-python3 scripts/ci/doc_sync_check.py --base origin/dev
-python3 scripts/ci/doc_sync_check.py --all-docs
+# 3. Verify CLI parity, manifest keys, error-code parity, FFI symbols, headers, & zero deprecated prose
 python3 scripts/ci/verify_docs.py
-```
 
-### Step 4: Verify Markdown Links
-```bash
+# 4. Audit all relative and local markdown links across README.md and docs/
 python3 scripts/ci/verify_doc_links.py
+
+# 5. Build the offline HTML portal (guide/, architecture/, spec/) and verify governance tests
+python3 scripts/docs/build_docs_site.py --out /tmp/solix_wiki_check
+python3 -m unittest discover -s scripts/tests -v
 ```
 
-### Step 4a: Diagnostic, CLI Flag & FFI Checklist
-- [ ] Every added or renamed error code (`E0xxx`, `R0xxx`, `E9001`) is unique, formats Solix types cleanly without `{:?}`, and has an entry in `docs/wiki/errors/*.md`.
-- [ ] Every visible CLI flag in `cli.rs` appears in both `docs/spec/tools/cli/*.md` and `docs/wiki/commands/*.md`.
-- [ ] Every exported `solix_vm_*` FFI helper in `ffi/c/include/solix_ffi.h` and `crates/solix-runtime/src/native/ffi.rs` matches `docs/wiki/ffi/c-cpp-sdk.md`.
+---
 
-### Step 5: Double Verification Pass
-Execute two consecutive clean test passes:
-```bash
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+## 5. Verification Gates in CI
+
+GitHub Actions (`Lint, Formatting & Documentation Gate`) executes `verify_docs.py`, `verify_doc_links.py`, `doc_sync_check.py --base origin/dev`, `build_docs_site.py` artifact validation, and `scripts/tests` unit tests on every pull request targeting `dev`. Any non-zero exit fails the required status check.
+
+---
+
+## 6. Anti-Patterns & Counter-Examples
+
+1. **Editing `scripts/docs/build_docs_site.py` Without Updating `spec/toolchain/tools/` or `spec/cicd/publishing/`:** Leaves offline HTML generation documentation inaccurate. **Fix:** Update both `docs/spec/toolchain/tools/wiki_generator.md` and `docs/spec/cicd/publishing/docs_site_builder.md`.
+2. **Adding an `E0xxx` Code Without Registering Its Spec Entry:** Breaks IDE LSP quick-help URLs and fails `verify_docs.py`. **Fix:** Add the error code entry in the corresponding `docs/spec/...` error table and confirm `crates/solix-lsp/src/diagnostics.rs` resolves its URL.
+3. **Leaving Broken Inbound/Outbound Links After Renaming a Leaf Spec:** Breaks `verify_doc_links.py` and orphans architectural navigation. **Fix:** Run `verify_doc_links.py` after every file rename or deletion.
+
+---
+
+## 7. Compliance & Exceptions
+
+Only pure dependency bumps validated by `is_pure_dependency_bump_diff` in `scripts/ci/doc_sync_check.py` (lockfiles, dependency-only version tables in `Cargo.toml`/`package.json`, and identical-action 40-char `@sha` upgrades in workflow YAML) are automatically exempted from substantive documentation updates.

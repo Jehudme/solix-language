@@ -22,16 +22,15 @@ import tomllib
 from urllib.parse import quote
 
 
-USER_DOC_DIRS = ("guide", "wiki", "spec", "architecture")
+USER_DOC_DIRS = ("guide", "architecture", "spec")
 SECTION_TITLES = {
     "home": "Overview",
     "guide": "User Guides",
-    "wiki": "Reference Wiki",
-    "spec": "Language & CLI Specs",
-    "architecture": "Architecture",
+    "architecture": "Architectures",
+    "spec": "Specifications",
     "api": "Library API Docs",
 }
-SECTION_ORDER = ["home", "guide", "wiki", "spec", "architecture", "api"]
+SECTION_ORDER = ["home", "guide", "architecture", "spec", "api"]
 ALERT_LABELS = {
     "NOTE": ("note", "Note"),
     "TIP": ("tip", "Tip"),
@@ -1055,25 +1054,46 @@ SITE_JS = """\
   function formatFolderLabel(rawName) {
     var overrides = {
       guide: "User Guides",
-      wiki: "Reference Wiki",
-      spec: "Language & CLI Specs",
-      architecture: "Architecture",
+      architecture: "Architectures",
+      spec: "Specifications",
       api: "Library API Docs",
-      cli: "CLI Commands",
-      lsp: "LSP Protocol",
+      language: "Language",
+      compilation: "Compilation",
+      runtime: "Runtime VM",
+      toolchain: "Toolchain",
       solixlib: "Standard Library (solixlib)",
+      cicd: "CI/CD & Governance",
+      project_config: "Project Config",
+      dependency_system: "Dependency System",
+      inputs: "Compiler Inputs",
+      pipeline: "Pipeline",
+      bundling: "Bundling",
+      outputs: "Outputs",
+      diagnostics: "Diagnostics",
+      loader: "Loader",
+      execution: "Execution",
+      memory: "Memory & ARC",
+      ffi: "Native FFI",
+      embedding: "Host Embedding",
+      cli: "CLI Core",
+      store: "Package Store",
+      commands: "CLI Commands",
+      tools: "Developer Tools",
+      services: "Editor Services",
+      lsp: "LSP Protocol",
+      dap: "DAP Debugger",
+      vscode: "VS Code Extension",
       control_flow: "Control Flow",
       declarations: "Declarations",
       expressions: "Expressions",
       modifiers: "Modifiers",
-      modules: "Modules",
-      commands: "CLI Reference",
-      errors: "Error Codes",
-      keywords: "Keywords",
       primitives: "Primitives",
       statements: "Statements",
-      libraries: "Libraries",
-      tools: "Toolchain"
+      errors: "Error Codes",
+      workflows: "Workflows",
+      verification: "Verification",
+      benchmarks: "Benchmarks",
+      publishing: "Publishing"
     };
     if (overrides[rawName]) {
       return overrides[rawName];
@@ -1175,7 +1195,7 @@ SITE_JS = """\
     }
     var currentPath = (document.body && document.body.getAttribute("data-current-path")) || "";
     var entries = Array.isArray(window.SOLIX_DOCS_INDEX) ? window.SOLIX_DOCS_INDEX : [];
-    var sectionOrder = ["guide", "wiki", "spec", "architecture", "api"];
+    var sectionOrder = ["guide", "architecture", "spec", "api"];
     var roots = {};
     var homeEntry = null;
 
@@ -1223,7 +1243,7 @@ SITE_JS = """\
       if (!treeRoot) {
         continue;
       }
-      var openByDefault = (currentPath === "index.html" && (sec === "guide" || sec === "wiki"));
+      var openByDefault = (currentPath === "index.html" && (sec === "guide" || sec === "architecture"));
       navHtml.push(renderTreeBranch(treeRoot, currentPath, true, openByDefault));
     }
     sidebar.innerHTML = navHtml.join("");

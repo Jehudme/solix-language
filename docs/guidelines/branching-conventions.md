@@ -11,7 +11,7 @@
 
 ## 1. Executive Summary & Purpose
 
-In a programming language repository comprising multiple tightly-coupled Rust crates (`solix-compilation`, `solix-runtime`, `solix-common`, `solix-toolchain`, `solix-lsp`, `solix-dbg`), branch mismanagement is a primary cause of compiler instability, syntax regressions, and release gridlock. Long-lived feature branches foster overwhelming merge conflicts, break incremental type checking assumptions, and obscure Git bisect investigations.
+In a programming language repository comprising multiple tightly-coupled Rust crates (`solix-compilation`, `solix-runtime`, `solix-common`, `solix-toolchain`, `solix-lsp`, `solix-dap`), branch mismanagement is a primary cause of compiler instability, syntax regressions, and release gridlock. Long-lived feature branches foster overwhelming merge conflicts, break incremental type checking assumptions, and obscure Git bisect investigations.
 
 This specification formalizes the **Dev Integration & On-Demand Release Branching Model (`dev -> master`)** for the Solix project. It establishes **`dev`** as the protected contributor integration trunk, **`master`** as the release-only production trunk updated exclusively by the on-demand release workflow ([GL-0014](pr-and-release-governance.md)), strict up-to-date branch checks to eliminate merge skew, and auditable Git history.
 

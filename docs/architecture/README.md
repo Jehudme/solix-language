@@ -1,22 +1,55 @@
-# Solix Compiler & Virtual Machine Architecture
+# Solix Domain Architectures
 
-This directory provides deep technical specifications and internal implementation blueprints for the Solix language compiler toolchain, modular binder passes, memory management subsystem, and register virtual machine execution engine.
+| Field | Value |
+| :--- | :--- |
+| **Tier** | Architecture Index |
+| **Architecture** | All (`language`, `compilation`, `runtime`, `toolchain`, `solixlib`, `cicd`) |
+| **Status** | Normative Reference |
+| **Source Scope** | [`crates/`](../../crates/), [`ffi/`](../../ffi/), [`libraries/solixlib/`](../../libraries/solixlib/), [`.github/`](../../.github/) |
+| **Last Verified** | `2026-12-03` |
+
+## Summary
+Master index of Solix's six top-level domain architectures. Each architecture document explains what its subsystem does, why it exists, how components interact, and routes readers directly to single-subject specifications under [`docs/spec/`](../spec/README.md).
+
+```mermaid
+flowchart LR
+    Toolchain["Toolchain Architecture"] --> Compilation["Compilation Architecture"]
+    Toolchain --> Runtime["Runtime VM Architecture"]
+    Toolchain --> Solixlib["Solixlib Architecture"]
+    Language["Language Architecture"] --> Compilation
+    Language --> Runtime
+    Compilation --> Runtime
+    Solixlib --> Compilation
+    Solixlib --> Runtime
+    CICD["CICD Architecture"] --> Toolchain
+    CICD --> Solixlib
+```
 
 ---
 
-## Architecture Documents
+## Architecture Catalog
 
-- [`pipeline.md`](pipeline.md) — The complete compilation and execution pipeline: Lexer $\to$ Parser $\to$ Binder $\to$ Optimizer $\to$ Emitter $\to$ Runtime Register VM.
-- [`binder_passes.md`](binder_passes.md) — Detailed mechanics of semantic passes: Symbol Discovery, Hierarchy & Member Layout, Type Checking & ARC Hook Insertion, and Generic Monomorphization.
-- [`memory_model.md`](memory_model.md) — Byte-addressed virtual heap, 8-byte `BlockHeader` packing, natural field alignment, and `BlockTag` metadata.
-- [`arc_internals.md`](arc_internals.md) — Deterministic Automatic Reference Counting (ARC), cycle prevention via `weak` references, and segregated free-list recycling.
-- [`exception_unwinding.md`](exception_unwinding.md) — Table-driven zero-cost exception handling, VTable catch matching, and cleanup trampolines.
+| Architecture | Scope & Ownership | Architecture Doc | Specifications Tree |
+| :--- | :--- | :--- | :--- |
+| **Language** | Lexical rules, type system, primitives, modifiers, statements & expressions | [language.md](language.md) | [spec/language/](../spec/language/README.md) |
+| **Compilation** | Project config (`manifest.yaml`), dependency solver, 7-phase compiler, `.slxb`/`.slxp` bundling & diagnostics | [compilation.md](compilation.md) | [spec/compilation/](../spec/compilation/README.md) |
+| **Runtime** | Container loading/verification, 64-bit register VM, Cranelift JIT, ARC heap, FFI SDKs, embedding & runtime traps | [runtime.md](runtime.md) | [spec/runtime/](../spec/runtime/README.md) |
+| **Toolchain** | Unified `solix` CLI driver, package store/caches, 19 subcommands, formatter/doc/wiki tools, LSP, DAP & VS Code | [toolchain.md](toolchain.md) | [spec/toolchain/](../spec/toolchain/README.md) |
+| **Solixlib** | Standard library packages (`core`, `collections`, `io`, `json`, `compress`, `crypto`, `math`, `net`, `system`, `time`) & native companion | [solixlib.md](solixlib.md) | [spec/solixlib/](../spec/solixlib/README.md) |
+| **CICD** | GitHub Actions workflows, security/doc verification gates, cross-language benchmarks & release automation | [cicd.md](cicd.md) | [spec/cicd/](../spec/cicd/README.md) |
 
 ---
 
-## Architectural Principles
+## References
 
-1. **Deterministic Lifecycle**: Solix eliminates non-deterministic tracing garbage collection pauses in favor of compile-time inserted ARC reference tracking and immediate free-list block recycling.
-2. **Fixed-Width Register VM**: Bytecode instructions are uniformly encoded into 64-bit aligned words supporting sliding register windows, eliminate stack thrashing, and optimize dispatch cache locality.
-3. **Memory Safety Without Unsafe Rust**: The entire compiler and runtime engine is authored under `#![forbid(unsafe_code)]`, enforcing zero undefined behavior through checked slicing and validated byte encodings.
-4. **Zero-Cost Abstractions**: Exceptions incur zero CPU instruction overhead on happy paths through static PC lookup tables, while generic data structures monomorphize into specialized native layouts.
+### Uses / Redirects To
+- [Language Architecture](language.md) — Core Solix syntax, types, and semantic model.
+- [Compilation Architecture](compilation.md) — `manifest.yaml`, solver, compiler phases, bundling & binary formats.
+- [Runtime VM Architecture](runtime.md) — Bytecode verification, VM dispatch, Cranelift JIT, ARC memory & FFI.
+- [Toolchain Architecture](toolchain.md) — CLI dispatcher, store, commands, formatter, doc/wiki tools & IDE services.
+- [Solixlib Architecture](solixlib.md) — Standard library classes and runtime native bindings.
+- [CICD Architecture](cicd.md) — Continuous integration, security scanning, benchmarks & release pipelines.
+
+### Used By / Referenced From
+- [Master Documentation Hub](../README.md) — Top-level documentation directory hub.
+- [Repository Root README](../../README.md) — Project overview entry link.
