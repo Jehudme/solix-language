@@ -5,42 +5,50 @@
 | **Tier** | Category Overview |
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-compilation/src/phases/binder/binder.rs`](../../../../../../crates/solix-compilation/src/phases/binder/binder.rs) |
+| **Source Scope** | [`crates/solix-compilation/src/phases/binder/binder.rs`](../../../../../crates/solix-compilation/src/phases/binder/binder.rs) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
-Multi-pass semantic analyzer validating symbols, inheritance, types, generics, object layouts, overload resolution, and visibility invariants (`BindingArtifacts`).
+
+The Semantic Binder subsystem is Phase 4 of the Solix compilation pipeline, executing immediately after parsing via [`bind_context`](../../../../../crates/solix-compilation/src/phases/binder/binder.rs) (and its alias `bind`) on a mutable `CompilationContext`. It transforms a forest of syntactic `ProgramAst` trees into a verified, type-annotated semantic graph encapsulated in `BindingArtifacts` (`symbol_table`, `layouts`, `node_types`, `resolved_symbols`, and `monomorphized_classes`) and summarizes execution metrics in `BindingMetaData`.
+
+Rather than performing a single fragile pass over source files, the binder decomposes semantic analysis into deterministic, ordered stages so forward references, cross-file inheritance, generic blueprint instantiation, and ABI layout calculation never depend on declaration order. First, [Symbol Discovery](symbol_discovery.md) constructs the global `SymbolTable` outline, enforces root-package ownership (`E0326`), and validates imports and type aliases. Next, [Type Hierarchy](type_hierarchy.md) resolves superclass and interface graphs, detects inheritance cycles (`E0204`, `E0323`), verifies `override` and `final` contracts, and computes field byte offsets and dispatch tables via [Class Layout](layout.md).
+
+> [!IMPORTANT]
+> Between Pass 2 and Pass 3, the driver invokes [Call Normalization](call_normalization.md) (`normalize_call_sites_with_symbols`) to rewrite call sites with default parameter expressions and variadic tuple bundles before [Type Checking](type_checking.md) traverses method bodies. Skipping or reordering this step causes Pass 3 to see unbundled variadic arguments or missing trailing defaults.
+
+Following call-site normalization, [Type Checking](type_checking.md) walks every non-external AST with `TypeCheckingVisitor`, resolving expressions, checking `const` immutability (`E0210`) and return exhaustiveness (`E0212`), monomorphizing generic classes on demand, and populating `node_types` and `resolved_symbols` for IDE services. Finally, `bind_context` runs static field cycle detection (`validate_static_field_dependencies`, `E0319`), the [Visibility Audit](visibility_audit.md) for `TargetKind::Library` exports (`E0328`), and entry-point `main` signature validation (`E0243`, `E0244`). Throughout all passes, syntactic `TypeAnnotation` nodes are lowered into canonical `solix_common::Type` values by the [Type Resolver](type_resolver.md).
 
 ## Binder Passes & Submodules
 
-| Component | Purpose |
-| :--- | :--- |
-| [Symbol Discovery](symbol_discovery.md) | Pass 1 global outline & `E0326` root ownership |
-| [Type Hierarchy](type_hierarchy.md) | Pass 2 `extends`, `implements`, `final` & `override` verification |
-| [Type Checking](type_checking.md) | Pass 3 body validation, returns, `::` vs `.` & span type maps |
-| [Type Resolver](type_resolver.md) | AST `TypeAnnotation` -> `Type` lowering |
-| [Class Layout](layout.md) | Field byte offsets & virtual/interface dispatch tables |
-| [Call Normalization](call_normalization.md) | Overload resolution & operator rewriting |
-| [Visibility Audit](visibility_audit.md) | Member visibility & transitive dependency privacy |
+| Component | Source Module | Purpose |
+| :--- | :--- | :--- |
+| [Symbol Discovery](symbol_discovery.md) | `passes/pass1_symbol_discovery.rs` | Pass 1 global symbol outline, `E0326` root ownership, alias validation, and import resolution |
+| [Type Resolver](type_resolver.md) | `type_resolver.rs` | Lowers AST `TypeAnnotation` trees into canonical `solix_common::Type` descriptors |
+| [Type Hierarchy](type_hierarchy.md) | `passes/pass2_type_hierarchy.rs` | Pass 2 inheritance resolution, cycle detection, `override`/`final` rules, and interface conformance |
+| [Class Layout](layout.md) | `layout.rs` | `ClassLayout` field byte offsets (`>= 8`), ARC reference tracking, `vtable`, and `itable` slots |
+| [Call Normalization](call_normalization.md) | `call_normalizer.rs` | Pre-Pass-3 AST rewriting for default arguments and variadic `...` tuple bundling |
+| [Type Checking](type_checking.md) | `passes/pass3_type_checking.rs` | Pass 3 body traversal, expression typing, `::` vs `.` enforcement, and LSP span maps |
+| [Visibility Audit](visibility_audit.md) | `binder.rs` / `pass3_type_checking.rs` | Member access control (`E0208`, `E0209`) and `TargetKind::Library` private dependency leak checks (`E0328`) |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Pass 1: Symbol Discovery](symbol_discovery.md) — Registers package namespaces, root ownership (`E0326`), classes, interfaces, enums, aliase
-- [Pass 2: Inheritance & Type Hierarchy Verification](type_hierarchy.md) — Resolves superclass inheritance (`extends`), checks cycles (`E0204`), enforces `final` inh
-- [Pass 3: Expression & Statement Type Checking](type_checking.md) — Type-checks all method bodies, populates `node_types` and `resolved_symbols` for LSP hover
-- [Type Annotation Resolver (`type_resolver.rs`)](type_resolver.md) — Converts syntactic `TypeAnnotation` ASTs into canonical `solix_common::Type` descriptors, 
-- [Object Field & VTable Layout Computation (`layout.rs`)](layout.md) — Computes inherited class field offsets, ARC reference bitmasks (`reference_fields`), `vtab
-- [Overload & Operator Call Normalization (`call_normalizer.rs`)](call_normalization.md) — Resolves overloaded methods/constructors and lowers overloaded class operators to concrete
-- [Visibility & Package Leak Audit](visibility_audit.md) — Enforces `public`/`protected`/`private`/`internal` member access rules (`E0208`, `E0209`) 
-- [Static Type System](../../../language/types.md) — Language type semantics.
-- [Modifiers Index](../../../language/modifiers/README.md) — Visibility & inheritance qualifiers.
-- [Binder Errors](../../diagnostics/binder_errors.md) — `E0201`–`E0328` diagnostics.
+- [Symbol Discovery](symbol_discovery.md) — Specifies Pass 1 global symbol registration, package ownership (`E0326`), alias cycle checking, and import resolution.
+- [Type Resolver](type_resolver.md) — Specifies how `TypeAnnotation` AST nodes are lowered into `solix_common::Type` descriptors across all binder passes.
+- [Type Hierarchy](type_hierarchy.md) — Specifies Pass 2 superclass and interface graph resolution, cycle detection (`E0204`, `E0323`), and override verification.
+- [Class Layout](layout.md) — Specifies `ClassLayout` memory layout, field offsets (`>= 8`), ARC reference offset lists, and `vtable`/`itable` construction.
+- [Call Normalization](call_normalization.md) — Specifies pre-Pass-3 default argument injection and variadic parameter bundling into `TupleCreation` nodes.
+- [Type Checking](type_checking.md) — Specifies Pass 3 `TypeCheckingVisitor` expression and statement validation, `::` vs `.` separation, and LSP span maps.
+- [Visibility Audit](visibility_audit.md) — Specifies member visibility enforcement (`E0208`, `E0209`) and `TargetKind::Library` private dependency leak auditing (`E0328`).
+- [Static Type System](../../../language/types.md) — Defines the language-level type semantics enforced during binding.
+- [Modifiers Index](../../../language/modifiers/README.md) — Defines visibility and inheritance modifiers validated by the binder.
+- [Binder Errors](../../diagnostics/binder_errors.md) — Catalogs all `E0201`–`E0328` semantic diagnostics emitted by `BindingError`.
 
 ### Used By / Referenced From
-- [Pipeline Index](../README.md) — Phase 4 of compilation.
-- [Optimizer Index](../optimizer/README.md) — Consumes bound `BindingArtifacts`.
-- [Emitter Index](../emitter/README.md) — Consumes layouts and resolved symbols.
-- [LSP Intelligence](../../../toolchain/services/lsp/completion.md) — Reads `node_types` & `resolved_symbols`.
+- [Pipeline Index](../README.md) — Positions the Semantic Binder as Phase 4 of the Solix compilation pipeline.
+- [Optimizer Index](../optimizer/README.md) — Consumes `BindingArtifacts` produced by the semantic binder to optimize typed ASTs.
+- [Emitter Index](../emitter/README.md) — Consumes `ClassLayout`, `SymbolTable`, and resolved symbols to emit `.slxb` bytecode.
+- [LSP Intelligence](../../../toolchain/services/lsp/completion.md) — Queries `BindingArtifacts::node_types` and `BindingArtifacts::resolved_symbols` for hover and navigation.

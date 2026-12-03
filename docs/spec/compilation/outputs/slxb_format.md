@@ -5,23 +5,86 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
-| **Source Scope** | `crates/solix-common/src/bytecode/binary.rs` |
+| **Source Scope** | [`crates/solix-common/src/bytecode/binary.rs`](../../../../crates/solix-common/src/bytecode/binary.rs) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
-Fixed header (`b"SLXB"`, major `1`, minor `1`, `FLAG_KIND_LIBRARY = 1 << 0`, `FLAG_HAS_EXPORT_AST = 1 << 1`) followed by Sections 2–7 (static symbols, constant pool, classes, functions w/ `jit_mode`, `ExportManifest`, and optional `ProgramAst`), checked arithmetic & cached single-pass `content_sha256`.
 
-## Format Contract
-* Fixed header (`b"SLXB"`, major `1`, minor `1`, `FLAG_KIND_LIBRARY = 1 << 0`, `FLAG_HAS_EXPORT_AST = 1 << 1`) followed by Sections 2–7 (static symbols, constant pool, classes, functions w/ `jit_mode`, `ExportManifest`, and optional `ProgramAst`), checked arithmetic & cached single-pass `content_sha256`.
+The `.slxb` container format is Solix's self-describing binary artifact for both standalone executables (`kind: executable`) and reusable libraries (`kind: library`). Implemented by `BinaryProgram` in [`crates/solix-common/src/bytecode/binary.rs`](../../../../crates/solix-common/src/bytecode/binary.rs), it serializes all static storage requirements, deduplicated literal constants, class object layouts, register-based bytecode functions, package manifests, and optional pre-parsed API ASTs into a single little-endian byte stream.
+
+Solix enforces strict structural invariants on `.slxb` containers so that both the [Runtime Binary Loader](../../runtime/loader/binary_loader.md) and compiler dependency ingestion can process binaries safely under `#![forbid(unsafe_code)]`. Every variable-length section is prefixed by a `u32` count or byte length, every boolean or option discriminant is restricted to `0x00` or `0x01`, and `ByteReader` validates remaining stream capacity before allocating vectors. During deserialization, `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` compute the container's cryptographic SHA-256 digest in a single pass over the raw input bytes and cache it in `content_sha256`.
+
+> [!NOTE]
+> Downstream dependency resolution and IDE services use `BinaryProgram::from_bytes_manifest_only` to skip Sections 2–5 without allocating constant pools, classes, or instruction vectors, jumping directly to Section 6 (`ExportManifest`) and Section 7 ([`SLXAST01`](slxast_metadata.md)).
+
+## Container Header & Version Flags
+
+Every `.slxb` stream opens with Section 1 (the Header), beginning with the 4-byte ASCII magic identifier `b"SLXB"` (`MAGIC`), followed by `version_major` (`u16` LE, `VERSION_MAJOR = 1`), `version_minor` (`u16` LE, `VERSION_MINOR = 1`), and a 32-bit `flags` bitmask (`u32` LE). When deserializing, `BinaryProgram` rejects any container whose `version_major != 1` or `version_minor > 1` with `EmissionError::UnsupportedVersion` (`E0306`), while preserving backwards compatibility with v1.0 binaries (`version_minor == 0`).
+
+Two normative flag bits are defined in the `flags` bitmask: `FLAG_KIND_LIBRARY` (`1 << 0`) marks the binary as a `TargetKind::Library` module rather than a `TargetKind::Executable`, and `FLAG_HAS_EXPORT_AST` (`1 << 1`) indicates that Section 7 carries embedded `SLXAST01` or serialized `ProgramAst` bytes for downstream package imports. Calling `BinaryProgram::set_target_kind` synchronizes `FLAG_KIND_LIBRARY` in `flags` with `export_manifest.target_kind`.
+
+Following `flags`, the header encodes two optional entry-point descriptors and the static memory reservation. `entry_point_id` is encoded as a 1-byte presence flag (`0` or `1`) followed by a `u32` LE function table index when present. `entry_point_symbol` is likewise encoded as a 1-byte presence flag followed by a length-prefixed UTF-8 string (`u32` LE byte length + UTF-8 bytes) when present. The header concludes with `static_space_size` (`u32` LE), specifying the total number of static variable slots required by the compilation unit.
+
+## Binary Sections Wire Layout (Sections 2–7)
+
+All multi-byte integers in `.slxb` are encoded in little-endian byte order, and all strings use `write_checked_string` (`u32` LE byte length followed by raw UTF-8 bytes). Section counts and byte lengths are checked via `checked_u32_len` so that any count exceeding `u32::MAX` fails serialization with `EmissionError::CorruptBinaryContainer` (`E0309`).
+
+| Section | Name | Wire Contents |
+| :--- | :--- | :--- |
+| **1** | Header | `MAGIC` (`"SLXB"`), `version_major` (`u16`), `version_minor` (`u16`), `flags` (`u32`), optional `entry_point_id` (`u8` + `u32`), optional `entry_point_symbol` (`u8` + string), `static_space_size` (`u32`). |
+| **2** | Static Symbols Map | `count` (`u32`), followed by `count` pairs of `(symbol: string, slot: u32)`. |
+| **3** | Constant Pool | `count` (`u32`), followed by `count` tagged literals (`1` = `i64`, `2` = `f64` raw `u64` bits, `3` = UTF-8 `string`). |
+| **4** | Classes | `count` (`u32`), followed by `CompiledClass` records containing `vtable_id`, `base_vtable_id`, `instance_size`, reference/weak offsets, `vtable`, `itable`, `destructor_id`, `field_types`, and `field_names`. |
+| **5** | Functions | `count` (`u32`), followed by `CompiledFunction` records containing instructions, reference registers, exception handlers, source maps, local variable debug info, JSON type descriptors, and v1.1 `jit_mode`. |
+| **6** | Metadata & Export Manifest | `package_name` (string), `package_version` (string), `package_description` (string), `manifest_len` (`u32`), and UTF-8 JSON bytes of `ExportManifest`. |
+| **7** | Exported AST | `ast_len` (`u32`), followed by raw `exported_ast_bytes` (`SLXAST01` or bincode `ProgramAst`). |
+
+In Section 3, `ConstantPool` deduplicates `Int64(i64)`, `Float64(u64)`, and `String(String)` entries on insertion and enforces a strict `u16::MAX` (`65,535`) entry ceiling so every constant index fits in 16-bit instruction operands; exceeding this ceiling returns `EmissionError::ConstantPoolOverflow` (`E0301`). Floating-point constants are stored as raw `u64` IEEE-754 bit patterns (`f64::to_bits`) to guarantee bit-exact reproducibility across platforms.
+
+In Section 4, each `CompiledClass` record encodes its qualified `symbol`, `vtable_id` (`u32`), optional `base_vtable_id` (`u8` + `u32`), and `instance_size` (`u64`, bounded by `MAX_INSTANCE_SIZE_BYTES = 64 MiB` during deserialization). It then encodes `reference_field_offsets` (`u32` count + `u64` offsets), `weak_field_offsets` (`u32` count + `u64` offsets), `vtable` (`u32` count + `u32` function indices), `itable` (`u32` count + `(interface_id: u32, method_len: u32, methods: [u32])`), optional `destructor_id` (`u8` + `u32`), `field_types` (`u32` count + `(offset: u64, tag: u8)`), and `field_names` (`u32` count + `(offset: u64, name: string, type_name: string)`).
+
+In Section 5, each `CompiledFunction` record writes its `symbol`, `source_id` (`u16`), `param_count` (`u16`), `num_registers` (`u16`), and `static_base_offset` (`u32`), followed by 8-byte little-endian `Instruction` words ([Runtime VM ISA](../../runtime/execution/isa.md)), `reference_registers` (`u16` indices), and `exception_handlers` (`try_start_pc`, `try_end_pc`, optional `catch_type_symbol`, `catch_reg`, `handler_pc`, optional `finally_pc`, and `try_ref_regs`). Debug metadata follows as `source_map` entries (`instruction_pc`, `Span { id, start, end }`, `line`, `column`) and `local_variables` entries (`register`, `name`, `type_name`, `start_pc`, `end_pc`, `is_parameter`). The function record finishes with `is_public` (`u8`), JSON-serialized `return_type`, a `u32`-counted list of JSON-serialized `parameter_types`, and—when `version_minor >= 1`—a 1-byte `jit_mode` tag (`0` = `Off`, `1` = `Tiered`, `2` = `Eager`). When reading v1.0 containers (`version_minor == 0`), `from_bytes` defaults `jit_mode` to `JitMode::Tiered`.
+
+Section 6 serializes `package_name`, `package_version`, and `package_description`, then fills any unset `ExportManifest` fields (`entry_point`, `build_profile`, `native_library_checksums`, `dynamic_libraries`) from the `BinaryProgram` before writing the `ExportManifest` as a `u32`-length-prefixed JSON blob. Section 7 writes `u32`-length-prefixed `exported_ast_bytes` from `BinaryProgram::exported_ast_bytes` (falling back to `export_manifest.exported_ast_bytes` if empty).
+
+## Bounds-Checked Deserialization & Manifest-Only Path
+
+`ByteReader` guards every read and skip operation against truncated streams and adversarial length prefixes. Before allocating any `Vec`, `ByteReader::checked_capacity` multiplies the declared element count by the minimum byte size per element (`saturating_mul`) and verifies that `required_min <= remaining`, returning `EmissionError::UnexpectedEof` (`E0307`) if the stream is too short and capping initial vector pre-allocation at `4096` elements. All boolean/option tags must equal `0` or `1`, all strings must be valid UTF-8, and `instance_size` / field offsets must not exceed `MAX_INSTANCE_SIZE_BYTES` (`67,108,864` bytes).
+
+When callers only need package identity, dependency metadata, or API headers—such as `solix check`, `solix lsp`, or dependency ingestion—`BinaryProgram::from_bytes_manifest_only` validates the Header and then skips Sections 2–5 in-place using `skip_bytes` and `skip_string` without allocating `static_symbols_map`, `constant_pool`, `classes`, or `functions`, decoding only Sections 6 and 7.
+
+## Content SHA-256 Computation & Caching
+
+Both `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` compute `sha256_hex(bytes)` once over the full `.slxb` byte slice and store the 64-character lowercase hexadecimal digest in the `#[serde(skip)]` field `content_sha256`. Calling `BinaryProgram::compute_sha256` returns this cached digest in $O(1)$ time when non-empty, avoiding redundant re-serialization; if `content_sha256` is empty (such as on a newly emitted in-memory `BinaryProgram`), `compute_sha256` serializes `self.to_bytes()` and hashes the resulting buffer.
+
+> [!IMPORTANT]
+> If an in-memory `BinaryProgram` is mutated after deserialization, callers **MUST** invoke `compute_fresh_sha256` rather than `compute_sha256` so the digest reflects the updated `to_bytes()` output rather than the stale cached `content_sha256`.
+
+`BinaryProgram::sha256_prefix_16` truncates the digest returned by `compute_sha256` to 16 hexadecimal characters via `symbols::sha256_prefix_16`, supplying the content-addressed hash tag used in [external symbol mangling](slxb_symbols.md).
+
+## Emitted Diagnostics
+
+| Diagnostic Code | `EmissionError` Variant | Trigger Condition |
+| :--- | :--- | :--- |
+| `E0301` | `ConstantPoolOverflow` | `ConstantPool` reaches `u16::MAX` (`65,535`) entries during emission. |
+| `E0305` | `InvalidMagic` | Leading 4 bytes of the input stream do not match `b"SLXB"`. |
+| `E0306` | `UnsupportedVersion` | `version_major != 1` or `version_minor > 1` in the container header. |
+| `E0307` | `UnexpectedEof` | Input stream ends prematurely or `checked_capacity` exceeds remaining bytes. |
+| `E0308` | `InvalidOpcode` | An instruction word carries an unrecognized opcode byte. |
+| `E0309` | `CorruptBinaryContainer` | Unknown constant tag, invalid boolean byte, invalid `jit_mode`, `u32` overflow, size > 64 MiB, or invalid UTF-8. |
+| `E0313` | `MalformedExportManifest` | Section 6 `ExportManifest` JSON fails `serde_json::from_slice` parsing. |
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Outputs Index](README.md) — Parent outputs group.
-- [Runtime VM ISA](../../runtime/execution/isa.md) — Encoded bytecode instruction words.
+- [Outputs Index](README.md) — Parent category overview indexing all compiler output specifications.
+- [Content-Addressed Symbol & External Name Schema](slxb_symbols.md) — Specifies how symbols stored in Sections 2, 4, and 5 are qualified and content-addressed using `sha256_prefix_16`.
+- [`.slxast` Embedded Library API Metadata (`SLXAST01`)](slxast_metadata.md) — Documents the internal structure of Section 6 `ExportManifest` and Section 7 `exported_ast_bytes`.
+- [Runtime VM ISA](../../runtime/execution/isa.md) — Defines the 8-byte instruction word encodings serialized in Section 5 function chunks.
 
 ### Used By / Referenced From
-- [Outputs Index](README.md) — Parent outputs group.
-- [Runtime Binary Loader](../../runtime/loader/binary_loader.md) — Consumes emitted formats.
+- [Outputs Index](README.md) — Indexes this container specification as the primary binary output format.
+- [Runtime Binary Loader](../../runtime/loader/binary_loader.md) — Deserializes `.slxb` containers and enforces `SLXB` v1.0/v1.1 structural invariants before execution.
+- [Toolchain Info Command](../../toolchain/commands/info.md) — Inspects `.slxb` headers, flags, checksums, and embedded manifests.
