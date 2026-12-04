@@ -200,6 +200,15 @@ def verify_all_links(markdown_files: list[Path], repo_root: Path) -> list[str]:
                         f"{file_path}:{line_number}: [{link_text}]({link_target}) -> {link_error}"
                     )
 
+            # Also audit links whose label contains inline code (e.g. [`Symbol`](path))
+            for match_result in re.finditer(r"\[`[^`\]]+`\]\(([^)]+)\)", line):
+                link_target = match_result.group(1).strip()
+                link_error = check_markdown_links(file_path, link_target, repo_root)
+                if link_error:
+                    errors.append(
+                        f"{file_path}:{line_number}: [`...`]({link_target}) -> {link_error}"
+                    )
+
     return errors
 
 
@@ -540,6 +549,32 @@ def check_architecture_spec_structure(docs_directory: Path) -> list[str]:
             for marker in required_markers:
                 if marker not in text:
                     errors.append(f"{md_file}: Missing mandatory section/metadata marker '{marker}'")
+
+            # Enforce multi-paragraph ## Summary depth & prevent summary-as-body stubs (GL-0010 / #418)
+            if "## Summary" in text:
+                after_summary = text.split("## Summary", 1)[1]
+                summary_block = after_summary.split("\n---", 1)[0].split("\n## ", 1)[0].strip()
+                summary_paras = [
+                    para.strip()
+                    for para in summary_block.split("\n\n")
+                    if para.strip() and not para.strip().startswith(("```", ">", "|", "-", "*"))
+                ]
+                if len(summary_paras) < 2:
+                    errors.append(
+                        f"{md_file}: '## Summary' must contain at least 2 prose paragraphs (found {len(summary_paras)})"
+                    )
+                rest_of_doc = after_summary[len(summary_block) :].strip()
+                if summary_paras and summary_paras[0] in rest_of_doc:
+                    errors.append(
+                        f"{md_file}: First '## Summary' paragraph must not be duplicated verbatim in body sections"
+                    )
+
+            if tier_dir == "architecture" and md_file.name != "README.md":
+                line_count = len(text.splitlines())
+                if line_count < 180:
+                    errors.append(
+                        f"{md_file}: Architecture monograph must be comprehensive (>= 180 lines, found {line_count})"
+                    )
     return errors
 
 

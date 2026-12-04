@@ -1,18 +1,22 @@
 # 12. Native Extensions in C (`solix::ffi`)
 
 > [!TIP]
-> Author portable C11 shared-library plugins using the single-header [`solix_ffi.h`](../../ffi/c/include/solix_ffi.h) SDK (`solix::ffi` in CMake). For all 29 `solix_vm_*` helpers and checksum verification details, see [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md) and [Native Builders Spec](../spec/compilation/bundling/native_builders.md).
+> Author portable C11 shared-library plugins using the single-header [`solix_ffi.h`](../../ffi/c/include/solix_ffi.h) SDK (`solix::ffi` in CMake). For the complete `SolixVmContext` helper table and checksum verification rules, see the [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md) and [Native Builders Spec](../spec/compilation/bundling/native_builders.md).
 
-## Step 1: Scaffold a C Native Extension
+## 1. Scaffold a C Native Extension
+
+Passing `--native c` to `solix new` creates a Solix project paired with a CMake-based C11 shared-library subproject under `natives/`:
 
 ```bash
 solix new c_plugin_demo --native c
 cd c_plugin_demo
 ```
 
-This creates `manifest.yaml`, `src/main.slx`, and `natives/c_plugin_demo/CMakeLists.txt` linking `solix::ffi`.
+This generates `manifest.yaml`, `src/main.slx`, and `natives/c_plugin_demo/CMakeLists.txt` linking `solix::ffi` alongside `src/solix_bridge.c`. During `solix build`, the toolchain drives CMake automatically and bundles the resulting shared library into your `.slxp` package.
 
-## Step 2: Declare Native Methods in `src/main.slx`
+## 2. Declare Native Methods in `src/main.slx`
+
+Declare each C-backed function inside a Solix class using the `native` modifier. The VM matches the qualified `"FastMath::multiply_i32"` symbol against the functions registered by your C library at load time:
 
 ```solix
 package c_plugin_demo;
@@ -32,9 +36,9 @@ public class Main {
 }
 ```
 
-## Step 3: Implement & Register in C
+## 3. Implement & Register in C
 
-Inside your C source file (`natives/c_plugin_demo/src/plugin.c`):
+Inside `natives/c_plugin_demo/src/solix_bridge.c`, include `"solix_ffi.h"`, unpack arguments with `solix_cvalue_as_i32`, and return a tagged `SolixCValue` via `solix_cvalue_i32`. Registering your functions with `SOLIX_REGISTER_MODULE` (or `SOLIX_EXPORT_NATIVES_BEGIN()` / `SOLIX_EXPORT_NATIVE(...)` / `SOLIX_EXPORT_NATIVES_END()`) emits the `solix_register_natives` entry point with platform-appropriate symbol visibility:
 
 ```c
 #include "solix_ffi.h"
@@ -55,22 +59,24 @@ static SolixCValue native_multiply_i32(
     return solix_cvalue_i32(left_val * right_val);
 }
 
-SOLIX_EXPORT void solix_register_natives(
-    void* collector_context,
-    void (*register_fn)(void*, const char*, SolixNativeFunctionPtr)
-) {
-    register_fn(collector_context, "FastMath::multiply_i32", native_multiply_i32);
-}
+static const SolixNativeEntry C_PLUGIN_DEMO_NATIVE_ENTRIES[] = {
+    {"FastMath::multiply_i32", native_multiply_i32},
+};
+
+SOLIX_REGISTER_MODULE(C_PLUGIN_DEMO_NATIVE_ENTRIES)
 ```
 
-## Step 4: Build & Execute
+> [!NOTE]
+> When targeting multiple architectures or operating systems, `solix build` can invoke CMake cross-compilation toolchains; see the [Cross Compilation Spec](../spec/compilation/bundling/cross_compilation.md) for target triples and sysroot configuration.
+
+## 4. Build & Execute
+
+Build the C shared library and Solix package together, then execute the packaged binary:
 
 ```bash
 solix build
 solix run package build/release/c_plugin_demo.slxp
 ```
-
----
 
 ## Further Reading
 - Complete C SDK Reference: [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md)

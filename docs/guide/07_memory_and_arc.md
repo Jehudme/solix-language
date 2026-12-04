@@ -1,9 +1,19 @@
 # 07. Memory Management & ARC
 
 > [!TIP]
-> Solix frees objects deterministically using Automatic Reference Counting (`~ClassName()`) without stop-the-world GC pauses, paired with `weak` fields to break cyclic graphs. See [Runtime Architecture](../architecture/runtime.md) and [ARC Spec](../spec/runtime/memory/arc.md).
+> Solix frees heap objects deterministically using Automatic Reference Counting (ARC) without stop-the-world garbage collection pauses. This tutorial walks through deterministic destructors (`~ClassName()`) and `weak` back-references for cyclic object graphs; for the full heap and reference-counting design, see [Runtime Architecture](../architecture/runtime.md).
 
-## Deterministic Ownership & `weak` Back-References
+## 1. Deterministic Ownership & `~ClassName()`
+
+Every class instance in Solix is allocated on the managed heap and tracked by a strong reference count. When a local variable goes out of scope, is reassigned, or is popped during stack unwinding, the virtual machine decrements its reference count immediately. Once an object's strong count reaches zero, its destructor (`~ClassName()`) executes deterministically before the backing memory is reclaimed.
+
+Because destructors are invoked automatically by the runtime rather than called directly by user code, Solix forbids access modifiers, `static`, and parameters on `~ClassName()`. If you want the exact byte layout of object headers and reference-count transitions, read the [ARC Memory Model](../spec/runtime/memory/arc.md) and the [Destructor Specification](../spec/language/statements/declarations/destructor.md).
+
+## 2. Breaking Reference Cycles with `weak`
+
+Strong references keep an object alive for as long as at least one owner points to it. In parent-child trees, doubly linked lists, or observer graphs, two objects holding strong references to each other would never reach a zero count on scope exit.
+
+Marking a back-reference field with `weak` instructs the compiler and VM not to increment the target's strong reference count when assigning to that field. In the example below, `child.parent_node` observes `root` without owning it, so both `Node` instances are reclaimed cleanly when `main` returns:
 
 ```solix
 package guide.arc_demo;
@@ -33,7 +43,8 @@ public class Main {
 }
 ```
 
----
+> [!NOTE]
+> A `weak` field automatically becomes `null` if the referenced object is reclaimed first, preventing dangling-pointer reads. See the [`weak` Modifier Specification](../spec/language/modifiers/weak.md) for zeroing semantics and cycle-breaking rules.
 
 ## Next & Further Reading
 - Next Tutorial: [Error Handling](08_error_handling.md)

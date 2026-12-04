@@ -3,7 +3,11 @@
 > [!TIP]
 > This showcase highlights everyday local variables, constants, primitives, tuples, and arrays. For exact type rules and storage widths, see [Static Type System](../spec/language/types.md).
 
+Solix is statically typed: every variable and constant has a concrete type checked at compile time. Declaring types explicitly makes data widths and mutability clear at a glance, while `const` bindings prevent accidental reassignment after initialization.
+
 ## Showcase
+
+The example below declares a compile-time `const`, several fixed-width primitives (`int64`, `float64`, `bool`, `char`, `string`), a homogeneous array (`int32[]`), and a fixed-length tuple (`(int32, bool)`):
 
 ```solix
 package guide.variables;
@@ -27,12 +31,19 @@ public class Main {
 }
 ```
 
+Numeric literals support `_` visual separators for readability and type suffixes such as `L` for `int64`. Strings support `+` concatenation with other strings and primitive values. For the full catalog of signed/unsigned integer widths, floating-point rules, and declaration syntax, consult the [Primitives Index](../spec/language/primitives/README.md) and [Variable Declaration](../spec/language/statements/declarations/variable.md).
+
 ## Explicit Conversion (`cast`)
+
+Solix does not perform silent narrowing conversions between numeric types, because dropping fractional precision or truncating bit widths can introduce subtle bugs. Instead, use `cast(value, TargetType)` whenever you intentionally convert from one primitive type to another:
 
 ```solix
 float64 measured = 12.75;
 int32 truncated = cast(measured, int32);
 ```
+
+> [!NOTE]
+> Complete rules for widening, narrowing, and type-checking live in the [Static Type System](../spec/language/types.md) specification, while runtime primitive methods are documented in [Solixlib Core Primitives](../spec/solixlib/core/primitives.md).
 
 ---
 
