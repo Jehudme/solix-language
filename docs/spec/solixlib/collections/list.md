@@ -108,7 +108,7 @@ package example.collections.list;
 
 import solix.collections.IIterator;
 import solix.collections.List;
-import solix.core.Console;
+import solix.io.Console;
 import solix.core.String;
 
 public class Main {
@@ -139,7 +139,7 @@ public class Main {
 
         IIterator<int32> cursor = evens.iterator();
         while (cursor.has_next()) {
-            Console::write_line(String::from_int32(cursor.next()));
+            Console::println(String::from_int32(cursor.next()));
         }
         return 0;
     }

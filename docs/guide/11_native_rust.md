@@ -12,7 +12,7 @@ solix new rust_plugin_demo --native rust
 cd rust_plugin_demo
 ```
 
-This creates `manifest.yaml`, `src/main.slx`, and `natives/rust_plugin_demo/` configured with `solix-ffi` behind a `solix-native` Cargo feature. Keeping the FFI bridge behind `#[cfg(feature = "solix-native")]` lets you test your core Rust logic with `cargo test` while `solix build` automatically enables the feature when compiling the shared library for your `.slxp` package.
+This creates `manifest.yaml`, `src/main.slx`, and `natives/rust_plugin_demo_bridge/` configured with `solix-ffi` behind a `solix-native` Cargo feature. Keeping the FFI bridge behind `#[cfg(feature = "solix-native")]` lets you test your core Rust logic with `cargo test` while `solix build` automatically enables the feature when compiling the shared library for your `.slxp` package.
 
 ## 2. Declare Native Methods in `src/main.slx`
 
@@ -38,29 +38,36 @@ public class Main {
 
 ## 3. Export the Symbol via `solix_export!` in Rust
 
-Inside `natives/rust_plugin_demo/src/lib.rs`, each exported entry point receives the VM context pointer, a pointer to an array of 16-byte `SolixCValue` arguments, the argument count, and an `out_error` slot. Checking `arg_count` and `arguments.is_null()` before dereferencing ensures the native boundary never reads out of bounds, and `solix_export!` generates the `solix_register_natives` symbol expected by the Solix runtime:
+Inside `natives/rust_plugin_demo_bridge/src/lib.rs`, keep pure Rust logic outside the feature gate and place the FFI entry point inside `#[cfg(feature = "solix-native")]` so standalone `cargo test` compiles without `solix-ffi`. Each exported entry point receives the VM context pointer, a pointer to an array of 16-byte `SolixCValue` arguments, the argument count, and an `out_error` slot. Checking `arg_count` and `arguments.is_null()` before dereferencing ensures the native boundary never reads out of bounds, and `solix_export!` generates the `solix_register_natives` symbol expected by the Solix runtime:
 
 ```rust
-use solix_ffi::{SolixCValue, solix_export};
-use std::ffi::c_void;
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C-unwind" fn native_add_numbers(
-    _vm_ctx: *mut c_void,
-    arguments: *const SolixCValue,
-    arg_count: u32,
-    _out_error: *mut SolixCValue,
-) -> SolixCValue {
-    if arg_count < 2 || arguments.is_null() {
-        return SolixCValue::from_i32(0);
-    }
-    let left_val = unsafe { (*arguments.add(0)).as_i32() };
-    let right_val = unsafe { (*arguments.add(1)).as_i32() };
-    SolixCValue::from_i32(left_val + right_val)
+pub fn add_numbers(left_val: i32, right_val: i32) -> i32 {
+    left_val + right_val
 }
 
-solix_export! {
-    "MathBridge::add_numbers" => native_add_numbers,
+#[cfg(feature = "solix-native")]
+mod solix_bridge {
+    use solix_ffi::{SolixCValue, solix_export};
+    use std::ffi::c_void;
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C-unwind" fn native_add_numbers(
+        _vm_ctx: *mut c_void,
+        arguments: *const SolixCValue,
+        arg_count: u32,
+        _out_error: *mut SolixCValue,
+    ) -> SolixCValue {
+        if arg_count < 2 || arguments.is_null() {
+            return SolixCValue::from_i32(0);
+        }
+        let left_val = unsafe { (*arguments.add(0)).as_i32() };
+        let right_val = unsafe { (*arguments.add(1)).as_i32() };
+        SolixCValue::from_i32(super::add_numbers(left_val, right_val))
+    }
+
+    solix_export! {
+        "MathBridge::add_numbers" => native_add_numbers,
+    }
 }
 ```
 

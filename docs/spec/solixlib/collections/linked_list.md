@@ -109,7 +109,7 @@ package example.collections.linked_list;
 
 import solix.collections.IIterator;
 import solix.collections.LinkedList;
-import solix.core.Console;
+import solix.io.Console;
 import solix.core.String;
 
 public class Main {
@@ -120,12 +120,12 @@ public class Main {
         queue_items.add_last(new String("third"));
 
         String removed_head = queue_items.remove_first();
-        Console::write_line(new String("Removed: ") + removed_head);
+        Console::println(new String("Removed: ") + removed_head);
 
         queue_items.reverse();
         IIterator<String> cursor = queue_items.iterator();
         while (cursor.has_next()) {
-            Console::write_line(cursor.next());
+            Console::println(cursor.next());
         }
         return 0;
     }

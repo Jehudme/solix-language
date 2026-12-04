@@ -144,11 +144,11 @@ public class Main {
         int64 fact_ten = Math::factorial(10);
         bool prime_check = Math::is_prime(97L);
 
-        Console::write_line("Hypot: " + String::from_float64(hypotenuse));
-        Console::write_line("Angle rad: " + String::from_float64(clamped_angle));
-        Console::write_line("GCD: " + String::from_int64(divisor_val));
-        Console::write_line("10!: " + String::from_int64(fact_ten));
-        Console::write_line("97 prime: " + String::from_bool(prime_check));
+        Console::println("Hypot: " + String::from_float64(hypotenuse));
+        Console::println("Angle rad: " + String::from_float64(clamped_angle));
+        Console::println("GCD: " + String::from_int64(divisor_val));
+        Console::println("10!: " + String::from_int64(fact_ten));
+        Console::println("97 prime: " + String::from_bool(prime_check));
         return 0;
     }
 }

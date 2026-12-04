@@ -69,7 +69,7 @@ public class Main {
     public static int32 main() {
         String message_text = new String("solix-package-payload");
         String sha256_digest_hex = Hash::sha256_hex(message_text);
-        Console::write_line("SHA-256: " + sha256_digest_hex);
+        Console::println("SHA-256: " + sha256_digest_hex);
 
         int8[] first_sample = new int8[4];
         first_sample[0] = (int8)10;
@@ -81,7 +81,7 @@ public class Main {
         int8[] digest_two = Hash::sha256(first_sample);
 
         bool digests_match = Hash::constant_time_equals(digest_one, digest_two);
-        Console::write_line("Digests match: " + String::from_bool(digests_match));
+        Console::println("Digests match: " + String::from_bool(digests_match));
         return 0;
     }
 }

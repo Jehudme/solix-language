@@ -182,7 +182,7 @@ public class Main {
             .set("tags", tags_array);
 
         String serialized_json = profile_object.stringify(true);
-        Console::write_line(serialized_json);
+        Console::println(serialized_json);
 
         try {
             JsonValue parsed_root = JsonValue::parse(serialized_json);
@@ -190,13 +190,13 @@ public class Main {
             int64 major_version = parsed_root.get_int64_or("version", 0L);
             JsonValue first_tag = parsed_root.query("/tags/0");
 
-            Console::write_line("Name: " + package_name);
-            Console::write_line("Version: " + String::from_int64(major_version));
+            Console::println("Name: " + package_name);
+            Console::println("Version: " + String::from_int64(major_version));
             if (first_tag != null && first_tag.is_string()) {
-                Console::write_line("First tag: " + first_tag.as_string());
+                Console::println("First tag: " + first_tag.as_string());
             }
         } catch (JsonException json_error) {
-            Console::write_line("JSON error: " + json_error.get_message());
+            Console::println("JSON error: " + json_error.get_message());
             return 1;
         }
 

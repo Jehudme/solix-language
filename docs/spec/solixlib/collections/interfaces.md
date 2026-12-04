@@ -127,14 +127,14 @@ import solix.collections.IIterator;
 import solix.collections.IMap;
 import solix.collections.List;
 import solix.collections.HashMap;
-import solix.core.Console;
+import solix.io.Console;
 import solix.core.String;
 
 public class Main {
     private static void print_collection(IList<String> items) {
         IIterator<String> cursor = items.iterator();
         while (cursor.has_next()) {
-            Console::write_line(cursor.next());
+            Console::println(cursor.next());
         }
     }
 
@@ -147,7 +147,7 @@ public class Main {
         IMap<String, int32> scores = new HashMap<String, int32>();
         scores.put(new String("alpha"), 10);
         int32 alpha_score = scores.get_or_default(new String("alpha"), 0);
-        Console::write_line(String::from_int32(alpha_score));
+        Console::println(String::from_int32(alpha_score));
         return 0;
     }
 }

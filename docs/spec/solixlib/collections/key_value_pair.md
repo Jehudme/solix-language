@@ -54,7 +54,7 @@ package example.collections.kvp;
 import solix.collections.KeyValuePair;
 import solix.collections.List;
 import solix.collections.TreeMap;
-import solix.core.Console;
+import solix.io.Console;
 import solix.core.String;
 
 public class Main {
@@ -63,7 +63,7 @@ public class Main {
             new String("timeout_ms"),
             5000
         );
-        Console::write_line(header_pair.to_string());
+        Console::println(header_pair.to_string());
 
         TreeMap<String, int32> port_map = new TreeMap<String, int32>();
         port_map.put(new String("http"), 80);
@@ -73,7 +73,7 @@ public class Main {
         int32 entry_index = 0;
         while (entry_index < entry_list.size()) {
             KeyValuePair<String, int32> current_pair = entry_list.get(entry_index);
-            Console::write_line(current_pair.get_key() + ": " + String::from_int32(current_pair.get_value()));
+            Console::println(current_pair.get_key() + ": " + String::from_int32(current_pair.get_value()));
             entry_index = entry_index + 1;
         }
         return 0;

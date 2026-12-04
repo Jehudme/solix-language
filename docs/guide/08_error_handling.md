@@ -16,7 +16,6 @@ The program below validates a divisor before dividing, catches the resulting `Il
 ```solix
 package guide.errors;
 
-import solix.core.Exception;
 import solix.core.IllegalArgumentException;
 import solix.io.Console;
 

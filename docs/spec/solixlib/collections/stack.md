@@ -79,7 +79,7 @@ package example.collections;
 
 import solix.collections.IIterator;
 import solix.collections.Stack;
-import solix.core.Console;
+import solix.io.Console;
 import solix.core.String;
 
 public class Main {
