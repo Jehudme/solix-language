@@ -21,9 +21,22 @@ This design preserves fast incremental CI feedback when runtime ABIs are stable 
 
 ## Discovery and Ephemeral Package Isolation
 
-The runner accepts `--solix-binary` (required), `--libraries-dir` (defaulting to `libraries`), and an optional `--pkg-dir`. Before scanning any libraries, `main` resolves the `--solix-binary` path and verifies that it exists as a regular file with executable permissions (`os.X_OK`), exiting immediately with status `1` if the binary is missing or non-executable. When `--pkg-dir` is omitted, the script constructs an ephemeral package cache directory under `$RUNNER_TEMP/solix_test_pkg_cache` (falling back to `/tmp/solix_test_pkg_cache`) and ensures the directory exists.
+Before scanning any libraries, `main` resolves `--solix-binary` and verifies that it exists as a regular executable file (`os.X_OK`), exiting immediately with status `1` if missing or non-executable.
 
-Library discovery iterates over the immediate child directories of `--libraries-dir` in sorted lexicographical order. Any directory that lacks a `manifest.yaml` file is skipped cleanly with a diagnostic log message, ensuring auxiliary directories or non-package folders do not trigger spurious failures. Each valid library package is passed to `test_library_with_recovery` with its working directory set to the library root.
+```bash
+python3 scripts/ci/run_library_tests_with_recovery.py \
+  --solix-binary ./target/debug/solix \
+  --libraries-dir libraries
+```
+
+| Flag / Exit Code | Default | Behavior |
+| :--- | :--- | :--- |
+| `--solix-binary <path>` | Required | Path to the compiled `solix` toolchain executable. |
+| `--libraries-dir <dir>` | `libraries` | Root directory scanned lexicographically for immediate subdirectories containing `manifest.yaml`. |
+| `--pkg-dir <dir>` | `$RUNNER_TEMP/solix_test_pkg_cache` (or `/tmp/solix_test_pkg_cache`) | Ephemeral package store isolating test installs from `~/.solix/`. |
+| Exit `0` / `1` | — | Exits `0` when all libraries pass (initially or after clean recompilation); exits `1` if binary is invalid or any library fails after clean rebuild. |
+
+Any immediate subdirectory lacking `manifest.yaml` is skipped cleanly with a diagnostic log message, and each valid library runs with its working directory set to the library root.
 
 ## Two-Phase Test and Recovery Algorithm
 

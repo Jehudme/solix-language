@@ -19,6 +19,21 @@ The orchestration topology separates untrusted pull request execution from privi
 
 ## Workflows
 
+The diagram below summarizes how pull requests, `dev` trunk merges, and manual maintainer dispatches flow across the five workflows and the shared `solix-setup` action.
+
+```mermaid
+flowchart LR
+    PR["PR targeting dev"] --> CI["ci.yml"]
+    CI -->|"workflow_run (fork PR)"| SYNC["pr-discussion-sync.yml"]
+    CI -->|"workflow_run (Dependabot)"| DEP["dependabot-auto-merge.yml"]
+    DEV["push to dev"] --> DEP
+    DEV --> DEVREL["dev-release.yml"]
+    DISP["workflow_dispatch"] --> REL["release.yml (dev -> master)"]
+    SETUP["solix-setup action"] -.-> CI
+    SETUP -.-> DEVREL
+    SETUP -.-> REL
+```
+
 The table below indexes every workflow and composite action specification in this directory, along with its primary trigger surface and operational scope.
 
 | Subject | Source File | Primary Triggers & Operational Scope | Specification |

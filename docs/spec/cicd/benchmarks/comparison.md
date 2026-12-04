@@ -32,7 +32,34 @@ For 2-way comparisons (`--current`), `solix_bench.py compare` resolves the previ
 
 `compare_benchmarks` evaluates every workload present in either dataset for `--engine` (default `solix_fast`). For each workload with positive previous and current `median_ms`, it computes `speedup_ratio = previous_ms / current_ms`, `speedup_pct = ((previous_ms - current_ms) / previous_ms) * 100.0`, `abs_delta_ms = abs(current_ms - previous_ms)`, `compile_diff_ms = current_compile_ms - previous_compile_ms` (when both compile timings are positive), and `memory_diff_mb = round((current_rss_kb - previous_rss_kb) / 1024.0, 2)`.
 
-Classification obeys a dual threshold to filter sub-millisecond noise: a workload is marked `FASTER` only when `speedup_pct > threshold_pct` (default `5.0%`) **and** `abs_delta_ms >= min_delta_ms` (default `0.5 ms`); it is marked `REGRESSION` (badge `SLOWER`) only when `speedup_pct < -threshold_pct` **and** `abs_delta_ms >= min_delta_ms`. All other paired workloads are classified `STABLE`, while unpaired workloads are marked `NEW` or `REMOVED`. Across all paired workloads, `calculate_geometric_mean` computes the geometric mean speedup (`exp(sum(ln(r)) / N)`). Passing `--fail-on-regression` causes `compare` to exit with status `1` if `regressed_count > 0`.
+Classification obeys a dual threshold to filter sub-millisecond noise. Passing `--fail-on-regression` causes `compare` to exit with status `1` whenever `regressed_count > 0`.
+
+| Status | Classification Condition | Exit Impact (`--fail-on-regression`) |
+| :--- | :--- | :--- |
+| `FASTER` | `speedup_pct > threshold_pct` (default `5.0%`) **and** `abs_delta_ms >= min_delta_ms` (default `0.5 ms`) | Pass (`0`) |
+| `REGRESSION` (`SLOWER`) | `speedup_pct < -threshold_pct` **and** `abs_delta_ms >= min_delta_ms` | Fail (`1`) |
+| `STABLE` | Paired workload within percentage or millisecond tolerance | Pass (`0`) |
+| `NEW` / `REMOVED` | Present only in current or only in previous baseline | Pass (`0`) |
+
+Across all paired workloads, `calculate_geometric_mean` computes the geometric mean speedup (`exp(sum(ln(r)) / N)`).
+
+```bash
+# 2-way same-host comparison with Markdown report and regression gate
+python3 scripts/bench/solix_bench.py compare \
+  --previous /tmp/dev_baseline.json \
+  --current /tmp/pr_baseline.json \
+  --previous-tag "dev" \
+  --current-tag "PR #42" \
+  --same-host --min-delta-ms 0.5 \
+  --markdown-output /tmp/pr_report.md \
+  --fail-on-regression
+
+# Multi-baseline side-by-side trend comparison across releases
+python3 scripts/bench/solix_bench.py compare \
+  benchmarks/baselines/v3.0_baseline.json \
+  benchmarks/baselines/v3.1_baseline.json \
+  --labels "v3.0" "v3.1" --format markdown
+```
 
 ## Multi-Baseline Trend Comparison
 
@@ -42,7 +69,9 @@ When two or more positional baselines (or `--baselines`) are supplied without `-
 
 `render_markdown_comparison_table` opens every report with `render_benchmark_environment_markdown`, which tabulates host `CPU Model` (with core count), `Physical Memory`, and `Operating System` from `metadata.telemetry`. When a previous baseline exists, it renders an 11-column comparison table (`Workload`, `Prev VM (ms)`, `Curr VM (ms)`, `VM Speedup`, `Prev Compile (ms)`, `Curr Compile (ms)`, `Compile Diff`, `Prev RSS (KB)`, `Curr RSS (KB)`, `RSS Diff`, `Status`) followed by a `> [!NOTE]` summary block (annotated with *"Measured back-to-back on the same CI runner."* when `--same-host` is passed) and a `> [!TIP]` column glossary. If no previous baseline is available, it emits an initial baseline table marking each workload `BASELINE`.
 
-In `.github/workflows/ci.yml`, the `pr-benchmark` job activates on pull requests targeting `dev` when `pr-risk-audit` sets `benchmarks_needed == 'true'`. It builds the PR head release binary, restores or builds the `origin/dev` release binary via a temporary `git worktree`, runs `solix_bench.py run --pin-cpu --warmup 2 --iterations 5 --solix-only` on both binaries back-to-back, and invokes `compare --same-host --min-delta-ms 0.5`. The workflow appends a `> [!WARNING]` **CI Benchmark Hardware Variance Notice** explaining shared virtualized runner contention, writes the report to `$GITHUB_STEP_SUMMARY`, uploads the `pr-benchmark-report` artifact, and—for same-repo PRs—upserts a sticky PR comment keyed by the HTML marker `<!-- solix-pr-benchmark -->` via `gh api` (`PATCH` on existing comment or `POST` if absent). For forked PRs where `github.token` lacks write scope, [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md) downloads `pr-benchmark-report` and upserts the same `<!-- solix-pr-benchmark -->` comment safely.
+In `.github/workflows/ci.yml`, `pr-benchmark` activates on PRs targeting `dev` when `benchmarks_needed == 'true'`. It builds the PR head release binary, restores or builds the `origin/dev` release binary via a temporary `git worktree`, runs `solix_bench.py run --pin-cpu --warmup 2 --iterations 5 --solix-only` on both binaries back-to-back, and invokes `compare --same-host --min-delta-ms 0.5`.
+
+The workflow appends the **CI Benchmark Hardware Variance Notice**, writes to `$GITHUB_STEP_SUMMARY`, uploads `pr-benchmark-report`, and—for same-repo PRs—upserts a sticky PR comment keyed by `<!-- solix-pr-benchmark -->` via `gh api`. For forked PRs, [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md) downloads `pr-benchmark-report` and upserts the same comment safely.
 
 In `.github/workflows/release.yml`, the `benchmark-release` job downloads the previous non-draft release's Linux tarball (`solix-toolchain-x86_64-unknown-linux-gnu.tar.xz` or `.tar.gz`), runs `solix_bench.py run --pin-cpu --solix-only` on the previous binary followed by a full cross-language `run --pin-cpu` on the new release binary, and generates `staging-benchmarks/benchmark_comparison.md` using `compare --same-host --cross-language --min-delta-ms 0.5` (falling back to `--download-previous` if the previous Linux tarball is unavailable). That file is uploaded as `artifacts-benchmarks` and appended to the final GitHub Release notes alongside the hardware variance warning.
 

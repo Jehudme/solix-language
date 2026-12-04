@@ -21,6 +21,24 @@ By default, the detector compares `HEAD` against `origin/dev` via `git diff --na
 
 The script accepts three optional command-line flags and always exits `0` after emitting its summary to stdout, an optional JSON artifact, and GitHub Actions step outputs:
 
+```bash
+# Detect changed subsystems against origin/dev and save JSON output
+python3 scripts/ci/detect_changed_subsystems.py \
+  --base origin/dev \
+  --output-json /tmp/subsystems.json
+```
+
+```text
+[detect_subsystems] Subsystem Change Detection:
+  has_crates: False
+  has_libraries: False
+  has_vscode: False
+  has_docs: True
+  benchmarks_needed: False
+  docs_only: True
+  changed_files_count: 3
+```
+
 | Flag | Default | Behavior |
 | :--- | :--- | :--- |
 | `--base` | `origin/dev` | Base git reference used for `git diff --name-only <base>...HEAD`, falling back to `git diff --name-only <base>` if the three-dot merge-base diff fails. |

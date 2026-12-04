@@ -17,6 +17,24 @@ Solix's active release pipeline supersedes multi-runner merging with single-runn
 > [!WARNING]
 > `merge_bundled_packages.py` is deprecated for production CI pipelines. New workflows must invoke `build_default_libraries.py` with Docker cross-compilation rather than splitting library builds across OS runners.
 
+## CLI Invocation & Flag Reference
+
+```bash
+# Merge platform-specific bundled package directories into a universal output directory
+python3 scripts/release/merge_bundled_packages.py \
+  --input-dirs /tmp/bundled-linux /tmp/bundled-windows /tmp/bundled-macos \
+  --output-dir /tmp/bundled-universal \
+  --profiles release \
+  --require-targets x86_64-unknown-linux-gnu,x86_64-pc-windows-gnu,aarch64-apple-darwin
+```
+
+| Flag | Default | Behavior |
+| :--- | :--- | :--- |
+| `--input-dirs <dirs...>` | Required | One or more platform bundled-package roots containing `<name>-<profile>@<version>/*.slxarc`. |
+| `--output-dir <dir>` | Required | Destination directory for merged universal `.slxarc` archives and `bundled_manifest.json`. |
+| `--require-targets <csv>` | `None` | Comma-separated target triples required in every merged archive (raises `RuntimeError` if missing). |
+| `--profiles <csv>` | All profiles | Comma-separated profiles to merge (e.g., `release`). |
+
 ## Archive Discovery & Native Binary Qualification
 
 `merge_bundled_directories` scans all `--input-dirs` for subdirectories matching `<name>-<profile>@<version>` containing `.slxarc` files, optionally filtering by `--profiles` (defaulting to `all`). Archives sharing the same `(folder_name, archive_filename)` key are grouped and passed to `merge_package_group`.

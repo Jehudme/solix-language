@@ -17,6 +17,41 @@ When invoked with `--write` and at least one queued commit, the script atomicall
 > [!NOTE]
 > The on-demand `workflow_dispatch` [Production Release Workflow](../workflows/production_release.md) invokes `prepare_release_train.py --base-ref origin/master --head-ref origin/dev --override "$OVERRIDE" --write --json-out ... --changelog-out ...` inside its `prepare-release` job before verifying and promoting `master`. The script also retains optional `--pr-labels` and `--pr-body-out` CLI flags for manual preview runs.
 
+## CLI Invocation & Flag Reference
+
+Running without `--write` performs a safe read-only preview of the next SemVer version, reason, and changelog without modifying manifests or lockfiles.
+
+```bash
+# Dry-run preview of dev -> master release calculation
+python3 scripts/release/prepare_release_train.py \
+  --base-ref origin/master \
+  --head-ref origin/dev \
+  --override auto \
+  --json-out /tmp/release_meta.json \
+  --changelog-out /tmp/release_changelog.md
+
+# Production write invocation used by release.yml
+python3 scripts/release/prepare_release_train.py \
+  --base-ref origin/master \
+  --head-ref origin/dev \
+  --override auto \
+  --write \
+  --json-out /tmp/release_meta.json \
+  --changelog-out /tmp/release_changelog.md
+```
+
+| Flag | Default | Behavior |
+| :--- | :--- | :--- |
+| `--base-ref <ref>` | `origin/master` | Production branch reference read for current workspace version and commit base. |
+| `--head-ref <ref>` | `HEAD` | Integration branch reference (`origin/dev` in `release.yml`). |
+| `--override <val>` | `auto` | Bump override: `auto`, `patch`, `minor`, `major`, or exact `X.Y.Z` (or `vX.Y.Z`). |
+| `--pr-labels <csv>` | `""` | Comma-separated PR labels checked for `release:major`, `release:minor`, `release:patch`. |
+| `--write` | `false` | Apply version bumps, lockfile sync, changelog edits, and `bump_solix_projects.py`. |
+| `--no-lock-sync` | `false` | Skip `cargo update --workspace --offline` lockfile synchronization when `--write` is set. |
+| `--json-out <path>` | `None` | Write `{has_changes, current_version, next_version, reason, commit_count}` JSON. |
+| `--pr-body-out <path>` | `None` | Write optional Markdown PR preview summary. |
+| `--changelog-out <path>` | `None` | Write standalone Markdown changelog section for the new release version. |
+
 ## Conventional Commit Analysis & SemVer Precedence
 
 Release calculation begins by reading `[workspace.package].version` from `Cargo.toml` on `--base-ref` via `git show <base_ref>:Cargo.toml`, falling back to the working-tree `Cargo.toml` if the git object cannot be resolved. Commit history is collected with `git log --no-merges --format=%H%x1f%s%x1f%b%x1e <base_ref>..<head_ref>`, and records whose subject begins with `chore(release):` or `Merge ` are filtered out so prior release bookkeeping never inflates subsequent version bumps. Each remaining subject is matched against Conventional Commit syntax (`type(scope)!: description`), while commit bodies are scanned for `BREAKING CHANGE:` or `BREAKING-CHANGE:` footers; non-conforming subjects default to type `chore`.

@@ -17,24 +17,46 @@ Running without mandatory CLI flags, `verify_docs.py` executes all nine checks s
 > [!NOTE]
 > The rules enforced by Stage 9 (`check_architecture_spec_structure`) implement the universal header, summary, and bidirectional reference invariants defined in [Authoring Docs](../../../guidelines/authoring-docs.md) (`GL-0010`).
 
-## CLI Parity, Terminology, and Manifest Checks (Stages 1–5)
+## Local Invocation, Exit Codes & Example Output
 
-The first five stages validate user-facing toolchain documentation and link integrity across `docs/` and `README.md`:
+`verify_docs.py` accepts no CLI flags and discovers the repository root automatically relative to its own path.
 
-1. **Active CLI Subcommands (`extract_active_subcommands` / `check_subcommands_documented`):** Parses `pub enum Commands` in [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) and verifies that every subcommand has a dedicated file under `docs/spec/toolchain/commands/<name>.md` or is documented in `docs/spec/toolchain/commands/README.md` or root `README.md`.
-2. **Deprecated Terminology (`check_deprecated_terms`):** Scans all non-`milestones` Markdown files for entries in `DEPRECATED_TERMS` (legacy setup/toolbox scripts and removed CLI subcommands or flags) and `DEPRECATED_PATTERNS` (stale pre-v3 version strings and removed C FFI field-getter symbol names).
-3. **Markdown Link Integrity (`verify_all_links`):** Validates every Markdown link outside fenced code blocks—including links whose label is formatted in inline code—resolving relative paths from each file's parent directory and supporting `file:///` URIs while skipping `http://`, `https://`, `mailto:`, and `#anchor` links.
-4. **Manifest Sections (`check_manifest_sections_documented`):** Confirms that `docs/spec/compilation/project_config/manifest_schema.md` documents all six required top-level `manifest.yaml` sections (`configuration:`, `profiles:`, `native_library_checksums:`, `pre_compile:`, `post_compile:`, and `natives:`).
-5. **CLI `--long` Flag Parity (`extract_cli_long_flags` / `check_cli_flag_parity`):** Parses `#[arg(...)]` attributes in `cli.rs`—excluding flags marked `hide = true`—and verifies that every visible `--long` flag appears in the corpus of `docs/spec/toolchain/commands/*.md`.
+```bash
+python3 scripts/ci/verify_docs.py
+```
 
-## Error-Code Parity, Diagnostic Hygiene, FFI, and `GL-0010` Structure (Stages 6–9)
+| Exit Code | Condition |
+| :--- | :--- |
+| `0` | All 9 verification stages passed with zero defects. |
+| `1` | `docs/` is missing or one or more stages reported defects (every itemized failure is printed before exit). |
 
-The remaining four stages enforce compiler, runtime, FFI, and specification-structure invariants against source truth:
+```text
+=== Solix Automated Documentation Drift & Integrity Verifier ===
+Auditing 408 documentation markdown file(s)...
+1. Checking 19 active CLI subcommand(s)...
+   [PASS] All active CLI subcommands are documented.
+...
+9. Checking standard headers, references & unified structure...
+   [PASS] Unified architecture/spec headers & references verified.
 
-6. **Bidirectional Error-Code Parity (`check_error_code_parity`):** Extracts all `E####` and `R####` codes from `crates/solix-common/src/diagnostics/`, `crates/solix-compilation/src/diagnostics/`, `crates/solix-runtime/src/exceptions/errors.rs`, `[E####]` tags in `crates/solix-toolchain/src/` and `libraries/solixlib/`, and `E9001` in `test_pipeline_customization.rs`. It rejects duplicate formal enum code allocations and enforces 1:1 bidirectional parity against `docs/spec/compilation/diagnostics/`, `docs/spec/compilation/project_config/manifest_errors.md`, `docs/spec/runtime/errors/`, and `docs/spec/solixlib/errors/`.
-7. **Diagnostic Message Hygiene (`check_diagnostic_message_hygiene`):** Scans diagnostic enums and error builders (`project.rs`, `pass3_type_checking.rs`, `vm/fast.rs`, `native/builtins.rs`, `context.rs`, `options.rs`) outside `#[cfg(test)]` blocks to forbid Rust `{:?}` debug formatting leaks and stale `manifest.toml` wording in user-facing error templates.
-8. **C FFI `solix_vm_*` Parity (`check_ffi_symbol_parity`):** Extracts `pub unsafe extern "C" fn solix_vm_*` exports from `crates/solix-runtime/src/native/ffi.rs` and `static inline ... solix_vm_*` helpers from `ffi/c/include/solix_ffi.h`, verifying that every symbol is documented in `docs/spec/runtime/ffi/c_sdk.md`.
-9. **Unified Architecture/Spec Structure (`check_architecture_spec_structure`):** Verifies that every Markdown file under `docs/architecture/` and `docs/spec/` contains all eight mandatory markers (`**Tier**`, `**Architecture**`, `**Status**`, `**Last Verified**`, `## Summary`, `## References`, `### Uses / Redirects To`, and `### Used By / Referenced From`), enforces multi-paragraph `## Summary` depth (`>= 2` prose paragraphs) without verbatim duplication in downstream body sections, and enforces comprehensive length (`>= 180` lines) on domain architecture monographs under `docs/architecture/` (`GL-0010` / `GL-0005`).
+[PASS] Documentation Verification PASSED with 0 defects.
+```
+
+## Nine-Stage Verification Matrix
+
+The verifier runs nine sequential checks against live Rust, Solix, and C source trees and collects every defect before exiting:
+
+| Stage | Function(s) | Source Truth & Invariant Checked |
+| :--- | :--- | :--- |
+| **1. CLI Subcommands** | `extract_active_subcommands`, `check_subcommands_documented` | Parses `pub enum Commands` in [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs); requires `docs/spec/toolchain/commands/<name>.md` or an entry in `commands/README.md` / root `README.md`. |
+| **2. Deprecated Terms** | `check_deprecated_terms` | Scans all non-`milestones` Markdown files for entries in `DEPRECATED_TERMS` (legacy scripts, removed CLI subcommands/flags) and `DEPRECATED_PATTERNS` (stale pre-v3 versions and removed C FFI field-getter names). |
+| **3. Link Integrity** | `verify_all_links` | Validates every Markdown link outside fenced code blocks (including inline-code labels), resolving relative paths and `file:///` URIs while skipping `http://`, `https://`, `mailto:`, and `#anchor` links. |
+| **4. Manifest Sections** | `check_manifest_sections_documented` | Confirms `docs/spec/compilation/project_config/manifest_schema.md` documents all six required top-level `manifest.yaml` sections (`configuration:`, `profiles:`, `native_library_checksums:`, `pre_compile:`, `post_compile:`, `natives:`). |
+| **5. CLI `--long` Flags** | `extract_cli_long_flags`, `check_cli_flag_parity` | Parses `#[arg(...)]` attributes in `cli.rs` (excluding `hide = true`) and asserts every visible `--long` flag appears in `docs/spec/toolchain/commands/*.md`. |
+| **6. Error-Code Parity** | `check_error_code_parity` | Extracts `E####`/`R####` codes from `solix-common`, `solix-compilation`, `solix-runtime`, `solix-toolchain`, `libraries/solixlib`, and `E9001`; rejects duplicate formal enum codes and enforces 1:1 parity against `docs/spec/{compilation,runtime,solixlib}` error catalogs. |
+| **7. Diagnostic Hygiene** | `check_diagnostic_message_hygiene` | Scans diagnostic enums and error builders (`project.rs`, `pass3_type_checking.rs`, `vm/fast.rs`, `native/builtins.rs`, `context.rs`, `options.rs`) outside `#[cfg(test)]` to forbid Rust `{:?}` debug leaks and stale `manifest.toml` wording. |
+| **8. C FFI Symbols** | `check_ffi_symbol_parity` | Extracts `pub unsafe extern "C" fn solix_vm_*` exports from `crates/solix-runtime/src/native/ffi.rs` and `static inline ... solix_vm_*` helpers from `ffi/c/include/solix_ffi.h`; verifies all appear in `docs/spec/runtime/ffi/c_sdk.md`. |
+| **9. `GL-0010` Structure** | `check_architecture_spec_structure` | Forbids legacy `docs/wiki/`; requires the 7 mandatory markers on all `docs/{architecture,spec}/` files plus `### Used By / Referenced From` on non-leaf files; enforces `>= 1` summary paragraph for leaf specs (`>= 2` for non-leaf) without verbatim body duplication, and `>= 90` lines for architecture monographs. |
 
 > [!WARNING]
 > Adding a new `Commands` variant, visible `--long` flag, `E####`/`R####` diagnostic code, or `solix_vm_*` C helper without updating its corresponding specification causes `verify_docs.py` to exit `1` and fail CI.

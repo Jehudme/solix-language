@@ -19,18 +19,43 @@ To preserve least-privilege security without using `pull_request_target`, `ci.ym
 
 ## Triggers, Permissions & Concurrency
 
-The workflow triggers on `workflow_run` for `Solix Continuous Integration` with `types: [completed]`, and formats its `run-name` as `PR Discussion Sync | Run #${{ github.event.workflow_run.id }}`. The `workflow_run:` key includes `# zizmor: ignore[dangerous-triggers]` because the job isolates itself from fork code execution and processes only structured report artifacts.
+The workflow triggers on `workflow_run` completion of `Solix Continuous Integration` and filters strictly to external fork pull requests so same-repo PRs (already updated inline by `ci.yml`) are skipped.
 
-Top-level `permissions:` grants `contents: read`, while the single `sync-pr-discussion` job elevates `pull-requests: write` and `issues: write`. The job's `if:` condition filters strictly to `github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name != github.repository`, ensuring same-repo PRs (which `ci.yml` already updates inline) are skipped.
+```yaml
+on:
+  # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: [Solix Continuous Integration]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  sync-pr-discussion:
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+```
+
+Its `run-name` renders `PR Discussion Sync | Run #${{ github.event.workflow_run.id }}`.
 
 ## Artifact Ingestion & Sticky Comment Reconciliation
 
-Running on `ubuntu-latest`, `sync-pr-discussion` first runs `gh run download "$WORKFLOW_RUN_IDENTIFIER" --dir "$TARGET_DIRECTORY" || true` to retrieve all artifacts uploaded by the completed CI run. It then resolves the target PR number by scanning `**/pr_number.txt` inside the downloaded artifacts and falling back to `github.event.workflow_run.pull_requests[0].number`. If no numeric PR identifier is found, it logs a notice and exits `0`.
+`sync-pr-discussion` downloads all artifacts from the triggering run via `gh run download "$WORKFLOW_RUN_IDENTIFIER" --dir "$TARGET_DIRECTORY" || true`. It discovers the PR number from any `**/pr_number.txt` artifact file, falling back to `github.event.workflow_run.pull_requests[0].number` (exiting `0` if none is numeric).
 
-After fetching existing issue comments via `gh api --paginate repos/${REPOSITORY_NAME}/issues/${pull_request_number}/comments`, the script reconciles three artifact directories independently:
-- **`pr-risk-audit` (`report.json` & `advisory.md`):** Reads `has_sensitive_changes` and `labels`. When true, it adds each label via `gh pr edit --add-label` and upserts the sticky comment marked by `<!-- solix-pr-risk-audit -->`. When false, it removes the labels via `gh pr edit --remove-label` and deletes any obsolete `<!-- solix-pr-risk-audit -->` comment.
-- **`pr-benchmark-report` (`report.md`):** Wraps the Markdown report under `<!-- solix-pr-benchmark -->\n## PR Benchmark Report (vs dev)` and upserts the sticky benchmark comment.
-- **`pr-coverage-report` (`coverage.md`):** Upserts the sticky coverage comment identified by `<!-- solix-pr-coverage -->`.
+After fetching existing comments via `gh api --paginate repos/${REPOSITORY_NAME}/issues/${pull_request_number}/comments`, it reconciles three artifact directories independently:
+
+| Artifact Directory | Files Read | Sticky Marker | Reconciliation Behavior |
+| :--- | :--- | :--- | :--- |
+| `pr-risk-audit` | `report.json`, `advisory.md` | `<!-- solix-pr-risk-audit -->` | When `has_sensitive_changes` is true, adds `labels` and upserts comment; when false, removes `labels` and deletes obsolete comment |
+| `pr-benchmark-report` | `report.md` | `<!-- solix-pr-benchmark -->` | Wraps Markdown under `## PR Benchmark Report (vs dev)` and upserts sticky comment |
+| `pr-coverage-report` | `coverage.md` | `<!-- solix-pr-coverage -->` | Upserts sticky coverage summary comment directly |
 
 ## Failure Modes & Operational Boundaries
 

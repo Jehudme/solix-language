@@ -17,6 +17,34 @@ In Solix's single-runner cross-compilation architecture, `build_default_librarie
 > [!NOTE]
 > The package archive structure, profile presets, and multi-target `bin/<triple>/` layout compiled by `solix build` are specified in [Solixlib Packaging](../../solixlib/packaging/README.md), [Solixlib Layout](../../solixlib/packaging/layout.md), and [Bundling Index](../../compilation/bundling/README.md).
 
+## CLI Invocation & Flag Reference
+
+Local builds target the current host (`--target host`), while release workflows omit `--target` with `--no-install` to produce universal multi-platform `.slxarc` archives via Docker cross-compilation.
+
+```bash
+# Build host-only release libraries and install into local ~/.solix/packages/
+python3 scripts/release/build_default_libraries.py \
+  --profiles release \
+  --target host \
+  --solix-binary target/debug/solix
+
+# Build universal cross-platform release archives without host installation (release.yml)
+python3 scripts/release/build_default_libraries.py \
+  --profiles release \
+  --no-install \
+  --solix-binary target/release/solix
+```
+
+| Flag | Default | Behavior |
+| :--- | :--- | :--- |
+| `--libraries-dir <dir>` | `libraries/` | Directory scanned for first-party library subdirectories. |
+| `--output-dir <dir>` | `crates/solix-toolchain/assets/packages` | Destination directory for staged `.slxarc` folders and `bundled_manifest.json`. |
+| `--profiles <csv>` | `release` | Comma-separated profiles to build (e.g., `release` or `release,debug`). |
+| `--install` / `--no-install` | `--install` | Install host-compatible built archives into `~/.solix/packages/` (skipped automatically for cross-targets). |
+| `--solix-binary <path>` | Auto-resolved | Explicit path or command to invoke `solix`. |
+| `--target <triple>` | `None` | Target triple, comma-separated list, or `host` forwarded to `solix build`. |
+| `--platform <filter>` | `None` | Platform filter (e.g., `linux,windows` or `macos`) forwarded to `solix build`. |
+
 ## Discovery, Manifest Parsing & Topological Ordering
 
 `discover_libraries` scans `--libraries-dir` (defaulting to `libraries/`) in sorted order for subdirectories containing `manifest.yaml`, `manifest.yml`, or `manifest.toml`. YAML manifests are parsed by `_parse_yaml_manifest_summary` using stdlib string scanning to extract `configuration.name`, `configuration.version` (defaulting to `0.1.0`), and `profiles.release.dependencies`; TOML manifests fall back to `tomllib`. Entries lacking a package name are skipped.

@@ -17,6 +17,31 @@ When a library package receives a version bump under `--write`, the script updat
 > [!NOTE]
 > Path-scoped package bumping ensures that modifying only `crates/solix-runtime/` never causes spurious version churn in `libraries/solixlib/`, while changes inside `libraries/solixlib/` automatically propagate to dependent example manifests.
 
+## CLI Invocation & Flag Reference
+
+Omitting `--write` previews which `libraries/*` and `examples/*` packages would bump and which downstream dependencies would cascade without modifying any files.
+
+```bash
+# Dry-run preview against origin/dev with JSON telemetry
+python3 scripts/release/bump_solix_projects.py \
+  --base-ref origin/dev \
+  --head-ref HEAD \
+  --json-out /tmp/project_bumps.json
+
+# Persist version bumps, dependency cascades, and per-package changelogs
+python3 scripts/release/bump_solix_projects.py \
+  --base-ref origin/master \
+  --head-ref origin/dev \
+  --write
+```
+
+| Flag | Default | Behavior |
+| :--- | :--- | :--- |
+| `--base-ref <ref>` | `origin/dev` | Base git reference used for path-scoped `git log` queries. |
+| `--head-ref <ref>` | `HEAD` | Head git reference compared against `--base-ref`. |
+| `--write` | `false` | Persist updates to `manifest.yaml`, cascaded consumer dependencies, and per-package `CHANGELOG.md`. |
+| `--json-out <path>` | `None` | Write structured JSON telemetry containing `bumped_projects` and `cascaded_dependency_updates`. |
+
 ## Package Discovery & Path-Scoped Commit Analysis
 
 `discover_solix_projects` scans `libraries/` (`is_library=True`) and `examples/` (`is_library=False`) in sorted directory order for subdirectories containing a `manifest.yaml` file with a `version:` field. Each package's display name defaults to its directory name and is overridden by the `name:` field in `manifest.yaml` when present.

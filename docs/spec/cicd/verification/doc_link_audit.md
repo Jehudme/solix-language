@@ -19,7 +19,18 @@ The script discovers all `*.md` files recursively under `docs/`, ignores fenced 
 
 ## Scanning Scope, Exclusion Rules, and Exit Semantics
 
-`verify_doc_links.py` takes no command-line arguments and anchors its scan to `repo_root / "docs"` computed from its own script location (`Path(__file__).resolve().parent.parent.parent`). If `docs/` does not exist, it exits immediately with status `1`. For each sorted `*.md` file under `docs/`, the scanner tracks fenced code blocks delimited by lines starting with ` ``` ` and skips all lines inside fenced blocks. On prose and table lines, it strips inline code spans matching `` `[^`]*` `` before applying `LINK_REGEX` (`\[([^\]]+)\]\(([^)]+)\)`).
+`verify_doc_links.py` takes no command-line arguments and anchors its scan to `repo_root / "docs"` computed from its own script location (`Path(__file__).resolve().parent.parent.parent`).
+
+```bash
+python3 scripts/ci/verify_doc_links.py
+```
+
+```text
+Scanning 407 markdown files for link integrity...
+[PASS] Verified 407 files: Zero broken links found.
+```
+
+For each sorted `*.md` file under `docs/`, the scanner tracks fenced code blocks delimited by lines starting with three backticks and skips all lines inside fenced blocks. On prose and table lines, it strips inline code spans matching `` `[^`]*` `` before applying `LINK_REGEX` (`\[([^\]]+)\]\(([^)]+)\)`).
 
 Each extracted `target_url` is evaluated by `check_link` according to its scheme:
 
@@ -30,7 +41,10 @@ Each extracted `target_url` is evaluated by `check_link` according to its scheme
 | `file:///...` | Parsed with `urllib.parse.urlparse`; checks `Path(parsed.path).exists()`. | Fails if the absolute path does not exist on disk. |
 | Relative path (with optional `#fragment`) | Strips `#fragment`, resolves `(source_file.parent / clean_target).resolve()`. | Fails if the resolved target path does not exist on disk. |
 
-Every broken link is appended to `broken_links` with its source path, 1-based line number, link text, target URL, and error reason. After scanning all files, the script prints `[PASS] Verified <N> files: Zero broken links found.` and exits `0`, or prints `[FAIL] Found <K> broken link(s):` with the full list and exits `1`.
+| Exit Code | Condition |
+| :--- | :--- |
+| `0` | All relative and `file:///` links across `docs/` resolve to existing files. |
+| `1` | `docs/` does not exist or one or more broken links were detected (printed with `file:line: [text](target) -> reason`). |
 
 > [!TIP]
 > Because `verify_doc_links.py` runs in milliseconds with only the Python standard library, running `python3 scripts/ci/verify_doc_links.py` locally after renaming or moving any file under `docs/` catches dangling relative paths immediately.

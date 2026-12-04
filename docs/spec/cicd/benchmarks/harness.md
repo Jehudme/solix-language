@@ -23,7 +23,9 @@ Because virtualized CI runners introduce scheduling jitter and noisy-neighbor co
 
 Engine commands and default iteration counts (`warmup: 3`, `iterations: 11`) are loaded from [`benchmarks/config.json`](../../../../benchmarks/config.json), with built-in fallbacks if the configuration file is absent. `BenchmarkRunner.resolve_engine` resolves the `solix` binary in strict precedence order: an explicit `--solix-bin` CLI path if it exists, the `SOLIX_BIN` environment variable if it exists, the configured relative path (`./target/release/solix`, appending `.exe` on Windows), and finally `target/debug/solix` as a fallback when no release binary is present. For `python3`, `resolve_engine` skips Microsoft Store `WindowsApps` shims and falls back to `sys.executable`; for `luac`, it probes `luac`, `luac5.4`, and `luac` on `PATH`.
 
-Before timing Solix execution, `compile_solix_workload` invokes `[solix_bin, "compile", *slx_files, "-o", out_binary, "--profile", "release"]` into the system temporary directory under `solix_bench_build/<workload>_release.slxb`. To eliminate cold filesystem-cache variance from compilation telemetry, it executes one unmeasured warmup compilation pass followed by three timed passes, recording the rounded median in milliseconds as `compile_ms` and caching the compiled `.slxb` path for subsequent `solix_fast` and `solix_safe` runs. Comparative compilation helpers operate analogously: `compile_c_workload` invokes `gcc -O3 <file.c> -o <bin> -lm`, `compile_lua_workload` precompiles `.lua` sources via `luac -o`, and `compile_java_workload` compiles `.java` sources into class directories via `javac -d`.
+Before timing Solix execution, `compile_solix_workload` invokes `[solix_bin, "compile", *slx_files, "-o", out_binary, "--profile", "release"]` into `solix_bench_build/<workload>_release.slxb` under the system temporary directory. It runs one unmeasured warmup compile plus three timed passes, recording the rounded median as `compile_ms` and caching the `.slxb` artifact for subsequent `solix_fast` and `solix_safe` runs.
+
+Comparative compilation helpers operate analogously: `compile_c_workload` invokes `gcc -O3 <file.c> -o <bin> -lm`, `compile_lua_workload` precompiles `.lua` sources via `luac -o`, and `compile_java_workload` compiles `.java` sources into class directories via `javac -d`.
 
 ## Process Isolation, Timing & Memory Telemetry
 
@@ -41,20 +43,82 @@ From the collected samples, the harness computes `median_ms`, `min_ms`, `max_ms`
 
 ## CLI Subcommands & Flag Contracts
 
-`solix_bench.py` exposes three subcommands via `build_parser()`:
+`solix_bench.py` exposes three subcommands (`verify`, `run`, and `compare`) via `build_parser()`.
+
+```bash
+# 1. Verify cross-engine RESULT:<value> parity across all 16 workloads
+python3 scripts/bench/solix_bench.py verify --solix-bin target/debug/solix
+
+# 2. Run timed Solix-only release benchmark pinned to CPU core 0
+python3 scripts/bench/solix_bench.py run \
+  --pin-cpu --warmup 2 --iterations 5 \
+  --solix-bin target/release/solix --solix-only \
+  --label "local-dev" --save-baseline /tmp/solix_baseline.json
+
+# 3. Compare two baselines with regression gating
+python3 scripts/bench/solix_bench.py compare \
+  --previous /tmp/dev_baseline.json \
+  --current /tmp/pr_baseline.json \
+  --same-host --min-delta-ms 0.5 --fail-on-regression
+```
 
 ### `verify`
-Runs the cross-engine output checksum parity gate across all matching workloads. Accepts `--workload <substr>` to filter workload directories by substring, `--solix-bin <path>` to override the Solix binary, and `--pin-cpu` to bind processes to CPU core 0 on Linux. Returns exit code `0` when Solix and every available comparative engine produce identical `RESULT:<value>` lines, or `1` if Solix fails or any engine diverges.
+
+Runs the cross-engine output checksum parity gate across matching workloads, returning exit code `0` when Solix and all available comparative engines produce identical `RESULT:<value>` lines or `1` on any failure or divergence.
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--workload <substr>` | `None` | Filter workload directories by substring match |
+| `--solix-bin <path>` | Auto-resolved | Explicit path to the `solix` binary |
+| `--pin-cpu` | `false` | Pin execution to CPU core 0 via `taskset -c 0` on Linux |
 
 ### `run`
-Executes timed benchmarks across matching workloads and active engines, emitting console ASCII tables, GitHub Flavored Markdown, and/or structured JSON baselines:
 
-* **Execution & Engine Scope:** `--mode {fast,safe,parity}` (default `fast`) controls whether only `solix_fast` runs (`fast`), both `solix_fast` and `solix_safe` (`solix run --safe`) run (`safe`), or both Solix modes run without comparative languages (`parity`). `--solix-only` skips all comparative engines (`python3`, `lua`, `luajit`, `c`, `java`). `--no-precompile` runs `solix run` directly on `.slx` source files instead of precompiling to `.slxb`.
-* **Sampling & Affinity:** `--warmup <int>` (default `3`), `--iterations <int>` (default `11`), `--scale-iterations` / `--inner-loop <int>` (default `1`), `--benchmark-duration-ms <float>` (optional minimum total sample duration), `--workload <substr>`, `--solix-bin <path>`, `--pin-cpu`, and `--label <str>` (stored in `metadata.label`).
-* **Output & Artifacts:** `--format {table,markdown,json}` (default `table`, with `--markdown` and `--json` convenience aliases), `--cross-language` (appends comparative language table to Markdown output), `--save-baseline` / `--json-output <path>` (writes the full JSON baseline), `--markdown-output <path>` (writes rendered Markdown), and `--quiet` (suppresses stdout).
+Executes timed benchmarks across matching workloads and active engines, emitting console tables, GitHub Flavored Markdown, and/or structured JSON baselines.
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--mode {fast,safe,parity}` | `fast` | Run `solix_fast` (`fast`), both `solix_fast` and `solix_safe` (`safe`), or Solix fast-vs-safe only (`parity`) |
+| `--warmup <int>` | `3` | Number of warmup passes (including cold-start pass) |
+| `--iterations <int>` | `11` | Number of timed sampling iterations |
+| `--workload <substr>` | `None` | Filter workloads by substring match |
+| `--solix-bin <path>` | Auto-resolved | Explicit path to the `solix` binary to benchmark |
+| `--label <str>` | `None` | Optional label stored in `metadata.label` (e.g., `v1.6.0` or `pr-42`) |
+| `--pin-cpu` | `false` | Pin benchmark processes to CPU core 0 via `taskset` on Linux |
+| `--solix-only` | `false` | Skip comparative engines (`python3`, `lua`, `luajit`, `c`, `java`) |
+| `--scale-iterations`, `--inner-loop <int>` | `1` | Execute command `N` times per sample and divide elapsed wall time by `N` |
+| `--benchmark-duration-ms <float>` | `None` | Minimum total sample duration in milliseconds across iterations (capped at 500) |
+| `--no-precompile` | `false` | Run `solix run` directly on `.slx` source files without `.slxb` precompilation |
+| `--cross-language` | `false` | Include comparative language table in Markdown output |
+| `--format {table,markdown,json}` | `table` | Console stdout format (`--markdown` and `--json` are convenience aliases) |
+| `--save-baseline`, `--json-output <path>` | `None` | Write full structured JSON baseline to file |
+| `--markdown-output <path>` | `None` | Write rendered Markdown report to file |
+| `--quiet` | `false` | Suppress stdout table output |
 
 ### `compare`
-Compares two baselines (`--current` and `--previous`) or two or more positional/--baselines JSON files side-by-side. Supports `--labels`, `--download-previous`, `--no-fallback`, `--engine` (default `solix_fast`), `--threshold-pct` (default `5.0`), `--min-delta-ms` (default `0.5`), `--same-host`, `--cross-language`, `--current-tag`, `--previous-tag`, `--format {auto,console,markdown,json}`, `--markdown-output`, `--json-output`, `--inject-notes`, `--fail-on-regression`, and `--quiet`. All comparison math and report formats are specified in [Cross-Language & PR Baseline Reporting](comparison.md).
+
+Compares two baselines (`--current` vs `--previous`) or two or more positional/`--baselines` JSON files side-by-side. Comparison math and report formats are specified in [Cross-Language & PR Baseline Reporting](comparison.md).
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `baselines ...` / `--baselines <paths...>` | `None` | Two or more baseline JSON paths for multi-baseline side-by-side comparison |
+| `--labels <str...>` | `None` | Custom display labels for each baseline in multi-baseline mode |
+| `--current <path-or-json>` | `None` | Current baseline JSON path or raw JSON string (2-way mode) |
+| `--previous <path-or-json>` | `None` | Previous baseline JSON path or raw JSON string (2-way mode) |
+| `--download-previous` | `false` | Attempt downloading previous release `release_baseline.json` via `gh` |
+| `--no-fallback` | `false` | Disable fallback to `benchmarks/baselines/` when previous baseline is missing |
+| `--engine <key>` | `solix_fast` | Engine key to compare across baselines |
+| `--threshold-pct <float>` | `5.0` | Percentage threshold for flagging `FASTER` or `SLOWER` (`REGRESSION`) |
+| `--min-delta-ms <float>` | `0.5` | Minimum absolute millisecond delta required before flagging `FASTER`/`SLOWER` |
+| `--same-host` | `false` | Annotate summary as a back-to-back comparison on the same runner |
+| `--cross-language` | `false` | Append comparative language table from the latest baseline to Markdown output |
+| `--current-tag`, `--previous-tag <str>` | `None` | Display labels or tags for current and previous builds |
+| `--format {auto,console,markdown,json}` | `auto` | Stdout output format |
+| `--markdown-output <path>` | `None` | Write generated GitHub Flavored Markdown comparison table to file |
+| `--json-output <path>` | `None` | Write structured JSON comparison results to file |
+| `--inject-notes <path>` | `None` | Append generated Markdown table into a release notes file |
+| `--fail-on-regression` | `false` | Exit with status `1` if `regressed_count > 0` |
+| `--quiet` | `false` | Suppress stdout output |
 
 ## Correctness Verification Gate
 

@@ -39,9 +39,35 @@ When `--base-input` supplies a reference `llvm-cov` text summary or previously e
 
 ## CLI Invocation, Outputs, and Failure Handling
 
-Command-line execution requires `--input` pointing to the raw `cargo llvm-cov --summary-only` text file and exits with status `1` if that file does not exist on disk. Optional `--output` and `--json-output` destinations have their parent directories created automatically before writing the rendered Markdown report or indented JSON payload. When `--step-summary` is enabled and `GITHUB_STEP_SUMMARY` is present in the environment, the script appends the Markdown report directly to the GitHub Actions step summary file.
+Command-line execution requires `--input` pointing to the raw `cargo llvm-cov --summary-only` text file and exits with status `1` if that file does not exist on disk. Parent directories for `--output` and `--json-output` are created automatically.
 
-If `--base-input` cannot be read or parsed as JSON or summary text, the script emits a warning to `stderr` and continues rendering without base deltas rather than aborting the report. Similarly, if `parse_coverage_summary` cannot locate a valid `TOTAL` row in the input text, `render_markdown_coverage_report` emits a `> [!WARNING]` banner explaining the parse failure followed by the raw summary text inside a fenced code block so CI diagnostics remain preserved.
+```bash
+# Collect summary locally and render Markdown + JSON telemetry
+cargo llvm-cov --workspace --all-targets \
+  --ignore-filename-regex '(/rustc/|/tests/)' \
+  --fail-under-lines 55 --summary-only | tee /tmp/coverage_summary.txt
+
+python3 scripts/ci/render_coverage_summary.py \
+  --input /tmp/coverage_summary.txt \
+  --output /tmp/coverage.md \
+  --json-output /tmp/coverage.json \
+  --changed-files "crates/solix-runtime/src/vm/fast.rs" \
+  --pr-mode
+```
+
+| Flag / Exit Code | Default | Behavior |
+| :--- | :--- | :--- |
+| `--input <path>` | Required | Raw `cargo llvm-cov --summary-only` text file; missing file exits `1`. |
+| `--output <path>` | `None` | Destination path for rendered GitHub Flavored Markdown report. |
+| `--json-output <path>` | `None` | Destination path for parsed JSON telemetry (`subsystems` and `total`). |
+| `--base-input <path>` | `None` | Reference `llvm-cov` text or JSON file for computing coverage deltas. |
+| `--changed-files <str>` | `None` | Comma- or newline-separated modified repository paths for PR delta breakdown. |
+| `--pr-mode` | `false` | Focuses report on modified subsystems and base-branch deltas. |
+| `--step-summary` | `false` | Appends rendered Markdown to `$GITHUB_STEP_SUMMARY` when set. |
+| `--minimum-coverage-floor <float>` | `55.0` | Line coverage threshold percentage for `PASSED` / `FAILED` callout and per-crate `PASS`/`WARN` badges. |
+| Exit `0` / `1` | — | Exits `0` on successful render (even if `--base-input` or `TOTAL` parsing warns); exits `1` if `--input` is missing. |
+
+If `--base-input` cannot be read or parsed, the script prints a warning to `stderr` and continues without base deltas. If `parse_coverage_summary` cannot locate a `TOTAL` row, it emits a `> [!WARNING]` banner followed by the raw summary text in a fenced block so CI diagnostics stay intact.
 
 ## References
 
