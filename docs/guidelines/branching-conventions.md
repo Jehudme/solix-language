@@ -108,7 +108,7 @@ git checkout -b feat/compiler-tuple-primitive origin/dev
 #### 2. Atomic Conventional Commits
 ```bash
 # Commit 1: Update specification first (GL-0010 zero-drift)
-git add docs/spec/types.md
+git add docs/spec/language/types.md
 git commit -m "docs(specs): specify tuple primitive syntax, AST nodes, and typing"
 
 # Commit 2: Implement tuple parsing and tests in solix-compilation

@@ -53,7 +53,7 @@ All contributors **MUST** comply with the following normative rules:
 <commit-message> ::= <header> <newline> <newline> <body> [<newline> <newline> <footer>]
 <header>         ::= <type> ["(" <scope> ")"] ["!"] ":" <space> <description>
 <type>           ::= "feat" | "fix" | "perf" | "docs" | "refactor" | "style" | "test" | "chore" | "build" | "ci"
-<scope>          ::= "compiler" | "runtime" | "common" | "client" | "lsp" | "dbg" | "specs" | "docs" | "deps" | "ci"
+<scope>          ::= "compiler" | "runtime" | "common" | "toolchain" | "client" | "lsp" | "dbg" | "specs" | "docs" | "deps" | "ci"
 <description>    ::= <lowercase-letter> <any-character-except-period>*
 <body>           ::= <wrapped-text-72-cols>
 <footer>         ::= <footer-element> (<newline> <footer-element>)*
@@ -133,7 +133,7 @@ version, and endianness indicator.
 BREAKING CHANGE: Bytecode files compiled with previous versions lack the
 16-byte header signature ('SOLX\x02\x00...') and will be rejected by the
 virtual machine with 'BytecodeVersionMismatch' upon loading. All existing
-.slxbin files must be recompiled using 'solix compile'.
+.slxb files must be recompiled using 'solix compile'.
 
 Fixes: #104
 Refs: #98
@@ -216,13 +216,13 @@ bytecode binaries must be recompiled.
 # FLAWED:
 git commit -m "feat: add tuple primitive, update vm and add cli pack command"
 ```
-* **Failure Mode:** Binds unrelated subsystems across compiler, runtime, and client together. Reverting a regression in the CLI pack command forces reverting the core language feature in the compiler and VM.
+* **Failure Mode:** Binds unrelated subsystems across compiler, runtime, and toolchain together. Reverting a regression in the CLI pack command forces reverting the core language feature in the compiler and VM.
 * **Corrected Form:** Split into discrete, atomic commits:
   1. `feat(specs): specify tuple primitive syntax, AST nodes, and opcodes`
   2. `feat(common): add OpCode::TupleNew and OpCode::TupleGet instructions`
   3. `feat(compiler): implement parsing and type checking for tuple types`
   4. `feat(runtime): implement tuple allocation and field extraction in VM`
-  5. `feat(client): expose --pack flag in solix compile command`
+  5. `feat(toolchain): expose --pack flag in solix compile command`
 
 ---
 
@@ -231,7 +231,7 @@ git commit -m "feat: add tuple primitive, update vm and add cli pack command"
 All engineers and automated PR gates **MUST** enforce the following criteria prior to merge:
 
 - [ ] **Type Legitimacy:** The commit type is one of: `feat`, `fix`, `perf`, `docs`, `refactor`, `style`, `test`, `chore`, `build`, `ci`.
-- [ ] **Scope Legitimacy:** The scope is lowercase and registered in Section 3.3 (`compiler`, `runtime`, `common`, `client`, `lsp`, `dbg`, `specs`, `docs`, `deps`, `ci`).
+- [ ] **Scope Legitimacy:** The scope is lowercase and registered in Section 3.3 (`compiler`, `runtime`, `common`, `toolchain`, `client`, `lsp`, `dbg`, `specs`, `docs`, `deps`, `ci`).
 - [ ] **Imperative Mood:** Subject starts lowercase, uses imperative mood ("add", not "added"), and omits trailing punctuation.
 - [ ] **Breaking Change Conformance:** If breaking, both `!` in header and `BREAKING CHANGE:` in footer are present.
 - [ ] **Line Wrapping:** All lines in the commit body and footer wrap at 72 characters or fewer.

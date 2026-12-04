@@ -30,7 +30,7 @@ All milestone plans and contributors **MUST** comply with the following binding 
    * **100% Automated Test Pass:** `cargo test --workspace --all-targets`.
    * **Zero Clippy Defects:** `cargo clippy --workspace --exclude solix-tests --lib --bins --no-deps -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::min_ident_chars`.
    * **Formatting & Security:** `cargo fmt --check`, `cargo-deny`, `cargo-audit`, `actionlint`, and `zizmor`.
-   * **Living Documentation:** User docs in `docs/guide/`, `docs/architecture/`, `docs/spec/`, `docs/spec/` synchronized (`GL-0013`), verified by `scripts/ci/verify_docs.py`, and compiled by `scripts/docs/build_docs_site.py`.
+   * **Living Documentation:** User docs in `docs/guide/`, `docs/architecture/`, and `docs/spec/` synchronized (`GL-0013`), verified by `scripts/ci/verify_docs.py`, and compiled by `scripts/docs/build_docs_site.py`.
 6. **Milestone State Progression:** Issues and milestones follow `DRAFT` -> `ACTIVE` -> `FEATURE_COMPLETE` -> `VALIDATED` -> `CLOSED`.
 
 ---
@@ -86,6 +86,11 @@ Authors creating milestone tasks in GitHub Issues **SHOULD** supply:
 * **Flawed Practice:** Shipping a release while a `P0` runtime bug or `P1` core deliverable remains broken.
 * **Failure Mode:** Deploys regressions to users and crates.io consumers.
 * **Corrected Approach:** Resolve every `P0` and `P1` issue on `dev` before triggering a release, or explicitly defer lower-priority `P2`/`P3` items.
+
+### Anti-Pattern 3: Closing Milestone Issues with Incomplete DoD or Unsynced Documentation
+* **Flawed Practice:** Closing a milestone issue after `cargo test` passes locally while skipping Clippy zero-unwrap/zero-panic gates, `docs/spec/` updates, or `scripts/ci/verify_docs.py`.
+* **Failure Mode:** Leaves silent CLI flag drift, undocumented diagnostic codes, or broken offline `solix wiki` links that block downstream PRs and release preparation.
+* **Corrected Approach:** Verify all five Rust Definition of Done pillars — including synchronized documentation and `verify_docs.py` / `build_docs_site.py` checks — before closing any milestone issue.
 
 ---
 

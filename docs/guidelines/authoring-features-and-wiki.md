@@ -17,14 +17,14 @@ Solix eliminates redundant documentation layers by unifying formal specification
 
 ## 2. Normative Invariants & Core Principles
 
-1. **Elimination of `docs/wiki/`:** All conceptual specifications, CLI command references, diagnostic error catalogs, primitive pages, FFI SDK references, and standard library API specs reside strictly under `docs/spec/` indexed by `docs/architecture/`. A separate `docs/wiki/` tree **SHALL NOT** be created.
-2. **Showcase-Only Rule for `docs/guide/`:** Guides in `docs/guide/` **MUST** teach practical usage step-by-step through clear prose walkthroughs and minimal, idiomatic code showcases without duplicating deep grammar EBNF, exhaustive flag tables, bytecode encodings, or heap/FFI ABI internals. Rather than dropping bare links, every guide **MUST** gradually redirect readers inside explanatory prose and callouts to the matching `docs/architecture/` and `docs/spec/` pages for complete formal details.
-3. **Focused Guide Scope (`01`..`12`):** `docs/guide/` preserves a concise, curated 12-tutorial sequence:
-   * `01_installation.md` — Install methods (`curl`/`irm` installers, nightly `dev`, Cargo source build, bundled package check) verified via `solix --version`.
-   * `02_cli_overview.md` — Everyday CLI workflow showcase (`new`, `init`, `add`, `check`, `compile`, `build`, `run`, `test`, `clean`, `install`, `uninstall`, `export`, `list`, `info`, `fmt`, `doc`, `wiki`; intentionally excludes editor protocol daemons `lsp` and `dap`) using minimal commands and delegating full options to `architecture/toolchain.md` and `spec/toolchain/commands/`.
-   * `03_hello_world.md` — Step-by-step project creation, editing, building, and running a Hello World program.
-   * `04_variables_and_types.md` through `10_generics.md` — Concise language showcases redirecting to `spec/language/`.
-   * `11_native_rust.md` & `12_native_c.md` — Dedicated, separate tutorials building native plugins with `solix-ffi` (Rust) and `solix_ffi.h` (`solix::ffi` C/C++).
+1. **Unified Specification Hierarchy (`docs/architecture/` + `docs/spec/`):** All conceptual specifications, CLI command references, diagnostic error catalogs, primitive pages, FFI SDK references, and standard library API specs reside strictly under `docs/spec/` indexed by `docs/architecture/`. Parallel specification directories outside `docs/architecture/` and `docs/spec/` **SHALL NOT** be created.
+2. **Practical Tutorial Rule for `docs/guide/`:** Guides in `docs/guide/` **MUST** teach practical, hands-on usage step-by-step through clear prose walkthroughs, runnable `.slx` or CLI examples (`solix new`, `solix add`, `solix test`, `solix run`), and explicit **Expected Output** blocks so readers can immediately verify every step locally. Guides **MUST NOT** duplicate deep grammar EBNF, exhaustive flag matrices, bytecode encodings, or heap/FFI ABI internals; instead, every guide **MUST** redirect readers naturally inside prose and callouts to the matching `docs/architecture/` and `docs/spec/` pages for formal contracts.
+3. **Focused Guide Scope (`01`..`12`):** `docs/guide/` preserves a concise, curated 12-tutorial onboarding sequence:
+   * `01_installation.md` — Install methods (`curl`/`irm` installers, nightly `dev`, Cargo source build, bundled package check) verified via `solix --version` with expected output.
+   * `02_cli_overview.md` — Everyday CLI workflow guide (`new`, `init`, `add`, `check`, `compile`, `build`, `run`, `test`, `clean`, `install`, `uninstall`, `export`, `list`, `info`, `fmt`, `doc`, `wiki`; intentionally excludes editor protocol daemons `lsp` and `dap`) walking through real project creation, dependency management (`solix add`), testing (`solix test`), and execution (`solix run`) while delegating full option tables to `architecture/toolchain.md` and `spec/toolchain/commands/`.
+   * `03_hello_world.md` — Step-by-step project scaffolding (`solix new`), editing `src/main.slx`, running via `solix run`, inspecting expected terminal output, and adding a first unit test via `solix test`.
+   * `04_variables_and_types.md` through `10_generics.md` — Practical language tutorials pairing complete, runnable `.slx` programs with `solix run` commands, expected output blocks, and gradual links to `spec/language/`.
+   * `11_native_rust.md` & `12_native_c.md` — Dedicated, separate tutorials building, testing, and running native plugins with `solix-ffi` (Rust) and `solix_ffi.h` (`solix::ffi` C/C++).
 
 ---
 
@@ -36,10 +36,19 @@ Solix eliminates redundant documentation layers by unifying formal specification
 # <Guide Number & Title>
 
 > [!TIP]
-> Concise sentence stating what you will accomplish in this tutorial and linking to the deeper Architecture/Spec reference.
+> Concise sentence stating what you will build or accomplish in this tutorial and linking to the deeper Architecture/Spec reference.
 
-## 1. Quick Steps / Core Showcase
-Short explanation + runnable CLI or `GL-0011`-compliant Solix snippet.
+## 1. Hands-On Walkthrough
+Clear explanation + complete, runnable CLI workflow (`solix new`, `solix add`, `solix test`, `solix run`) or `GL-0010`-compliant Solix program.
+
+```bash
+solix run
+```
+
+**Expected Output:**
+```text
+Hello, Solix!
+```
 
 ## Next & Further Reading
 - Next Tutorial: [Next Guide](...)

@@ -70,7 +70,7 @@ All code authored in `crates/*` **MUST** adhere to the following binding invaria
 
 3. **Diagnostic Authoring & Message Hygiene Rule:**
    * All user-facing error messages and formatting builders **MUST** format Solix types, AST literals, values, binary tags, and errors via human-readable `Display` implementations (`.to_string()`, `{return_type}`, `{err}`) — **NEVER** leak Rust `Debug` syntax (`{:?}`, such as `Primitive(Int32)`, `["a"]`, or raw byte slices `[80, 75]`) into `#[error(...)]`, `#[help(...)]`, or error builder strings.
-   * Every diagnostic variant **MUST** allocate a globally unique `E`/`R` error code across the entire workspace within the subsystem ranges below, avoid hardcoded `main`-only or `manifest.toml` wording where configurable `manifest.yaml` entry points (`profiles.<profile>.entrypoint` or `--entry`) apply, and match `docs/spec/errors/` (verified by `python3 scripts/ci/verify_docs.py`).
+   * Every diagnostic variant **MUST** allocate a globally unique `E`/`R` error code across the entire workspace within the subsystem ranges below, avoid hardcoded `main`-only or `manifest.toml` wording where configurable `manifest.yaml` entry points (`profiles.<profile>.entrypoint` or `--entry`) apply, and match the canonical error catalogs under `docs/spec/compilation/diagnostics/`, `docs/spec/compilation/project_config/manifest_errors.md`, `docs/spec/runtime/errors/`, and `docs/spec/solixlib/errors/` (verified by `python3 scripts/ci/verify_docs.py`).
 4. **Mandatory Unbroken Causal Chaining with `#[source]`:**
    * When any error variant wraps an inner error (whether a sub-enum, an underlying I/O error, or an operating system error), it **MUST** annotate the field with `#[source]` (or use `#[from]` which implies `#[source]`).
    * The causal chain from root `SolixError` down to the leaf cause **MUST NOT** be broken or erased.
@@ -358,15 +358,25 @@ pub struct ExecutionContext {
 
 impl ExecutionContext {
     pub fn execute_add_i64(&mut self) -> Result<(), EvaluationError> {
-        if self.operand_stack.len() < 2 {
+        let initial_depth = self.operand_stack.len();
+        if initial_depth < 2 {
             return Err(EvaluationError::StackUnderflow {
-                actual_depth: self.operand_stack.len(),
+                actual_depth: initial_depth,
             });
         }
 
-        // Safe unwrap: stack length >= 2 checked immediately above
-        let right_operand = self.operand_stack.pop().expect("Stack length verified");
-        let left_operand = self.operand_stack.pop().expect("Stack length verified");
+        let right_operand = self
+            .operand_stack
+            .pop()
+            .ok_or(EvaluationError::StackUnderflow {
+                actual_depth: initial_depth,
+            })?;
+        let left_operand = self
+            .operand_stack
+            .pop()
+            .ok_or(EvaluationError::StackUnderflow {
+                actual_depth: self.operand_stack.len(),
+            })?;
 
         // Checked arithmetic prevents undefined overflow behavior
         let computed_sum = left_operand.checked_add(right_operand)

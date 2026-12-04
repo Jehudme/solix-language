@@ -65,7 +65,7 @@ All test suites and automated test executions **MUST** adhere to the following b
 ### 2.4 CLI Command & Option Lifecycle Matrix Maintenance Mandate
 1. **Universal Command & Option Registration Mandate:**
    * Whenever any new Solix CLI command, subcommand, argument, or flag is introduced, altered, or deprecated in `crates/solix-toolchain/src/cli.rs`, the engineer **MUST** register and assert that command and its options in `scripts/tests/test_cli_lifecycle_matrix.py`.
-   * CLI tests **MUST NOT** merely check `--help` output; they **MUST** execute the complete real-world developer lifecycle across all 14 primary commands: scaffolding (`solix new`), source formatting (`solix fmt`), documentation (`solix doc`), profile-specific building (`solix build`), virtual machine execution (`solix run`), direct compilation (`solix compile`), container inspection (`solix info`), bundle distribution (`solix export`), package store installation (`solix install`), inventory queries (`solix list`), package removal (`solix uninstall`), workspace cache cleaning (`solix clean`), offline portal queries (`solix wiki`), and language daemon validation (`solix lsp`, `solix dap`).
+   * CLI tests **MUST NOT** merely check `--help` output; they **MUST** execute the complete real-world developer lifecycle across all 19 primary commands: scaffolding (`solix new`, `solix init`), dependency management (`solix add`), type-checking (`solix check`), unit test execution (`solix test`), source formatting (`solix fmt`), documentation (`solix doc`), profile-specific building (`solix build`), virtual machine execution (`solix run`), direct compilation (`solix compile`), container inspection (`solix info`), bundle distribution (`solix export`), package store installation (`solix install`), inventory queries (`solix list`), package removal (`solix uninstall`), workspace cache cleaning (`solix clean`), offline portal queries (`solix wiki`), and language daemon validation (`solix lsp`, `solix dap`).
 2. **Multi-Platform CI Execution Invariant:**
    * The complete end-to-end command lifecycle matrix (`scripts/tests/test_cli_lifecycle_matrix.py`) **MUST** execute as an automated quality gate in `.github/workflows/ci.yml` across all primary target platforms: Ubuntu Linux (`ubuntu-latest`), macOS (`macos-latest`), and Windows (`windows-latest`), using `--pure-solix-only` where host-native C/Rust builds await `#301`.
    * No pull request adding or altering CLI subcommands, options, or packaging container formats may merge into `dev` unless the full lifecycle matrix passes cleanly on all three operating systems.
@@ -166,14 +166,29 @@ mod tests {
 ### 4.2 Tier 2: Automated Language Fixture Runner (`tests/test_fixtures.rs`)
 
 ```rust
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use solix_compiler::compile_source;
+use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+use solix_compilation::{BuildProfile, CompilationDiagnostic, CompilationPipeline};
 
 struct LanguageFixture {
     path: PathBuf,
     source_content: String,
     expected_error_code: Option<String>,
+}
+
+fn compile_fixture_source(source_content: &str) -> Result<(), Vec<CompilationDiagnostic>> {
+    let mut sources = HashMap::new();
+    sources.insert("fixture.slx".to_string(), source_content.to_string());
+    let options = CompilationOptions::new(sources).with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::standard().execute(&mut context)?;
+    if context.diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(context.diagnostics)
+    }
 }
 
 fn load_fixture(path: &Path) -> LanguageFixture {
@@ -199,9 +214,9 @@ fn test_all_positive_syntax_fixtures_compile_cleanly() {
 
     for entry in fs::read_dir(fixtures_dir).expect("Read fixtures dir") {
         let path = entry.expect("Valid entry").path();
-        if path.extension().is_some_and(|ext| ext == "slx") {
+        if path.extension().is_some_and(|extension| extension == "slx") {
             let fixture = load_fixture(&path);
-            let result = compile_source(&fixture.source_content);
+            let result = compile_fixture_source(&fixture.source_content);
             assert!(
                 result.is_ok(),
                 "Positive fixture '{:?}' failed compilation: {:?}",
@@ -219,9 +234,9 @@ fn test_all_negative_syntax_fixtures_emit_expected_diagnostics() {
 
     for entry in fs::read_dir(fixtures_dir).expect("Read fixtures dir") {
         let path = entry.expect("Valid entry").path();
-        if path.extension().is_some_and(|ext| ext == "slx") {
+        if path.extension().is_some_and(|extension| extension == "slx") {
             let fixture = load_fixture(&path);
-            let result = compile_source(&fixture.source_content);
+            let result = compile_fixture_source(&fixture.source_content);
 
             assert!(
                 result.is_err(),
@@ -229,15 +244,13 @@ fn test_all_negative_syntax_fixtures_emit_expected_diagnostics() {
                 fixture.path
             );
 
-            let diagnostic = result.unwrap_err();
+            let diagnostics = result.unwrap_err();
             if let Some(expected_code) = &fixture.expected_error_code {
-                assert_eq!(
-                    diagnostic.code(),
-                    expected_code,
-                    "Fixture '{:?}' failed with wrong error code: expected {}, got {}",
+                assert!(
+                    diagnostics.iter().any(|diag| diag.error_code() == expected_code),
+                    "Fixture '{:?}' did not emit expected diagnostic code {}",
                     fixture.path,
-                    expected_code,
-                    diagnostic.code()
+                    expected_code
                 );
             }
         }
@@ -253,10 +266,13 @@ fn test_all_negative_syntax_fixtures_emit_expected_diagnostics() {
 
 ```solix
 // EXPECT_ERROR: E0201
+package fixture_tests;
 
-int32 main() {
-    int32 count = "invalid string value";
-    return count;
+public class Main {
+    public static int32 main() {
+        int32 count = "invalid string value";
+        return count;
+    }
 }
 ```
 
@@ -264,10 +280,13 @@ int32 main() {
 
 ```solix
 // EXPECT_ERROR: E0110
+package fixture_tests;
 
-void run() {
-    while {
-        // Syntax error: while requires conditional guard expression
+public class Main {
+    public static void main() {
+        while {
+            // Syntax error: while requires conditional guard expression
+        }
     }
 }
 ```
@@ -276,29 +295,46 @@ void run() {
 
 ```rust
 use std::fs;
+use std::process::Command;
 use tempfile::tempdir;
-use solix_client::commands::compile::{execute_compile, CompileOptions};
 
 #[test]
 fn test_cli_compile_generates_bytecode_container() {
     let temp_workspace = tempdir().expect("Failed to create temporary directory");
+    let pkg_store = temp_workspace.path().join("pkg_store");
     let input_source = temp_workspace.path().join("main.slx");
-    let output_binary = temp_workspace.path().join("out.slxbin");
+    let output_binary = temp_workspace.path().join("out.slxb");
 
-    fs::write(&input_source, "int32 main() { return 42; }")
-        .expect("Failed to write fixture source");
+    fs::write(
+        &input_source,
+        "package sample;\npublic class Main {\n    public static int32 main() { return 42; }\n}\n",
+    )
+    .expect("Failed to write fixture source");
 
-    let options = CompileOptions {
-        input_file: input_source,
-        output_file: output_binary.clone(),
-        optimization_level: 1,
-        emit_asm: true,
-    };
+    let output = Command::new(env!("CARGO_BIN_EXE_solix"))
+        .args([
+            "compile",
+            "source",
+            input_source.to_str().expect("UTF-8 path"),
+            "-o",
+            output_binary.to_str().expect("UTF-8 path"),
+            "--pkg-dir",
+            pkg_store.to_str().expect("UTF-8 path"),
+            "--disasm",
+        ])
+        .output()
+        .expect("Failed to invoke solix CLI");
 
-    let result = execute_compile(options);
-    assert!(result.is_ok(), "CLI compilation failed: {:?}", result.err());
-    assert!(output_binary.exists(), "Bytecode file out.slxbin was not created");
-    assert!(temp_workspace.path().join("out.slxasm").exists(), "Assembly output was not created");
+    assert!(
+        output.status.success(),
+        "CLI compilation failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output_binary.exists(), "Bytecode container out.slxb was not created");
+    assert!(
+        temp_workspace.path().join("out.slxasm").exists(),
+        "Disassembly output out.slxasm was not created"
+    );
 }
 ```
 
@@ -316,7 +352,7 @@ fn test_cli_compile_generates_bytecode_container() {
 // FLAWED:
 #[test]
 fn test_compile() {
-    let output_file = std::path::Path::new("/tmp/test_build.slxbin");
+    let output_file = std::path::Path::new("/tmp/test_build.slxb");
     compile_to(output_file);
     assert!(output_file.exists());
 }
