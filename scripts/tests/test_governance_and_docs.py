@@ -863,6 +863,153 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
         )
         self.assertTrue(any("VS Code Extension" in msg for msg in vscode_violations))
 
+    def test_verify_docs_calibrated_structure_rules(self) -> None:
+        """Tests GL-0010/GL-0005 calibrated leaf summaries, optional Used By, and 90-line monograph floor."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            docs_dir = Path(tmpdir) / "docs"
+            arch_dir = docs_dir / "architecture"
+            spec_dir = docs_dir / "spec" / "language"
+            arch_dir.mkdir(parents=True)
+            spec_dir.mkdir(parents=True)
+
+            # Valid category README (requires >= 2 summary paragraphs + Used By)
+            (spec_dir / "README.md").write_text(
+                "# Language Specifications\n\n"
+                "| Field | Value |\n| :--- | :--- |\n"
+                "| **Tier** | Category Overview |\n"
+                "| **Architecture** | `language` |\n"
+                "| **Status** | Normative Reference |\n"
+                "| **Last Verified** | `2026-12-04` |\n\n"
+                "## Summary\n\n"
+                "First overview paragraph describing the language specification directory.\n\n"
+                "Second overview paragraph detailing how child specifications organize syntax and typing.\n\n"
+                "## References\n\n"
+                "### Uses / Redirects To\n- [Types](types.md) — Static typing rules.\n\n"
+                "### Used By / Referenced From\n- [Language Architecture](../../architecture/language.md) — Domain overview.\n",
+                encoding="utf-8",
+            )
+
+            # Valid 1-paragraph leaf spec WITHOUT manual Used By / Referenced From
+            (spec_dir / "types.md").write_text(
+                "# Type System\n\n"
+                "| Field | Value |\n| :--- | :--- |\n"
+                "| **Tier** | Leaf Specification |\n"
+                "| **Architecture** | `language` |\n"
+                "| **Status** | Normative Reference |\n"
+                "| **Last Verified** | `2026-12-04` |\n\n"
+                "## Summary\n\n"
+                "Concise single-paragraph summary explaining static typing and numeric widening rules.\n\n"
+                "## Type Matrix\n\n"
+                "| Type | Width |\n| :--- | :--- |\n| `int32` | 32-bit |\n\n"
+                "## References\n\n"
+                "### Uses / Redirects To\n- [Lexical](lexical.md) — Literal token rules.\n",
+                encoding="utf-8",
+            )
+
+            # Valid 1-paragraph leaf spec WITH manual Used By / Referenced From (backward compatible)
+            (spec_dir / "lexical.md").write_text(
+                "# Lexical Structure\n\n"
+                "| Field | Value |\n| :--- | :--- |\n"
+                "| **Tier** | Leaf Specification |\n"
+                "| **Architecture** | `language` |\n"
+                "| **Status** | Normative Reference |\n"
+                "| **Last Verified** | `2026-12-04` |\n\n"
+                "## Summary\n\n"
+                "Concise single-paragraph summary covering tokens, keywords, and literals.\n\n"
+                "## Tokens\n\n"
+                "All tokens are UTF-8 encoded.\n\n"
+                "## References\n\n"
+                "### Uses / Redirects To\n- [Types](types.md) — Type rules for literals.\n\n"
+                "### Used By / Referenced From\n- [Language Specifications](README.md) — Category overview.\n",
+                encoding="utf-8",
+            )
+
+            # Valid architecture monograph (>= 90 lines, < 180 lines, >= 2 summary paragraphs)
+            monograph_body_lines = "\n".join(f"Architectural invariant detail line {idx}." for idx in range(1, 80))
+            (arch_dir / "language.md").write_text(
+                "# Language Architecture\n\n"
+                "| Field | Value |\n| :--- | :--- |\n"
+                "| **Tier** | Architecture |\n"
+                "| **Architecture** | `language` |\n"
+                "| **Status** | Normative Reference |\n"
+                "| **Last Verified** | `2026-12-04` |\n\n"
+                "## Summary\n\n"
+                "First monograph summary paragraph describing language boundaries and invariants.\n\n"
+                "Second monograph summary paragraph describing interactions with compilation and runtime.\n\n"
+                "## Boundaries\n\n"
+                f"{monograph_body_lines}\n\n"
+                "## References\n\n"
+                "### Uses / Redirects To\n- [Language Specs](../spec/language/README.md) — Normative specs.\n\n"
+                "### Used By / Referenced From\n- [Docs Hub](../README.md) — Top-level documentation hub.\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(verify_docs.check_architecture_spec_structure(docs_dir), [])
+
+            # Negative case 1: leaf spec with empty/bullet-only summary fails
+            (spec_dir / "empty_summary.md").write_text(
+                "# Empty Summary\n\n"
+                "**Tier** **Architecture** **Status** **Last Verified**\n\n"
+                "## Summary\n\n"
+                "- Bullet only without prose\n\n"
+                "## References\n\n### Uses / Redirects To\n- [Types](types.md) — Link.\n",
+                encoding="utf-8",
+            )
+            # Negative case 2: leaf spec duplicating summary verbatim in body fails
+            (spec_dir / "dup_summary.md").write_text(
+                "# Duplicate Summary\n\n"
+                "**Tier** **Architecture** **Status** **Last Verified**\n\n"
+                "## Summary\n\n"
+                "Exact summary sentence that should not be repeated verbatim.\n\n"
+                "## Contract\n\n"
+                "Exact summary sentence that should not be repeated verbatim.\n\n"
+                "## References\n\n### Uses / Redirects To\n- [Types](types.md) — Link.\n",
+                encoding="utf-8",
+            )
+            # Negative case 3: leaf spec missing Uses / Redirects To fails
+            (spec_dir / "missing_uses.md").write_text(
+                "# Missing Uses\n\n"
+                "**Tier** **Architecture** **Status** **Last Verified**\n\n"
+                "## Summary\n\n"
+                "Valid single-paragraph summary.\n\n"
+                "## References\n\n- Bare link.\n",
+                encoding="utf-8",
+            )
+            # Negative case 4: architecture monograph under 90 lines fails
+            (arch_dir / "short_stub.md").write_text(
+                "# Short Stub\n\n"
+                "**Tier** **Architecture** **Status** **Last Verified**\n\n"
+                "## Summary\n\n"
+                "First short paragraph.\n\n"
+                "Second short paragraph.\n\n"
+                "## References\n\n### Uses / Redirects To\n- [Types](../spec/language/types.md) — Link.\n\n"
+                "### Used By / Referenced From\n- [Hub](../README.md) — Hub.\n",
+                encoding="utf-8",
+            )
+
+            structure_errs = verify_docs.check_architecture_spec_structure(docs_dir)
+            self.assertTrue(
+                any("empty_summary.md" in msg and "at least 1 prose paragraph" in msg for msg in structure_errs),
+                structure_errs,
+            )
+            self.assertTrue(
+                any("dup_summary.md" in msg and "duplicated verbatim" in msg for msg in structure_errs),
+                structure_errs,
+            )
+            self.assertTrue(
+                any("missing_uses.md" in msg and "### Uses / Redirects To" in msg for msg in structure_errs),
+                structure_errs,
+            )
+            self.assertTrue(
+                any("short_stub.md" in msg and ">= 90 lines" in msg for msg in structure_errs),
+                structure_errs,
+            )
+
+            # Verify no stale docs/wiki/ diagnostic print strings remain in verify_docs.py
+            verify_docs_source = (SCRIPTS_DIR / "ci" / "verify_docs.py").read_text(encoding="utf-8")
+            self.assertNotIn("docs/wiki/errors/", verify_docs_source)
+            self.assertNotIn("docs/wiki/ffi/", verify_docs_source)
+
 
 class SolixBenchCliTests(unittest.TestCase):
     """Tests multi-baseline comparison and cross-language reporting in `scripts/bench/solix_bench.py`."""

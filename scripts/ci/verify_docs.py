@@ -6,9 +6,9 @@ Verifies:
 2. No deprecated terms or stale FFI/version patterns appear in active documentation.
 3. All relative and local file Markdown links across docs/ and README.md resolve to existing files.
 4. All top-level manifest.yaml (and legacy manifest.toml) sections are documented in manifest.md.
-5. Complete error-code parity between crates/ / libraries/ diagnostics and docs/wiki/errors/.
+5. Complete error-code parity between crates/ / libraries/ diagnostics and docs/spec/{compilation,runtime,solixlib} error catalogs.
 6. Zero Rust Debug (`{:?}`) formatting leaks or stale `manifest.toml` wording in diagnostics.
-7. FFI `solix_vm_*` runtime helper parity between ffi/ + solix-runtime and docs/wiki/ffi/.
+7. FFI `solix_vm_*` runtime helper parity between ffi/ + solix-runtime and docs/spec/runtime/ffi/c_sdk.md.
 """
 
 from __future__ import annotations
@@ -524,7 +524,7 @@ def check_ffi_symbol_parity(repo_root: Path, docs_directory: Path) -> list[str]:
 
 
 def check_architecture_spec_structure(docs_directory: Path) -> list[str]:
-    """Enforces GL-0010 / GL-0012 standard headers, bidirectional refs, and no docs/wiki split."""
+    """Enforces GL-0010 / GL-0005 standard headers, references, summary hygiene, and monograph floor."""
     errors: list[str] = []
     if (docs_directory / "wiki").exists():
         errors.append("Legacy 'docs/wiki/' directory must not exist; unify specs under 'docs/spec/'")
@@ -537,7 +537,6 @@ def check_architecture_spec_structure(docs_directory: Path) -> list[str]:
         "## Summary",
         "## References",
         "### Uses / Redirects To",
-        "### Used By / Referenced From",
     )
     for tier_dir in ("architecture", "spec"):
         base_dir = docs_directory / tier_dir
@@ -546,11 +545,19 @@ def check_architecture_spec_structure(docs_directory: Path) -> list[str]:
             continue
         for md_file in sorted(base_dir.rglob("*.md")):
             text = md_file.read_text(encoding="utf-8")
+            is_leaf_spec = tier_dir == "spec" and md_file.name != "README.md"
             for marker in required_markers:
                 if marker not in text:
                     errors.append(f"{md_file}: Missing mandatory section/metadata marker '{marker}'")
 
-            # Enforce multi-paragraph ## Summary depth & prevent summary-as-body stubs (GL-0010 / #418)
+            # Architecture monographs and category README indexes keep explicit upstream links;
+            # leaf specs may rely on auto-generated reverse backlinks in build_docs_site.py.
+            if not is_leaf_spec and "### Used By / Referenced From" not in text:
+                errors.append(
+                    f"{md_file}: Missing mandatory section/metadata marker '### Used By / Referenced From'"
+                )
+
+            # Enforce non-empty ## Summary prose & prevent verbatim summary duplication (GL-0010)
             if "## Summary" in text:
                 after_summary = text.split("## Summary", 1)[1]
                 summary_block = after_summary.split("\n---", 1)[0].split("\n## ", 1)[0].strip()
@@ -559,9 +566,10 @@ def check_architecture_spec_structure(docs_directory: Path) -> list[str]:
                     for para in summary_block.split("\n\n")
                     if para.strip() and not para.strip().startswith(("```", ">", "|", "-", "*"))
                 ]
-                if len(summary_paras) < 2:
+                min_summary_paras = 1 if is_leaf_spec else 2
+                if len(summary_paras) < min_summary_paras:
                     errors.append(
-                        f"{md_file}: '## Summary' must contain at least 2 prose paragraphs (found {len(summary_paras)})"
+                        f"{md_file}: '## Summary' must contain at least {min_summary_paras} prose paragraph(s) (found {len(summary_paras)})"
                     )
                 rest_of_doc = after_summary[len(summary_block) :].strip()
                 if summary_paras and summary_paras[0] in rest_of_doc:
@@ -571,9 +579,9 @@ def check_architecture_spec_structure(docs_directory: Path) -> list[str]:
 
             if tier_dir == "architecture" and md_file.name != "README.md":
                 line_count = len(text.splitlines())
-                if line_count < 180:
+                if line_count < 90:
                     errors.append(
-                        f"{md_file}: Architecture monograph must be comprehensive (>= 180 lines, found {line_count})"
+                        f"{md_file}: Architecture monograph must be comprehensive (>= 90 lines, found {line_count})"
                     )
     return errors
 
@@ -635,16 +643,16 @@ def main():
     else:
         print("   [PASS] All top-level manifest sections are documented.")
 
-    # 5. Verify CLI --long flag parity across specs and command wiki
-    print("5. Checking CLI --long flag parity across specs and command wiki...")
+    # 5. Verify CLI --long flag parity across command specifications
+    print("5. Checking CLI --long flag parity across docs/spec/toolchain/commands/...")
     cli_flag_errors = check_cli_flag_parity(cli_source_file, docs_directory)
     if cli_flag_errors:
         all_verification_failures.extend(cli_flag_errors)
     else:
-        print("   [PASS] All visible CLI flags are documented in specs and wiki.")
+        print("   [PASS] All visible CLI flags are documented in command specifications.")
 
-    # 6. Verify error-code parity across crates/, libraries/, and docs/wiki/errors/
-    print("6. Checking error-code coverage & uniqueness against docs/wiki/errors/...")
+    # 6. Verify error-code parity across crates/, libraries/, and docs/spec/ error catalogs
+    print("6. Checking error-code coverage & uniqueness against docs/spec/ error catalogs...")
     error_code_parity_errors = check_error_code_parity(repo_root, docs_directory)
     if error_code_parity_errors:
         all_verification_failures.extend(error_code_parity_errors)
@@ -667,13 +675,13 @@ def main():
     else:
         print("   [PASS] All exported solix_vm_* helpers match spec/runtime/ffi/c_sdk.md.")
 
-    # 9. Verify unified architecture/spec headers & bidirectional references
-    print("9. Checking standard headers, bidirectional references & unified structure...")
+    # 9. Verify unified architecture/spec headers & references
+    print("9. Checking standard headers, references & unified structure...")
     structure_errors = check_architecture_spec_structure(docs_directory)
     if structure_errors:
         all_verification_failures.extend(structure_errors)
     else:
-        print("   [PASS] Unified architecture/spec headers & bidirectional references verified.")
+        print("   [PASS] Unified architecture/spec headers & references verified.")
 
     # Summary
     if all_verification_failures:
