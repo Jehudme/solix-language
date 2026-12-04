@@ -12,7 +12,7 @@ Solix is a statically typed, object-oriented programming language paired with an
 
 | Pillar | Capabilities | Reference |
 | :--- | :--- | :--- |
-| **Language** | Explicit namespaces (`::` static vs `.` instance), nominal classes & interfaces, generics, closures, checked `try`/`catch`/`finally` | [Language Architecture](docs/architecture/language.md) |
+| **Language** | Explicit namespaces (`::` static vs `.` instance), nominal classes & interfaces, generics, closures, typed unchecked `try`/`catch`/`finally` exceptions (no `throws` clauses) | [Language Architecture](docs/architecture/language.md) |
 | **Compiler** | Declarative `manifest.yaml` profiles (`release`/`debug`/`test`), SemVer solver, 7-phase pipeline, Cargo/CMake native bridges, `.slxb` & `.slxp` containers | [Compilation Architecture](docs/architecture/compilation.md) |
 | **Register VM & JIT** | Fixed 8-byte instruction words, pre-execution bytecode verifier, Cranelift JIT (`x86_64`/`aarch64`), deterministic ARC (`~ClassName()` + `weak`) & bounded cycle collection | [Runtime Architecture](docs/architecture/runtime.md) |
 | **Unified Toolchain** | Single `solix` binary for scaffolding, dependency management, packaging, testing, formatting, offline docs (`solix wiki`), LSP 3.17, DAP & VS Code | [Toolchain Architecture](docs/architecture/toolchain.md) |

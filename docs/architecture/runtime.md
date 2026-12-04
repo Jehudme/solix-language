@@ -347,7 +347,7 @@ The [Dynamic Native Library Loader (`SharedLibraryLoader`)](../spec/runtime/ffi/
 - [Solix Domain Architectures](README.md) — Top-level architecture hub linking all six Solix subsystems.
 - [Language Architecture](language.md) — Relies on the runtime for `Value` semantics, virtual dispatch, `~ClassName()` destruction, `weak` references, and `throw` unwinding.
 - [Toolchain Architecture](toolchain.md) — Invokes `RuntimeOptions`, `RuntimeContext`, `VirtualMachine`, and `VmDebugHook` through `run`, `test`, and `dap`.
-- [Solixlib Architecture](solixlib.md) — Binds standard library `native` declarations against `__native_solixlib` and exposes runtime controls in [`solix::system::Vm`](../spec/solixlib/system/vm.md).
+- [Solixlib Architecture](solixlib.md) — Binds standard library `native` declarations against `solixlib_native` and exposes runtime controls in [`solix::system::Vm`](../spec/solixlib/system/vm.md).
 - [Toolchain Run Command](../spec/toolchain/commands/run.md) — Configures heap, JIT mode, `--no-verify`, and cycle collector parameters for VM execution.
 - [DAP Launch Controller](../spec/toolchain/services/dap/launch.md) — Attaches `VmDebugHook` and forces interpreted debugging mode on `VirtualMachine`.
 - [Benchmarks Index](../spec/cicd/benchmarks/README.md) — Measures VM interpreter and Cranelift JIT throughput across benchmark suites.

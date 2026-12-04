@@ -10,7 +10,7 @@
 
 ## Summary
 
-Parser diagnostics (`E0101`–`E0200`) are emitted by `ParsingError` in `crates/solix-compilation/src/diagnostics/parsing.rs` during `ParserPhase`, when the recursive-descent and Pratt expression parser transforms the token stream into a `ProgramAst`. In addition to grammar violations—such as missing delimiters, misplaced `package` or `import` statements, illegal local type declarations, and invalid modifier combinations—the parser performs deferred literal validation (`E0150`–`E0153`) and enforces structural bounds such as the 512-level expression nesting ceiling (`E0148`).
+Parser diagnostics (`E0101`–`E0200`) are emitted by `ParsingError` in `crates/solix-compilation/src/diagnostics/parsing.rs` during `ParserPhase`, when the recursive-descent and Pratt expression parser transforms the token stream into a `ProgramAst`. In addition to grammar violations—such as missing delimiters, misplaced `package` or `import` statements, illegal local type declarations, and invalid modifier combinations—the parser performs deferred literal validation (`E0150`–`E0153`) and enforces structural bounds such as the 32-level expression nesting ceiling (`E0148`).
 
 Emitting fine-grained `ParsingError` variants rather than a single generic syntax error lets the compiler pinpoint exact recovery sites, suggest misspelled control-flow keywords (`E0158`), and guide developers toward Solix-specific rules such as `::` scope resolution in type paths (`E0157`). Every variant implements `miette::Diagnostic` with a `solix::parser::*` code, a labeled `SourceSpan`, and a remediation hint. For the unified wrapper contract, see [Diagnostic Format](diagnostic_format.md); for upstream lexical errors, see [Lexer Errors](lexer_errors.md).
 
@@ -213,7 +213,7 @@ Emitting fine-grained `ParsingError` variants rather than a single generic synta
 
 ### `E0148` — ExpressionNestingDepthExceeded
 
-`E0148` (`solix::parser::expression_nesting_depth_exceeded`) is emitted when recursive expression parsing exceeds the compiler's maximum nesting depth of `512` levels. Capping expression depth protects the parser from stack overflow on pathological or machine-generated inputs. To resolve `E0148`, split deeply nested expressions into intermediate local variables.
+`E0148` (`solix::parser::expression_nesting_depth_exceeded`) is emitted when recursive expression parsing exceeds the compiler's maximum nesting depth of `32` levels (`MAXIMUM_EXPRESSION_DEPTH = 32`). Capping expression depth protects the parser from stack overflow on pathological or machine-generated inputs. To resolve `E0148`, split deeply nested expressions into intermediate local variables.
 
 ### `E0149` — RequiredParameterAfterDefaultParameter
 

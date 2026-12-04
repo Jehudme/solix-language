@@ -21,7 +21,7 @@ At runtime, `uint64` values reside unboxed in `Value::I64` register slots (`RegT
 
 ## Syntax and Lexical Grammar
 
-The keyword `uint64` is reserved unconditionally in `lookup_keyword` (`PrimitiveUint64`) and cannot be used as an identifier. It acts as a `base_type` terminal in variable and field declarations, parameter and return signatures, array types (`uint64[]`), tuple types (`tuple<uint64, uint64>`), generic arguments (`Map<uint64, string>`), function pointers (`uint64(*)(uint64)`), and `cast`/`sizeof`/`default` expressions.
+The keyword `uint64` is reserved unconditionally in `lookup_keyword` (`PrimitiveUint64`) and cannot be used as an identifier, while its C-family contextual alias `ulong` is lexed as an `Identifier` and mapped to `PrimitiveKind::UInt64` by [`resolve_type_annotation`](../../compilation/pipeline/binder/type_resolver.md). It acts as a `base_type` terminal in variable and field declarations, parameter and return signatures, array types (`uint64[]`), tuple types (`tuple<uint64, uint64>`), generic arguments (`Map<uint64, string>`), function pointers (`uint64(*)(uint64)`), and `cast`/`sizeof`/`default` expressions.
 
 ```ebnf
 uint64_type      ::= "uint64" ;

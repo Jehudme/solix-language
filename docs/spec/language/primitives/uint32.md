@@ -21,7 +21,7 @@ At runtime, `uint32` values never allocate on the heap, never emit `IncRef`/`Dec
 
 ## Syntax and Lexical Grammar
 
-`uint32` is a reserved keyword token (`PrimitiveUint32`) recognized by `lookup_keyword` during tokenization, barring its use as an identifier. It serves as a `base_type` terminal across variable declarations, field declarations, function and method signatures, generic arguments (`List<uint32>`), multidimensional arrays (`uint32[]`), tuples (`tuple<uint32, uint32>`), function pointers (`uint32(*)(uint32)`), and built-in `cast(expr, uint32)`, `sizeof(uint32)`, and `default(uint32)` forms.
+`uint32` is a reserved keyword token (`PrimitiveUint32`) recognized by `lookup_keyword` during tokenization, barring its use as an identifier, while its C-family contextual alias `uint` is lexed as an `Identifier` and mapped to `PrimitiveKind::UInt32` by [`resolve_type_annotation`](../../compilation/pipeline/binder/type_resolver.md). It serves as a `base_type` terminal across variable declarations, field declarations, function and method signatures, generic arguments (`List<uint32>`), multidimensional arrays (`uint32[]`), tuples (`tuple<uint32, uint32>`), function pointers (`uint32(*)(uint32)`), and built-in `cast(expr, uint32)`, `sizeof(uint32)`, and `default(uint32)` forms.
 
 ```ebnf
 uint32_type      ::= "uint32" ;

@@ -176,7 +176,7 @@ Control-flow opcodes (`0x50`–`0x53`) manage intra-function jumps and switch di
 | `0x77` | `SetStaticGlobal` | `SET_STATIC_GLOBAL` | B | Resolve extern static symbol at `imm32`; quicken to `SetStaticDirect`. |
 | `0x78` | `SetStaticDirect` | `SET_STATIC_DIRECT` | B | Write `dst` to absolute static slot `imm32`. |
 | `0x79` | `AllocObjectExtern` | `ALLOC_OBJECT_EXTERN` | B | Resolve extern class symbol at `imm32`, allocate, quicken to `AllocObject`. |
-| `0x80` | `AllocArray` | `ALLOC_ARRAY` | A | Allocate `ArrayPrimitive` or `ArrayRef` of length `src1` and element tag `src2`. |
+| `0x80` | `AllocArray` | `ALLOC_ARRAY` | A | Allocate array payload (`BlockTag::ArrayRef`, alongside `ArrayU8`/`ArrayI32`/`ArrayI64`/`ArrayF64` layout tags) of length `src1`, stride/vtable `src2`, and element tag `flags`. |
 | `0x81` | `GetArray` | `GET_ARRAY` | A | Bounds-checked array element load at `src1[src2]`. |
 | `0x82` | `SetArray` | `SET_ARRAY` | A | Bounds-checked array element store `src1[src2] = dst`. |
 | `0x83` | `ArrayLength` | `ARRAY_LENGTH` | A | Read 32-bit element count from array header into `dst`. |

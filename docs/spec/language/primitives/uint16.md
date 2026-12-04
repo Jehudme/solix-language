@@ -21,7 +21,7 @@ At runtime, `uint16` imposes zero Automatic Reference Counting (`ARC`) cost: the
 
 ## Syntax and Lexical Grammar
 
-The keyword `uint16` is unconditionally reserved in `lookup_keyword` and produces `TokenKind::PrimitiveUint16`. It cannot appear as a user-defined identifier, and it forms a valid `base_type` in any type annotation, including multidimensional array declarations (`uint16[]`), typed tuples (`tuple<uint16, string>`), generic parameters (`Optional<uint16>`), and callable function pointer signatures (`void(*)(uint16)`).
+The keyword `uint16` is unconditionally reserved in `lookup_keyword` and produces `TokenKind::PrimitiveUint16`, while its C-family contextual alias `ushort` is lexed as an `Identifier` and mapped to `PrimitiveKind::UInt16` by [`resolve_type_annotation`](../../compilation/pipeline/binder/type_resolver.md). `uint16` cannot appear as a user-defined identifier, and it forms a valid `base_type` in any type annotation, including multidimensional array declarations (`uint16[]`), typed tuples (`tuple<uint16, string>`), generic parameters (`Optional<uint16>`), and callable function pointer signatures (`void(*)(uint16)`).
 
 ```ebnf
 uint16_type      ::= "uint16" ;

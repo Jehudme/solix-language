@@ -53,7 +53,7 @@ Inside `ParserState`, three mechanisms prevent cascading false-positive diagnost
 `ParserPhase` emits diagnostics spanning `E0101` (`ExpectedSemicolon`) through `E0200` (`InvalidOperatorModifier`), including `E0148` (`ExpressionNestingDepthExceeded`) and `E0159` (`SourceLimitExceeded`). Each `ParsingError` carries a `miette::SourceSpan` so `CompilationDiagnostic::with_source_id` binds the error to its originating file.
 
 > [!WARNING]
-> In strict compilation profiles (`standard()`, `for_profile()`, `check()`), any `ParsingError` causes `ParserPhase::run` to leave `context.ast[source_index]` as `None` and halt the pipeline before `BinderPhase`. Full error-code tables and recovery examples live in [Parser Errors](../diagnostics/parser_errors.md).
+> In strict compilation profiles (`standard()`, `for_profile()`, `check()`), any `ParsingError` causes `ParserPhase::run` to leave `context.ast[source_index]` as `None` and halt the pipeline before `BinderPhase`. The complete `E0101`–`E0200` diagnostic catalog and remediation notes live in [Parser Errors](../diagnostics/parser_errors.md).
 
 ---
 

@@ -12,7 +12,7 @@
 
 The Offline HTML Portal Generator (`scripts/docs/build_docs_site.py`) compiles Solix's user-facing Markdown documentation into a self-contained, zero-server static HTML portal staged into `crates/solix-toolchain/assets/docs/`. Because the generated HTML pages, stylesheet (`assets/style.css`), navigation script (`assets/app.js`), and client-side search payload (`assets/search_index.js`) are embedded into the `solix` binary at build time, developers can browse version-matched documentation offline via [`solix wiki`](../commands/wiki.md) without a local HTTP server or internet connection.
 
-To keep repository governance separate from end-user documentation, `collect_user_doc_sources` reads `docs/README.md` as the `"home"` landing page and recursively collects `.md` files exclusively from `USER_DOC_DIRS = ("guide", "architecture", "spec")`. Any path containing `guidelines` or `internals` is skipped, ensuring `docs/guidelines/` never leaks into the shipped portal (and there is no `docs/wiki/` source directory).
+To keep repository governance separate from end-user documentation, `collect_user_doc_sources` reads `docs/README.md` as the `"home"` landing page and recursively collects `.md` files exclusively from `USER_DOC_DIRS = ("guide", "architecture", "spec")`. Any path containing `guidelines` or `internals` is skipped, ensuring `docs/guidelines/` never leaks into the shipped portal.
 
 > [!NOTE]
 > CLI flags for viewing or exporting the portal (`[TOPIC]`, `--search`, `--no-open`, `--output`, `--path`) are specified in [`solix wiki`](../commands/wiki.md). Compile-time packing into `EMBEDDED_WIKI_DOCS_PACK` and runtime extraction into `$SOLIX_HOME/cache/` are detailed in [Embedded Assets](../cli/embedded_assets.md).
