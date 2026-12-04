@@ -17,6 +17,39 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 > [!IMPORTANT]
 > Two `RuntimeError` variants map onto existing numeric codes rather than allocating separate numbers: `RuntimeError::Exit { code: 0 }` maps to `R0000` (`Success`), and `RuntimeError::InvalidVTableAccess` maps to `R0006` (`InvalidCast`).
 
+## Quick Reference Matrix
+
+| Code | Variant | Exit Code | Catchable in `try`/`catch`? | Trigger Subsystem |
+| :--- | :--- | :---: | :---: | :--- |
+| [`R0000`](#r0000--success) | `Success` (also `Exit { code: 0 }`) | `0` | N/A | Execution / Normal Termination |
+| [`R0001`](#r0001--outofmemory) | `OutOfMemory` | `1` | No | Virtual Heap (`VirtualHeap`) |
+| [`R0002`](#r0002--stackoverflow) | `StackOverflow` | `2` | No | Call Stack (`VirtualMachine::push_frame`) |
+| [`R0003`](#r0003--dividebyzero) | `DivideByZero` | `3` | Yes | Arithmetic Execution (`Div*` / `Mod*`) |
+| [`R0004`](#r0004--indexoutofbounds) | `IndexOutOfBounds` | `4` | Yes | Arrays, Strings, Tuples & Register Access |
+| [`R0005`](#r0005--nullreferenceaccess) | `NullReferenceAccess` | `5` | Yes | Object/Array Dereference & Empty Call Stack |
+| [`R0006`](#r0006--invalidcast) | `InvalidCast` (also `InvalidVTableAccess`) | `6` | Yes | Dynamic Cast (`CastCheck`) & VTable Lookup |
+| [`R0007`](#r0007--functionnotfound) | `FunctionNotFound` | `7` | No | Call Dispatch & Symbol Resolution |
+| [`R0008`](#r0008--entrypointnotfound) | `EntryPointNotFound` | `8` | No | VM Startup (`run` / `invoke_entry`) |
+| [`R0009`](#r0009--invalidinstruction) | `InvalidInstruction` | `9` | No | Bytecode Decoder & Tier 1 Verifier |
+| [`R0010`](#r0010--invalidopcode) | `InvalidOpCode` | `10` | No | Bytecode Decoder & Tier 1 Verifier |
+| [`R0011`](#r0011--invalidfieldoffset) | `InvalidFieldOffset` | `11` | No | Safe-Mode Field Access & FFI Bridge |
+| [`R0012`](#r0012--invalidstaticoffset) | `InvalidStaticOffset` | `12` | No | Static Slot Access (`GetStatic` / `SetStatic`) |
+| [`R0013`](#r0013--binaryloaderror) | `BinaryLoadError` | `13` | No | Binary Loader, Relocation & Verifier |
+| [`R0014`](#r0014--userexception) | `UserException` | `14` | Yes (uncaught `throw`) | Exception Unwinder (`throw`) |
+| [`R0015`](#r0015--nativefunctionerror) | `NativeFunctionError` | `15` | No | Host Native & C-ABI FFI Callbacks |
+| [`R0016`](#r0016--securityviolation) | `SecurityViolation` | `16` | No | Sandbox Policy Enforcement |
+| [`R0017`](#r0017--typemismatch) | `TypeMismatch` | `17` | No | Instruction Operands, ARC Overflow & Host Bridge |
+| [`R0018`](#r0018--assertionfailed) | `AssertionFailed` | `18` | Yes | Guest `assert` Builtin |
+| [`R0019`](#r0019--memoryleak) | `MemoryLeak` | `19` | No | Shutdown Heap Audit (`verify_clean_memory`) |
+| [`R0020`](#r0020--invalidentrypointsignature) | `InvalidEntryPointSignature` | `20` | No | Entry Point Validation (`run` / `invoke_entry`) |
+| [`R0021`](#r0021--explicitexit) | `ExplicitExit` (`Exit { code != 0 }`) | `21` | No | Guest `exit(code)` Termination |
+| [`R0022`](#r0022--sharedlibraryerror) | `SharedLibraryError` | `22` | No | Native Library Loader (`dlopen` / symbol lookup) |
+| [`R0023`](#r0023--dependencyerror) | `DependencyError` | `23` | No | Package Dependency & SemVer Resolution |
+| [`R0024`](#r0024--duplicatesymboldefinition) | `DuplicateSymbolDefinition` | `24` | No | Multi-Binary Linker (`RuntimeContext::new`) |
+| [`R0025`](#r0025--nativelibrarychecksummismatch) | `NativeLibraryChecksumMismatch` | `25` | No | SHA-256 Native Library Verification |
+| [`R0026`](#r0026--invalidoperand) | `InvalidOperand` | `26` | No | Instruction & Native Operand Validation |
+| [`R0027`](#r0027--arraystoremismatch) | `ArrayStoreMismatch` | `27` | No | Covariant Reference Array Store Check |
+
 ## Execution & Termination Codes (`R0000`–`R0027`)
 
 ### `R0000` — `Success`

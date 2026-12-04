@@ -47,9 +47,36 @@ Standalone CLI execution uses `run()` or `execute()`. `run()` invokes `run_inter
 
 Host applications embedding Solix as a library use `invoke_entry(symbol, args)` instead. `invoke_entry` ensures `initialize_statics()` has run, resolves `symbol` via `context.resolve_entry_function_id`, verifies `public` visibility, restricts parameter and return types to primitives, `string`/`std.string`, or 1D arrays thereof (`R0020` on mismatch), checks `args.len() == func.param_count`, pushes the frame, executes `run_loop(target_depth)`, and returns `last_return_value` without tearing down `static_slots`.
 
+### End-to-End Rust Embedding Example
+
+```rust
+use solix_runtime::{
+    JitMode, RuntimeContext, RuntimeError, RuntimeOptions, Value, VirtualMachine,
+};
+
+pub fn run_embedded_calculator(binary_path: &str) -> Result<Value, RuntimeError> {
+    let runtime_options = RuntimeOptions::default()
+        .with_binary_path(binary_path)
+        .with_heap_size(16 * 1024 * 1024)
+        .with_jit_mode(JitMode::Tiered);
+
+    let runtime_context = RuntimeContext::new(runtime_options)?;
+    let mut virtual_machine = VirtualMachine::new_initialized(runtime_context)?;
+
+    let computed_value = virtual_machine.invoke_entry(
+        "Calculator::add",
+        &[Value::I32(20), Value::I32(22)],
+    )?;
+
+    virtual_machine.shutdown()?;
+    virtual_machine.verify_clean_memory()?;
+    Ok(computed_value)
+}
+```
+
 ## ARC Release, Cycle Collection & Telemetry
 
-`VirtualMachine::release_reference(addr)` performs iterative, worklist-driven ARC decrements without host stack recursion. Immortal blocks (`ref_count == MAX_REF_COUNT`) are skipped. When `ref_count > 1`, it decrements the count and—if `cycle_collector_enabled` and `can_contain_references(header.tag)`—marks the block `GcColor::Purple`, pushes it to `purple_buffer`, and triggers `collect_cycles()` whenever `purple_buffer.len() >= cycle_threshold`. When `ref_count` hits `0`, `ObjectPod` blocks take `deallocate_pod_fast`, while `Object`, `ArrayRef`, `Tuple`, and `Closure` blocks execute any guest destructor (`active_destructors` guards against re-entrant cycles), enqueue child `Value::Ref` addresses onto `release_worklist`, and deallocate the block.
+`VirtualMachine::release_reference(addr)` executes iterative, worklist-driven ARC decrements (`release_worklist`), skipping immortal blocks, suspecting decremented reference-bearing blocks for cycle collection, taking `deallocate_pod_fast` for `ObjectPod` blocks, and running guarded `~ClassName()` destructors before freeing zero-refcount objects; see [Deterministic Automatic Reference Counting (ARC)](../memory/arc.md) for the normative worklist, destructor re-entrancy (`active_destructors`), and `WeakTracker` protocol.
 
 During `collect_cycles()`, if any reclaimed cyclic `Object` defines a destructor, `VirtualMachine` shields the cycle batch by setting `ref_count = 1`, `GcColor::Black`, and inserting all batch addresses into `active_destructors`, temporarily restores trial-decremented edges to surviving external objects, runs each destructor, releases external children, and force-deallocates the batch.
 

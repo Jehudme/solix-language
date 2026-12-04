@@ -36,11 +36,44 @@ When a `BlockTag::Object` reaches `ref_count == 0`, `Vm::release_reference` read
 
 If the destructor traps or throws an uncaught error, `current_addr` is removed from `active_destructors`, `release_worklist` is cleared and restored, and the error propagates cleanly. Once `~ClassName()` completes, `Vm::release_reference` pushes all non-zero `Value::Ref` child addresses from `reference_field_offsets` onto `release_worklist` and calls `self.heap.deallocate(current_addr)` before removing `current_addr` from `active_destructors`. For non-object reference containers (`BlockTag::ArrayRef`, `BlockTag::Tuple`, and `BlockTag::Closure`), their element or capture slots are similarly pushed onto `release_worklist` prior to `deallocate`.
 
+```text
+release_reference(root_addr)  ──►  take self.release_worklist, push(root_addr)
+  │
+  └── while let Some(addr) = worklist.pop()
+        ├─ rc == MAX_REF_COUNT ──────────────────────────────► skip (immortal)
+        ├─ rc > 1 ──► rc -= 1 ──► [CC enabled & ref-bearing?] ► paint Purple, push purple_buffer
+        └─ rc == 1 (hit 0):
+             ├─ ObjectPod ───────────────────────────────────► deallocate_pod_fast(addr)
+             ├─ addr in active_destructors ──────────────────► skip (re-entrancy guard!)
+             └─ Object (with ~ClassName()) / Container:
+                  1. active_destructors.insert(addr)          [if destructor exists]
+                  2. run ~ClassName(this = addr)              [on trap: remove guard & restore worklist]
+                  3. push non-zero child Value::Ref addresses onto release_worklist (iterative, no host recursion)
+                  4. heap.deallocate(addr)  +  active_destructors.remove(addr)
+```
+
 ## Non-Owning `weak` Fields & `FLAG_WEAK` Generation Checks
 
 To break ownership cycles deterministically without relying solely on the cycle collector, Solix supports `weak` object fields ([`weak` modifier](../../language/modifiers/weak.md)). At the bytecode level, field instructions carry `solix_common::bytecode::instruction::FLAG_WEAK` (`1`) in their flags byte. Writing to a `weak` field bypasses `inc_ref` on the target object and registers the slot in `VirtualHeap::record_weak_slot(owner_addr, slot_addr, target_addr)`.
 
 `WeakTracker` assigns each live target address a unique, non-zero 64-bit generation counter (`next_generation`, wrapping safely with `.max(1)`). Reading a `weak` field invokes `VirtualHeap::validate_weak_slot(slot_addr, raw_target_addr)`. If the target object has already been freed—or even if its heap address was immediately recycled for a newly allocated object with a different generation token—`validate_weak_slot` returns `false`, clears the stale slot metadata, and the VM materializes `Value::Null` instead of a dangling reference.
+
+```text
+Weak Write (FLAG_WEAK):  owner.weak_field = target (addr = 0x0200)
+  ├─ live_targets[0x0200]    := gen 42  (assigned from monotonic 64-bit next_generation, >= 1)
+  └─ slot_generations[slot]  := (0x0200, gen 42)   [no inc_ref on target]
+
+Case A — Live Weak Read (validate_weak_slot(slot, 0x0200)):
+  slot_generations[slot] == (0x0200, 42)
+  AND live_targets[0x0200] == Some(42)
+  AND header(0x0200).tag != Raw && ref_count > 0  ──► VALID  ──► returns Value::Ref(0x0200)
+
+Case B — Freed Target or Recycled Address (ABA Prevention):
+  1. Target at 0x0200 freed     ──► invalidate_weak_on_free_cold removes live_targets[0x0200]
+  2. (Optional) New object allocated at same 0x0200 ──► receives fresh gen 43 (or absent from live_targets)
+  3. Weak read checks live_targets[0x0200] != Some(42) ──► MISMATCH
+     ──► clears slot_generations[slot] ──► returns Value::Null (no dangling pointer)
+```
 
 ---
 

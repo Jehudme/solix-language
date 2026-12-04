@@ -21,21 +21,21 @@ At the start of a JIT invocation (`try_invoke_jit` or `try_run_entry_jit`), the 
 
 ## `JitContext` Layout & Heap Synchronization Protocol
 
-`JitContext` is marked `#[repr(C)]` so Cranelift codegen can compute exact field offsets using `std::mem::offset_of!`:
+`JitContext` is marked `#[repr(C)]` so Cranelift codegen can compute exact field offsets using `std::mem::offset_of!`. On 64-bit JIT targets (`x86_64` and `aarch64`), `size_of::<JitContext>() == 80` bytes (including 6 bytes of alignment padding at `+0x42..+0x47` before `pending_trap`):
 
-| Field | Type | Role in JIT Execution |
-| :--- | :--- | :--- |
-| `heap_ptr` | `*mut u8` | Base pointer of `vm.heap.buffer` (offset `0`, loaded directly by `BlockOptState`) |
-| `heap_len` | `usize` | Total byte length of `vm.heap.buffer` |
-| `vm_ptr` | `*mut VirtualMachine` | Back-pointer to the active `VirtualMachine` instance |
-| `static_size` | `usize` | Byte size of the static data region preceding the bump arena |
-| `bump_cursor` | `usize` | Current bump-allocator offset relative to `static_size` |
-| `bump_limit` | `usize` | Upper bound of the pre-zeroed bump region safe for inline JIT allocation |
-| `jit_alloc_count` | `u64` | Number of inline JIT allocations performed since the last `sync_to_vm` |
-| `jit_alloc_bytes` | `usize` | Total bytes bump-allocated inline since the last `sync_to_vm` |
-| `has_trap` | `u8` | Non-zero (`1`) when a `VmTrap` has been raised and JIT execution must unwind |
-| `cycle_collector_enabled` | `u8` | Mirrors `vm.cycle_collector_enabled` (`1` disables inline `DecRef` fast path) |
-| `pending_trap` | `Option<VmTrap>` | Rust-side trap payload inspected by `try_invoke_jit` on return |
+| Offset (64-bit) | Field | Type | Role in JIT Execution |
+| :--- | :--- | :--- | :--- |
+| `+0x00` (`0`) | `heap_ptr` | `*mut u8` | Base pointer of `vm.heap.buffer` (loaded directly by `BlockOptState`) |
+| `+0x08` (`8`) | `heap_len` | `usize` | Total byte length of `vm.heap.buffer` |
+| `+0x10` (`16`) | `vm_ptr` | `*mut VirtualMachine` | Back-pointer to the active `VirtualMachine` instance |
+| `+0x18` (`24`) | `static_size` | `usize` | Byte size of the static data region preceding the bump arena |
+| `+0x20` (`32`) | `bump_cursor` | `usize` | Current bump-allocator offset relative to `static_size` |
+| `+0x28` (`40`) | `bump_limit` | `usize` | Upper bound of the pre-zeroed bump region safe for inline JIT allocation |
+| `+0x30` (`48`) | `jit_alloc_count` | `u64` | Number of inline JIT allocations performed since the last `sync_to_vm` |
+| `+0x38` (`56`) | `jit_alloc_bytes` | `usize` | Total bytes bump-allocated inline since the last `sync_to_vm` |
+| `+0x40` (`64`) | `has_trap` | `u8` | Non-zero (`1`) when a `VmTrap` has been raised and JIT execution must unwind |
+| `+0x41` (`65`) | `cycle_collector_enabled` | `u8` | Mirrors `vm.cycle_collector_enabled` (`1` disables inline `DecRef` fast path) |
+| `+0x48` (`72`) | `pending_trap` | `Option<VmTrap>` | Niche-optimized Rust trap payload (`Box<RuntimeError>`) inspected by `try_invoke_jit` on return |
 
 When `JitContext::from_vm(vm)` calls `refresh_heap(vm)`, it sets `bump_limit` to `vm.heap.buffer.len().saturating_sub(static_size)` **only** when `static_size + vm.heap.bump_cursor >= vm.heap.high_water_zeroed()`. If `bump_cursor` lies below `high_water_zeroed()`, `bump_limit` is clamped to `bump_cursor`, forcing allocations onto `rt_alloc_object` / `rt_alloc_array` so inline JIT allocation never skips zero-initialization on reused or dirty heap regions ([Virtual Heap](../../memory/virtual_heap.md)).
 
@@ -43,14 +43,32 @@ Before any slow-path helper touches `vm.heap`, it calls `ctx.sync_to_vm(vm)`, wh
 
 ---
 
-## `solix_rt_*` Slow-Path Trampolines
+## `solix_rt_*` Slow-Path Trampolines (20)
 
-`JitEngine::try_new` registers 20 `extern "C"` helper symbols with `JITBuilder` and declares their Cranelift signatures in `declare_runtime_symbols`:
+`JitEngine::try_new` registers 20 `extern "C"` helper symbols with `JITBuilder` and declares their Cranelift signatures in `declare_runtime_symbols`. Every trampoline receives `ctx_ptr: *mut JitContext` as parameter `0`:
 
-- **Allocation & ARC:** `rt_alloc_object` and `rt_alloc_array` sync bump state, delegate to `alloc_object_trap` / `alloc_array_trap` (validating `array_len >= 0` first), and refresh the heap. `rt_inc_ref` delegates to `inc_ref_inline`. `rt_dec_ref` validates `8 <= addr <= vm.heap.buffer.len()`, decrements refcounts in-place when `1 < rc < MAX_REF_COUNT` (pushing purple candidates via `vm.push_purple_candidate_cold` if cycle collection is enabled on reference-bearing tags), and invokes `vm.release_reference_cold(addr)` when `rc == 1`.
-- **Static, Constant & Heap Fallbacks:** `rt_get_static` and `rt_set_static` read/write 64-bit static slots via `vm.heap`. `rt_load_const` converts `vm.const_pool_cache[binary_id][pool_idx]` into raw 64-bit JIT bits. `rt_set_field_ref`, `rt_get_array_slow`, and `rt_set_array_slow` sync the heap and delegate to `vm.jit_set_field_ref`, `vm.jit_get_array_slow`, and `vm.jit_set_array_slow` for ARC write barriers, string indexing, and polymorphic arrays. `rt_string_eq` performs fast pointer/null checks followed by `vm.heap.read_string` UTF-8 comparison.
-- **Calls & Dynamic Resolution:** `rt_call_slow`, `rt_call_symbol_slow`, `rt_call_virtual_slow`, and `rt_call_interface_slow` marshal up to four `u64` arguments onto `vm.register_stack` via `marshal_jit_args` using a 2-bit-per-argument `arg_types_mask`, resolve the target (`vm.jit_resolve_symbol_call`, `vm.jit_resolve_virtual`, `vm.jit_resolve_interface`), and invoke `dispatch_func_from_jit_slow`. That dispatcher attempts `try_invoke_jit` if the callee is itself JIT-eligible, or falls back to `vm.dispatch_call_slow` + `vm.run_fast_trap::<false, false>(base_depth)`. `finish_jit_slow_return` converts `vm.last_return_value` into raw JIT bits, truncates `vm.register_stack`, and refreshes the heap. Separately, `rt_resolve_jit_virtual_fn` and `rt_resolve_jit_interface_fn` resolve vtable/itable slots and call `resolve_jit_target_ptr` to return a compiled `*const u8` pointer for `call_indirect` (or null to trigger the slow call path).
-- **Trap Helpers:** `rt_trap_null`, `rt_trap_div_zero`, and `rt_trap_oob` call `ctx.set_trap(...)`, setting `has_trap = 1` and storing `VmTrap::null_reference()`, `VmTrap::divide_by_zero()`, or `VmTrap::index_out_of_bounds(idx, len)`.
+| Symbol | C-ABI Signature (`extern "C"`) | Behavior Summary |
+| :--- | :--- | :--- |
+| `solix_rt_alloc_object` | `(*mut JitContext, vtable_id: u32, size: u32, is_pod: u8) -> u32` | Syncs bump state, delegates to `alloc_object_trap` (`ObjectPod` if `is_pod != 0`), refreshes heap, returns payload address (`0` on trap). |
+| `solix_rt_alloc_array` | `(*mut JitContext, array_len: i32, elem_size: u32, type_tag: u32, vtable_id: u32) -> u32` | Syncs bump state, traps `IndexOutOfBounds` if `array_len < 0`, delegates to `alloc_array_trap`, refreshes heap. |
+| `solix_rt_inc_ref` | `(*mut JitContext, addr: u32)` | No-op for `addr == 0`; delegates to `inc_ref_inline` and records any overflow trap. |
+| `solix_rt_dec_ref` | `(*mut JitContext, addr: u32)` | Validates `8 <= addr <= heap_len`; decrements in-place when `1 < rc < MAX_REF_COUNT` (pushing purple candidates via `push_purple_candidate_cold`), or syncs and calls `release_reference_cold(addr)` when `rc == 1`. |
+| `solix_rt_get_static` | `(*mut JitContext, abs_offset: u32) -> u64` | Reads a 64-bit static slot via `vm.heap.read_u64(abs_offset)`; sets trap and returns `0` on error. |
+| `solix_rt_set_static` | `(*mut JitContext, abs_offset: u32, raw_val: u64)` | Writes a 64-bit static slot via `vm.heap.write_u64(abs_offset, raw_val)`. |
+| `solix_rt_load_const` | `(*mut JitContext, binary_id: u32, pool_idx: u32) -> u64` | Converts `vm.const_pool_cache[binary_id][pool_idx]` into raw 64-bit JIT register bits. |
+| `solix_rt_call_slow` | `(*mut JitContext, func_id: u32, args_ptr: *const u64, arg_count: u32, out_ptr: *mut u64, arg_types_mask: u32, ret_type_code: u32) -> u8` | Syncs heap, marshals args onto `register_stack` using 2-bit-per-arg `arg_types_mask`, dispatches `func_id` via JIT or interpreter (`dispatch_func_from_jit_slow`), writes `*out_ptr`, refreshes heap; returns `1` on trap/halt, `0` on success. |
+| `solix_rt_call_symbol_slow` | `(*mut JitContext, binary_id: u32, sym_idx: u32, args_ptr: *const u64, arg_count: u32, out_ptr: *mut u64, arg_types_mask: u32, ret_type_code: u32) -> u8` | Same marshaling protocol as `solix_rt_call_slow`, resolving target via `vm.jit_resolve_symbol_call` (handling builtins and dynamic symbols). |
+| `solix_rt_call_virtual_slow` | `(*mut JitContext, raw_target: u32, args_ptr: *const u64, arg_count: u32, out_ptr: *mut u64, arg_types_mask: u32, ret_type_code: u32) -> u8` | Marshals receiver + args, resolves vtable slot via `vm.jit_resolve_virtual(obj_addr, raw_target as u16)`, and dispatches via `dispatch_func_from_jit_slow`. |
+| `solix_rt_call_interface_slow` | `(*mut JitContext, target: u32, args_ptr: *const u64, arg_count: u32, out_ptr: *mut u64, arg_types_mask: u32, ret_type_code: u32) -> u8` | Marshals receiver + args, resolves itable slot via `vm.jit_resolve_interface(obj_addr, target as u16)`, and dispatches via `dispatch_func_from_jit_slow`. |
+| `solix_rt_resolve_jit_virtual_fn` | `(*mut JitContext, obj_addr: u32, raw_target: u32, arg_count: u32) -> *const u8` | Resolves vtable target and returns a compiled JIT code pointer via `resolve_jit_target_ptr` for `call_indirect` (or null to fall back to `solix_rt_call_virtual_slow`). |
+| `solix_rt_resolve_jit_interface_fn` | `(*mut JitContext, obj_addr: u32, target: u32, arg_count: u32) -> *const u8` | Resolves itable target and returns a compiled JIT code pointer via `resolve_jit_target_ptr` for `call_indirect` (or null to fall back to `solix_rt_call_interface_slow`). |
+| `solix_rt_set_field_ref` | `(*mut JitContext, obj_addr: u32, offset: u32, new_addr: u32, is_move: u8)` | Syncs heap, runs `vm.jit_set_field_ref` to enforce ARC retain/release write barriers (or ownership transfer when `is_move != 0`), refreshes heap. |
+| `solix_rt_get_array_slow` | `(*mut JitContext, arr_addr: u32, index_i64: i64, expected_ty_code: u32) -> u64` | Delegates to `vm.jit_get_array_slow` for strings, boxed types, or reference arrays and converts the element into raw 64-bit JIT bits. |
+| `solix_rt_set_array_slow` | `(*mut JitContext, arr_addr: u32, index_i64: i64, raw_val: u64, val_ty_code: u32, is_move: u8)` | Syncs heap, reconstructs `Value`, delegates to `vm.jit_set_array_slow` (covariant checks + ARC barriers), refreshes heap. |
+| `solix_rt_string_eq` | `(*mut JitContext, left_addr: u32, right_addr: u32) -> u8` | Fast-paths pointer equality and null checks, then compares UTF-8 bytes via `vm.heap.read_string`; returns `1` if equal, `0` otherwise. |
+| `solix_rt_trap_null` | `(*mut JitContext)` | Sets `has_trap = 1` and stores `VmTrap::null_reference()` in `pending_trap`. |
+| `solix_rt_trap_div_zero` | `(*mut JitContext)` | Sets `has_trap = 1` and stores `VmTrap::divide_by_zero()` in `pending_trap`. |
+| `solix_rt_trap_oob` | `(*mut JitContext, idx: i64, len: usize)` | Sets `has_trap = 1` and stores `VmTrap::index_out_of_bounds(idx, len)` in `pending_trap`. |
 
 > [!CAUTION]
 > Every JIT call site that invokes a `solix_rt_*` helper or another JIT function emits `emit_trap_return_check`, loading `JitContext.has_trap` and returning `0` immediately when non-zero. Without this check, a trapped callee would continue executing stale instructions in the caller.

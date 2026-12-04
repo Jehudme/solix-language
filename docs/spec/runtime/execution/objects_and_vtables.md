@@ -29,15 +29,24 @@ At load time, `RuntimeContext` flattens each `CompiledClass`'s single-inheritanc
 
 Runtime type checks (`Instanceof` and `CastCheck`) invoke `VirtualMachine::is_instance_of(current_vtable_id, target_vtable_id)`, which walks the parent `vtable_id` chain until it matches `target_vtable_id` or reaches the root. A failing `CastCheck` raises `R0006` (`InvalidCast`), while missing vtable or interface slots raise `R0007` (`FunctionNotFound`).
 
-## 3. `ArrayInstance`, `TupleInstance` & `Closure` Layouts
+## 3. `ArrayInstance`, `TupleInstance`, `Closure` & `String` Byte Layouts
 
-Each non-class aggregate payload also opens with an 8-byte header:
+Every heap payload referenced by `Value::Ref(addr)` is preceded by its 8-byte ARC [`BlockHeader`](../memory/object_layout.md) at `[-8..0)`. Aggregate payloads (`ObjectInstance`, `ArrayInstance`, `TupleInstance`, `Closure`) open with an 8-byte type header at `[+0..+8)` and place their body at `+8..`, while `String` stores UTF-8 bytes directly from `+0`:
 
 ```text
-ObjectInstance  (+0: vtable_id: u32 | +4: reserved: u32 | +8: fields...)
-ArrayInstance   (+0: length: u32    | +4: elem_size: u8, ..., +7: elem_type_tag: u8 | +8: elements...)
-TupleInstance   (+0: length: u32    | +4: slot_stride: u32 | +8: slots...)
-Closure         (+0: function_id: u32 | +4: capture_count: u32 | +8: captures...)
+Offset:  -8              -4               0               +4              +8              +16             +24
+        +----------------+----------------+----------------+----------------+-------------------------------...
+Object  |  size (u32)    | tag_and_ref    | vtable_id (u32)| reserved (u32) | instance fields (+8..)
+        +----------------+----------------+----------------+--+-----+--+----+-------------------------------...
+ArrayRef|  size (u32)    | tag_and_ref    |  length (u32)  |es| vt  |tt| elements (+8 .. +8 + len*es)
+        +----------------+----------------+----------------+--+-----+--+----+----------------+----------------+
+Tuple   |  size (u32)    | tag_and_ref    |  length (u32)  | stride = 16    | slot[0].tag(8B)| slot[0].val(8B)| ...
+        +----------------+----------------+----------------+----------------+----------------+----------------+
+Closure |  size (u32)    | tag_and_ref    | function_id    | capture_count  | cap[0].tag(8B) | cap[0].val(8B) | ...
+        +----------------+----------------+----------------+----------------+----------------+----------------+
+String  | byte_len (u32) | tag_and_ref    | UTF-8 bytes directly at +0 .. +byte_len (no 8B payload header)
+        +----------------+----------------+-----------------------------------------------------------------...
+         ArrayRef +4..+8: es = elem_size (u8 @ +4), vt = elem vtable_id (u16 @ +5..+7), tt = elem_type_tag (u8 @ +7)
 ```
 
 **`ArrayInstance` (`ARRAY_HEADER_PAYLOAD_SIZE = 8`):** `AllocArray` allocates `8 + length * elem_size` bytes on `VirtualHeap` using `BlockTag::ArrayRef` (alongside the typed primitive array block tags `BlockTag::ArrayU8`, `BlockTag::ArrayI32`, `BlockTag::ArrayI64`, and `BlockTag::ArrayF64` defined in `layout.rs`). Offset `+0` holds the 32-bit element count (read by `ArrayLength`), `+4` stores `elem_size`, `+5..+7` stores the element `vtable_id` for reference arrays, and `+7` stores `elem_type_tag` (for example, tag `13` for `String` reference arrays). `GetArray` and `SetArray` verify `0 <= index < length`, trapping with `R0004` (`IndexOutOfBounds`) on out-of-range indices and `R0027` (`ArrayStoreMismatch`) on incompatible reference stores.
