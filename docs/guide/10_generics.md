@@ -1,9 +1,17 @@
 # 10. Generics
 
 > [!TIP]
-> Parameterize classes, interfaces, type aliases, and methods cleanly with `<TypeParam>`. The compiler monomorphizes every concrete instantiation at compile time. See [Generic Spec](../spec/language/statements/declarations/generic.md) and [Monomorphizer Spec](../spec/compilation/pipeline/optimizer/monomorphizer.md).
+> Parameterize classes, interfaces, type aliases, and methods with `<TypeParam>` to write reusable, strongly typed abstractions without runtime boxing overhead. For formal constraint rules and compile-time instantiation details, see the [Generic Specification](../spec/language/statements/declarations/generic.md) and [Monomorphizer Specification](../spec/compilation/pipeline/optimizer/monomorphizer.md).
 
-## Showcase
+## 1. Type-Safe Reuse via Monomorphization
+
+Generic declarations in Solix accept one or more descriptive type parameters inside angle brackets, such as `Pair<FirstType, SecondType>`. Rather than erasing type arguments to a universal base object at runtime, the Solix compiler monomorphizes every concrete instantiation (such as `Pair<string, int32>` or `List<int32>`) during compilation.
+
+Monomorphization preserves static type checking across fields, constructors, and method returns while emitting specialized bytecode without extra boxing allocations. By convention (`GL-0011`), Solix uses descriptive multi-character names like `FirstType` and `SecondType` instead of single-letter placeholders so generic signatures remain self-documenting.
+
+## 2. Showcase: Custom Generic Class & `List<int32>`
+
+The example below defines a generic `Pair<FirstType, SecondType>` container and combines it with `solix.collections.List<int32>` from the standard library:
 
 ```solix
 package guide.generics;
@@ -32,7 +40,8 @@ public class Main {
 }
 ```
 
----
+> [!NOTE]
+> Standard generic containers (`List<ElementType>`, `Map<KeyType, ValueType>`, `Set<ElementType>`) are documented in [Solixlib Collections](../spec/solixlib/collections/README.md).
 
 ## Next & Further Reading
 - Next Tutorial: [Native Extensions in Rust](11_native_rust.md)

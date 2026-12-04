@@ -1,9 +1,17 @@
 # 08. Error Handling
 
 > [!TIP]
-> Throw typed exception classes inheriting from `solix.core.Exception`, catch them in `try`/`catch`/`finally` blocks, or assert invariants cleanly. See [Runtime Unwinding](../spec/runtime/memory/unwinding.md).
+> Solix reports recoverable runtime failures with typed exception classes inheriting from `solix.core.Exception`, handled via `try`, `catch`, and `finally` blocks alongside `assert(...)` invariant checks. For the full exception hierarchy and VM unwinding mechanics, see [Runtime Unwinding](../spec/runtime/memory/unwinding.md).
 
-## Showcase
+## 1. Throwing & Catching Typed Exceptions
+
+When a method encounters invalid input or an unrecoverable state, `throw` raises an instance of `solix.core.Exception` or one of its standard subclasses such as `IllegalArgumentException`. Control transfers immediately to the nearest enclosing `catch` handler whose declared exception type matches the thrown object.
+
+A `finally` block executes unconditionally whether the `try` body completes normally, returns early, or unwinds through a `catch` clause. While unwinding frames, the Solix VM still runs ARC reference decrements and `~ClassName()` destructors on every local object leaving scope so resources are never leaked on error paths. You can inspect the formal grammar and unwinding contract in the [`try` Statement Specification](../spec/language/statements/control_flow/try.md) and [Runtime Unwinding](../spec/runtime/memory/unwinding.md).
+
+## 2. Showcase: Checked Division & `assert`
+
+The program below validates a divisor before dividing, catches the resulting `IllegalArgumentException`, guarantees cleanup inside `finally`, and verifies a runtime invariant with `assert`:
 
 ```solix
 package guide.errors;
@@ -35,7 +43,8 @@ public class Main {
 }
 ```
 
----
+> [!NOTE]
+> Standard library exception types such as `IllegalArgumentException`, `NullPointerException`, and `IndexOutOfBoundsException` are cataloged in [Solixlib Exceptions](../spec/solixlib/core/exceptions.md).
 
 ## Next & Further Reading
 - Next Tutorial: [Functions & Lambdas](09_functions_and_lambdas.md)

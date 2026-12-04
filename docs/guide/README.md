@@ -3,6 +3,10 @@
 > [!TIP]
 > These guides are hands-on tutorials designed to get you productive quickly. For full grammars, flags, internal algorithms, or API contracts, follow the links into [Architectures](../architecture/README.md) and [Specifications](../spec/README.md).
 
+The `docs/guide/` track provides a progressive, task-oriented onboarding path for new Solix developers. Each tutorial focuses on practical workflows and minimal, runnable examples—starting with toolchain installation and everyday CLI commands, moving through core language syntax and object-oriented patterns, and finishing with native FFI extensions in Rust and C.
+
+To keep each lesson concise and approachable, these guides intentionally avoid duplicating formal EBNF grammars, exhaustive CLI flag matrices, bytecode layouts, or ABI internals. Whenever you are ready to inspect the exact rules behind a feature, follow the contextual links inside each guide into the [Architecture Monographs](../architecture/README.md) for system-wide explanations or the [Specifications Index](../spec/README.md) for normative contracts.
+
 ## Learning Path
 
 | # | Guide | Focus | Deep Reference |
@@ -20,6 +24,7 @@
 | 11 | [Native Extensions in Rust](11_native_rust.md) | Authoring a native library with `solix-ffi` | [Rust FFI SDK](../spec/runtime/ffi/rust_sdk.md) |
 | 12 | [Native Extensions in C](12_native_c.md) | Authoring a native library with `solix_ffi.h` | [C FFI SDK](../spec/runtime/ffi/c_sdk.md) |
 
-## Further Navigation
+## Next & Further Reading
 - [Master Documentation Hub](../README.md)
 - [Architectures Index](../architecture/README.md)
+- [Specifications Index](../spec/README.md)

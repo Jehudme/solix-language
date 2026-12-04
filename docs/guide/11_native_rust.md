@@ -1,18 +1,22 @@
 # 11. Native Extensions in Rust (`solix-ffi`)
 
 > [!TIP]
-> Build native shared libraries in Rust using `solix-ffi` and package them seamlessly with `solix build`. For full C-ABI tags, VM context accessors, and safe marshalers, see [Rust FFI SDK Spec](../spec/runtime/ffi/rust_sdk.md) and [Native Builders Spec](../spec/compilation/bundling/native_builders.md).
+> Build high-performance native shared libraries in Rust using `solix-ffi` and package them automatically with `solix build`. For full C-ABI value tags, VM context accessors, and marshaling helpers, see the [Rust FFI SDK Spec](../spec/runtime/ffi/rust_sdk.md) and [Native Builders Spec](../spec/compilation/bundling/native_builders.md).
 
-## Step 1: Scaffold a Project with a Rust Native Companion
+## 1. Scaffold a Project with a Rust Native Companion
+
+Running `solix new` with `--native rust` generates a standard Solix application alongside a dual-mode Rust Cargo `cdylib` crate under `natives/`:
 
 ```bash
 solix new rust_plugin_demo --native rust
 cd rust_plugin_demo
 ```
 
-This creates `manifest.yaml`, `src/main.slx`, and `natives/rust_plugin_demo/` with a Cargo `cdylib` configured for `solix-ffi`.
+This creates `manifest.yaml`, `src/main.slx`, and `natives/rust_plugin_demo/` configured with `solix-ffi` behind a `solix-native` Cargo feature. Keeping the FFI bridge behind `#[cfg(feature = "solix-native")]` lets you test your core Rust logic with `cargo test` while `solix build` automatically enables the feature when compiling the shared library for your `.slxp` package.
 
-## Step 2: Declare Native Methods in `src/main.slx`
+## 2. Declare Native Methods in `src/main.slx`
+
+On the Solix side, mark each foreign method with `native` and omit its body. The compiler records the qualified symbol name (`"MathBridge::add_numbers"`) in the bytecode module so the VM can resolve it against the loaded native library at startup:
 
 ```solix
 package rust_plugin_demo;
@@ -32,9 +36,9 @@ public class Main {
 }
 ```
 
-## Step 3: Export the Symbol via `solix_export!` in Rust
+## 3. Export the Symbol via `solix_export!` in Rust
 
-Inside `natives/rust_plugin_demo/src/lib.rs`:
+Inside `natives/rust_plugin_demo/src/lib.rs`, each exported entry point receives the VM context pointer, a pointer to an array of 16-byte `SolixCValue` arguments, the argument count, and an `out_error` slot. Checking `arg_count` and `arguments.is_null()` before dereferencing ensures the native boundary never reads out of bounds, and `solix_export!` generates the `solix_register_natives` symbol expected by the Solix runtime:
 
 ```rust
 use solix_ffi::{SolixCValue, solix_export};
@@ -45,7 +49,7 @@ pub unsafe extern "C-unwind" fn native_add_numbers(
     _vm_ctx: *mut c_void,
     arguments: *const SolixCValue,
     arg_count: u32,
-    _out_err: *mut SolixCValue,
+    _out_error: *mut SolixCValue,
 ) -> SolixCValue {
     if arg_count < 2 || arguments.is_null() {
         return SolixCValue::from_i32(0);
@@ -60,14 +64,17 @@ solix_export! {
 }
 ```
 
-## Step 4: Build & Execute
+> [!NOTE]
+> The 16-byte `SolixCValue` layout and error-propagation contract are shared across Rust and C backends; see the [ABI Contract](../spec/runtime/ffi/abi_contract.md) when passing strings, arrays, or raising Solix exceptions from native code.
+
+## 4. Build & Execute
+
+Compile both the Rust `cdylib` and the Solix bytecode into a single `.slxp` package, then run it in the VM:
 
 ```bash
 solix build
 solix run package build/release/rust_plugin_demo.slxp
 ```
-
----
 
 ## Next & Further Reading
 - Next Tutorial: [Native Extensions in C](12_native_c.md)
