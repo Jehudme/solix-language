@@ -19,6 +19,41 @@ Solix enforces strict directory isolation between incremental build caches (`bui
 
 Alongside the native Rust orchestrator in `build.rs`, the repository ships a two-tier Python build engine at `crates/solix-toolchain/assets/scripts/solix_build.py`. Tier 1 exposes composable build primitives (`load_manifest`, `prepare_staging_dirs`, `detect_native_projects`, `compile_rust_project`) with `BuildError` diagnostic panels, while Tier 2 (`auto_build`) implements turnkey multi-target orchestration with Zig (`cargo-zigbuild`), `cargo-xwin`, and system cross-linkers for legacy build-script integrations.
 
+## Build Pipeline Overview & Workspace Layout
+
+```mermaid
+flowchart TD
+    Manifest["manifest.yaml + CLI BuildArgs"] --> Resolve["Resolve Profile & Discover Native Entries"]
+    Resolve --> P0["Phase 0: verify_build_environment (Docker daemon + cross check)"]
+    P0 -- "--check-env" --> DoneCheck["Exit 0 (Environment OK)"]
+    P0 --> Wipe["Wipe & Recreate build/{profile}/stage/ (preserve build/.cache/)"]
+    Wipe --> P1["Phase 1: pre_compile hooks & precompiled libraries check"]
+    P1 --> P2["Phase 2: Cargo/CMake natives -> stage/bin/{triple}/, copy bin/ & resources/, stage dep natives"]
+    P2 --> P3["Phase 3: Solix Compiler -> stage/binaries.slxb (+ optional .slxasm outside stage)"]
+    P3 --> P4["Phase 4: SHA-256 hash stage/bin/ -> rewrite binaries.slxb + slim stage/manifest.yaml"]
+    P4 --> P5["Phase 5: Pack build/{profile}/{name}.slxp & mirror .slxarc"]
+    P5 --> P6["Phase 6: post_compile hooks & optional --install to package store"]
+```
+
+```text
+<project_root>/build/
+├── .cache/                              # Persistent across builds (incremental speed)
+│   ├── cargo-docker/                    # Shared Cargo target cache for cross containers
+│   ├── cmake-docker/                    # Persistent CMake/dockcross build trees
+│   └── cross/
+│       └── Cross.<entry>.<triple>.toml  # Generated Cross.toml overrides (CROSS_CONFIG)
+└── <profile>/                           # e.g. release/, debug/, test/
+    ├── <name>.slxp                      # Final packaged archive (Stored for debug/test, Deflated otherwise)
+    ├── <name>.slxarc                    # Mirror copy of <name>.slxp for archive compatibility
+    ├── <name>.slxasm                    # Optional disassembly (copied out, never packed into .slxp)
+    └── stage/                           # Ephemeral: wiped & recreated on every build
+        ├── manifest.yaml                # Slim single-profile manifest + native_library_checksums
+        ├── binaries.slxb                # Compiled Solix bytecode (+ embedded checksums)
+        ├── bin/
+        │   └── <target_triple>/         # Native .so/.dll/.dylib + staged dependency libs
+        └── resources/                   # Non-dotfile assets copied from project_root/resources/
+```
+
 ## Manifest Resolution & Workspace Isolation
 
 Execution begins in `execute_build` by canonicalizing `BuildArgs::path` via `solix_common::canonicalize_host_path`, which also strips Windows verbatim path prefixes (`\\?\` and `\\?\UNC\`) so downstream tools such as CMake and MSBuild receive standard host paths. The builder locates the manifest via `find_manifest_path(&project_root)`, parses it into `ProjectManifest`, and resolves the active profile name in `resolve_cli_profile`: explicit `--profile <name>` takes precedence, followed by `--release`, `--test`, `--debug`, and finally `"release"` when no flag is supplied. Calling `ProjectManifest::resolve_profile` yields a `ResolvedProfile` containing resolved `entrypoint`, `kind`, `opt_level`, `is_static`, `verify_checksum`, `sources`, `platforms`, `pre_compile`, `post_compile`, `dependencies`, `natives`, `dynamic_libraries`, and `libraries`.

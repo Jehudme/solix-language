@@ -51,6 +51,30 @@ If the returned expression is a borrowed reference that does not alias a local v
 
 For `void` returns (`return;`), `emit_return_statement` runs `emit_active_finally_blocks_up_to(0)`, calls `emit_return_arc_cleanup(None)` to release every reference register in the frame, and emits `OpCode::Return`. Implicit fallthrough at the end of a function or `@init` block in [`pipeline.rs`](../../../../../crates/solix-compilation/src/phases/emitter/pipeline.rs) and [`static_layout.rs`](../../../../../crates/solix-compilation/src/phases/emitter/static_layout.rs) performs the same `emit_return_arc_cleanup(None)` teardown before emitting `OpCode::Return`.
 
+### Concrete `.slxasm` `IncRef` / `DecRef` Placement Example
+
+Consider a function taking a borrowed object parameter `a` (`r0`), allocating an owned local `b = new Box()` (`r1`), overwriting `b = a` (borrowed assignment: retain new before releasing old), and returning `b` via return move optimization (no `finally` active):
+
+```text
+; Source:
+;   Box demo(Box a) {
+;       Box b = new Box();   // owned +1 allocation (no INC_REF)
+;       b = a;               // borrowed RHS: INC_REF new before DEC_REF old
+;       return b;            // move optimization: return r1 directly, DEC_REF other locals only
+;   }
+
+.function app::demo/1(params: 1) -> frame_size: 3, refs: [0, 1]
+  .source_id: 0, static_base: 0
+  .code:
+    0000  ALLOC_OBJECT     r1, vtable:1, size:16B  ; b = new Box() (owned +1, no INC_REF)
+    0001  MOV              r2, r0                  ; evaluate borrowed RHS 'a' into r_val (r2)
+    0002  INC_REF          r2                      ; retain new value BEFORE releasing old b
+    0003  DEC_REF          r1                      ; release previous Box handle in b
+    0004  MOV              r1, r2                  ; b = r_val
+    0005  DEC_REF          r0                      ; return cleanup: release non-returned ref param r0
+    0006  RETURN_VALUE     r1                      ; transfer b's +1 ownership directly to caller
+```
+
 ## References
 
 ### Uses / Redirects To

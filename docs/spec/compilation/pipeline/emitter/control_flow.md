@@ -41,6 +41,24 @@ When `emit_statement` encounters `Statement::Break`, it inspects the innermost `
 
 `emit_assert_statement` evaluates the assertion condition, jumps over the failure path on `JumpIfTrue`, formats `"AssertionError: ..."` via the constant pool or dynamic message expression, and throws; `emit_exit_statement` evaluates the exit status expression and emits `OpCode::Exit`.
 
+### Concrete `.slxasm` Backpatching & Loop Lowering Example
+
+For an `if`/`else` branch inside a `for` loop (`for (int32 i = 0; i < n; i++) { if (i == target) { break; } }`), placeholder `0` offsets written during the forward AST walk are backpatched once the `else`/exit/update PCs are reached:
+
+```text
+; During forward emission (before backpatching)             ; After patch_jump_offset completes
+0000  LOAD_I32         r2, 0                                0000  LOAD_I32         r2, 0
+0001  LT_I32           r3, r2, r0                           0001  LT_I32           r3, r2, r0
+0002  JUMP_IF_FALSE    r3, @0002 (+0)  ; exit_jump_pc       0002  JUMP_IF_FALSE    r3, @0009 (+7)
+0003  EQ_I32           r4, r2, r1                           0003  EQ_I32           r4, r2, r1
+0004  JUMP_IF_FALSE    r4, @0004 (+0)  ; if_false_pc        0004  JUMP_IF_FALSE    r4, @0006 (+2)
+0005  JUMP             @0005 (+0)      ; break_patches[0]   0005  JUMP             @0009 (+4)
+0006  LOAD_I32         r5, 1           ; update_pc          0006  LOAD_I32         r5, 1
+0007  ADD_I32          r2, r2, r5                           0007  ADD_I32          r2, r2, r5
+0008  JUMP             @0001 (-7)      ; back to header_pc  0008  JUMP             @0001 (-7)
+0009  RETURN                           ; exit_pc            0009  RETURN
+```
+
 ---
 
 ## References

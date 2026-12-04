@@ -21,9 +21,7 @@ When `ProjectManifest::resolve_profile` runs on a declared profile, it clamps `o
 
 ## Preset Derivation Mechanics
 
-In `crates/solix-common/src/project.rs`, `ResolvedProfile::apply_optimization_defaults(opt_level: u8)` clamps any input above `3` to `3` (`let clamped_level = opt_level.min(3)`) and assigns seven fields deterministically:
-
-`inline_threshold` sets the statement-count ceiling for AST function inlining (`0` at level `0`, `4` at level `1`, `8` at level `2`, and `16` at level `3`). `debug_symbols` is enabled (`true`) for levels `0` and `1` and disabled (`false`) for levels `2` and `3`. `is_static` (configured via `static:` in `manifest.yaml`) is `false` for levels `0` and `1` and `true` for levels `2` and `3`. `emit_disassembly` is `true` only at level `0`, emitting human-readable `.slxasm` output alongside the binary. `jit_mode` (`JitMode` in `crates/solix-common/src/bytecode/function.rs`) is `JitMode::Off` at level `0` and `JitMode::Tiered` for levels `1` through `3` (with `JitMode::Eager` available via explicit `jit_mode: eager`). `bytecode_optimization` is `false` at level `0` and `true` for levels `1` through `3`. Finally, `verify_checksum` is computed as `clamped_level >= 2 && !self.is_static`.
+In `crates/solix-common/src/project.rs`, `ResolvedProfile::apply_optimization_defaults(opt_level: u8)` clamps any input above `3` to `3` (`let clamped_level = opt_level.min(3)`) and derives seven compiler and runtime defaults—`inline_threshold` (AST inlining statement-count ceiling), `debug_symbols`, `is_static` (`static:` in YAML), `emit_disassembly` (`.slxasm` output), `jit_mode` (`JitMode` in `crates/solix-common/src/bytecode/function.rs`, with `eager` also available via explicit override), `bytecode_optimization`, and `verify_checksum` (`clamped_level >= 2 && !self.is_static`)—according to the matrix below.
 
 ## Optimization Level Matrix (0..=3)
 
@@ -41,6 +39,25 @@ The table below records the exact field values produced by `ResolvedProfile::app
 Because `apply_optimization_defaults` sets `is_static = true` at levels `2` and `3`, the expression `clamped_level >= 2 && !self.is_static` evaluates to `false` under pure preset defaults. However, when `ProjectManifest::resolve_profile` applies explicit `ProfileConfig` overrides, it evaluates `user_config.verify_checksum.unwrap_or(resolved.opt_level >= 2 && !resolved.is_static)` after `user_config.is_static` has been applied. As a result, setting `static: false` in an `optimization_level: 2` or `3` profile automatically enables `verify_checksum = true` unless `verify_checksum: false` is explicitly specified.
 
 In addition, `apply_target_kind_defaults` runs immediately after `apply_optimization_defaults` and uses `self.opt_level >= 2` to set `strip_dead_code` when `kind` is `TargetKind::Executable`. For `TargetKind::Library`, `strip_dead_code` remains `false` regardless of `opt_level` unless explicitly overridden in the profile.
+
+### Concrete `manifest.yaml` Preset & Override Examples
+
+```yaml
+profiles:
+  # Optimized release profile with disassembly & eager JIT overrides
+  release:
+    entrypoint: Main::main
+    optimization_level: 3
+    emit_disassembly: true      # overrides level-3 default (false)
+    jit_mode: eager             # overrides level-3 default (tiered)
+
+  # Dynamic high-optimization build: static: false auto-enables verify_checksum: true
+  release_dynamic:
+    entrypoint: Main::main
+    optimization_level: 2
+    static: false               # verify_checksum resolves to true automatically
+    debug_symbols: true         # keep DWARF/source-map info for profiling
+```
 
 ---
 

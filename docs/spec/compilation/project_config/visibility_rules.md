@@ -25,6 +25,29 @@ In `crates/solix-common/src/solver.rs`, `DependencyVisibility` defines two lower
 
 When a dependency is `private`, it is compiled, linked, and mounted into the declaring package's compilation context, allowing modules inside that package to import and use it. However, `private` breaks the `chain_visible` flag during transitive dependency traversal, ensuring that downstream packages depending on the declaring library do not inherit visibility of its internal dependencies.
 
+### Concrete `manifest.yaml` Visibility Example
+
+```yaml
+profiles:
+  release:
+    kind: library
+    optimization_level: 3
+    dependencies:
+      # Re-exported: types from solix-math may appear in public method signatures
+      solix-math:
+        version: ">=1.2.0"
+        visibility: public
+
+      # Internal implementation detail (visibility defaults to private)
+      internal-codec: ">=0.4.0"
+
+      # Explicit private with profile pin (exposing its types publicly triggers E0328)
+      crypto-helper:
+        version: ">=2.1.0"
+        profile: release
+        visibility: private
+```
+
 ## Transitive Graph Expansion and Visible-Package Dictionary
 
 During compilation, `DependencyPhase` (`crates/solix-compilation/src/phases/dependency.rs`) traverses the dependency graph and tracks `chain_visible` and `public_reexport` state for each mounted package. A transitive dependency enters `CompilationContext::visible_packages` only when `item.chain_visible` is `true`—meaning it is either a direct dependency of the root package or reachable through an unbroken chain of `visibility: public` edges.

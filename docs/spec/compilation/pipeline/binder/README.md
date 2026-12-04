@@ -19,6 +19,23 @@ Rather than performing a single fragile pass over source files, the binder decom
 
 Following call-site normalization, [Type Checking](type_checking.md) walks every non-external AST with `TypeCheckingVisitor`, resolving expressions, checking `const` immutability (`E0210`) and return exhaustiveness (`E0212`), monomorphizing generic classes on demand, and populating `node_types` and `resolved_symbols` for IDE services. Finally, `bind_context` runs static field cycle detection (`validate_static_field_dependencies`, `E0319`), the [Visibility Audit](visibility_audit.md) for `TargetKind::Library` exports (`E0328`), and entry-point `main` signature validation (`E0243`, `E0244`). Throughout all passes, syntactic `TypeAnnotation` nodes are lowered into canonical `solix_common::Type` values by the [Type Resolver](type_resolver.md).
 
+## Binder Execution Flow
+
+```mermaid
+flowchart TD
+    In["CompilationContext (ProgramAst forest + visible_packages)"] --> P1["Pass 1: Symbol Discovery (SymbolTable, root ownership E0326, aliases, imports)"]
+    P1 --> P2["Pass 2: Type Hierarchy & ClassLayout (inheritance cycles E0204/E0323, overrides, vtable/itable, field offsets >= 8)"]
+    P2 --> Norm["Pre-Pass-3: Call Normalization (default args & variadic tuple bundling)"]
+    Norm --> P3["Pass 3: TypeCheckingVisitor (expressions, const/return/dataflow, on-demand generic monomorphization)"]
+    P3 --> Post1["Post-Pass: Static Field Cycle Detection (E0319)"]
+    Post1 --> Post2["Post-Pass: Library Visibility Audit (E0328)"]
+    Post2 --> Post3["Post-Pass: Entry-Point main Validation (E0243, E0244)"]
+    Post3 --> Out["BindingArtifacts (symbol_table, layouts, node_types, resolved_symbols, monomorphized_classes)"]
+    TR["Type Resolver (TypeAnnotation -> Type)"] -. "used across all passes" .-> P1
+    TR -.-> P2
+    TR -.-> P3
+```
+
 ## Binder Passes & Submodules
 
 | Component | Source Module | Purpose |

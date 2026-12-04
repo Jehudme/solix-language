@@ -49,6 +49,30 @@ When loading an archive (`.slxp` or `.slxarc`) in `load_package_from_dir`, `Clie
 
 ## Transitive Graph Ordering and Visibility
 
+```mermaid
+flowchart TD
+    App["Root Package: my-app"]
+    App -- "public / direct" --> LibA["lib-a"]
+    App -- "public / direct" --> LibB["lib-b"]
+
+    subgraph conflict ["Conflict Case: Unbroken public chains -> E0327"]
+        direction TB
+        LibA -- "visibility: public" --> CoreV1["core@1.2.0 (sha256: aaa...)"]
+        LibB -- "visibility: public" --> CoreV2["core@2.0.0 (sha256: bbb...)"]
+        CoreV1 -. "chain_visible = true" .-> Dict["visible_packages['core'] -> E0327 Conflict!"]
+        CoreV2 -. "chain_visible = true" .-> Dict
+    end
+
+    subgraph isolated ["Isolated Case: private breaks chain_visible"]
+        direction TB
+        LibC["lib-c"] -- "visibility: private (default)" --> UtilV1["util@1.0.0 (hidden from root)"]
+        LibD["lib-d"] -- "visibility: private (default)" --> UtilV2["util@2.0.0 (hidden from root)"]
+    end
+
+    App -- "direct" --> LibC
+    App -- "direct" --> LibD
+```
+
 During compiler Phase 1, `resolve_dependency_seeds` in `crates/solix-compilation/src/phases/dependency.rs` expands the dependency graph using a FIFO `VecDeque<DependencyQueueItem>` (breadth-first traversal). Direct dependencies from the root project are enqueued first with `is_direct = true`, `chain_visible = true`, and `public_reexport` matching the requirement's visibility. Each popped item is resolved against preloaded binaries or `context.solver.resolve_by_sha256`.
 
 To prevent infinite cycles and redundant work while still propagating visibility accurately across diamond graphs, the solver loop deduplicates `(identity_key, chain_visible, public_reexport)` tuples in an `expanded_states` set, where `identity_key` is the resolved `actual_sha256` (or `<name>@<version>` if empty). Each resolved package's transitive `export_manifest.dependencies` are pushed to the back of the queue with `chain_visible = item.chain_visible && transitive.visibility.is_public()` and `public_reexport = item.public_reexport && transitive.visibility.is_public()`.

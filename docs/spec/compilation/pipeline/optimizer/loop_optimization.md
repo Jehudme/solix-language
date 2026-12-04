@@ -30,6 +30,29 @@ In the final tail pass of `BytecodeOptimizerPhase::run`, `mark_array_fill_loops`
 > [!IMPORTANT]
 > `mark_array_fill_loops` skips any `ForLoopI32` instruction that is itself a critical branch target (`critical_targets.contains(&pc_idx)`) or whose induction register aliases the array, value, bound, or step register.
 
+### Concrete `.slxasm` `ForLoopI32` Fusion & Array-Fill Example
+
+Given a counted fill loop (`for (int32 i = 0; i < n; i++) { arr[i] = val; }` with `r0 = arr`, `r1 = n`, `r2 = val`, `r3 = i`), loop rotation, `ForLoopI32` fusion, and `mark_array_fill_loops` transform the 6-instruction top-tested loop into a 2-instruction hot loop with batch-fill flag `0x20`:
+
+```text
+; Before loop rotation & ForLoopI32 fusion (top-tested loop)
+0000  LOAD_I32         r3, 0
+0001  LT_I32           r4, r3, r1             ; header: i < n
+0002  JUMP_IF_FALSE    r4, @0007 (+5)         ; exit if !(i < n)
+0003  SET_ARRAY        r0, r3, r2             ; arr[i] = val
+0004  LOAD_I32         r5, 1
+0005  ADD_I32          r3, r3, r5             ; i = i + 1
+0006  JUMP             @0001 (-5)             ; back-edge to header
+0007  RETURN
+
+; After rotate_bottom_tested_loops + ForLoopI32 fusion + mark_array_fill_loops
+0000  LOAD_I32         r3, 0
+0001  JUMP_IF_GTE_I32  r3, r1, @0004 (+3)     ; pre-entry guard (skip if 0 >= n)
+0002  SET_ARRAY        r0, r3, r2             ; loop body (1 instruction)
+0003  FOR_LOOP_I32     r3, r1, @0002 (-1)     ; i += 1; if i < n goto @0002 (flags |= 0x20 array-fill)
+0004  RETURN
+```
+
 ## Binary Additive Self-Recursion Lowering
 
 `transform_binary_additive_self_recursion` recognizes a specific 8-instruction, 1-parameter, reference-free, exception-handler-free function shape corresponding to pure binary additive self-recursion (`if (value <= threshold) { return value; } return self(value - step_one) + self(value - step_two);`). Specifically, it verifies a `JumpIfI32Imm` guard on register `0` (`flags == 4 || flags == 5`) jumping over `ReturnValue(r0)`, followed by two `SubI32Imm` + self `CallDirect` pairs with positive steps and an `AddI32` + `ReturnValue`.
