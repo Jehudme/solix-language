@@ -323,6 +323,81 @@ class TestRaylibBindgen(unittest.TestCase):
         self.assertIn("public native Vector2 Vector2Add(Vector2 v1, Vector2 v2);", solix_source)
         self.assertNotIn("RMAPI", solix_source)
 
+    def test_issue_448_hardening_invariants(self) -> None:
+        schema = {
+            "defines": [],
+            "structs": [
+                {
+                    "name": "Image",
+                    "fields": [{"name": "data", "type": "void *"}, {"name": "width", "type": "int"}],
+                },
+                {
+                    "name": "Color",
+                    "fields": [
+                        {"name": "r", "type": "unsigned char"},
+                        {"name": "g", "type": "unsigned char"},
+                        {"name": "b", "type": "unsigned char"},
+                        {"name": "a", "type": "unsigned char"},
+                    ],
+                },
+                {
+                    "name": "Vector2",
+                    "fields": [{"name": "x", "type": "float"}, {"name": "y", "type": "float"}],
+                },
+                {
+                    "name": "Matrix",
+                    "fields": [{"name": f"m{i}", "type": "float"} for i in range(16)],
+                },
+                {
+                    "name": "float3",
+                    "fields": [{"name": "v", "type": "float[3]"}],
+                },
+            ],
+            "aliases": [],
+            "enums": [],
+            "callbacks": [],
+            "functions": [
+                {"name": "UnloadImage", "returnType": "void", "params": [{"name": "image", "type": "Image"}]},
+                {
+                    "name": "SetWindowIcons",
+                    "returnType": "void",
+                    "params": [{"name": "images", "type": "Image *"}, {"name": "count", "type": "int"}],
+                },
+                {
+                    "name": "TextJoin",
+                    "returnType": "const char *",
+                    "params": [
+                        {"name": "textList", "type": "const char **"},
+                        {"name": "count", "type": "int"},
+                        {"name": "delimiter", "type": "const char *"},
+                    ],
+                },
+                {"name": "LoadFileText", "returnType": "char *", "params": [{"name": "fileName", "type": "const char *"}]},
+                {"name": "UnloadFileText", "returnType": "void", "params": [{"name": "text", "type": "char *"}]},
+                {"name": "TextCopy", "returnType": "int", "params": [{"name": "dst", "type": "char *"}, {"name": "src", "type": "const char *"}]},
+                {"name": "GetFileLength", "returnType": "long", "params": [{"name": "fileName", "type": "const char *"}]},
+            ],
+        }
+        ir = generate_bindings.parse_api_to_ir(schema, "RLAPI")
+        solix_source = generate_bindings.emit_solix_declarations(ir, "raylib", "Raylib")
+        rust_source = generate_bindings.emit_rust_bridge(ir, "raylib", "Raylib")
+
+        self.assertIn("public native void SetWindowIcons(Image[] images, int32 count);", solix_source)
+        self.assertIn("public native string TextJoin(string[] textList, int32 count, string delimiter);", solix_source)
+        self.assertIn("public static Color from_hex(int64 rgba_hex)", solix_source)
+        self.assertIn("if (value > (float32)3.4028234e38)", solix_source)
+        self.assertIn("private bool is_disposed;", solix_source)
+        self.assertIn("return !this.is_disposed && this.resource != null", solix_source)
+
+        self.assertIn("c_long", rust_source)
+        self.assertIn("map_or(std::ptr::null(), |c_string| c_string.as_ptr())", rust_source)
+        self.assertIn("ctx.alloc_array(3, 9)", rust_source)
+        self.assertIn("if arr_addr_0 != existing_arr_0", rust_source)
+        self.assertIn('ctx.get_class_vtable_id("raylib::Image")', rust_source)
+        self.assertIn("if struct_vec_0.is_empty() { std::ptr::null_mut() } else { struct_vec_0.as_mut_ptr() }", rust_source)
+        self.assertIn("MemFree(call_result as *mut c_void);", rust_source)
+        self.assertIn("if str_ptrs_0.is_empty() { std::ptr::null_mut() } else { str_ptrs_0.as_mut_ptr() }", rust_source)
+
 
 if __name__ == "__main__":
     unittest.main()
