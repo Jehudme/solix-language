@@ -61,6 +61,17 @@ impl SolixLanguageServer {
         &self.workspace
     }
 
+    /// Custom LSP request `solix/virtualContent` returning read-only `solix-api://` header text.
+    pub async fn virtual_content(&self, params: serde_json::Value) -> Result<Option<String>> {
+        let Some(uri_str) = params.get("uri").and_then(|val| val.as_str()) else {
+            return Ok(None);
+        };
+        let Ok(uri) = Url::parse(uri_str) else {
+            return Ok(None);
+        };
+        Ok(self.workspace.get_virtual_document(&uri))
+    }
+
     async fn republish_open_dependents(&self, changed_uri: &Url) {
         let open_uris = self.workspace.open_document_uris();
         for open_uri in open_uris {
@@ -332,7 +343,12 @@ impl LanguageServer for SolixLanguageServer {
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         for change in params.changes {
-            if let Some(snapshot) = self.workspace.recompile_document(&change.uri) {
+            if change.typ == FileChangeType::DELETED {
+                self.workspace.remove_snapshot(&change.uri);
+                self.client
+                    .publish_diagnostics(change.uri.clone(), Vec::new(), None)
+                    .await;
+            } else if let Some(snapshot) = self.workspace.recompile_document(&change.uri) {
                 self.client
                     .publish_diagnostics(
                         change.uri.clone(),

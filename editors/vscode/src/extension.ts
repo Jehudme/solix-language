@@ -166,7 +166,8 @@ function findSolixBinaries(serverLogChannel: vscode.OutputChannel): DiscoveredBi
     const configuredLspPath = vscode.workspace.getConfiguration('solix').get<string>('lsp.path');
     if (configuredLspPath && configuredLspPath.trim().length > 0) {
         const trimmedPath = configuredLspPath.trim();
-        const isToolchain = !trimmedPath.endsWith('solix-lsp') && !trimmedPath.endsWith('solix-lsp.exe');
+        const lowerPath = trimmedPath.toLowerCase();
+        const isToolchain = !lowerPath.endsWith('solix-lsp') && !lowerPath.endsWith('solix-lsp.exe');
         serverLogChannel.appendLine(`Using user-configured Solix LSP binary: ${trimmedPath} (toolchain: ${isToolchain})`);
         return { lspBinaryPath: trimmedPath, isToolchain, toolchainBinaryPath };
     }
@@ -290,7 +291,11 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     };
 
     const clientOptions: LanguageClientOptions = {
-        documentSelector: [{ scheme: 'file', language: 'solix' }],
+        documentSelector: [
+            { scheme: 'file', language: 'solix' },
+            { scheme: 'untitled', language: 'solix' },
+            { scheme: 'solix-api', language: 'solix' },
+        ],
         outputChannel: outputChannel,
         synchronize: {
             fileEvents: vscode.workspace.createFileSystemWatcher('**/{*.slx,manifest.yaml,manifest.yml,manifest.toml}')
@@ -312,7 +317,8 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     statusBarItem.show();
     extensionContext.subscriptions.push(statusBarItem);
 
-    languageClient.onDidChangeState((stateChangeEvent) => {
+    extensionContext.subscriptions.push(
+        languageClient.onDidChangeState((stateChangeEvent) => {
         if (!statusBarItem) {
             return;
         }
@@ -334,7 +340,8 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
                 outputChannel?.appendLine('Solix Language Server STOPPED.');
                 break;
         }
-    });
+    })
+    );
 
     // Register interactive commands and task provider with the toolchain binary
     registerSolixCommands(extensionContext, languageClient, toolchainBinaryPath);
@@ -369,6 +376,10 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
         await languageClient.start();
         outputChannel.appendLine('Solix Language Server initialized successfully.');
     } catch (startupError) {
+        if (statusBarItem) {
+            statusBarItem.text = '$(error) Solix LSP';
+            statusBarItem.tooltip = 'Solix Language Server failed to start (Click to retry)';
+        }
         const errorMessage = `Failed to start Solix Language Server: ${String(startupError)}`;
         outputChannel.appendLine(errorMessage);
         vscode.window.showErrorMessage(errorMessage);

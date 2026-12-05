@@ -211,6 +211,20 @@
                                 "type": "boolean",
                                 "description": "Debug the test suite runner instead of main.",
                                 "default": false
+                            },
+                            "profile": {
+                                "type": "string",
+                                "description": "Build profile to compile before launching (debug, release, test).",
+                                "default": "debug"
+                            },
+                            "console": {
+                                "type": "string",
+                                "enum": [
+                                    "integratedTerminal",
+                                    "internalConsole"
+                                ],
+                                "description": "Console mode for the debugged Solix target.",
+                                "default": "integratedTerminal"
                             }
                         }
                     }
@@ -242,6 +256,28 @@
                         "description": "Build profile to target (debug, release, test)"
                     }
                 }
+            }
+        ],
+        "problemMatchers": [
+            {
+                "name": "solix",
+                "owner": "solix",
+                "fileLocation": [
+                    "relative",
+                    "${workspaceFolder}"
+                ],
+                "pattern": [
+                    {
+                        "regexp": "^\\s*[╭┌]─\\[(.+):(\\d+):(\\d+)\\]$",
+                        "file": 1,
+                        "line": 2,
+                        "column": 3
+                    },
+                    {
+                        "regexp": "^\\s*×\\s*(.+)$",
+                        "message": 1
+                    }
+                ]
             }
         ],
         "configuration": {

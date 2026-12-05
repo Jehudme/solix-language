@@ -58,8 +58,9 @@ pub fn find_definition(
     }
 
     // Navigate to the symbol declaration
-    let target_url = resolve_source_url(workspace, snapshot, symbol.source_id);
-    let decl_range = span_to_range(&snapshot.source_text, symbol.span);
+    let (target_url, target_text) =
+        resolve_source_location_text(workspace, snapshot, symbol.source_id);
+    let decl_range = span_to_range(&target_text, symbol.span);
 
     Some(GotoDefinitionResponse::Scalar(Location {
         uri: target_url,
@@ -105,8 +106,9 @@ pub fn find_implementations(
                 .symbol_table
                 .get_symbol(class_layout.class_symbol_id)
         {
-            let target_url = resolve_source_url(workspace, snapshot, class_symbol.source_id);
-            let target_range = span_to_range(&snapshot.source_text, class_symbol.span);
+            let (target_url, target_text) =
+                resolve_source_location_text(workspace, snapshot, class_symbol.source_id);
+            let target_range = span_to_range(&target_text, class_symbol.span);
             locations.push(Location {
                 uri: target_url,
                 range: target_range,
@@ -119,8 +121,9 @@ pub fn find_implementations(
         if let Some(method_ids) = class_layout.itable_methods.get(&symbol.name) {
             for &method_id in method_ids {
                 if let Some(impl_method) = semantic.symbol_table.get_symbol(method_id) {
-                    let target_url = resolve_source_url(workspace, snapshot, impl_method.source_id);
-                    let target_range = span_to_range(&snapshot.source_text, impl_method.span);
+                    let (target_url, target_text) =
+                        resolve_source_location_text(workspace, snapshot, impl_method.source_id);
+                    let target_range = span_to_range(&target_text, impl_method.span);
                     locations.push(Location {
                         uri: target_url,
                         range: target_range,
@@ -135,8 +138,9 @@ pub fn find_implementations(
                 && impl_method.name == symbol.name
                 && impl_method.id != symbol.id
             {
-                let target_url = resolve_source_url(workspace, snapshot, impl_method.source_id);
-                let target_range = span_to_range(&snapshot.source_text, impl_method.span);
+                let (target_url, target_text) =
+                    resolve_source_location_text(workspace, snapshot, impl_method.source_id);
+                let target_range = span_to_range(&target_text, impl_method.span);
                 locations.push(Location {
                     uri: target_url,
                     range: target_range,
@@ -166,24 +170,65 @@ pub fn find_references(
 
     // Include declaration if requested
     if include_declaration {
-        let decl_url = resolve_source_url(workspace, snapshot, target_symbol.source_id);
-        let decl_range = span_to_range(&snapshot.source_text, target_symbol.span);
+        let (decl_url, decl_text) =
+            resolve_source_location_text(workspace, snapshot, target_symbol.source_id);
+        let decl_range = span_to_range(&decl_text, target_symbol.span);
         locations.push(Location {
             uri: decl_url,
             range: decl_range,
         });
     }
 
+    let is_local = snapshot.last_good_semantic.as_ref().is_some_and(|sem| {
+        sem.symbol_table
+            .local_symbols
+            .iter()
+            .any(|loc| loc.symbol_id == target_symbol.id)
+    });
+
     // Search across all cached workspace snapshots
+    let mut seen_locations = std::collections::HashSet::new();
+    for loc in &locations {
+        seen_locations.insert((
+            loc.uri.clone(),
+            loc.range.start.line,
+            loc.range.start.character,
+            loc.range.end.line,
+            loc.range.end.character,
+        ));
+    }
     for other_snapshot in workspace.all_snapshots() {
+        if is_local && other_snapshot.uri != snapshot.uri {
+            continue;
+        }
         if let Some(semantic) = &other_snapshot.last_good_semantic {
             for (usage_span, symbol_id) in &semantic.resolved_symbols {
-                if *symbol_id == target_symbol.id {
+                let matches = if is_local {
+                    *symbol_id == target_symbol.id
+                } else {
+                    semantic
+                        .symbol_table
+                        .get_symbol(*symbol_id)
+                        .is_some_and(|sym| {
+                            sym.name == target_symbol.name
+                                && sym.fully_qualified_name == target_symbol.fully_qualified_name
+                                && sym.span == target_symbol.span
+                        })
+                };
+                if matches {
                     let usage_range = span_to_range(&other_snapshot.source_text, *usage_span);
-                    locations.push(Location {
-                        uri: other_snapshot.uri.clone(),
-                        range: usage_range,
-                    });
+                    if seen_locations.insert((
+                        other_snapshot.uri.clone(),
+                        usage_range.start.line,
+                        usage_range.start.character,
+                        usage_range.end.line,
+                        usage_range.end.character,
+                    )) {
+                        locations.push(Location {
+                            uri: other_snapshot.uri.clone(),
+                            range: usage_range,
+                        });
+                    }
                 }
             }
         }
@@ -280,8 +325,18 @@ pub fn document_links(
             if let Some(resource_path) = unquoted.strip_prefix("res://")
                 && let Some(root) = workspace.workspace_root()
             {
-                let full_resource_path = root.join("assets").join(resource_path);
-                if let Ok(target_url) = Url::from_file_path(full_resource_path) {
+                let res_candidate = root.join("resources").join(resource_path);
+                let asset_candidate = root.join("assets").join(resource_path);
+                let resolved_path = if res_candidate.exists() {
+                    Some(res_candidate)
+                } else if asset_candidate.exists() {
+                    Some(asset_candidate)
+                } else {
+                    None
+                };
+                if let Some(full_resource_path) = resolved_path
+                    && let Ok(target_url) = Url::from_file_path(full_resource_path)
+                {
                     let range = span_to_range(&snapshot.source_text, token.span);
                     links.push(DocumentLink {
                         range,
@@ -297,20 +352,23 @@ pub fn document_links(
     links
 }
 
-fn resolve_source_url(
+fn resolve_source_location_text(
     workspace: &WorkspaceManager,
     snapshot: &AnalysisSnapshot,
     source_id: u16,
-) -> Url {
+) -> (Url, String) {
     if source_id == snapshot.source_id {
-        return snapshot.uri.clone();
+        return (snapshot.uri.clone(), snapshot.source_text.clone());
+    }
+    if let Some(origin) = snapshot.source_map.get(&source_id) {
+        return (origin.uri.clone(), origin.text.clone());
     }
     for other_snapshot in workspace.all_snapshots() {
         if other_snapshot.source_id == source_id {
-            return other_snapshot.uri;
+            return (other_snapshot.uri, other_snapshot.source_text);
         }
     }
-    snapshot.uri.clone()
+    (snapshot.uri.clone(), snapshot.source_text.clone())
 }
 
 fn resolve_type_location(
@@ -318,10 +376,15 @@ fn resolve_type_location(
     semantic: &crate::workspace::BoundSemanticSnapshot,
     evaluated_type: &Type,
 ) -> Option<Location> {
-    let type_name = match evaluated_type {
-        Type::Class { symbol_name, .. } => symbol_name.as_str(),
-        Type::Array { element_type, .. } => match &**element_type {
-            Type::Class { symbol_name, .. } => symbol_name.as_str(),
+    let unwrapped = evaluated_type.unwrap_alias();
+    let type_name = match unwrapped {
+        Type::Class { symbol_name, .. }
+        | Type::Interface { symbol_name, .. }
+        | Type::Enum { symbol_name } => symbol_name.as_str(),
+        Type::Array { element_type, .. } => match element_type.unwrap_alias() {
+            Type::Class { symbol_name, .. }
+            | Type::Interface { symbol_name, .. }
+            | Type::Enum { symbol_name } => symbol_name.as_str(),
             _ => return None,
         },
         _ => return None,
@@ -330,17 +393,19 @@ fn resolve_type_location(
     // Look up in symbol table
     for symbol_entry in &semantic.symbol_table.symbols {
         if (symbol_entry.name == type_name || symbol_entry.fully_qualified_name == type_name)
-            && matches!(symbol_entry.symbol_type, Type::Class { .. })
+            && matches!(
+                symbol_entry.symbol_type,
+                Type::Class { .. } | Type::Interface { .. } | Type::Enum { .. }
+            )
             && let Some(snapshot) = workspace
                 .all_snapshots()
                 .into_iter()
                 .find(|snap| snap.source_id == symbol_entry.source_id)
         {
-            let range = span_to_range(&snapshot.source_text, symbol_entry.span);
-            return Some(Location {
-                uri: snapshot.uri,
-                range,
-            });
+            let (uri, text) =
+                resolve_source_location_text(workspace, &snapshot, symbol_entry.source_id);
+            let range = span_to_range(&text, symbol_entry.span);
+            return Some(Location { uri, range });
         }
     }
 

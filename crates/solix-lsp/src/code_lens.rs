@@ -110,6 +110,7 @@ pub fn code_lenses(workspace: &WorkspaceManager, snapshot: &AnalysisSnapshot) ->
 
                 // Reference count lens
                 let ref_count = count_references(workspace, snapshot, method_decl.span, name);
+                let name_range = span_to_range(&snapshot.source_text, method_decl.name_span);
                 lenses.push(CodeLens {
                     range,
                     command: Some(Command {
@@ -118,8 +119,8 @@ pub fn code_lenses(workspace: &WorkspaceManager, snapshot: &AnalysisSnapshot) ->
                         arguments: Some(vec![
                             serde_json::json!(snapshot.uri.to_string()),
                             serde_json::json!({
-                                "line": range.start.line,
-                                "character": range.start.character,
+                                "line": name_range.start.line,
+                                "character": name_range.start.character,
                             }),
                         ]),
                     }),
@@ -132,6 +133,7 @@ pub fn code_lenses(workspace: &WorkspaceManager, snapshot: &AnalysisSnapshot) ->
 
                 // Reference count lens on class
                 let ref_count = count_references(workspace, snapshot, class_decl.span, name);
+                let name_range = span_to_range(&snapshot.source_text, class_decl.name_span);
                 lenses.push(CodeLens {
                     range,
                     command: Some(Command {
@@ -140,8 +142,8 @@ pub fn code_lenses(workspace: &WorkspaceManager, snapshot: &AnalysisSnapshot) ->
                         arguments: Some(vec![
                             serde_json::json!(snapshot.uri.to_string()),
                             serde_json::json!({
-                                "line": range.start.line,
-                                "character": range.start.character,
+                                "line": name_range.start.line,
+                                "character": name_range.start.character,
                             }),
                         ]),
                     }),
@@ -274,23 +276,23 @@ fn count_references(
                     .map(|sym| sym.fully_qualified_name.clone())
             });
 
-    let mut count = 0;
+    let mut seen_refs = std::collections::HashSet::new();
     for snapshot in workspace.all_snapshots() {
         if let Some(semantic) = &snapshot.last_good_semantic {
-            for symbol_id in semantic.resolved_symbols.values() {
+            for (usage_span, symbol_id) in &semantic.resolved_symbols {
                 if let Some(symbol) = semantic.symbol_table.get_symbol(*symbol_id) {
                     let matches = match &target_fqn {
                         Some(fqn) => symbol.fully_qualified_name == *fqn,
                         None => symbol.name == symbol_name,
                     };
                     if matches {
-                        count += 1;
+                        seen_refs.insert((snapshot.uri.clone(), *usage_span));
                     }
                 }
             }
         }
     }
-    count
+    seen_refs.len()
 }
 
 fn get_span_text(source: &str, span: Span) -> &str {

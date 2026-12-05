@@ -103,10 +103,14 @@ pub fn prepare_type_hierarchy(
     let offset = position_to_byte_offset(&snapshot.source_text, position);
     let symbol = snapshot.symbol_at_offset(offset)?;
 
-    if matches!(symbol.symbol_type, Type::Class { .. }) {
-        let kind = if symbol
-            .modifiers
-            .contains(&solix_compilation::phases::parser::statements::Modifier::Abstract)
+    if matches!(
+        symbol.symbol_type,
+        Type::Class { .. } | Type::Interface { .. }
+    ) {
+        let kind = if matches!(symbol.symbol_type, Type::Interface { .. })
+            || symbol
+                .modifiers
+                .contains(&solix_compilation::phases::parser::statements::Modifier::Abstract)
         {
             SymbolKind::INTERFACE
         } else {
@@ -380,7 +384,15 @@ fn collect_callees_in_expression(
         };
 
         if !callee_name.is_empty() {
-            let to_item = make_call_hierarchy_item(snapshot, callee_name, *span, *span);
+            let mut target_span = *span;
+            if let Some(semantic) = &snapshot.last_good_semantic
+                && let Some(sym) = semantic.symbol_table.symbols.iter().find(|s| {
+                    s.name == callee_name && matches!(s.symbol_type, Type::FunctionPointer { .. })
+                })
+            {
+                target_span = sym.span;
+            }
+            let to_item = make_call_hierarchy_item(snapshot, callee_name, target_span, target_span);
             let from_range = span_to_range(&snapshot.source_text, *span);
             outgoing.push(CallHierarchyOutgoingCall {
                 to: to_item,
@@ -394,21 +406,44 @@ fn find_type_item(workspace: &WorkspaceManager, type_name: &str) -> Option<TypeH
     for snapshot in workspace.all_snapshots() {
         if let Some(ast) = &snapshot.ast {
             for decl in &ast.declarations {
-                if let Declaration::Class(class_decl) = decl {
-                    let name = get_span_text(&snapshot.source_text, class_decl.name_span);
-                    if name == type_name {
-                        let range = span_to_range(&snapshot.source_text, class_decl.span);
-                        return Some(TypeHierarchyItem {
-                            name: name.to_string(),
-                            kind: SymbolKind::CLASS,
-                            tags: None,
-                            detail: None,
-                            uri: snapshot.uri.clone(),
-                            range,
-                            selection_range: range,
-                            data: None,
-                        });
+                match decl {
+                    Declaration::Class(class_decl) => {
+                        let name = get_span_text(&snapshot.source_text, class_decl.name_span);
+                        if name == type_name {
+                            let range = span_to_range(&snapshot.source_text, class_decl.span);
+                            let sel_range =
+                                span_to_range(&snapshot.source_text, class_decl.name_span);
+                            return Some(TypeHierarchyItem {
+                                name: name.to_string(),
+                                kind: SymbolKind::CLASS,
+                                tags: None,
+                                detail: None,
+                                uri: snapshot.uri.clone(),
+                                range,
+                                selection_range: sel_range,
+                                data: None,
+                            });
+                        }
                     }
+                    Declaration::Interface(iface_decl) => {
+                        let name = get_span_text(&snapshot.source_text, iface_decl.name_span);
+                        if name == type_name {
+                            let range = span_to_range(&snapshot.source_text, iface_decl.span);
+                            let sel_range =
+                                span_to_range(&snapshot.source_text, iface_decl.name_span);
+                            return Some(TypeHierarchyItem {
+                                name: name.to_string(),
+                                kind: SymbolKind::INTERFACE,
+                                tags: None,
+                                detail: None,
+                                uri: snapshot.uri.clone(),
+                                range,
+                                selection_range: sel_range,
+                                data: None,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

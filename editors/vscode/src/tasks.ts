@@ -15,9 +15,15 @@ export class SolixTaskProvider implements vscode.TaskProvider {
     public resolveTask(task: vscode.Task): vscode.Task | undefined {
         const taskDefinition = task.definition;
         if (taskDefinition.type === SolixTaskProvider.taskType) {
+            const extraArgs: string[] = Array.isArray(taskDefinition.args)
+                ? [...taskDefinition.args]
+                : [];
+            if (typeof taskDefinition.profile === 'string' && taskDefinition.profile.trim().length > 0) {
+                extraArgs.push('--profile', taskDefinition.profile.trim());
+            }
             return this.buildTask(
                 taskDefinition.command || 'build',
-                taskDefinition.args || [],
+                extraArgs,
                 task.scope || vscode.TaskScope.Workspace
             );
         }
@@ -32,24 +38,22 @@ export class SolixTaskProvider implements vscode.TaskProvider {
 
         const taskList: vscode.Task[] = [];
 
-        // 1. Build Debug Task
-        const buildDebugTask = this.buildTask('build', ['--debug'], workspaceFolders[0]);
-        buildDebugTask.group = vscode.TaskGroup.Build;
-        taskList.push(buildDebugTask);
+        for (const folder of workspaceFolders) {
+            const buildDebugTask = this.buildTask('build', ['--debug'], folder);
+            buildDebugTask.group = vscode.TaskGroup.Build;
+            taskList.push(buildDebugTask);
 
-        // 2. Build Release Task
-        const buildReleaseTask = this.buildTask('build', ['--release'], workspaceFolders[0]);
-        buildReleaseTask.group = vscode.TaskGroup.Build;
-        taskList.push(buildReleaseTask);
+            const buildReleaseTask = this.buildTask('build', ['--release'], folder);
+            buildReleaseTask.group = vscode.TaskGroup.Build;
+            taskList.push(buildReleaseTask);
 
-        // 3. Build Test Task
-        const buildTestTask = this.buildTask('build', ['--test'], workspaceFolders[0]);
-        buildTestTask.group = vscode.TaskGroup.Test;
-        taskList.push(buildTestTask);
+            const buildTestTask = this.buildTask('build', ['--test'], folder);
+            buildTestTask.group = vscode.TaskGroup.Test;
+            taskList.push(buildTestTask);
 
-        // 4. Run Task
-        const runTask = this.buildTask('run', [], workspaceFolders[0]);
-        taskList.push(runTask);
+            const runTask = this.buildTask('run', [], folder);
+            taskList.push(runTask);
+        }
 
         return taskList;
     }

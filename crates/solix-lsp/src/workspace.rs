@@ -49,6 +49,17 @@ pub struct BoundSemanticSnapshot {
     pub monomorphized_classes: Vec<ClassDeclaration>,
 }
 
+/// Origin metadata for a `source_id` within an analyzed compilation unit.
+#[derive(Debug, Clone)]
+pub struct SourceOrigin {
+    /// Target file or virtual read-only `solix-api://` URI.
+    pub uri: Url,
+    /// Full source text of that unit for span-to-range conversion.
+    pub text: String,
+    /// Whether this origin is a read-only external `.slxp` API header.
+    pub is_virtual: bool,
+}
+
 /// Compilation snapshot for a single source file, preserving last-known-good semantics during incomplete typing.
 #[derive(Debug, Clone)]
 pub struct AnalysisSnapshot {
@@ -68,6 +79,8 @@ pub struct AnalysisSnapshot {
     pub ast: Option<ProgramAst>,
     /// Last successfully bound or partially bound semantic snapshot.
     pub last_good_semantic: Option<Arc<BoundSemanticSnapshot>>,
+    /// Per-compilation mapping from `source_id` to its real file or virtual `.slxp` API origin.
+    pub source_map: HashMap<u16, SourceOrigin>,
 }
 
 impl AnalysisSnapshot {
@@ -292,6 +305,8 @@ pub struct WorkspaceManager {
     /// In-memory cache of resolved dependency programs keyed by `(package, profile, version, sha256)`.
     cached_dependencies:
         DashMap<(String, String, String, String), solix_common::bytecode::BinaryProgram>,
+    /// Virtual read-only `.slxp` API header contents keyed by `solix-api:///` URI.
+    virtual_documents: DashMap<Url, String>,
 }
 
 impl WorkspaceManager {
@@ -313,7 +328,21 @@ impl WorkspaceManager {
             solver: effective_solver,
             package_export_index: std::sync::RwLock::new(HashMap::new()),
             cached_dependencies: DashMap::new(),
+            virtual_documents: DashMap::new(),
         }
+    }
+
+    /// Retrieves cached virtual API header content for a `solix-api://` URI.
+    #[must_use]
+    pub fn get_virtual_document(&self, uri: &Url) -> Option<String> {
+        self.virtual_documents
+            .get(uri)
+            .map(|entry| entry.value().clone())
+    }
+
+    /// Removes a stale or deleted file snapshot from the workspace cache.
+    pub fn remove_snapshot(&self, uri: &Url) {
+        self.snapshots.remove(uri);
     }
 
     /// Returns the pluggable module solver if configured.
@@ -766,6 +795,9 @@ impl WorkspaceManager {
     /// Cleans up document state when a document is closed.
     pub fn did_close(&self, uri: &Url) {
         self.documents.remove(uri);
+        if uri.to_file_path().is_ok_and(|path| !path.exists()) {
+            self.snapshots.remove(uri);
+        }
     }
 
     /// Retrieves an in-memory document buffer if currently open.
@@ -1274,6 +1306,50 @@ impl WorkspaceManager {
             .cloned()
             .unwrap_or_default();
 
+        let mut source_map = HashMap::new();
+        for (idx, source_name) in context.source_names.iter().enumerate() {
+            let sid = idx as u16;
+            let text = context.sources.get(idx).cloned().unwrap_or_default();
+            if sid == target_source_id {
+                source_map.insert(
+                    sid,
+                    SourceOrigin {
+                        uri: target_uri.clone(),
+                        text,
+                        is_virtual: false,
+                    },
+                );
+            } else {
+                let path = Path::new(source_name);
+                if let Ok(file_url) = Url::from_file_path(path)
+                    && (path.exists() || self.documents.contains_key(&file_url))
+                {
+                    source_map.insert(
+                        sid,
+                        SourceOrigin {
+                            uri: file_url,
+                            text,
+                            is_virtual: false,
+                        },
+                    );
+                } else {
+                    let clean_name = source_name.trim_start_matches('/');
+                    if let Ok(virtual_url) = Url::parse(&format!("solix-api:///{clean_name}")) {
+                        self.virtual_documents
+                            .insert(virtual_url.clone(), text.clone());
+                        source_map.insert(
+                            sid,
+                            SourceOrigin {
+                                uri: virtual_url,
+                                text,
+                                is_virtual: true,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
         let final_snapshot = AnalysisSnapshot {
             uri: target_uri.clone(),
             version,
@@ -1283,6 +1359,7 @@ impl WorkspaceManager {
             diagnostics: accumulated_diagnostics,
             ast: target_ast,
             last_good_semantic,
+            source_map,
         };
 
         self.snapshots
