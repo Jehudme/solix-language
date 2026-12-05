@@ -356,6 +356,12 @@ static inline char* solix_vm_read_string_alloc(
         return NULL;
     }
     uint32_t total_len = ctx->read_bytes(ctx->vm_ptr, heap_address, NULL, 0);
+    if (total_len == UINT32_MAX) {
+        if (out_length != NULL) {
+            *out_length = 0;
+        }
+        return NULL;
+    }
     char* result = (char*)malloc((size_t)total_len + 1U);
     if (result == NULL) {
         if (out_length != NULL) {
@@ -363,12 +369,14 @@ static inline char* solix_vm_read_string_alloc(
         }
         return NULL;
     }
+    size_t written_len = 0;
     if (total_len > 0) {
-        ctx->read_bytes(ctx->vm_ptr, heap_address, (uint8_t*)result, total_len);
+        uint32_t actual = ctx->read_bytes(ctx->vm_ptr, heap_address, (uint8_t*)result, total_len);
+        written_len = actual < total_len ? (size_t)actual : (size_t)total_len;
     }
-    result[total_len] = '\0';
+    result[written_len] = '\0';
     if (out_length != NULL) {
-        *out_length = (size_t)total_len;
+        *out_length = written_len;
     }
     return result;
 }
@@ -670,7 +678,9 @@ static inline void solix_vm_set_error(
         }
 
 #define SOLIX_EXPORT_NATIVE(symbol_name, fn_ptr)                                      \
-        register_callback(collector_context, (symbol_name), (fn_ptr));
+        if ((symbol_name) != NULL && (fn_ptr) != NULL) {                              \
+            register_callback(collector_context, (symbol_name), (fn_ptr));            \
+        }
 
 #define SOLIX_EXPORT_NATIVES_END()                                                    \
     }

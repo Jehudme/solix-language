@@ -153,11 +153,18 @@ impl SolixVmContext {
                 buffer.len() as u32,
             )
         };
+        if bytes_read == u32::MAX {
+            return None;
+        }
         if bytes_read as usize > buffer.len() {
             buffer.resize(bytes_read as usize, 0);
-            unsafe {
-                (self.read_bytes)(self.vm_ptr, heap_address, buffer.as_mut_ptr(), bytes_read);
+            let actual = unsafe {
+                (self.read_bytes)(self.vm_ptr, heap_address, buffer.as_mut_ptr(), bytes_read)
+            };
+            if actual == u32::MAX {
+                return None;
             }
+            buffer.truncate((actual.min(bytes_read)) as usize);
         } else {
             buffer.truncate(bytes_read as usize);
         }
