@@ -50,6 +50,7 @@ impl RegType {
 pub(crate) struct JitFuncSig {
     pub param_types: Vec<Option<RegType>>,
     pub return_type: Option<RegType>,
+    pub returns_bool: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +165,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_null: FuncId,
     pub rt_trap_div_zero: FuncId,
     pub rt_trap_oob: FuncId,
+    pub rt_trap_neg_shift: FuncId,
 }
 
 /// Self-contained Cranelift JIT module and per-function compilation state.
@@ -171,6 +173,7 @@ pub(crate) struct JitEngine {
     pub module: JITModule,
     pub compiled_count: u64,
     pub compile_time_ns: u64,
+    pub compiling_depth: usize,
     pub slots: Vec<JitFunctionSlot>,
     pub rt_symbols: JitRuntimeSymbols,
 }
@@ -233,6 +236,7 @@ impl JitEngine {
         builder.symbol("solix_rt_trap_null", rt_trap_null as *const u8);
         builder.symbol("solix_rt_trap_div_zero", rt_trap_div_zero as *const u8);
         builder.symbol("solix_rt_trap_oob", rt_trap_oob as *const u8);
+        builder.symbol("solix_rt_trap_neg_shift", rt_trap_neg_shift as *const u8);
 
         let mut module = JITModule::new(builder);
         let rt_symbols = declare_runtime_symbols(&mut module).ok()?;
@@ -285,6 +289,7 @@ impl JitEngine {
             module,
             compiled_count: 0,
             compile_time_ns: 0,
+            compiling_depth: 0,
             slots,
             rt_symbols,
         })
@@ -394,12 +399,26 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_resolve_jit_virtual_fn: declare(
             "solix_rt_resolve_jit_virtual_fn",
-            &[ptr_ty, types::I32, types::I32, types::I32],
+            &[
+                ptr_ty,
+                types::I32,
+                types::I32,
+                types::I32,
+                types::I32,
+                types::I32,
+            ],
             Some(ptr_ty),
         )?,
         rt_resolve_jit_interface_fn: declare(
             "solix_rt_resolve_jit_interface_fn",
-            &[ptr_ty, types::I32, types::I32, types::I32],
+            &[
+                ptr_ty,
+                types::I32,
+                types::I32,
+                types::I32,
+                types::I32,
+                types::I32,
+            ],
             Some(ptr_ty),
         )?,
         rt_set_field_ref: declare(
@@ -432,6 +451,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_null: declare("solix_rt_trap_null", &[ptr_ty], None)?,
         rt_trap_div_zero: declare("solix_rt_trap_div_zero", &[ptr_ty], None)?,
         rt_trap_oob: declare("solix_rt_trap_oob", &[ptr_ty, types::I64, types::I64], None)?,
+        rt_trap_neg_shift: declare("solix_rt_trap_neg_shift", &[ptr_ty], None)?,
     })
 }
 
@@ -588,9 +608,13 @@ pub(crate) fn try_invoke_jit(
         return Some(Err(trap));
     }
 
-    let ret_val = match sig.return_type {
-        Some(ret_ty) => jit_bits_to_value(ret_bits, ret_ty),
-        None => Value::Null,
+    let ret_val = if sig.returns_bool {
+        Value::Bool((ret_bits & 1) != 0)
+    } else {
+        match sig.return_type {
+            Some(ret_ty) => jit_bits_to_value(ret_bits, ret_ty),
+            None => Value::Null,
+        }
     };
 
     if caller_dst != u16::MAX {
@@ -986,7 +1010,42 @@ unsafe extern "C" fn rt_call_interface_slow(
 }
 
 #[inline(always)]
-fn resolve_jit_target_ptr(vm: &mut VirtualMachine, func_id: u32, arg_count: usize) -> *const u8 {
+fn sig_matches_caller(
+    sig: &JitFuncSig,
+    arg_count: usize,
+    expected_arg_mask: u32,
+    expected_ret_code: u32,
+) -> bool {
+    if sig.param_types.len() != arg_count {
+        return false;
+    }
+    for (arg_idx, &param_ty_opt) in sig.param_types.iter().enumerate() {
+        if let Some(param_ty) = param_ty_opt {
+            let caller_ty = RegType::from_code(expected_arg_mask >> (arg_idx * 2));
+            if caller_ty != param_ty {
+                return false;
+            }
+        }
+    }
+    if expected_ret_code < 4 {
+        let caller_ret = RegType::from_code(expected_ret_code);
+        if let Some(callee_ret) = sig.return_type
+            && callee_ret != caller_ret
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline(always)]
+fn resolve_jit_target_ptr(
+    vm: &mut VirtualMachine,
+    func_id: u32,
+    arg_count: usize,
+    expected_arg_mask: u32,
+    expected_ret_code: u32,
+) -> *const u8 {
     let idx = func_id as usize;
     let func_jit_mode = vm.effective_jit_mode(func_id);
     let should_compile = {
@@ -997,11 +1056,10 @@ fn resolve_jit_target_ptr(vm: &mut VirtualMachine, func_id: u32, arg_count: usiz
             return std::ptr::null();
         };
         if slot.state == JitCompileState::Compiled && !slot.ptr.is_null() {
-            let matches_arity = slot
-                .sig
-                .as_ref()
-                .is_some_and(|sig| sig.param_types.len() == arg_count);
-            return if matches_arity {
+            let matches_sig = slot.sig.as_ref().is_some_and(|sig| {
+                sig_matches_caller(sig, arg_count, expected_arg_mask, expected_ret_code)
+            });
+            return if matches_sig {
                 slot.ptr
             } else {
                 std::ptr::null()
@@ -1022,7 +1080,7 @@ fn resolve_jit_target_ptr(vm: &mut VirtualMachine, func_id: u32, arg_count: usiz
     };
     if should_compile
         && let Some((ptr, sig)) = compiler::ensure_compiled(vm, func_id)
-        && sig.param_types.len() == arg_count
+        && sig_matches_caller(&sig, arg_count, expected_arg_mask, expected_ret_code)
     {
         return ptr;
     }
@@ -1034,11 +1092,19 @@ unsafe extern "C" fn rt_resolve_jit_virtual_fn(
     obj_addr: u32,
     raw_target: u32,
     arg_count: u32,
+    expected_arg_mask: u32,
+    expected_ret_code: u32,
 ) -> *const u8 {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     match vm.jit_resolve_virtual(obj_addr, raw_target as u16) {
-        Ok(func_id) => resolve_jit_target_ptr(vm, func_id, arg_count as usize),
+        Ok(func_id) => resolve_jit_target_ptr(
+            vm,
+            func_id,
+            arg_count as usize,
+            expected_arg_mask,
+            expected_ret_code,
+        ),
         Err(trap) => {
             ctx.set_trap(trap);
             std::ptr::null()
@@ -1051,11 +1117,19 @@ unsafe extern "C" fn rt_resolve_jit_interface_fn(
     obj_addr: u32,
     target: u32,
     arg_count: u32,
+    expected_arg_mask: u32,
+    expected_ret_code: u32,
 ) -> *const u8 {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     match vm.jit_resolve_interface(obj_addr, target as u16) {
-        Ok(func_id) => resolve_jit_target_ptr(vm, func_id, arg_count as usize),
+        Ok(func_id) => resolve_jit_target_ptr(
+            vm,
+            func_id,
+            arg_count as usize,
+            expected_arg_mask,
+            expected_ret_code,
+        ),
         Err(trap) => {
             ctx.set_trap(trap);
             std::ptr::null()
@@ -1159,4 +1233,14 @@ unsafe extern "C" fn rt_trap_div_zero(ctx_ptr: *mut JitContext) {
 unsafe extern "C" fn rt_trap_oob(ctx_ptr: *mut JitContext, idx: i64, len: usize) {
     let ctx = unsafe { &mut *ctx_ptr };
     ctx.set_trap(VmTrap::index_out_of_bounds(idx, len));
+}
+
+unsafe extern "C" fn rt_trap_neg_shift(ctx_ptr: *mut JitContext) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    ctx.set_trap(VmTrap::from_error(
+        crate::exceptions::RuntimeError::InvalidOperand {
+            operation: "shift",
+            reason: "negative shift count is invalid".to_string(),
+        },
+    ));
 }

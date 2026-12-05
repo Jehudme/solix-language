@@ -84,6 +84,7 @@ pub(crate) fn ensure_compiled(
             .ok()?;
         engine.slots[idx].clif_id = Some(id);
         engine.slots[idx].sig = Some(sig_info.func_sig.clone());
+        engine.compiling_depth += 1;
         id
     };
 
@@ -156,6 +157,8 @@ pub(crate) fn ensure_compiled(
         let engine = vm.jit_engine.as_mut()?;
         engine.slots[idx].state = JitCompileState::Unsupported;
         engine.slots[idx].clif_id = None;
+        engine.slots[idx].sig = None;
+        engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
         return None;
     }
 
@@ -167,19 +170,33 @@ pub(crate) fn ensure_compiled(
             .is_err()
         {
             engine.slots[idx].state = JitCompileState::Unsupported;
+            engine.slots[idx].clif_id = None;
+            engine.slots[idx].sig = None;
+            engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
             return None;
         }
         engine.module.clear_context(&mut clif_ctx);
-        if engine.module.finalize_definitions().is_err() {
-            engine.slots[idx].state = JitCompileState::Unsupported;
-            return None;
-        }
-        let code_ptr = engine.module.get_finalized_function(clif_func_id);
-        engine.slots[idx].ptr = code_ptr;
         engine.slots[idx].state = JitCompileState::Compiled;
+        engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
+        if engine.compiling_depth == 0 {
+            if engine.module.finalize_definitions().is_err() {
+                engine.slots[idx].state = JitCompileState::Unsupported;
+                engine.slots[idx].clif_id = None;
+                engine.slots[idx].sig = None;
+                return None;
+            }
+            for slot in &mut engine.slots {
+                if slot.state == JitCompileState::Compiled
+                    && slot.ptr.is_null()
+                    && let Some(slot_clif_id) = slot.clif_id
+                {
+                    slot.ptr = engine.module.get_finalized_function(slot_clif_id);
+                }
+            }
+        }
         engine.compiled_count += 1;
         engine.compile_time_ns += start_time.elapsed().as_nanos() as u64;
-        code_ptr
+        engine.slots[idx].ptr
     };
 
     Some((compiled_ptr, sig_info.func_sig))
@@ -189,6 +206,7 @@ pub(crate) fn ensure_compiled(
 struct InstTypeInfo {
     dst_ty: Option<RegType>,
     src_ty: Option<RegType>,
+    src2_ty: Option<RegType>,
     call_args: [Option<RegType>; 4],
 }
 
@@ -229,6 +247,8 @@ fn infer_signature_and_types(
     let mut param_types: Vec<Option<RegType>> = vec![None; param_count];
     let mut inst_types: Vec<InstTypeInfo> = vec![InstTypeInfo::default(); inst_count];
     let mut return_type: Option<RegType> = None;
+    let mut returns_bool: Option<bool> = None;
+    let mut is_bool_reg: Vec<bool> = vec![false; num_regs];
     let mut has_return = false;
 
     for &ref_reg in &compiled_fn.reference_registers {
@@ -443,6 +463,9 @@ fn infer_signature_and_types(
                         }
                     }
                     OpCode::LoadI32 | OpCode::LoadBool => {
+                        if (inst.dst() as usize) < is_bool_reg.len() {
+                            is_bool_reg[inst.dst() as usize] = opcode == OpCode::LoadBool;
+                        }
                         if !mark_write(
                             inst.dst(),
                             RegType::I32,
@@ -510,13 +533,7 @@ fn infer_signature_and_types(
                     | OpCode::SubI32
                     | OpCode::MulI32
                     | OpCode::DivI32
-                    | OpCode::ModI32
-                    | OpCode::Band
-                    | OpCode::Bor
-                    | OpCode::Bxor
-                    | OpCode::Shl
-                    | OpCode::Shr
-                    | OpCode::Lshr => {
+                    | OpCode::ModI32 => {
                         if !mark_read(
                             inst.src1(),
                             RegType::I32,
@@ -541,10 +558,133 @@ fn infer_signature_and_types(
                             return None;
                         }
                     }
-                    OpCode::NegI32 | OpCode::Bnot | OpCode::Not => {
+                    OpCode::Band | OpCode::Bor | OpCode::Bxor => {
+                        let op_ty = current_ty
+                            .get(inst.src1() as usize)
+                            .copied()
+                            .flatten()
+                            .or_else(|| current_ty.get(inst.src2() as usize).copied().flatten())
+                            .unwrap_or(RegType::I32);
+                        inst_types[pc].src_ty = Some(op_ty);
+                        inst_types[pc].dst_ty = Some(op_ty);
+                        if !mark_read(
+                            inst.src1(),
+                            op_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_read(
+                            inst.src2(),
+                            op_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_write(
+                            inst.dst(),
+                            op_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut written_param,
+                        ) {
+                            return None;
+                        }
+                    }
+                    OpCode::Shl | OpCode::Shr | OpCode::Lshr => {
+                        let lhs_ty = current_ty
+                            .get(inst.src1() as usize)
+                            .copied()
+                            .flatten()
+                            .unwrap_or(RegType::I32);
+                        let rhs_ty = current_ty
+                            .get(inst.src2() as usize)
+                            .copied()
+                            .flatten()
+                            .unwrap_or(RegType::I32);
+                        inst_types[pc].src_ty = Some(lhs_ty);
+                        inst_types[pc].src2_ty = Some(rhs_ty);
+                        inst_types[pc].dst_ty = Some(lhs_ty);
+                        if !mark_read(
+                            inst.src1(),
+                            lhs_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_read(
+                            inst.src2(),
+                            rhs_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_write(
+                            inst.dst(),
+                            lhs_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut written_param,
+                        ) {
+                            return None;
+                        }
+                    }
+                    OpCode::NegI32 => {
                         if !mark_read(
                             inst.src1(),
                             RegType::I32,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_write(
+                            inst.dst(),
+                            RegType::I32,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut written_param,
+                        ) {
+                            return None;
+                        }
+                    }
+                    OpCode::Bnot => {
+                        let op_ty = current_ty
+                            .get(inst.src1() as usize)
+                            .copied()
+                            .flatten()
+                            .unwrap_or(RegType::I32);
+                        inst_types[pc].src_ty = Some(op_ty);
+                        inst_types[pc].dst_ty = Some(op_ty);
+                        if !mark_read(
+                            inst.src1(),
+                            op_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_write(
+                            inst.dst(),
+                            op_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut written_param,
+                        ) {
+                            return None;
+                        }
+                    }
+                    OpCode::Not => {
+                        let src_ty = current_ty
+                            .get(inst.src1() as usize)
+                            .copied()
+                            .flatten()
+                            .unwrap_or(RegType::I32);
+                        inst_types[pc].src_ty = Some(src_ty);
+                        if (inst.dst() as usize) < is_bool_reg.len() {
+                            is_bool_reg[inst.dst() as usize] = true;
+                        }
+                        if !mark_read(
+                            inst.src1(),
+                            src_ty,
                             &mut used_masks,
                             &mut current_ty,
                             &mut param_types,
@@ -756,6 +896,9 @@ fn infer_signature_and_types(
                     | OpCode::GteI32
                     | OpCode::EqBool
                     | OpCode::NeqBool => {
+                        if (inst.dst() as usize) < is_bool_reg.len() {
+                            is_bool_reg[inst.dst() as usize] = true;
+                        }
                         if !mark_read(
                             inst.src1(),
                             RegType::I32,
@@ -786,6 +929,9 @@ fn infer_signature_and_types(
                     | OpCode::GteF64
                     | OpCode::EqF64
                     | OpCode::NeqF64 => {
+                        if (inst.dst() as usize) < is_bool_reg.len() {
+                            is_bool_reg[inst.dst() as usize] = true;
+                        }
                         if !mark_read(
                             inst.src1(),
                             RegType::F64,
@@ -946,7 +1092,10 @@ fn infer_signature_and_types(
                         }
                     }
                     OpCode::ConvFToI => {
-                        let dst_ty = inst_types[pc].dst_ty.unwrap_or(RegType::I32);
+                        let dst_ty =
+                            infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
+                                .or(inst_types[pc].dst_ty)
+                                .unwrap_or(RegType::I32);
                         inst_types[pc].dst_ty = Some(dst_ty);
                         if !mark_read(
                             inst.src1(),
@@ -1311,7 +1460,18 @@ fn infer_signature_and_types(
                             }
                         }
                         let call_dst = inst.call_dst() as usize;
-                        if opcode != OpCode::TailCallDirect && call_dst < num_regs {
+                        if opcode == OpCode::TailCallDirect {
+                            let dst_ty = inst_types[pc]
+                                .dst_ty
+                                .or(return_type)
+                                .or(if is_self_call { return_type } else { None });
+                            if let Some(ty) = dst_ty {
+                                inst_types[pc].dst_ty = Some(ty);
+                                if return_type.is_none() {
+                                    return_type = Some(ty);
+                                }
+                            }
+                        } else if call_dst < num_regs {
                             let dst_ty = infer_next_consumer_type(
                                 &compiled_fn.instructions,
                                 pc,
@@ -1345,6 +1505,14 @@ fn infer_signature_and_types(
                     }
                     OpCode::ReturnValue => {
                         has_return = true;
+                        let reg_is_bool = is_bool_reg
+                            .get(inst.dst() as usize)
+                            .copied()
+                            .unwrap_or(false);
+                        returns_bool = match returns_bool {
+                            None => Some(reg_is_bool),
+                            Some(prev) => Some(prev && reg_is_bool),
+                        };
                         let chosen = current_ty
                             .get(inst.dst() as usize)
                             .copied()
@@ -1498,6 +1666,7 @@ fn infer_signature_and_types(
         func_sig: JitFuncSig {
             param_types: resolved_params,
             return_type,
+            returns_bool: returns_bool == Some(true) && return_type == Some(RegType::I32),
         },
     })
 }
@@ -1725,6 +1894,19 @@ fn infer_next_consumer_type(
             {
                 return None;
             }
+            OpCode::CallDirect
+            | OpCode::CallNativeDirect
+            | OpCode::CallSymbol
+            | OpCode::CallExtern
+            | OpCode::CallCallable
+            | OpCode::CallVirtual
+            | OpCode::CallInterface
+            | OpCode::CallVirtualDirect
+            | OpCode::PackClosure
+                if inst.call_dst() == reg =>
+            {
+                return None;
+            }
             _ => {}
         }
     }
@@ -1924,6 +2106,9 @@ fn translate_function(
     let rt_trap_oob_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_oob, builder.func);
+    let rt_trap_neg_shift_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_trap_neg_shift, builder.func);
 
     let mut block_terminated = false;
     let can_realloc = function_can_reallocate_heap(&compiled_fn.instructions, types_info);
@@ -2059,55 +2244,94 @@ fn translate_function(
                 let rhs = builder.use_var(vars.get(inst.src2(), RegType::I32));
                 let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, rhs, 0);
                 let trap_blk = builder.create_block();
-                let ok_blk = builder.create_block();
-                builder.ins().brif(is_zero, trap_blk, &[], ok_blk, &[]);
+                let non_zero_blk = builder.create_block();
+                let min_neg1_blk = builder.create_block();
+                let div_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I32);
+                builder
+                    .ins()
+                    .brif(is_zero, trap_blk, &[], non_zero_blk, &[]);
+
                 builder.switch_to_block(trap_blk);
                 builder.ins().call(rt_trap_div_zero_ref, &[ctx_ptr]);
                 let zero_ret = builder.ins().iconst(types::I64, 0);
                 builder.ins().return_(&[zero_ret]);
-                builder.switch_to_block(ok_blk);
+
+                builder.switch_to_block(non_zero_blk);
+                let is_min = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, lhs, i64::from(i32::MIN));
+                let is_neg1 = builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
+                let is_overflow = builder.ins().band(is_min, is_neg1);
+                builder
+                    .ins()
+                    .brif(is_overflow, min_neg1_blk, &[], div_blk, &[]);
+
+                builder.switch_to_block(min_neg1_blk);
+                let ovf_val = if opcode == OpCode::DivI32 {
+                    builder.ins().iconst(types::I32, i64::from(i32::MIN))
+                } else {
+                    builder.ins().iconst(types::I32, 0)
+                };
+                builder.ins().jump(merge_blk, &[BlockArg::Value(ovf_val)]);
+
+                builder.switch_to_block(div_blk);
                 let res = if opcode == OpCode::DivI32 {
                     builder.ins().sdiv(lhs, rhs)
                 } else {
                     builder.ins().srem(lhs, rhs)
                 };
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
+                builder.ins().jump(merge_blk, &[BlockArg::Value(res)]);
+
+                builder.switch_to_block(merge_blk);
+                let merged = builder.block_params(merge_blk)[0];
+                builder.def_var(vars.get(inst.dst(), RegType::I32), merged);
             }
             OpCode::Band => {
-                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I32));
-                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I32));
+                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let lhs = builder.use_var(vars.get(inst.src1(), op_ty));
+                let rhs = builder.use_var(vars.get(inst.src2(), op_ty));
                 let res = builder.ins().band(lhs, rhs);
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
+                builder.def_var(vars.get(inst.dst(), op_ty), res);
             }
             OpCode::Bor => {
-                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I32));
-                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I32));
+                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let lhs = builder.use_var(vars.get(inst.src1(), op_ty));
+                let rhs = builder.use_var(vars.get(inst.src2(), op_ty));
                 let res = builder.ins().bor(lhs, rhs);
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
+                builder.def_var(vars.get(inst.dst(), op_ty), res);
             }
             OpCode::Bxor => {
-                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I32));
-                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I32));
+                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let lhs = builder.use_var(vars.get(inst.src1(), op_ty));
+                let rhs = builder.use_var(vars.get(inst.src2(), op_ty));
                 let res = builder.ins().bxor(lhs, rhs);
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
+                builder.def_var(vars.get(inst.dst(), op_ty), res);
             }
-            OpCode::Shl => {
-                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I32));
-                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I32));
-                let res = builder.ins().ishl(lhs, rhs);
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
-            }
-            OpCode::Shr => {
-                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I32));
-                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I32));
-                let res = builder.ins().sshr(lhs, rhs);
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
-            }
-            OpCode::Lshr => {
-                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I32));
-                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I32));
-                let res = builder.ins().ushr(lhs, rhs);
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
+            OpCode::Shl | OpCode::Shr | OpCode::Lshr => {
+                let lhs_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let rhs_ty = inst_ty.src2_ty.unwrap_or(RegType::I32);
+                let lhs = builder.use_var(vars.get(inst.src1(), lhs_ty));
+                let rhs = builder.use_var(vars.get(inst.src2(), rhs_ty));
+                let is_neg = builder.ins().icmp_imm_s(IntCC::SignedLessThan, rhs, 0);
+                let trap_blk = builder.create_block();
+                let ok_blk = builder.create_block();
+                builder.ins().brif(is_neg, trap_blk, &[], ok_blk, &[]);
+                builder.switch_to_block(trap_blk);
+                builder.ins().call(rt_trap_neg_shift_ref, &[ctx_ptr]);
+                let zero_ret = builder.ins().iconst(types::I64, 0);
+                builder.ins().return_(&[zero_ret]);
+
+                builder.switch_to_block(ok_blk);
+                let shift_mask = if lhs_ty == RegType::I64 { 63 } else { 31 };
+                let masked_rhs = builder.ins().band_imm_u(rhs, shift_mask);
+                let res = match opcode {
+                    OpCode::Shl => builder.ins().ishl(lhs, masked_rhs),
+                    OpCode::Shr => builder.ins().sshr(lhs, masked_rhs),
+                    _ => builder.ins().ushr(lhs, masked_rhs),
+                };
+                builder.def_var(vars.get(inst.dst(), lhs_ty), res);
             }
             OpCode::NegI32 => {
                 let src = builder.use_var(vars.get(inst.src1(), RegType::I32));
@@ -2115,14 +2339,21 @@ fn translate_function(
                 builder.def_var(vars.get(inst.dst(), RegType::I32), res);
             }
             OpCode::Bnot => {
-                let src = builder.use_var(vars.get(inst.src1(), RegType::I32));
+                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let src = builder.use_var(vars.get(inst.src1(), op_ty));
                 let res = builder.ins().bnot(src);
-                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
+                builder.def_var(vars.get(inst.dst(), op_ty), res);
             }
             OpCode::Not => {
-                let src = builder.use_var(vars.get(inst.src1(), RegType::I32));
-                let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, src, 0);
-                let res = builder.ins().uextend(types::I32, is_zero);
+                let src_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
+                let src = builder.use_var(vars.get(inst.src1(), src_ty));
+                let is_false = if src_ty == RegType::F64 {
+                    let zero_f64 = builder.ins().f64const(0.0);
+                    builder.ins().fcmp(FloatCC::UnorderedOrEqual, src, zero_f64)
+                } else {
+                    builder.ins().icmp_imm_s(IntCC::Equal, src, 0)
+                };
+                let res = builder.ins().uextend(types::I32, is_false);
                 builder.def_var(vars.get(inst.dst(), RegType::I32), res);
             }
             OpCode::AddI32Imm => {
@@ -2339,12 +2570,22 @@ fn translate_function(
             OpCode::JumpIfTrue | OpCode::JumpIfFalse => {
                 let cond_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
                 let cond = builder.use_var(vars.get(inst.dst(), cond_ty));
-                let cc = if opcode == OpCode::JumpIfTrue {
-                    IntCC::NotEqual
+                let taken = if cond_ty == RegType::F64 {
+                    let zero_f64 = builder.ins().f64const(0.0);
+                    let fcc = if opcode == OpCode::JumpIfTrue {
+                        FloatCC::OrderedNotEqual
+                    } else {
+                        FloatCC::UnorderedOrEqual
+                    };
+                    builder.ins().fcmp(fcc, cond, zero_f64)
                 } else {
-                    IntCC::Equal
+                    let cc = if opcode == OpCode::JumpIfTrue {
+                        IntCC::NotEqual
+                    } else {
+                        IntCC::Equal
+                    };
+                    builder.ins().icmp_imm_s(cc, cond, 0)
                 };
-                let taken = builder.ins().icmp_imm_s(cc, cond, 0);
                 let target_pc = ((pc as i32) + inst.jump_offset()) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
@@ -2679,15 +2920,23 @@ fn translate_function(
                     obj,
                     rt_trap_null_ref,
                 );
-                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                let (read_ty, dst_ty, field_width) = if opcode == OpCode::GetFieldI32 {
+                    (types::I32, RegType::I32, 4i64)
+                } else {
+                    (types::F64, RegType::F64, 8i64)
+                };
                 let obj_ext = builder.ins().uextend(ptr_ty, obj);
                 let field_off = inst.src2() as i32;
+                emit_heap_bounds_guard(
+                    &mut builder,
+                    ctx_ptr,
+                    ptr_ty,
+                    obj_ext,
+                    i64::from(field_off) + field_width,
+                    rt_trap_null_ref,
+                );
+                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let ptr = builder.ins().iadd(heap_base, obj_ext);
-                let (read_ty, dst_ty) = if opcode == OpCode::GetFieldI32 {
-                    (types::I32, RegType::I32)
-                } else {
-                    (types::F64, RegType::F64)
-                };
                 let val = builder
                     .ins()
                     .load(read_ty, MemFlagsData::new(), ptr, field_off);
@@ -2703,15 +2952,23 @@ fn translate_function(
                     obj,
                     rt_trap_null_ref,
                 );
-                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                let (val_ty, field_width) = if opcode == OpCode::SetFieldI32 {
+                    (RegType::I32, 4i64)
+                } else {
+                    (RegType::F64, 8i64)
+                };
                 let obj_ext = builder.ins().uextend(ptr_ty, obj);
                 let field_off = inst.src2() as i32;
+                emit_heap_bounds_guard(
+                    &mut builder,
+                    ctx_ptr,
+                    ptr_ty,
+                    obj_ext,
+                    i64::from(field_off) + field_width,
+                    rt_trap_null_ref,
+                );
+                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let ptr = builder.ins().iadd(heap_base, obj_ext);
-                let val_ty = if opcode == OpCode::SetFieldI32 {
-                    RegType::I32
-                } else {
-                    RegType::F64
-                };
                 let val = builder.use_var(vars.get(inst.dst(), val_ty));
                 builder
                     .ins()
@@ -2726,9 +2983,22 @@ fn translate_function(
                     obj,
                     rt_trap_null_ref,
                 );
-                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                let field_width = match inst.flags() {
+                    10 | 12 => 4i64,
+                    14 | 16 | 20 | 24 => 8i64,
+                    _ => return Err(()),
+                };
                 let obj_ext = builder.ins().uextend(ptr_ty, obj);
                 let field_off = inst.src2() as i32;
+                emit_heap_bounds_guard(
+                    &mut builder,
+                    ctx_ptr,
+                    ptr_ty,
+                    obj_ext,
+                    i64::from(field_off) + field_width,
+                    rt_trap_null_ref,
+                );
+                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let ptr = builder.ins().iadd(heap_base, obj_ext);
                 match inst.flags() {
                     10 | 12 => {
@@ -2779,6 +3049,10 @@ fn translate_function(
                 let val_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
                 let val = builder.use_var(vars.get(inst.dst(), val_ty));
                 if field_tag == 12 {
+                    if is_move && val_ty == RegType::Ref {
+                        let null_val = builder.ins().iconst(types::I32, 0);
+                        builder.def_var(vars.get(inst.dst(), RegType::Ref), null_val);
+                    }
                     let off_val = builder.ins().iconst(types::I32, i64::from(inst.src2()));
                     let move_val = builder
                         .ins()
@@ -2789,9 +3063,18 @@ fn translate_function(
                     emit_trap_return_check(&mut builder, ctx_ptr);
                     opt_state.invalidate_heap();
                 } else {
-                    let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                     let obj_ext = builder.ins().uextend(ptr_ty, obj);
                     let field_off = inst.src2() as i32;
+                    let field_width = if val_ty == RegType::I32 { 4i64 } else { 8i64 };
+                    emit_heap_bounds_guard(
+                        &mut builder,
+                        ctx_ptr,
+                        ptr_ty,
+                        obj_ext,
+                        i64::from(field_off) + field_width,
+                        rt_trap_null_ref,
+                    );
+                    let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                     let ptr = builder.ins().iadd(heap_base, obj_ext);
                     builder
                         .ins()
@@ -2947,6 +3230,10 @@ fn translate_function(
                 let elem_sz = builder
                     .ins()
                     .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
+                let elem_ty_tag = builder
+                    .ins()
+                    .load(types::I8, MemFlagsData::new(), arr_ptr, 7);
+                let elem_ty_tag_u = builder.ins().uextend(types::I32, elem_ty_tag);
                 let arr_len = builder
                     .ins()
                     .load(types::I32, MemFlagsData::new(), arr_ptr, 0);
@@ -2957,7 +3244,31 @@ fn translate_function(
                 match dst_ty {
                     RegType::I64 | RegType::F64 | RegType::Ref => {
                         let is_8b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 8);
-                        let fast_hdr = builder.ins().band(is_arr, is_8b);
+                        let tag_ok = match dst_ty {
+                            RegType::F64 => {
+                                builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 10)
+                            }
+                            RegType::Ref => builder.ins().icmp_imm_s(
+                                IntCC::SignedGreaterThanOrEqual,
+                                elem_ty_tag_u,
+                                13,
+                            ),
+                            _ => {
+                                let not_zero =
+                                    builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 0);
+                                let not_f64 =
+                                    builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 10);
+                                let not_ref = builder.ins().icmp_imm_s(
+                                    IntCC::SignedLessThan,
+                                    elem_ty_tag_u,
+                                    13,
+                                );
+                                let ok1 = builder.ins().band(not_zero, not_f64);
+                                builder.ins().band(ok1, not_ref)
+                            }
+                        };
+                        let fast_sz_tag = builder.ins().band(is_8b, tag_ok);
+                        let fast_hdr = builder.ins().band(is_arr, fast_sz_tag);
                         builder.ins().brif(fast_hdr, arr_blk, &[], slow_blk, &[]);
 
                         builder.switch_to_block(arr_blk);
@@ -2994,10 +3305,12 @@ fn translate_function(
 
                         builder.switch_to_block(bounds_ok_blk);
                         let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
+                        let not_f32 = builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 8);
+                        let is_4b_int = builder.ins().band(is_4b, not_f32);
                         let check_1b_blk = builder.create_block();
                         builder
                             .ins()
-                            .brif(is_4b, fast_load_blk, &[], check_1b_blk, &[]);
+                            .brif(is_4b_int, fast_load_blk, &[], check_1b_blk, &[]);
                         builder.switch_to_block(check_1b_blk);
                         let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
                         builder.ins().brif(is_1b, fast_1b_blk, &[], slow_blk, &[]);
@@ -3013,7 +3326,12 @@ fn translate_function(
                         let idx_ext1 = builder.ins().uextend(ptr_ty, idx_i32);
                         let ptr1 = builder.ins().iadd(arr_ptr, idx_ext1);
                         let val1 = builder.ins().load(types::I8, MemFlagsData::new(), ptr1, 8);
-                        let val1_i32 = builder.ins().uextend(types::I32, val1);
+                        let is_bool = builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 11);
+                        let is_u8 = builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 5);
+                        let is_unsigned = builder.ins().bor(is_bool, is_u8);
+                        let val1_u = builder.ins().uextend(types::I32, val1);
+                        let val1_s = builder.ins().sextend(types::I32, val1);
+                        let val1_i32 = builder.ins().select(is_unsigned, val1_u, val1_s);
                         builder.ins().jump(merge_blk, &[BlockArg::Value(val1_i32)]);
                     }
                 }
@@ -3063,6 +3381,10 @@ fn translate_function(
                         .iconst(types::I32, i64::from(val_ty.to_code()));
                     let is_move =
                         (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0;
+                    if is_move {
+                        let null_val = builder.ins().iconst(types::I32, 0);
+                        builder.def_var(vars.get(inst.src2(), RegType::Ref), null_val);
+                    }
                     let move_val = builder
                         .ins()
                         .iconst(types::I8, i64::from(u8::from(is_move)));
@@ -3105,6 +3427,11 @@ fn translate_function(
                         .ins()
                         .icmp(IntCC::UnsignedLessThan, idx_i32, arr_len);
 
+                    let elem_ty_tag =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlagsData::new(), arr_ptr, 7);
+                    let elem_ty_tag_u = builder.ins().uextend(types::I32, elem_ty_tag);
                     match val_ty {
                         RegType::I32 => {
                             builder.ins().brif(is_arr, arr_blk, &[], slow_blk, &[]);
@@ -3116,10 +3443,13 @@ fn translate_function(
 
                             builder.switch_to_block(bounds_ok_blk);
                             let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
+                            let not_f32 =
+                                builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 8);
+                            let is_4b_int = builder.ins().band(is_4b, not_f32);
                             let check_1b_blk = builder.create_block();
                             builder
                                 .ins()
-                                .brif(is_4b, fast_store_blk, &[], check_1b_blk, &[]);
+                                .brif(is_4b_int, fast_store_blk, &[], check_1b_blk, &[]);
                             builder.switch_to_block(check_1b_blk);
                             let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
                             builder.ins().brif(is_1b, fast_1b_blk, &[], slow_blk, &[]);
@@ -3140,7 +3470,23 @@ fn translate_function(
                         }
                         RegType::I64 | RegType::F64 => {
                             let is_8b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 8);
-                            let fast_hdr = builder.ins().band(is_arr, is_8b);
+                            let tag_ok = if val_ty == RegType::F64 {
+                                builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 10)
+                            } else {
+                                let not_zero =
+                                    builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 0);
+                                let not_f64 =
+                                    builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 10);
+                                let not_ref = builder.ins().icmp_imm_s(
+                                    IntCC::SignedLessThan,
+                                    elem_ty_tag_u,
+                                    13,
+                                );
+                                let ok1 = builder.ins().band(not_zero, not_f64);
+                                builder.ins().band(ok1, not_ref)
+                            };
+                            let fast_sz_tag = builder.ins().band(is_8b, tag_ok);
+                            let fast_hdr = builder.ins().band(is_arr, fast_sz_tag);
                             builder.ins().brif(fast_hdr, arr_blk, &[], slow_blk, &[]);
 
                             builder.switch_to_block(arr_blk);
@@ -3194,21 +3540,48 @@ fn translate_function(
                 }
             }
             OpCode::GetArrayJumpIfFalse | OpCode::GetArrayJumpIfTrue => {
+                use crate::memory::BlockTag;
+
                 let arr = builder.use_var(vars.get(inst.dst(), RegType::Ref));
                 opt_state.ensure_non_null(&mut builder, ctx_ptr, inst.dst(), arr, rt_trap_null_ref);
                 let idx_i32 = builder.use_var(vars.get(inst.src1(), RegType::I32));
                 let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let arr_ext = builder.ins().uextend(ptr_ty, arr);
                 let arr_ptr = builder.ins().iadd(heap_base, arr_ext);
+                let tag_byte = builder
+                    .ins()
+                    .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
+                let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
+                let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
+                let is_arr = builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    tag_nibble,
+                    i64::from(BlockTag::ArrayRef.to_u8()),
+                );
+                let elem_sz = builder
+                    .ins()
+                    .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
+                let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
+                let is_fast = builder.ins().band(is_arr, is_1b);
+
+                let fast_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let oob_blk = builder.create_block();
+                let ok_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I32);
+
+                builder.ins().brif(is_fast, fast_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(fast_blk);
                 let arr_len = builder
                     .ins()
                     .load(types::I32, MemFlagsData::new(), arr_ptr, 0);
                 let in_bounds = builder
                     .ins()
                     .icmp(IntCC::UnsignedLessThan, idx_i32, arr_len);
-                let oob_blk = builder.create_block();
-                let ok_blk = builder.create_block();
                 builder.ins().brif(in_bounds, ok_blk, &[], oob_blk, &[]);
+
                 builder.switch_to_block(oob_blk);
                 let idx_i64_oob = builder.ins().sextend(types::I64, idx_i32);
                 let len_i64_oob = builder.ins().uextend(types::I64, arr_len);
@@ -3217,19 +3590,38 @@ fn translate_function(
                     .call(rt_trap_oob_ref, &[ctx_ptr, idx_i64_oob, len_i64_oob]);
                 let zero_ret = builder.ins().iconst(types::I64, 0);
                 builder.ins().return_(&[zero_ret]);
-                builder.switch_to_block(ok_blk);
 
+                builder.switch_to_block(ok_blk);
                 let idx_ext = builder.ins().uextend(ptr_ty, idx_i32);
                 let elem_ptr = builder.ins().iadd(arr_ptr, idx_ext);
                 let elem_byte = builder
                     .ins()
                     .load(types::I8, MemFlagsData::new(), elem_ptr, 8);
+                let elem_i32 = builder.ins().uextend(types::I32, elem_byte);
+                builder.ins().jump(merge_blk, &[BlockArg::Value(elem_i32)]);
+
+                builder.switch_to_block(slow_blk);
+                let idx_i64_slow = builder.ins().sextend(types::I64, idx_i32);
+                let ty_code_val = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(RegType::I32.to_code()));
+                let slow_call = builder.ins().call(
+                    rt_get_array_slow_ref,
+                    &[ctx_ptr, arr, idx_i64_slow, ty_code_val],
+                );
+                let slow_raw = builder.inst_results(slow_call)[0];
+                emit_trap_return_check(&mut builder, ctx_ptr);
+                let slow_i32 = builder.ins().ireduce(types::I32, slow_raw);
+                builder.ins().jump(merge_blk, &[BlockArg::Value(slow_i32)]);
+
+                builder.switch_to_block(merge_blk);
+                let merged_val = builder.block_params(merge_blk)[0];
                 let cc = if opcode == OpCode::GetArrayJumpIfFalse {
                     IntCC::Equal
                 } else {
                     IntCC::NotEqual
                 };
-                let taken = builder.ins().icmp_imm_s(cc, elem_byte, 0);
+                let taken = builder.ins().icmp_imm_s(cc, merged_val, 0);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
@@ -3347,6 +3739,7 @@ fn translate_function(
 
                 builder.switch_to_block(slow_blk);
                 builder.ins().call(rt_dec_ref, &[ctx_ptr, addr]);
+                emit_trap_return_check(&mut builder, ctx_ptr);
                 builder.ins().jump(done_blk, &[]);
 
                 builder.switch_to_block(done_blk);
@@ -3388,6 +3781,14 @@ fn translate_function(
                         for (param_var, next_val) in next_params.into_iter().flatten() {
                             builder.def_var(param_var, next_val);
                         }
+                        if !compiled_fn.reference_registers.is_empty() {
+                            let zero_ref = builder.ins().iconst(types::I32, 0);
+                            for &ref_reg in &compiled_fn.reference_registers {
+                                if (ref_reg as usize) >= arg_count {
+                                    builder.def_var(vars.get(ref_reg, RegType::Ref), zero_ref);
+                                }
+                            }
+                        }
                         builder.ins().jump(body_entry_block, &[]);
                         block_terminated = true;
                     } else {
@@ -3405,10 +3806,22 @@ fn translate_function(
                         builder.ins().return_(&[ret_raw]);
                         block_terminated = true;
                     }
-                } else if let Some(target_clif_id) = engine
-                    .slots
-                    .get(target_id as usize)
-                    .and_then(|slot| slot.clif_id)
+                } else if let Some(target_slot) = engine.slots.get(target_id as usize)
+                    && let Some(target_clif_id) = target_slot.clif_id
+                    && target_slot.sig.as_ref().is_some_and(|target_sig| {
+                        target_sig.param_types.len() == arg_count
+                            && target_sig.param_types.iter().enumerate().all(
+                                |(idx, param_ty_opt)| {
+                                    param_ty_opt.is_none_or(|param_ty| {
+                                        inst_ty.call_args[idx].unwrap_or(RegType::I32) == param_ty
+                                    })
+                                },
+                            )
+                            && (opcode == OpCode::TailCallDirect
+                                || inst_ty.dst_ty.is_none()
+                                || target_sig.return_type.is_none()
+                                || target_sig.return_type == inst_ty.dst_ty)
+                    })
                 {
                     let target_ref = if target_clif_id == self_clif_id {
                         self_func_ref
@@ -3981,11 +4394,18 @@ fn emit_virtual_or_interface_call(
 
     let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
     call_args[0] = ctx_ptr;
+    let mut arg_types_mask: u32 = 0;
     for (arg_idx, arg_ty_opt) in inst_ty.call_args.iter().enumerate().take(arg_count.min(4)) {
         let reg_ty = arg_ty_opt.unwrap_or(RegType::I32);
+        arg_types_mask |= reg_ty.to_code() << (arg_idx * 2);
         let reg_val = builder.use_var(vars.get((arg_base + arg_idx) as u16, reg_ty));
         call_args[1 + arg_idx] = encode_raw_word(builder, reg_val, reg_ty);
     }
+    let expected_ret_code = if is_dst_used {
+        inst_ty.dst_ty.map_or(4, RegType::to_code)
+    } else {
+        4
+    };
 
     let merge_blk = builder.create_block();
     builder.append_block_param(merge_blk, types::I64);
@@ -4017,9 +4437,14 @@ fn emit_virtual_or_interface_call(
     builder.switch_to_block(resolve_blk);
     let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
     let cnt_val = builder.ins().iconst(types::I32, arg_count as i64);
-    let resolve_call = builder
+    let mask_val = builder.ins().iconst(types::I32, i64::from(arg_types_mask));
+    let ret_val = builder
         .ins()
-        .call(resolve_jit_ref, &[ctx_ptr, obj, target_val, cnt_val]);
+        .iconst(types::I32, i64::from(expected_ret_code));
+    let resolve_call = builder.ins().call(
+        resolve_jit_ref,
+        &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+    );
     let fn_ptr = builder.inst_results(resolve_call)[0];
     let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
     let indirect_blk = builder.create_block();
@@ -4105,7 +4530,7 @@ fn emit_slow_call_dispatch(
             .ins()
             .stack_store(ptr_ty, raw_val, args_slot, (arg_idx * 8) as i32);
     }
-    let ret_type_code = if is_dst_used {
+    let ret_type_code = if is_dst_used || is_tail {
         inst_ty.dst_ty.map_or(4, RegType::to_code)
     } else {
         4
@@ -4148,6 +4573,32 @@ fn emit_slow_call_dispatch(
         let typed = decode_raw_word(builder, ret_raw, dst_ty);
         builder.def_var(vars.get(call_dst as u16, dst_ty), typed);
     }
+}
+
+fn emit_heap_bounds_guard(
+    builder: &mut FunctionBuilder<'_>,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    obj_ext: ClifVal,
+    required_end_delta: i64,
+    rt_trap_null_ref: cranelift_codegen::ir::FuncRef,
+) {
+    let heap_len_off = std::mem::offset_of!(crate::vm::jit::JitContext, heap_len) as i32;
+    let heap_len = builder
+        .ins()
+        .load(ptr_ty, MemFlagsData::new(), ctx_ptr, heap_len_off);
+    let end_off = builder.ins().iadd_imm_s(obj_ext, required_end_delta);
+    let in_bounds = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThanOrEqual, end_off, heap_len);
+    let trap_blk = builder.create_block();
+    let ok_blk = builder.create_block();
+    builder.ins().brif(in_bounds, ok_blk, &[], trap_blk, &[]);
+    builder.switch_to_block(trap_blk);
+    builder.ins().call(rt_trap_null_ref, &[ctx_ptr]);
+    let zero_ret = builder.ins().iconst(types::I64, 0);
+    builder.ins().return_(&[zero_ret]);
+    builder.switch_to_block(ok_blk);
 }
 
 fn emit_trap_return_check(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal) {

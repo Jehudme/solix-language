@@ -3663,7 +3663,13 @@ impl VirtualMachine {
 
             if self.call_frames.len() <= target_depth {
                 let message = self.format_exception_message(exc_val);
-                if let Some(exc_addr) = exc_flight_addr {
+                if target_depth > 0 && self.jit_mode != Some(crate::options::JitMode::Off) {
+                    if let Some(Value::Ref(old_addr)) = self.pending_jit_exception.replace(exc_val)
+                        && old_addr > 0
+                    {
+                        let _ = self.release_reference(old_addr);
+                    }
+                } else if let Some(exc_addr) = exc_flight_addr {
                     let _ = self.release_reference(exc_addr);
                 }
                 return Err(VmTrap::from_error(RuntimeError::UserException { message }));
@@ -3998,27 +4004,8 @@ impl VirtualMachine {
             .heap
             .read_header(arr_addr)
             .map_err(VmTrap::from_error)?;
-        if header.tag == BlockTag::Tuple {
-            let elem_count = (header.size as usize) / 8;
-            if index_i64 < 0 || (index_i64 as usize) >= elem_count {
-                return Err(VmTrap::index_out_of_bounds(index_i64, elem_count));
-            }
-            let raw = self
-                .heap
-                .read_u64(arr_addr + (index_i64 as u32) * 8)
-                .map_err(VmTrap::from_error)?;
-            return Ok(Value::from_raw_u64(raw));
-        }
-        if header.tag == BlockTag::String {
-            let string_len = header.size as usize;
-            if index_i64 < 0 || (index_i64 as usize) >= string_len {
-                return Err(VmTrap::index_out_of_bounds(index_i64, string_len));
-            }
-            let byte_val = self
-                .heap
-                .read_u8(arr_addr + index_i64 as u32)
-                .map_err(VmTrap::from_error)?;
-            return Ok(Value::I32(i32::from(byte_val)));
+        if header.tag == BlockTag::Tuple || header.tag == BlockTag::String {
+            return self.execute_get_array_special(arr_offset, index_i64, header.tag as u8);
         }
         if header.tag != BlockTag::ArrayRef {
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
@@ -4040,16 +4027,31 @@ impl VirtualMachine {
             (1, 11) => Ok(Value::Bool(
                 self.heap.read_u8(elem_addr).map_err(VmTrap::from_error)? != 0,
             )),
+            (1, 5) => Ok(Value::I32(i32::from(
+                self.heap.read_u8(elem_addr).map_err(VmTrap::from_error)?,
+            ))),
             (1, _) => Ok(Value::I32(i32::from(
                 self.heap.read_u8(elem_addr).map_err(VmTrap::from_error)? as i8,
             ))),
+            (2, 6) => Ok(Value::I32(i32::from(
+                self.heap.read_u16(elem_addr).map_err(VmTrap::from_error)?,
+            ))),
+            (2, _) => Ok(Value::I32(i32::from(
+                self.heap.read_u16(elem_addr).map_err(VmTrap::from_error)? as i16,
+            ))),
+            (4, 8) => Ok(Value::F64(f64::from(f32::from_bits(
+                self.heap.read_u32(elem_addr).map_err(VmTrap::from_error)?,
+            )))),
             (4, _) => Ok(Value::I32(
                 self.heap.read_u32(elem_addr).map_err(VmTrap::from_error)? as i32,
             )),
             (8, 10) => Ok(Value::F64(f64::from_bits(
                 self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?,
             ))),
-            (8, tag) if tag >= 13 || tag == 0 => {
+            (8, 0) => Ok(Value::from_raw_u64(
+                self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?,
+            )),
+            (8, tag) if tag >= 13 => {
                 let raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
                 if raw == 0 || raw == Value::TAG_NULL {
                     Ok(Value::Null)
@@ -4084,6 +4086,13 @@ impl VirtualMachine {
             .heap
             .read_header(arr_addr)
             .map_err(VmTrap::from_error)?;
+        if header.tag == BlockTag::Tuple {
+            if index_i64 < 0 {
+                return Err(VmTrap::index_out_of_bounds(index_i64, 0));
+            }
+            self.execute_set_tuple(arr_offset, index_i64 as usize, val, is_move)?;
+            return Ok(());
+        }
         if header.tag != BlockTag::ArrayRef {
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
         }
@@ -4100,7 +4109,48 @@ impl VirtualMachine {
             .read_u8(arr_addr + 7)
             .map_err(VmTrap::from_error)?;
         let elem_addr = arr_addr + 8 + ((index_i64 as usize) * elem_size) as u32;
-        if type_tag >= 13 && elem_size == 8 {
+        let is_reference_element = type_tag == 13 || type_tag >= 0x80;
+        if is_reference_element && elem_size == 8 {
+            if (type_tag & 0x80) != 0
+                && let Value::Ref(assigned_address) = val
+                && assigned_address > 0
+            {
+                let vtable_u16 = u32::from(
+                    self.heap
+                        .read_u16(arr_addr + 5)
+                        .map_err(VmTrap::from_error)?,
+                );
+                let target_vtable_id = if vtable_u16 > 0 {
+                    vtable_u16
+                } else {
+                    u32::from(type_tag & 0x7F)
+                };
+                if target_vtable_id > 0 {
+                    let assigned_header = self
+                        .heap
+                        .read_header(assigned_address)
+                        .map_err(VmTrap::from_error)?;
+                    if assigned_header.tag == BlockTag::Object
+                        || assigned_header.tag == BlockTag::ObjectPod
+                    {
+                        let assigned_vtable_id = self
+                            .heap
+                            .read_u32(assigned_address)
+                            .map_err(VmTrap::from_error)?;
+                        if !self.is_instance_of(assigned_vtable_id, target_vtable_id) {
+                            return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
+                                assigned_class: assigned_vtable_id,
+                                array_element_class: target_vtable_id,
+                            }));
+                        }
+                    } else {
+                        return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
+                            assigned_class: 0,
+                            array_element_class: target_vtable_id,
+                        }));
+                    }
+                }
+            }
             let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
             let new_raw = match val {
                 Value::Null => 0,
@@ -4128,9 +4178,19 @@ impl VirtualMachine {
                     {
                         let mut updated = old_header;
                         updated.ref_count -= 1;
+                        let new_rc = updated.ref_count;
                         self.heap
                             .write_header(old_addr, updated)
                             .map_err(VmTrap::from_error)?;
+                        if self.cycle_collector_enabled {
+                            let tag_and_ref = old_header.tag as u32;
+                            self.maybe_push_cycle_candidate(
+                                old_addr,
+                                tag_and_ref,
+                                old_header.tag as u8,
+                                new_rc,
+                            )?;
+                        }
                     } else if old_header.ref_count == 1 {
                         self.release_reference_cold(old_addr)?;
                     }
@@ -4138,20 +4198,51 @@ impl VirtualMachine {
             }
             return Ok(());
         }
-        match elem_size {
-            1 => self
+        if type_tag == 0 && elem_size == 8 {
+            let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
+            let new_raw = val.to_raw_u64();
+            self.heap
+                .write_u64(elem_addr, new_raw)
+                .map_err(VmTrap::from_error)?;
+            if !is_move
+                && let Value::Ref(new_addr) = val
+                && new_addr > 0
+            {
+                inc_ref_inline(&mut self.heap, new_addr, self.cycle_collector_enabled)?;
+            }
+            if let Value::Ref(old_addr) = Value::from_raw_u64(old_raw)
+                && old_addr > 0
+            {
+                self.release_reference_cold(old_addr)?;
+            }
+            return Ok(());
+        }
+        match (elem_size, type_tag) {
+            (1, 11) => self
+                .heap
+                .write_u8(elem_addr, u8::from(read_truthy_fast(&val)))
+                .map_err(VmTrap::from_error),
+            (1, _) => self
                 .heap
                 .write_u8(elem_addr, read_i32_fast(&val)? as u8)
                 .map_err(VmTrap::from_error),
-            4 => self
+            (2, _) => self
+                .heap
+                .write_u16(elem_addr, read_i32_fast(&val)? as u16)
+                .map_err(VmTrap::from_error),
+            (4, 8) => self
+                .heap
+                .write_u32(elem_addr, (read_f64_fast(&val)? as f32).to_bits())
+                .map_err(VmTrap::from_error),
+            (4, _) => self
                 .heap
                 .write_u32(elem_addr, read_i32_fast(&val)? as u32)
                 .map_err(VmTrap::from_error),
-            8 if type_tag == 10 => self
+            (8, 10) => self
                 .heap
                 .write_u64(elem_addr, read_f64_fast(&val)?.to_bits())
                 .map_err(VmTrap::from_error),
-            8 => self
+            (8, _) => self
                 .heap
                 .write_u64(elem_addr, read_i64_fast(&val)? as u64)
                 .map_err(VmTrap::from_error),
@@ -6852,7 +6943,19 @@ impl VirtualMachine {
                     call_arg_count,
                 )
             {
-                jit_ok?;
+                if let Err(trap) = jit_ok {
+                    self.current_frame_mut_fast()?.pc = pc as u32;
+                    if let Some(exc_val) = self.pending_jit_exception.take() {
+                        self.execute_throw(exc_val, None, target_depth)?;
+                        reload_frame!();
+                        if TRACK_METRICS {
+                            self.peak_call_stack_depth =
+                                self.peak_call_stack_depth.max(self.call_frames.len() + 1);
+                        }
+                        continue 'dispatch_loop;
+                    }
+                    return Err(trap);
+                }
                 reload_frame!();
                 if TRACK_METRICS {
                     self.peak_call_stack_depth =

@@ -132,6 +132,8 @@ pub struct VirtualMachine {
     pub monomorphic_call_caches: Vec<Vec<Option<MonomorphicCallSite>>>,
     /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
     pub jit_mode: Option<crate::options::JitMode>,
+    /// Preserved guest exception value when unwinding out of an interpreted callee into a JIT frame.
+    pub(crate) pending_jit_exception: Option<Value>,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
     #[cfg(all(
         feature = "jit",
@@ -274,6 +276,7 @@ impl VirtualMachine {
             arc_elided_ops_count: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode,
+            pending_jit_exception: None,
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
