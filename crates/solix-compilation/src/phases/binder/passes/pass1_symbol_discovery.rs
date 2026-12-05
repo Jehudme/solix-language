@@ -384,31 +384,35 @@ pub fn execute_pass1_symbol_discovery(
                     }
 
                     // If generic, register as blueprint
-                    if !class_declaration.generic_params.is_empty() {
-                        let parameter_names: Vec<String> = class_declaration
-                            .generic_params
-                            .iter()
-                            .map(|param| {
-                                let start = param.name_span.start as usize;
-                                let end = param.name_span.end as usize;
-                                if end <= source_text.len() {
-                                    source_text[start..end].to_string()
-                                } else {
-                                    "T".to_string()
-                                }
-                            })
-                            .collect();
+                    let class_generic_param_names: Vec<String> =
+                        if !class_declaration.generic_params.is_empty() {
+                            let parameter_names: Vec<String> = class_declaration
+                                .generic_params
+                                .iter()
+                                .map(|param| {
+                                    let start = param.name_span.start as usize;
+                                    let end = param.name_span.end as usize;
+                                    if end <= source_text.len() {
+                                        source_text[start..end].to_string()
+                                    } else {
+                                        "T".to_string()
+                                    }
+                                })
+                                .collect();
 
-                        let blueprint = GenericBlueprint {
-                            source_id,
-                            package_prefix: effective_package.clone(),
-                            name: class_name.to_string(),
-                            fully_qualified_name: fully_qualified_name.clone(),
-                            parameter_names,
-                            class_ast: class_declaration.clone(),
+                            let blueprint = GenericBlueprint {
+                                source_id,
+                                package_prefix: effective_package.clone(),
+                                name: class_name.to_string(),
+                                fully_qualified_name: fully_qualified_name.clone(),
+                                parameter_names: parameter_names.clone(),
+                                class_ast: class_declaration.clone(),
+                            };
+                            blueprint_registry.register_blueprint(blueprint);
+                            parameter_names
+                        } else {
+                            Vec::new()
                         };
-                        blueprint_registry.register_blueprint(blueprint);
-                    }
 
                     if symbol_table
                         .global_names
@@ -440,7 +444,7 @@ pub fn execute_pass1_symbol_discovery(
                         is_static: false,
                         is_const: false,
                         slot_index: None,
-                        parameter_names: Vec::new(),
+                        parameter_names: class_generic_param_names,
                     };
                     let class_id = symbol_table.insert_symbol(class_symbol);
 

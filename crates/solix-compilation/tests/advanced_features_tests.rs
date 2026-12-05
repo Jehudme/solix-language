@@ -844,3 +844,72 @@ public class Dup {
         "Duplicate constructor with identical parameter types must fail binding"
     );
 }
+
+#[test]
+fn test_issue_442_raw_generic_arity_and_deduction() {
+    let raw_missing = r#"
+public class Box<T> {
+    public T value;
+    public Box(T value) { this.value = value; }
+}
+
+void main() {
+    Box missing;
+}
+"#;
+    let mut missing_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("raw_missing.slx", raw_missing),
+    );
+    missing_ctx.lex_source(0).expect("lex");
+    missing_ctx.parse_source(0).expect("parse");
+    let missing_res = solix_compilation::phases::binder::bind(&mut missing_ctx);
+    assert!(
+        missing_res.is_err(),
+        "Raw unparameterized generic type without initializer must fail binding"
+    );
+
+    let unknown_generic = r#"
+void main() {
+    NonExistent<int32> bad;
+}
+"#;
+    let mut unknown_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("unknown_generic.slx", unknown_generic),
+    );
+    unknown_ctx.lex_source(0).expect("lex");
+    unknown_ctx.parse_source(0).expect("parse");
+    let unknown_res = solix_compilation::phases::binder::bind(&mut unknown_ctx);
+    assert!(
+        unknown_res.is_err(),
+        "Unknown generic class instantiation must fail binding"
+    );
+
+    let deduced_and_lambdas = r#"
+public class Entity {
+    public int32 hp;
+    public Entity(int32 hp) { this.hp = hp; }
+}
+
+public class Pool<ItemType> {
+    public ItemType first;
+    public Pool(ItemType item) { this.first = item; }
+    public int32 apply(int32(*)(ItemType) fn) { return fn(this.first); }
+}
+
+int32 main() {
+    Pool deduced = new Pool<Entity>(new Entity(25));
+    int32 a = deduced.apply((entity) => entity.hp);
+    int32 b = deduced.apply((Entity entity) => entity.hp * 2);
+    return a + b;
+}
+"#;
+    let mut ok_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("deduced.slx", deduced_and_lambdas),
+    );
+    let mut pipeline = CompilationPipeline::standard();
+    let ok_res = pipeline.execute(&mut ok_ctx);
+    assert!(
+        ok_res.is_ok(),
+        "Raw generic initializer deduction, arbitrary param names, and untyped/typed lambdas must compile: {ok_res:?}"
+    );
+}

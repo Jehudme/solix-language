@@ -4159,13 +4159,15 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         if !self.cursor.check(TokenKind::PunctuationCloseParen) {
             loop {
                 let start_span = self.cursor.current_span();
-                let (param_type, name_span) = if self.is_type_start(self.cursor.peek_kind())
-                    && self.cursor.check_next(TokenKind::Identifier)
+                let saved_pos = self.cursor.position;
+                let (param_type, name_span) = if let Ok(parsed_type) = self.parse_type_annotation()
+                    && let Ok(parsed_name) = self.consume_identifier()
+                    && (self.cursor.check(TokenKind::PunctuationComma)
+                        || self.cursor.check(TokenKind::PunctuationCloseParen))
                 {
-                    let parsed_type = self.parse_type_annotation()?;
-                    let parsed_name = self.consume_identifier()?;
                     (parsed_type, parsed_name)
                 } else {
+                    self.cursor.position = saved_pos;
                     let parsed_name = self.consume_identifier()?;
                     (
                         TypeAnnotation::Named {

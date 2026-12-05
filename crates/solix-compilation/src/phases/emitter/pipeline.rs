@@ -436,6 +436,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 &context.sources,
                 &mut function_ids,
                 &mut next_func_id,
+                &generic_invocations,
             );
         }
     }
@@ -647,6 +648,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 &mut pool,
                 &mut monomorphized_functions,
                 &mut synthesized_lambdas,
+                &generic_invocations,
             )?;
         }
     }
@@ -3023,6 +3025,7 @@ fn index_monomorphized_class_symbols(
     sources: &[String],
     function_ids: &mut HashMap<String, u32>,
     next_func_id: &mut u32,
+    generic_invocations: &HashMap<(String, String), Vec<String>>,
 ) {
     let cls_id = mono_cls.resolved_symbol_id.map(SymbolId);
     let mangled_name = cls_id
@@ -3037,6 +3040,7 @@ fn index_monomorphized_class_symbols(
             }
         });
     let simple_name = extract_simple_class_name(&mangled_name);
+    let simple_base_name = simple_name.split('<').next().unwrap_or(&simple_name);
 
     let source_id = mono_cls.name_span.id;
     let code = sources
@@ -3049,12 +3053,34 @@ fn index_monomorphized_class_symbols(
             ClassMember::Method(method_decl) => {
                 let method_name = get_span_text(method_decl.name_span, code);
                 let arity = method_decl.parameters.len();
-                let param_sig = method_decl
-                    .parameters
-                    .iter()
-                    .map(|param| get_span_text(param.param_type.span(), code))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let resolved_param_sig = method_decl
+                    .resolved_symbol_id
+                    .and_then(|id| symbol_table.get_symbol(SymbolId(id)))
+                    .and_then(|symbol| {
+                        if let Type::FunctionPointer {
+                            ref parameter_types,
+                            ..
+                        } = symbol.symbol_type
+                        {
+                            Some(
+                                parameter_types
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                            )
+                        } else {
+                            None
+                        }
+                    });
+                let param_sig = resolved_param_sig.unwrap_or_else(|| {
+                    method_decl
+                        .parameters
+                        .iter()
+                        .map(|param| get_span_text(param.param_type.span(), code))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
                 let func_id = *next_func_id;
                 *next_func_id += 1;
                 insert_member_function_keys(
@@ -3080,6 +3106,35 @@ fn index_monomorphized_class_symbols(
                         format!("{generic_base}::{method_name}{generic_suffix}/{arity}");
                     function_ids.insert(generic_sym, func_id);
                     function_ids.insert(generic_arity, func_id);
+                }
+                if !method_decl.generic_params.is_empty()
+                    && let Some(specialization_args) = generic_invocations
+                        .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations.get(&(String::new(), method_name.to_string()))
+                        })
+                {
+                    for args_str in specialization_args {
+                        let spec_func_id = *next_func_id;
+                        *next_func_id += 1;
+                        let spec_name = format!("{method_name}<{args_str}>");
+                        insert_member_function_keys(
+                            function_ids,
+                            &mangled_name,
+                            &spec_name,
+                            &param_sig,
+                            arity,
+                            spec_func_id,
+                        );
+                        insert_member_function_keys(
+                            function_ids,
+                            &simple_name,
+                            &spec_name,
+                            &param_sig,
+                            arity,
+                            spec_func_id,
+                        );
+                    }
                 }
             }
             ClassMember::Constructor(ctor) => {
@@ -3180,6 +3235,7 @@ fn compile_monomorphized_class_functions(
     pool: &mut ConstantPoolBuilder,
     output: &mut Vec<CompiledFunction>,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
+    generic_invocations: &HashMap<(String, String), Vec<String>>,
 ) -> Result<(), EmissionError> {
     let sources = env.sources;
     let cls_id = mono_cls.resolved_symbol_id.map(SymbolId);
@@ -3194,6 +3250,8 @@ fn compile_monomorphized_class_functions(
                 "GenericClass".to_string()
             }
         });
+    let simple_name = extract_simple_class_name(&mangled_name);
+    let simple_base_name = simple_name.split('<').next().unwrap_or(&simple_name);
 
     let source_id = mono_cls.name_span.id;
     let code = sources
@@ -3232,6 +3290,28 @@ fn compile_monomorphized_class_functions(
                     synthesized_lambdas,
                 )?;
                 output.push(func);
+                if !method_decl.generic_params.is_empty()
+                    && let Some(specialization_args) = generic_invocations
+                        .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations.get(&(String::new(), method_name.to_string()))
+                        })
+                {
+                    for args_str in specialization_args {
+                        let specialized_sym = format!("{mangled_name}::{method_name}<{args_str}>");
+                        let spec_func = compile_single_method(
+                            &specialized_sym,
+                            source_id,
+                            method_decl,
+                            is_instance,
+                            pkg_override,
+                            env,
+                            pool,
+                            synthesized_lambdas,
+                        )?;
+                        output.push(spec_func);
+                    }
+                }
             }
             ClassMember::Constructor(ctor) => {
                 let param_sig = ctor

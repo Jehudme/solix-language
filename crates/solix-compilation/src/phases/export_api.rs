@@ -503,7 +503,10 @@ fn emit_class_header(
                 output_buffer.push_str(&format!("{field_type_str} {field_name_str};\n"));
             }
             ClassMember::Method(method_declaration) => {
-                if !is_debug && method_declaration.modifiers.contains(&Modifier::Private) {
+                if !is_debug
+                    && !is_generic_class
+                    && method_declaration.modifiers.contains(&Modifier::Private)
+                {
                     continue;
                 }
                 let method_name = get_span_text(method_declaration.name_span, source_code);

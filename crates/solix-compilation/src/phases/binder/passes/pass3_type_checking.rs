@@ -181,6 +181,67 @@ pub struct TypeCheckingVisitor<'ctx> {
     pub initialized_locals: std::collections::HashSet<SymbolId>,
     /// Temporarily holds the target `Identifier` span of a plain assignment so LHS writes do not trigger `E0272`.
     pub suppress_uninit_ident_check: Option<Span>,
+    /// Concrete generic parameter substitutions active when checking a monomorphized class body.
+    pub type_substitutions: HashMap<String, Type>,
+}
+
+impl<'ctx> TypeCheckingVisitor<'ctx> {
+    fn resolve_type(&self, annotation: &TypeAnnotation) -> Type {
+        let resolved = resolve_type_annotation(
+            self.source_id,
+            self.source_text,
+            annotation,
+            self.symbol_table,
+        );
+        if self.type_substitutions.is_empty() {
+            resolved
+        } else {
+            Self::substitute_type(&resolved, &self.type_substitutions)
+        }
+    }
+
+    fn ensure_type_monomorphized(&mut self, target_type: &Type) {
+        match target_type {
+            Type::Class {
+                symbol_name,
+                type_arguments,
+            } => {
+                for type_arg in type_arguments {
+                    self.ensure_type_monomorphized(type_arg);
+                }
+                if !type_arguments.is_empty()
+                    && target_type.first_unresolved_name().is_none()
+                    && let Err(errors) = self.blueprint_registry.monomorphize_class(
+                        symbol_name,
+                        type_arguments,
+                        self.symbol_table,
+                        self.layouts,
+                        self.source_texts,
+                        self.next_vtable_id,
+                    )
+                {
+                    self.errors.extend(errors);
+                }
+            }
+            Type::Array { element_type, .. } => self.ensure_type_monomorphized(element_type),
+            Type::Tuple(elements) => {
+                for elem in elements {
+                    self.ensure_type_monomorphized(elem);
+                }
+            }
+            Type::FunctionPointer {
+                return_type,
+                parameter_types,
+            } => {
+                self.ensure_type_monomorphized(return_type);
+                for param in parameter_types {
+                    self.ensure_type_monomorphized(param);
+                }
+            }
+            Type::Alias { target_type, .. } => self.ensure_type_monomorphized(target_type),
+            _ => {}
+        }
+    }
 }
 
 fn get_qualified_member_path(expression: &Expression, source_text: &str) -> Option<String> {
@@ -1190,9 +1251,18 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 ..
             } => {
                 let callee_type = self.evaluate_expression_type(callee);
-                let evaluated_arg_types: Vec<Type> = arguments
+                let has_lambda_arg = arguments
                     .iter()
-                    .map(|argument| self.evaluate_expression_type(argument))
+                    .any(|argument| matches!(argument, Expression::Lambda { .. }));
+                let mut evaluated_arg_types: Vec<Type> = arguments
+                    .iter()
+                    .map(|argument| {
+                        if has_lambda_arg && matches!(argument, Expression::Lambda { .. }) {
+                            Type::Error
+                        } else {
+                            self.evaluate_expression_type(argument)
+                        }
+                    })
                     .collect();
 
                 // If callee is member access, check method return type and resolve exact overload
@@ -1234,7 +1304,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 .or_else(|| {
                                     let short_name =
                                         symbol_name.rsplit("::").next().unwrap_or(symbol_name);
-                                    self.blueprint_registry.blueprints.get(short_name)
+                                    self.blueprint_registry.simple_blueprints.get(short_name)
                                 })
                             {
                                 for (param_name, arg_type) in
@@ -1271,20 +1341,27 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         if let Some(mut current_class_id) = cls_id {
                             let mut found_method: Option<(SymbolId, Type)> = None;
                             let mut visited_class_identifiers = HashSet::new();
-                            while let Some(class_entry) =
-                                self.symbol_table.get_symbol(current_class_id)
+                            while let Some((member_ids, parent_sym)) = self
+                                .symbol_table
+                                .get_symbol(current_class_id)
+                                .map(|entry| (entry.members.clone(), entry.parent_symbol))
                             {
                                 if !visited_class_identifiers.insert(current_class_id) {
                                     break;
                                 }
-                                for &child_id in &class_entry.members {
-                                    if let Some(child_entry) =
-                                        self.symbol_table.get_symbol(child_id)
-                                        && child_entry.name == member_name
+                                for child_id in member_ids {
+                                    let Some((child_name, child_type)) =
+                                        self.symbol_table.get_symbol(child_id).map(|entry| {
+                                            (entry.name.clone(), entry.symbol_type.clone())
+                                        })
+                                    else {
+                                        continue;
+                                    };
+                                    if child_name == member_name
                                         && let Type::FunctionPointer {
                                             ref parameter_types,
                                             ref return_type,
-                                        } = child_entry.symbol_type
+                                        } = child_type
                                     {
                                         let effective_params: Vec<Type> =
                                             if class_substitutions.is_empty() {
@@ -1305,6 +1382,25 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                         } else {
                                             Self::substitute_type(return_type, &class_substitutions)
                                         };
+                                        if has_lambda_arg
+                                            && effective_params.len() == arguments.len()
+                                        {
+                                            for (arg_idx, argument_expr) in
+                                                arguments.iter().enumerate()
+                                            {
+                                                if matches!(
+                                                    argument_expr,
+                                                    Expression::Lambda { .. }
+                                                ) {
+                                                    let inferred_lambda = self
+                                                        .evaluate_expression_with_expected(
+                                                            argument_expr,
+                                                            Some(&effective_params[arg_idx]),
+                                                        );
+                                                    evaluated_arg_types[arg_idx] = inferred_lambda;
+                                                }
+                                            }
+                                        }
                                         if let Some(matched_return) = self.match_method_signature(
                                             &effective_params,
                                             &effective_return,
@@ -1334,7 +1430,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 if found_method.is_some() {
                                     break;
                                 }
-                                current_class_id = match class_entry.parent_symbol {
+                                current_class_id = match parent_sym {
                                     Some(parent) => parent,
                                     None => break,
                                 };
@@ -1489,6 +1585,17 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     parameter_types,
                 } = callee_type
                 {
+                    if has_lambda_arg && parameter_types.len() == arguments.len() {
+                        for (arg_idx, argument_expr) in arguments.iter().enumerate() {
+                            if matches!(argument_expr, Expression::Lambda { .. }) {
+                                let inferred_lambda = self.evaluate_expression_with_expected(
+                                    argument_expr,
+                                    Some(&parameter_types[arg_idx]),
+                                );
+                                evaluated_arg_types[arg_idx] = inferred_lambda;
+                            }
+                        }
+                    }
                     if let Some(matched_return) = self.match_method_signature(
                         &parameter_types,
                         &return_type,
@@ -1625,12 +1732,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 instance_type,
                 arguments,
             } => {
-                let resolved_type = resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    instance_type,
-                    self.symbol_table,
-                );
+                let resolved_type = self.resolve_type(instance_type);
 
                 let evaluated_arg_types: Vec<Type> = arguments
                     .iter()
@@ -1798,34 +1900,14 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 }
 
                 // If generic class instantiation, monomorphize on the fly
-                if let Type::Class {
-                    ref symbol_name,
-                    ref type_arguments,
-                } = resolved_type
-                    && !type_arguments.is_empty()
-                    && let Err(errors) = self.blueprint_registry.monomorphize_class(
-                        symbol_name,
-                        type_arguments,
-                        self.symbol_table,
-                        self.layouts,
-                        self.source_texts,
-                        self.next_vtable_id,
-                    )
-                {
-                    self.errors.extend(errors);
-                }
+                self.ensure_type_monomorphized(&resolved_type);
 
                 resolved_type
             }
             Expression::ArrayCreation {
                 element_type, size, ..
             } => {
-                let resolved_element = resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    element_type,
-                    self.symbol_table,
-                );
+                let resolved_element = self.resolve_type(element_type);
                 let size_type = self.evaluate_expression_type(size);
                 if !size_type.is_signed_integer()
                     && !size_type.is_unsigned_integer()
@@ -2034,12 +2116,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 then_type
             }
             Expression::Sizeof { target_type, .. } => {
-                let resolved = resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    target_type,
-                    self.symbol_table,
-                );
+                let resolved = self.resolve_type(target_type);
                 if matches!(resolved, Type::Error | Type::Unresolved(_)) {
                     let type_name = if target_type.span().end as usize <= self.source_text.len() {
                         &self.source_text
@@ -2064,12 +2141,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 }
                 Type::Primitive(PrimitiveKind::Int32)
             }
-            Expression::Default { target_type, .. } => resolve_type_annotation(
-                self.source_id,
-                self.source_text,
-                target_type,
-                self.symbol_table,
-            ),
+            Expression::Default { target_type, .. } => self.resolve_type(target_type),
             Expression::Lambda {
                 captures,
                 parameters,
@@ -2314,12 +2386,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     "param"
                 };
 
-                let resolved_param = resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    &parameter.param_type,
-                    self.symbol_table,
-                );
+                let resolved_param = self.resolve_type(&parameter.param_type);
 
                 // If parameter was untyped in lambda syntax, its type resolves to Type::Unresolved matching param_name
                 let param_type = if matches!(&resolved_param, Type::Unresolved(name) if name == param_name) {
@@ -3095,9 +3162,10 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
         let previous_class = self.current_class;
         let previous_generic_names = self.current_class_generic_names.clone();
-        self.current_class = self
-            .symbol_table
-            .lookup_global(&fully_qualified_name)
+        self.current_class = node
+            .resolved_symbol_id
+            .map(SymbolId)
+            .or_else(|| self.symbol_table.lookup_global(&fully_qualified_name))
             .or_else(|| self.symbol_table.resolve_symbol(self.source_id, class_name));
         self.current_class_generic_names = node
             .generic_params
@@ -3176,12 +3244,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         } else {
             "field"
         };
-        let field_type = resolve_type_annotation(
-            self.source_id,
-            self.source_text,
-            &node.field_type,
-            self.symbol_table,
-        );
+        let field_type = self.resolve_type(&node.field_type);
+        self.ensure_type_monomorphized(&field_type);
         if node.modifiers.contains(&Modifier::Const) {
             if let Some(initializer) = &node.initializer {
                 if !is_constant_expression(initializer) {
@@ -3245,12 +3309,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             method_generic_names.clone(),
         );
 
-        let return_type = resolve_type_annotation(
-            self.source_id,
-            self.source_text,
-            &node.return_type,
-            self.symbol_table,
-        );
+        let return_type = self.resolve_type(&node.return_type);
+        self.ensure_type_monomorphized(&return_type);
 
         if let Some(unresolved_name) = return_type.first_unresolved_name()
             && !self.current_class_generic_names.contains(unresolved_name)
@@ -3282,12 +3342,9 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             let param_type = if parameter.is_variadic {
                 Type::Primitive(PrimitiveKind::TuplePrimitive)
             } else {
-                resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    &parameter.param_type,
-                    self.symbol_table,
-                )
+                let resolved_param = self.resolve_type(&parameter.param_type);
+                self.ensure_type_monomorphized(&resolved_param);
+                resolved_param
             };
 
             if param_type == Type::Primitive(PrimitiveKind::Void) {
@@ -3411,12 +3468,9 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             let param_type = if parameter.is_variadic {
                 Type::Primitive(PrimitiveKind::TuplePrimitive)
             } else {
-                resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    &parameter.param_type,
-                    self.symbol_table,
-                )
+                let resolved_param = self.resolve_type(&parameter.param_type);
+                self.ensure_type_monomorphized(&resolved_param);
+                resolved_param
             };
             if param_type == Type::Primitive(PrimitiveKind::Void) {
                 self.errors.push(BindingError::VoidTypeNotAllowedHere {
@@ -3582,12 +3636,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     }
 
     fn visit_operator_declaration(&mut self, node: &OperatorDeclaration) {
-        let return_type = resolve_type_annotation(
-            self.source_id,
-            self.source_text,
-            &node.return_type,
-            self.symbol_table,
-        );
+        let return_type = self.resolve_type(&node.return_type);
+        self.ensure_type_monomorphized(&return_type);
 
         let previous_return = self.current_method_return_type.take();
         self.current_method_return_type = Some(return_type.clone());
@@ -3609,12 +3659,9 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             let param_type = if parameter.is_variadic {
                 Type::Primitive(PrimitiveKind::TuplePrimitive)
             } else {
-                resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    &parameter.param_type,
-                    self.symbol_table,
-                )
+                let resolved_param = self.resolve_type(&parameter.param_type);
+                self.ensure_type_monomorphized(&resolved_param);
+                resolved_param
             };
 
             let param_symbol = SymbolEntry {
@@ -3683,12 +3730,66 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             "var"
         };
 
-        let mut declared_type = resolve_type_annotation(
-            self.source_id,
-            self.source_text,
-            &node.var_type,
-            self.symbol_table,
-        );
+        let mut declared_type = self.resolve_type(&node.var_type);
+
+        let mut pre_evaluated_initializer_type: Option<Type> = None;
+        if let Type::Class {
+            ref symbol_name,
+            ref type_arguments,
+        } = declared_type.clone()
+            && type_arguments.is_empty()
+        {
+            let simple_sym = symbol_name
+                .rsplit_once("::")
+                .map_or(symbol_name.as_str(), |(_, leaf)| leaf);
+            let expected_arity = self
+                .blueprint_registry
+                .blueprints
+                .get(symbol_name)
+                .or_else(|| self.blueprint_registry.simple_blueprints.get(simple_sym))
+                .map(|blueprint| blueprint.parameter_names.len())
+                .or_else(|| {
+                    self.symbol_table
+                        .resolve_symbol(self.source_id, symbol_name)
+                        .and_then(|id| self.symbol_table.get_symbol(id))
+                        .map(|entry| entry.parameter_names.len())
+                })
+                .unwrap_or(0);
+            if expected_arity > 0 {
+                let mut deduced = None;
+                if let Some(initializer) = &node.initializer
+                    && !matches!(initializer, Expression::Lambda { .. })
+                {
+                    let init_type = self.evaluate_expression_with_expected(initializer, None);
+                    if let Type::Class {
+                        symbol_name: ref init_name,
+                        type_arguments: ref init_args,
+                    } = init_type
+                        && !init_args.is_empty()
+                        && (init_name == symbol_name
+                            || init_name
+                                .rsplit_once("::")
+                                .map_or(init_name.as_str(), |(_, leaf)| leaf)
+                                == simple_sym
+                            || self.check_is_subtype(init_name, symbol_name))
+                    {
+                        deduced = Some(init_type.clone());
+                    }
+                    pre_evaluated_initializer_type = Some(init_type);
+                }
+                if let Some(deduced_type) = deduced {
+                    declared_type = deduced_type;
+                } else {
+                    self.errors.push(BindingError::GenericArityMismatch {
+                        template_name: symbol_name.clone(),
+                        expected: expected_arity,
+                        found: 0,
+                        span: node.var_type.span().to_source_span(),
+                    });
+                    declared_type = Type::Error;
+                }
+            }
+        }
 
         if let Type::Class {
             ref symbol_name, ..
@@ -3755,22 +3856,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             return;
         }
 
-        if let Type::Class {
-            ref symbol_name,
-            ref type_arguments,
-        } = declared_type
-            && !type_arguments.is_empty()
-            && let Err(errors) = self.blueprint_registry.monomorphize_class(
-                symbol_name,
-                type_arguments,
-                self.symbol_table,
-                self.layouts,
-                self.source_texts,
-                self.next_vtable_id,
-            )
-        {
-            self.errors.extend(errors);
-        }
+        self.ensure_type_monomorphized(&declared_type);
 
         if node.is_const {
             if let Some(initializer) = &node.initializer {
@@ -3798,21 +3884,28 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             }
         }
         if let Some(initializer) = &node.initializer {
-            let initializer_type = match initializer {
-                Expression::Lambda {
-                    captures,
-                    parameters,
-                    body,
-                    ..
-                } => {
-                    self.validate_lambda_captures(captures);
-                    let lambda_type =
-                        self.evaluate_lambda_with_expected(parameters, body, Some(&declared_type));
-                    self.node_types
-                        .insert(initializer.span(), lambda_type.clone());
-                    lambda_type
+            let initializer_type = if let Some(already_evaluated) = pre_evaluated_initializer_type {
+                already_evaluated
+            } else {
+                match initializer {
+                    Expression::Lambda {
+                        captures,
+                        parameters,
+                        body,
+                        ..
+                    } => {
+                        self.validate_lambda_captures(captures);
+                        let lambda_type = self.evaluate_lambda_with_expected(
+                            parameters,
+                            body,
+                            Some(&declared_type),
+                        );
+                        self.node_types
+                            .insert(initializer.span(), lambda_type.clone());
+                        lambda_type
+                    }
+                    _ => self.evaluate_expression_with_expected(initializer, Some(&declared_type)),
                 }
-                _ => self.evaluate_expression_with_expected(initializer, Some(&declared_type)),
             };
 
             let is_compatible = initializer_type

@@ -134,10 +134,7 @@ pub fn resolve_type_annotation(
                     symbol_name: alias_name,
                     type_arguments: resolved_args,
                 },
-                Type::Unresolved(name) => Type::Class {
-                    symbol_name: name,
-                    type_arguments: resolved_args,
-                },
+                Type::Unresolved(name) => Type::Unresolved(name),
                 other => other,
             }
         }

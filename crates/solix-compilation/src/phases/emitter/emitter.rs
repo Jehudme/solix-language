@@ -1614,7 +1614,7 @@ impl<'ctx> Emitter<'ctx> {
                                 _ => self.enclosing_class.as_deref(),
                             };
                             if let Some(cls) = cls_name {
-                                let simple = cls.rsplit(['.', ':']).next().unwrap_or(cls);
+                                let simple = Type::simple_name_preserving_generics(cls);
                                 self.class_layouts
                                     .and_then(|layouts| {
                                         layouts.get(cls).or_else(|| layouts.get(simple))
@@ -1755,7 +1755,7 @@ impl<'ctx> Emitter<'ctx> {
                                 .or_else(|| ids.get(&func_name))
                                 .or_else(|| {
                                     self.enclosing_class.as_ref().and_then(|cls| {
-                                        let simple = cls.rsplit(['.', ':']).next().unwrap_or(cls);
+                                        let simple = Type::simple_name_preserving_generics(cls);
                                         let qual1 = format!("{cls}::{specialized_name}");
                                         let qual2 = format!("{simple}::{specialized_name}");
                                         let qual3 = format!("{cls}::{func_name}");
@@ -3894,7 +3894,7 @@ impl<'ctx> Emitter<'ctx> {
         if obj_name == "this"
             && let Some(ref cls) = self.enclosing_class
         {
-            let simple = cls.rsplit(['.', ':']).next().unwrap_or(cls);
+            let simple = Type::simple_name_preserving_generics(cls);
             if let Some(layouts) = self.class_layouts
                 && let Some(layout) = layouts.get(cls).or_else(|| layouts.get(simple))
                 && let Some(&offset) = layout.field_offsets.get(member_name)
@@ -3926,10 +3926,7 @@ impl<'ctx> Emitter<'ctx> {
             } else {
                 symbol_name.clone()
             };
-            let simple_base = symbol_name
-                .rsplit(['.', ':'])
-                .next()
-                .unwrap_or(&symbol_name);
+            let simple_base = Type::simple_name_preserving_generics(&symbol_name);
             let simple_mangled = if !resolved_arguments.is_empty() && !simple_base.contains('<') {
                 format!("{simple_base}<{}>", resolved_arguments.join(", "))
             } else {
@@ -3995,10 +3992,7 @@ impl<'ctx> Emitter<'ctx> {
             } else {
                 symbol_name.clone()
             };
-            let simple_base = symbol_name
-                .rsplit(['.', ':'])
-                .next()
-                .unwrap_or(&symbol_name);
+            let simple_base = Type::simple_name_preserving_generics(&symbol_name);
             let simple_mangled = if !resolved_arguments.is_empty() && !simple_base.contains('<') {
                 format!("{simple_base}<{}>", resolved_arguments.join(", "))
             } else {
@@ -4060,10 +4054,7 @@ impl<'ctx> Emitter<'ctx> {
             } else {
                 symbol_name.clone()
             };
-            let simple_base = symbol_name
-                .rsplit(['.', ':'])
-                .next()
-                .unwrap_or(&symbol_name);
+            let simple_base = Type::simple_name_preserving_generics(&symbol_name);
             let simple_mangled = if !resolved_arguments.is_empty() && !simple_base.contains('<') {
                 format!("{simple_base}<{}>", resolved_arguments.join(", "))
             } else {
@@ -4472,7 +4463,7 @@ impl<'ctx> Emitter<'ctx> {
         if obj_name == "this"
             && let Some(ref cls) = self.enclosing_class
         {
-            let simple = cls.rsplit(['.', ':']).next().unwrap_or(cls);
+            let simple = Type::simple_name_preserving_generics(cls);
             if let Some(layouts) = self.class_layouts
                 && let Some(layout) = layouts.get(cls).or_else(|| layouts.get(simple))
                 && let Some(&slot) = layout
@@ -4514,7 +4505,7 @@ impl<'ctx> Emitter<'ctx> {
                 .rsplit(['.', ':'])
                 .next()
                 .unwrap_or(&formatted_name);
-            let raw_simple = symbol_name.rsplit(['.', ':']).next().unwrap_or(symbol_name);
+            let raw_simple = Type::simple_name_preserving_generics(symbol_name);
             if let Some(layouts) = self.class_layouts
                 && let Some(layout) = layouts
                     .get(&formatted_name)
@@ -4546,7 +4537,7 @@ impl<'ctx> Emitter<'ctx> {
         if obj_name == "this"
             && let Some(ref cls) = self.enclosing_class
         {
-            let simple = cls.rsplit(['.', ':']).next().unwrap_or(cls);
+            let simple = Type::simple_name_preserving_generics(cls);
             if let Some(layout) = layouts.get(cls).or_else(|| layouts.get(simple)) {
                 return Some(layout.vtable_id);
             }
@@ -4575,7 +4566,7 @@ impl<'ctx> Emitter<'ctx> {
                 .rsplit(['.', ':'])
                 .next()
                 .unwrap_or(&formatted_name);
-            let raw_simple = symbol_name.rsplit(['.', ':']).next().unwrap_or(symbol_name);
+            let raw_simple = Type::simple_name_preserving_generics(symbol_name);
             return layouts
                 .get(&formatted_name)
                 .or_else(|| layouts.get(simple))

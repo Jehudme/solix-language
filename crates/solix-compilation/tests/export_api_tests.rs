@@ -530,3 +530,109 @@ public class Main {
         "Consumer using cross-package default ctor args and extern super() must compile: {consumer_result:?}"
     );
 }
+
+#[test]
+fn test_issue_442_external_slxp_generic_list_size_and_for_each() {
+    let lib_source = r#"
+package solixlib::collections;
+
+public class List<T> {
+    private T[] data;
+    private int32 count;
+
+    public List() {
+        this.data = new T[4];
+        this.count = 0;
+    }
+
+    private void grow() {
+        T[] next = new T[this.data.length * 2];
+        int32 idx = 0;
+        while (idx < this.count) {
+            next[idx] = this.data[idx];
+            idx = idx + 1;
+        }
+        this.data = next;
+    }
+
+    public int32 size() {
+        return this.count;
+    }
+
+    public void add(T item) {
+        if (this.count == this.data.length) {
+            this.grow();
+        }
+        this.data[this.count] = item;
+        this.count = this.count + 1;
+    }
+
+    public void for_each(void(*)(T) action) {
+        int32 idx = 0;
+        while (idx < this.count) {
+            action(this.data[idx]);
+            idx = idx + 1;
+        }
+    }
+
+    public List<U> map<U>(U(*)(T) transform) {
+        List<U> out = new List<U>();
+        int32 idx = 0;
+        while (idx < this.count) {
+            out.add(transform(this.data[idx]));
+            idx = idx + 1;
+        }
+        return out;
+    }
+}
+"#;
+    let lib_options = CompilationOptions::new()
+        .with_profile(BuildProfile::Release)
+        .with_package_metadata("solixlib", "1.0.0", "Std Collections")
+        .with_source("List.slx", lib_source);
+    let mut lib_context = CompilationContext::new(lib_options);
+    let mut lib_pipeline = CompilationPipeline::standard();
+    lib_pipeline
+        .execute(&mut lib_context)
+        .expect("solixlib::collections must compile");
+    let lib_program = lib_context
+        .emission_artifacts
+        .expect("solixlib artifacts must exist")
+        .program;
+
+    let consumer_source = r#"
+package game;
+
+import solixlib::collections::*;
+
+public class Entity {
+    public int32 hp;
+    public Entity(int32 hp) { this.hp = hp; }
+}
+
+public class Main {
+    private List<Entity> entities;
+
+    public static int32 main() {
+        List children = new List<Entity>();
+        children.add(new Entity(10));
+        children.add(new Entity(20));
+        int32 n = children.size();
+        children.for_each((entity) => { int32 x = entity.hp; });
+        children.for_each((game::Entity entity) => { int32 y = entity.hp; });
+        List<int32> hps = children.map<int32>((entity) => entity.hp);
+        return n + hps.size();
+    }
+}
+"#;
+    let consumer_options = CompilationOptions::new()
+        .with_source("Main.slx", consumer_source)
+        .with_dependency_binary(lib_program);
+    let mut consumer_context = CompilationContext::new(consumer_options);
+    let mut consumer_pipeline = CompilationPipeline::standard();
+    let consumer_result = consumer_pipeline.execute(&mut consumer_context);
+    assert!(
+        consumer_result.is_ok(),
+        "External .slxp List<Entity> size/add/for_each/map/deduction must compile: {consumer_result:?}"
+    );
+}

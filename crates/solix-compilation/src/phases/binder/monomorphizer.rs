@@ -42,6 +42,8 @@ pub struct GenericBlueprintRegistry {
     pub instantiated_classes: HashMap<String, SymbolId>,
     /// Instantiated monomorphized class ASTs synthesized at compile time.
     pub monomorphized_asts: Vec<ClassDeclaration>,
+    /// Concrete generic parameter substitutions keyed by monomorphized class symbol ID.
+    pub monomorphized_substitutions: HashMap<SymbolId, HashMap<String, Type>>,
     /// Current instantiation recursion depth to prevent compiler stack overflow.
     pub current_instantiation_depth: usize,
 }
@@ -291,6 +293,47 @@ impl GenericBlueprintRegistry {
             }
         }
 
+        let resolved_parent_symbol =
+            blueprint
+                .class_ast
+                .super_class
+                .as_ref()
+                .and_then(|super_annot| {
+                    let source_text = source_texts
+                        .get(blueprint.source_id as usize)
+                        .map(|text| text.as_str())
+                        .unwrap_or("");
+                    let super_type = resolve_type_annotation_with_subs(
+                        blueprint.source_id,
+                        source_text,
+                        super_annot,
+                        symbol_table,
+                        &substitutions,
+                    );
+                    if let Type::Class {
+                        ref symbol_name,
+                        ref type_arguments,
+                    } = super_type
+                    {
+                        if type_arguments.is_empty() {
+                            symbol_table.resolve_symbol(blueprint.source_id, symbol_name)
+                        } else {
+                            let super_mangled = Self::mangle_name(symbol_name, type_arguments);
+                            self.instantiated_classes
+                                .get(&super_mangled)
+                                .copied()
+                                .or_else(|| {
+                                    symbol_table.resolve_symbol(blueprint.source_id, &super_mangled)
+                                })
+                                .or_else(|| {
+                                    symbol_table.resolve_symbol(blueprint.source_id, symbol_name)
+                                })
+                        }
+                    } else {
+                        None
+                    }
+                });
+
         // Register class symbol
         let class_symbol_entry = SymbolEntry {
             id: SymbolId(0),
@@ -303,7 +346,7 @@ impl GenericBlueprintRegistry {
                 symbol_name: mangled_name.clone(),
                 type_arguments: type_arguments.to_vec(),
             },
-            parent_symbol: None,
+            parent_symbol: resolved_parent_symbol,
             members: Vec::new(),
             is_static: false,
             is_const: false,
@@ -702,6 +745,8 @@ impl GenericBlueprintRegistry {
         }
 
         monomorphized_ast.resolved_symbol_id = Some(class_symbol_id.0);
+        self.monomorphized_substitutions
+            .insert(class_symbol_id, substitutions.clone());
         self.monomorphized_asts.push(monomorphized_ast);
 
         let mut collected_annotations = Vec::new();

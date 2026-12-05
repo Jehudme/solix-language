@@ -14,8 +14,64 @@ use crate::phases::parser::statements::declarations::{
     ClassDeclaration, ClassMember, Declaration, InterfaceDeclaration, Modifier,
 };
 use crate::phases::parser::statements::expressions::{Expression, LiteralValue};
-use solix_common::{PrimitiveKind, TokenKind, Type};
+use solix_common::{PrimitiveKind, Span, TokenKind, Type};
 use std::collections::{HashMap, HashSet};
+
+fn check_type_generic_arity(
+    source_id: u16,
+    resolved_type: &Type,
+    span: Span,
+    symbol_table: &SymbolTable,
+    errors: &mut HierarchyErrorCollector,
+) {
+    match resolved_type {
+        Type::Class {
+            symbol_name,
+            type_arguments,
+        }
+        | Type::Interface {
+            symbol_name,
+            type_arguments,
+        } => {
+            if let Some(sym_id) = symbol_table.resolve_symbol(source_id, symbol_name)
+                && let Some(entry) = symbol_table.get_symbol(sym_id)
+                && !entry.parameter_names.is_empty()
+                && entry.parameter_names.len() != type_arguments.len()
+            {
+                errors.push(BindingError::GenericArityMismatch {
+                    template_name: symbol_name.clone(),
+                    expected: entry.parameter_names.len(),
+                    found: type_arguments.len(),
+                    span: span.to_source_span(),
+                });
+            }
+            for type_arg in type_arguments {
+                check_type_generic_arity(source_id, type_arg, span, symbol_table, errors);
+            }
+        }
+        Type::Array { element_type, .. } => {
+            check_type_generic_arity(source_id, element_type, span, symbol_table, errors);
+        }
+        Type::Tuple(elements) => {
+            for elem in elements {
+                check_type_generic_arity(source_id, elem, span, symbol_table, errors);
+            }
+        }
+        Type::FunctionPointer {
+            return_type,
+            parameter_types,
+        } => {
+            check_type_generic_arity(source_id, return_type, span, symbol_table, errors);
+            for param in parameter_types {
+                check_type_generic_arity(source_id, param, span, symbol_table, errors);
+            }
+        }
+        Type::Alias { target_type, .. } => {
+            check_type_generic_arity(source_id, target_type, span, symbol_table, errors);
+        }
+        _ => {}
+    }
+}
 
 fn evaluate_integer_constant(expression: &Expression) -> Option<i64> {
     match expression {
@@ -1214,6 +1270,13 @@ pub fn execute_pass2_type_hierarchy(
                             span: field_declaration.span.to_source_span(),
                         });
                     }
+                    check_type_generic_arity(
+                        source_id,
+                        &field_type,
+                        field_declaration.field_type.span(),
+                        symbol_table,
+                        &mut accumulated_errors,
+                    );
 
                     for modifier in &field_declaration.modifiers {
                         if matches!(
@@ -1351,6 +1414,13 @@ pub fn execute_pass2_type_hierarchy(
                             span: method_declaration.return_type.span().to_source_span(),
                         });
                     }
+                    check_type_generic_arity(
+                        source_id,
+                        &return_type,
+                        method_declaration.return_type.span(),
+                        symbol_table,
+                        &mut accumulated_errors,
+                    );
 
                     let parameter_types: Vec<Type> = method_declaration
                         .parameters
@@ -1380,6 +1450,13 @@ pub fn execute_pass2_type_hierarchy(
                                     span: parameter.span.to_source_span(),
                                 });
                             }
+                            check_type_generic_arity(
+                                source_id,
+                                &p_type,
+                                parameter.param_type.span(),
+                                symbol_table,
+                                &mut accumulated_errors,
+                            );
                             p_type
                         })
                         .collect();
@@ -1786,6 +1863,13 @@ pub fn execute_pass2_type_hierarchy(
                                     span: parameter.span.to_source_span(),
                                 });
                             }
+                            check_type_generic_arity(
+                                source_id,
+                                &p_type,
+                                parameter.param_type.span(),
+                                symbol_table,
+                                &mut accumulated_errors,
+                            );
                             p_type
                         })
                         .collect();
@@ -1922,6 +2006,13 @@ pub fn execute_pass2_type_hierarchy(
                                     span: parameter.span.to_source_span(),
                                 });
                             }
+                            check_type_generic_arity(
+                                source_id,
+                                &p_type,
+                                parameter.param_type.span(),
+                                symbol_table,
+                                &mut accumulated_errors,
+                            );
                             p_type
                         })
                         .collect();
