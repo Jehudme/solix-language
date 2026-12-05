@@ -1241,6 +1241,88 @@ def _emit_solix_struct_ergonomics(lines: list[str], struct_name: str, ir: ApiIR)
         _emit_color_ergonomics(lines)
     elif struct_name == "Rectangle":
         _emit_rectangle_ergonomics(lines, "Vector2" in ir.struct_map)
+    elif struct_name == "Camera3D":
+        lines.extend([
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = new Vector3((float32)0.0, (float32)1.0, (float32)0.0);",
+            "        this.fovy = (float32)45.0;",
+            "        this.projection = 0;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = (float32)45.0;",
+            "        this.projection = 0;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, float32 init_fovy) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = init_fovy;",
+            "        this.projection = 0;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, float64 init_fovy, int32 init_projection = 0) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = (float32)init_fovy;",
+            "        this.projection = init_projection;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, int32 init_fovy, int32 init_projection = 0) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = (float32)init_fovy;",
+            "        this.projection = init_projection;",
+            "    }",
+        ])
+    elif struct_name == "Camera2D":
+        lines.extend([
+            "",
+            "    public Camera2D(Vector2 init_offset, Vector2 init_target) {",
+            "        this.offset = init_offset;",
+            "        this.target = init_target;",
+            "        this.rotation = (float32)0.0;",
+            "        this.zoom = (float32)1.0;",
+            "    }",
+            "",
+            "    public Camera2D(Vector2 init_offset, Vector2 init_target, float32 init_rotation) {",
+            "        this.offset = init_offset;",
+            "        this.target = init_target;",
+            "        this.rotation = init_rotation;",
+            "        this.zoom = (float32)1.0;",
+            "    }",
+            "",
+            "    public Camera2D(Vector2 init_offset, Vector2 init_target, float64 init_rotation, float64 init_zoom = 1.0) {",
+            "        this.offset = init_offset;",
+            "        this.target = init_target;",
+            "        this.rotation = (float32)init_rotation;",
+            "        this.zoom = (float32)init_zoom;",
+            "    }",
+        ])
+    elif struct_name == "Transform":
+        lines.extend([
+            "",
+            "    public Transform(Vector3 init_translation) {",
+            "        this.translation = init_translation;",
+            "        this.rotation = new Quaternion((float32)0.0, (float32)0.0, (float32)0.0, (float32)1.0);",
+            "        this.scale = new Vector3((float32)1.0, (float32)1.0, (float32)1.0);",
+            "    }",
+            "",
+            "    public Transform(Vector3 init_translation, Quaternion init_rotation) {",
+            "        this.translation = init_translation;",
+            "        this.rotation = init_rotation;",
+            "        this.scale = new Vector3((float32)1.0, (float32)1.0, (float32)1.0);",
+            "    }",
+        ])
 
 
 def _emit_solix_managed_wrappers_and_scopes(lines: list[str], ir: ApiIR) -> None:
@@ -1442,11 +1524,21 @@ def emit_solix_declarations(ir: ApiIR, package_name: str, _class_name: str = "")
             lines.append(f"    public {field_obj.solix_type} {field_obj.escaped_solix_name};")
         lines.append("")
 
-        # Default zero constructor
+        # Default constructor (with non-degenerate defaults for camera/transform structs)
+        _DEFAULT_FIELD_OVERRIDES: dict[tuple[str, str], str] = {
+            ("Camera3D", "up"): "new Vector3((float32)0.0, (float32)1.0, (float32)0.0)",
+            ("Camera3D", "fovy"): "(float32)45.0",
+            ("Camera2D", "zoom"): "(float32)1.0",
+            ("Transform", "rotation"): "new Quaternion((float32)0.0, (float32)0.0, (float32)0.0, (float32)1.0)",
+            ("Transform", "scale"): "new Vector3((float32)1.0, (float32)1.0, (float32)1.0)",
+        }
         lines.append(f"    public {struct_obj.name}() {{")
         for field_obj in struct_obj.fields:
             field_name = field_obj.escaped_solix_name
-            if field_obj.is_array:
+            override_expr = _DEFAULT_FIELD_OVERRIDES.get((struct_obj.name, field_name))
+            if override_expr is not None:
+                lines.append(f"        this.{field_name} = {override_expr};")
+            elif field_obj.is_array:
                 if field_obj.array_base_type in ("char", "const char"):
                     lines.append(f'        this.{field_name} = "";')
                 else:

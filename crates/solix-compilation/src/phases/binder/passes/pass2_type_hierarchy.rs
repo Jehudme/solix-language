@@ -1738,7 +1738,6 @@ pub fn execute_pass2_type_hierarchy(
                     }
                 }
                 ClassMember::Constructor(constructor_declaration) => {
-                    let arity = constructor_declaration.parameters.len();
                     for modifier in &constructor_declaration.modifiers {
                         if matches!(
                             modifier,
@@ -1790,6 +1789,25 @@ pub fn execute_pass2_type_hierarchy(
                             p_type
                         })
                         .collect();
+                    let param_sig = param_types
+                        .iter()
+                        .map(|param_type| param_type.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let fully_qualified_ctor = format!(
+                        "{effective_class_name}::{}({param_sig})",
+                        solix_common::CTOR_SYMBOL
+                    );
+                    if symbol_table
+                        .global_names
+                        .contains_key(&fully_qualified_ctor)
+                    {
+                        accumulated_errors.push(BindingError::DuplicateSymbol {
+                            symbol_name: fully_qualified_ctor,
+                            span: constructor_declaration.span.to_source_span(),
+                        });
+                        continue;
+                    }
                     let parameter_names: Vec<String> = constructor_declaration
                         .parameters
                         .iter()
@@ -1805,11 +1823,7 @@ pub fn execute_pass2_type_hierarchy(
                     let constructor_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: solix_common::CTOR_SYMBOL.to_string(),
-                        fully_qualified_name: format!(
-                            "{effective_class_name}::{} /{arity}",
-                            solix_common::CTOR_SYMBOL
-                        )
-                        .replace(" /", "/"),
+                        fully_qualified_name: fully_qualified_ctor,
                         source_id,
                         span: constructor_declaration.span,
                         modifiers: constructor_declaration.modifiers.clone(),

@@ -445,3 +445,88 @@ public class Main {
         dep_ast.declarations.len()
     );
 }
+
+#[test]
+fn test_issue_441_cross_package_ctor_default_args_and_extern_super() {
+    let lib_source = r#"
+package camlib;
+
+public class BaseCamera {
+    public int32 x;
+    public int32 y;
+
+    public BaseCamera(int32 init_x, int32 init_y = 45) {
+        this.x = init_x;
+        this.y = init_y;
+    }
+}
+
+public class ChildBox<T> extends BaseCamera {
+    public T item;
+
+    public ChildBox(int32 init_x, T init_item) : super(init_x) {
+        this.item = init_item;
+    }
+}
+"#;
+    let lib_options = CompilationOptions::new()
+        .with_profile(BuildProfile::Release)
+        .with_package_metadata("camlib", "1.0.0", "Camera Lib")
+        .with_source("camlib.slx", lib_source);
+    let mut lib_context = CompilationContext::new(lib_options);
+    let mut lib_pipeline = CompilationPipeline::standard();
+    lib_pipeline
+        .execute(&mut lib_context)
+        .expect("camlib compilation must succeed");
+    let lib_program = lib_context
+        .emission_artifacts
+        .expect("camlib artifacts must exist")
+        .program;
+
+    assert!(
+        lib_program
+            .export_manifest
+            .api_header
+            .contains("int32 init_y = 45"),
+        "API header must preserve default parameter value: {}",
+        lib_program.export_manifest.api_header
+    );
+    assert!(
+        lib_program
+            .export_manifest
+            .api_header
+            .contains(": super(init_x, 45)"),
+        "API header must preserve generic constructor super() call: {}",
+        lib_program.export_manifest.api_header
+    );
+
+    let consumer_source = r#"
+package app;
+
+import camlib.*;
+
+class SubCamera extends BaseCamera {
+    public SubCamera(int32 init_x) : super(init_x) {
+    }
+}
+
+public class Main {
+    public static int32 main() {
+        BaseCamera cam = new BaseCamera(10);
+        SubCamera sub = new SubCamera(20);
+        ChildBox<int32> box = new ChildBox<int32>(30, 5);
+        return cam.y + sub.y + box.item;
+    }
+}
+"#;
+    let consumer_options = CompilationOptions::new()
+        .with_source("Main.slx", consumer_source)
+        .with_dependency_binary(lib_program);
+    let mut consumer_context = CompilationContext::new(consumer_options);
+    let mut consumer_pipeline = CompilationPipeline::standard();
+    let consumer_result = consumer_pipeline.execute(&mut consumer_context);
+    assert!(
+        consumer_result.is_ok(),
+        "Consumer using cross-package default ctor args and extern super() must compile: {consumer_result:?}"
+    );
+}

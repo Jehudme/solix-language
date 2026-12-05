@@ -515,6 +515,24 @@ impl GenericBlueprintRegistry {
                     }
                 }
                 ClassMember::Constructor(constructor_decl) => {
+                    let parameter_types: Vec<Type> = constructor_decl
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            resolve_type_annotation_with_subs(
+                                blueprint.source_id,
+                                source_text,
+                                &parameter.param_type,
+                                symbol_table,
+                                &substitutions,
+                            )
+                        })
+                        .collect();
+                    let param_sig = parameter_types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
                     let parameter_names: Vec<String> = constructor_decl
                         .parameters
                         .iter()
@@ -527,17 +545,22 @@ impl GenericBlueprintRegistry {
                             }
                         })
                         .collect();
+                    let fully_qualified_ctor = if param_sig.is_empty() {
+                        format!("{mangled_name}::{}", solix_common::CTOR_SYMBOL)
+                    } else {
+                        format!("{mangled_name}::{}({param_sig})", solix_common::CTOR_SYMBOL)
+                    };
                     let constructor_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: solix_common::CTOR_SYMBOL.to_string(),
-                        fully_qualified_name: format!(
-                            "{mangled_name}::{}",
-                            solix_common::CTOR_SYMBOL
-                        ),
+                        fully_qualified_name: fully_qualified_ctor,
                         source_id: blueprint.source_id,
                         span: constructor_decl.span,
                         modifiers: constructor_decl.modifiers.clone(),
-                        symbol_type: Type::Primitive(PrimitiveKind::Void),
+                        symbol_type: Type::FunctionPointer {
+                            parameter_types,
+                            return_type: Box::new(Type::Primitive(PrimitiveKind::Void)),
+                        },
                         parent_symbol: Some(class_symbol_id),
                         members: Vec::new(),
                         is_static: false,

@@ -230,10 +230,22 @@ impl<'a> ApiExportContext<'a> {
             .map(|parameter| {
                 let type_string = self.format_type_annotation(&parameter.param_type, false);
                 let name_string = get_span_text(parameter.name_span, self.source_text);
+                let default_suffix = parameter
+                    .default_value
+                    .as_ref()
+                    .map(|default_expr| {
+                        let default_text = get_span_text(default_expr.span(), self.source_text);
+                        if default_text.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" = {default_text}")
+                        }
+                    })
+                    .unwrap_or_default();
                 if parameter.is_variadic {
-                    format!("{type_string}... {name_string}")
+                    format!("{type_string}... {name_string}{default_suffix}")
                 } else {
-                    format!("{type_string} {name_string}")
+                    format!("{type_string} {name_string}{default_suffix}")
                 }
             })
             .collect::<Vec<_>>()
@@ -563,7 +575,21 @@ fn emit_class_header(
                     export_ctx.format_parameters(&constructor_declaration.parameters);
                 if is_generic_class {
                     let body_str = get_span_text(constructor_declaration.body.span, source_code);
-                    output_buffer.push_str(&format!("{class_name}({parameters_str}) {body_str}\n"));
+                    let super_str = constructor_declaration
+                        .super_call_args
+                        .as_ref()
+                        .map(|args| {
+                            let args_text = args
+                                .iter()
+                                .map(|arg| get_span_text(arg.span(), source_code))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!(" : super({args_text})")
+                        })
+                        .unwrap_or_default();
+                    output_buffer.push_str(&format!(
+                        "{class_name}({parameters_str}){super_str} {body_str}\n"
+                    ));
                 } else {
                     output_buffer.push_str(&format!("{class_name}({parameters_str});\n"));
                 }

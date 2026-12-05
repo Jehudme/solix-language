@@ -39,10 +39,12 @@ fn create_math_binary(package_version: &str) -> BinaryProgram {
                 ExportedParameter {
                     name: "first".to_string(),
                     param_type: Type::Primitive(PrimitiveKind::Int32),
+                    default_value: None,
                 },
                 ExportedParameter {
                     name: "second".to_string(),
                     param_type: Type::Primitive(PrimitiveKind::Int32),
+                    default_value: None,
                 },
             ],
             return_type: Type::Primitive(PrimitiveKind::Int32),

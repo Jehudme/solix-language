@@ -881,6 +881,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                 ExportedParameter {
                                                     name: param_name,
                                                     param_type,
+                                                    default_value: param
+                                                        .default_value
+                                                        .as_ref()
+                                                        .map(|expr| {
+                                                            get_span_text(expr.span(), code)
+                                                                .to_string()
+                                                        }),
                                                 }
                                             })
                                             .collect();
@@ -920,6 +927,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                 ExportedParameter {
                                                     name: p_name,
                                                     param_type: p_type,
+                                                    default_value: param
+                                                        .default_value
+                                                        .as_ref()
+                                                        .map(|expr| {
+                                                            get_span_text(expr.span(), code)
+                                                                .to_string()
+                                                        }),
                                                 }
                                             })
                                             .collect();
@@ -975,6 +989,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                 ExportedParameter {
                                                     name: param_name,
                                                     param_type,
+                                                    default_value: param
+                                                        .default_value
+                                                        .as_ref()
+                                                        .map(|expr| {
+                                                            get_span_text(expr.span(), code)
+                                                                .to_string()
+                                                        }),
                                                 }
                                             })
                                             .collect();
@@ -1063,6 +1084,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                 ExportedParameter {
                                     name: param_name,
                                     param_type,
+                                    default_value: param_node
+                                        .default_value
+                                        .as_ref()
+                                        .map(|expr| get_span_text(expr.span(), code).to_string()),
                                 }
                             })
                             .collect();
@@ -1175,6 +1200,9 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                     ExportedParameter {
                                         name: param_name,
                                         param_type,
+                                        default_value: param.default_value.as_ref().map(|expr| {
+                                            get_span_text(expr.span(), code).to_string()
+                                        }),
                                     }
                                 })
                                 .collect();
@@ -2579,13 +2607,14 @@ fn compile_constructor(
             {
                 let base_name = &base_cls.class_name;
                 let simple_base = extract_simple_class_name(base_name);
-                if let Some(super_func_id) = emitter.resolve_typed_function_id(
+                let super_func_id = emitter.resolve_typed_function_id(
                     &[base_name.as_str(), simple_base.as_str()],
                     CTOR_SYMBOL,
                     super_args,
                     ctor.span,
                     true,
-                ) {
+                );
+                if super_func_id.is_some() || base_cls.is_extern {
                     let window_size = 1 + super_args.len();
                     let arg_base = emitter.allocator.alloc_window(window_size)?;
                     emitter.emit_instruction(
@@ -2596,16 +2625,32 @@ fn compile_constructor(
                         emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
                     }
                     let dummy = emitter.allocator.alloc_temp()?;
-                    emitter.emit_instruction(
-                        Instruction::format_call(
-                            OpCode::CallDirect,
-                            dummy,
-                            super_func_id as u16,
-                            arg_base,
-                            window_size as u8,
-                        ),
-                        Some(ctor.span),
-                    );
+                    if let Some(local_id) = super_func_id {
+                        emitter.emit_instruction(
+                            Instruction::format_call(
+                                OpCode::CallDirect,
+                                dummy,
+                                local_id as u16,
+                                arg_base,
+                                window_size as u8,
+                            ),
+                            Some(ctor.span),
+                        );
+                    } else {
+                        let extern_sym =
+                            emitter.mangle_extern_constructor_call(base_name, super_args);
+                        let sym_idx = emitter.pool.add_string(&extern_sym)?;
+                        emitter.emit_instruction(
+                            Instruction::format_call(
+                                OpCode::CallExtern,
+                                dummy,
+                                sym_idx,
+                                arg_base,
+                                window_size as u8,
+                            ),
+                            Some(ctor.span),
+                        );
+                    }
                     emitter.allocator.free_temp(dummy);
                     emitter.allocator.free_window(arg_base, window_size);
                 }
@@ -2701,6 +2746,21 @@ fn compile_default_constructor(
                         arg_base,
                         1,
                     ),
+                    Some(cls.span),
+                );
+                emitter.allocator.free_temp(dummy);
+                emitter.allocator.free_window(arg_base, 1);
+            } else if base_cls.is_extern {
+                let arg_base = emitter.allocator.alloc_window(1)?;
+                emitter.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
+                    Some(cls.span),
+                );
+                let dummy = emitter.allocator.alloc_temp()?;
+                let extern_sym = emitter.mangle_extern_constructor_call(base_name, &[]);
+                let sym_idx = emitter.pool.add_string(&extern_sym)?;
+                emitter.emit_instruction(
+                    Instruction::format_call(OpCode::CallExtern, dummy, sym_idx, arg_base, 1),
                     Some(cls.span),
                 );
                 emitter.allocator.free_temp(dummy);
@@ -3174,7 +3234,17 @@ fn compile_monomorphized_class_functions(
                 output.push(func);
             }
             ClassMember::Constructor(ctor) => {
-                let full_sym = format!("{mangled_name}::{CTOR_SYMBOL}");
+                let param_sig = ctor
+                    .parameters
+                    .iter()
+                    .map(|parameter| get_span_text(parameter.param_type.span(), code))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let full_sym = if param_sig.is_empty() {
+                    format!("{mangled_name}::{CTOR_SYMBOL}")
+                } else {
+                    format!("{mangled_name}::{CTOR_SYMBOL}({param_sig})")
+                };
                 let func = compile_constructor(
                     &full_sym,
                     source_id,

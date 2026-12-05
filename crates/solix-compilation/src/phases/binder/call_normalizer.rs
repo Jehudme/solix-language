@@ -106,6 +106,7 @@ fn extract_type_name(annotation: &TypeAnnotation, source_text: &str) -> Option<S
                 Some(segments.join("::"))
             }
         }
+        TypeAnnotation::Generic { base, .. } => extract_type_name(base, source_text),
         _ => None,
     }
 }
@@ -214,10 +215,22 @@ fn collect_callable_catalog(
                 }
                 Declaration::Class(class_declaration) => {
                     let class_name = extract_identifier(source_text, class_declaration.name_span);
-                    let qualified_class = if package_prefix.is_empty() {
+                    let decl_namespace = class_declaration
+                        .namespace_path
+                        .iter()
+                        .map(|span| extract_identifier(source_text, *span))
+                        .filter(|seg| !seg.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    let effective_prefix = if !decl_namespace.is_empty() {
+                        decl_namespace
+                    } else {
+                        package_prefix.clone()
+                    };
+                    let qualified_class = if effective_prefix.is_empty() {
                         class_name.to_string()
                     } else {
-                        format!("{package_prefix}::{class_name}")
+                        format!("{effective_prefix}::{class_name}")
                     };
                     register_type_name(&mut catalog.known_classes, &qualified_class, class_name);
 
@@ -287,7 +300,7 @@ fn collect_callable_catalog(
                                     })
                                     .collect();
                                 catalog.callables.push(CallableMetadata {
-                                    name: "constructor".to_string(),
+                                    name: solix_common::CTOR_SYMBOL.to_string(),
                                     class_name: Some(class_name.to_string()),
                                     qualified_class_name: Some(qualified_class.clone()),
                                     return_class_name: Some(qualified_class.clone()),
@@ -684,6 +697,47 @@ fn normalize_arguments_list(
             if let Some(ref default_expression) = parameter.default_value {
                 arguments.push(default_expression.clone());
             }
+        }
+    }
+}
+
+fn normalize_super_constructor_args(
+    super_arguments: &mut Vec<Expression>,
+    ctor_span: Span,
+    catalog: &CallableCatalog,
+    source_text: &str,
+    enclosing_class: Option<&str>,
+    scopes: &mut NormalizerScopes,
+) {
+    for argument in super_arguments.iter_mut() {
+        normalize_expression(argument, catalog, source_text, enclosing_class, scopes);
+    }
+    if let Some(current_class) = enclosing_class {
+        let simple_current = simple_type_name(current_class).to_string();
+        let parent_name = catalog
+            .class_parents
+            .get(current_class)
+            .or_else(|| catalog.class_parents.get(&simple_current))
+            .and_then(|parents| parents.first())
+            .cloned();
+        if let Some(parent_class) = parent_name
+            && let Some(candidate) = find_matching_callable(
+                catalog,
+                Some(&parent_class),
+                solix_common::CTOR_SYMBOL,
+                super_arguments.len(),
+            )
+            .or_else(|| {
+                let simple_parent = simple_type_name(&parent_class);
+                find_matching_callable(
+                    catalog,
+                    Some(&parent_class),
+                    simple_parent,
+                    super_arguments.len(),
+                )
+            })
+        {
+            normalize_arguments_list(super_arguments, candidate, ctor_span);
         }
     }
 }
@@ -1162,15 +1216,14 @@ fn normalize_declaration(
                         if let Some(ref mut super_arguments) =
                             constructor_declaration.super_call_args
                         {
-                            for argument in super_arguments.iter_mut() {
-                                normalize_expression(
-                                    argument,
-                                    catalog,
-                                    source_text,
-                                    Some(&current_class),
-                                    scopes,
-                                );
-                            }
+                            normalize_super_constructor_args(
+                                super_arguments,
+                                constructor_declaration.span,
+                                catalog,
+                                source_text,
+                                Some(&current_class),
+                                scopes,
+                            );
                         }
                         normalize_block(
                             &mut constructor_declaration.body,
@@ -1250,9 +1303,14 @@ fn normalize_declaration(
             }
             push_parameters_to_scope(&constructor_declaration.parameters, source_text, scopes);
             if let Some(ref mut super_arguments) = constructor_declaration.super_call_args {
-                for argument in super_arguments.iter_mut() {
-                    normalize_expression(argument, catalog, source_text, enclosing_class, scopes);
-                }
+                normalize_super_constructor_args(
+                    super_arguments,
+                    constructor_declaration.span,
+                    catalog,
+                    source_text,
+                    enclosing_class,
+                    scopes,
+                );
             }
             normalize_block(
                 &mut constructor_declaration.body,

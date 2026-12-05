@@ -1651,11 +1651,31 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     ref symbol_name,
                     ref type_arguments,
                 } = resolved_type
-                    && let Some(class_id) = self
-                        .symbol_table
-                        .resolve_symbol(self.source_id, symbol_name)
+                    && let Some(class_id) =
+                        self.resolve_class_symbol_id(symbol_name, type_arguments)
                     && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
                 {
+                    let mut ctor_substitutions = HashMap::default();
+                    if !type_arguments.is_empty() {
+                        let simple_sym = symbol_name
+                            .rsplit_once("::")
+                            .map_or(symbol_name.as_str(), |(_, leaf)| leaf);
+                        let generic_param_names = self
+                            .blueprint_registry
+                            .blueprints
+                            .get(symbol_name)
+                            .or_else(|| self.blueprint_registry.simple_blueprints.get(simple_sym))
+                            .map(|blueprint| blueprint.parameter_names.as_slice())
+                            .filter(|names| !names.is_empty())
+                            .unwrap_or(class_entry.parameter_names.as_slice());
+                        if generic_param_names.len() == type_arguments.len() {
+                            for (param_name, concrete_arg) in
+                                generic_param_names.iter().zip(type_arguments.iter())
+                            {
+                                ctor_substitutions.insert(param_name.clone(), concrete_arg.clone());
+                            }
+                        }
+                    }
                     let ctors: Vec<SymbolId> = class_entry
                         .members
                         .iter()
@@ -1679,7 +1699,21 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                     ..
                                 } = ctor_symbol.symbol_type
                                 && parameter_types.len() == evaluated_arg_types.len()
-                                && parameter_types
+                            {
+                                let substituted_params: Vec<Type> = parameter_types
+                                    .iter()
+                                    .map(|expected_param| {
+                                        if ctor_substitutions.is_empty() {
+                                            expected_param.clone()
+                                        } else {
+                                            Self::substitute_type(
+                                                expected_param,
+                                                &ctor_substitutions,
+                                            )
+                                        }
+                                    })
+                                    .collect();
+                                if substituted_params
                                     .iter()
                                     .zip(arguments.iter())
                                     .zip(&evaluated_arg_types)
@@ -1693,26 +1727,26 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                                 argument_expr,
                                                 expected_param,
                                             )
-                                            || !type_arguments.is_empty()
                                     })
-                            {
-                                for (expected_param, argument_expr) in
-                                    parameter_types.iter().zip(arguments.iter())
                                 {
-                                    if is_literal_compatible_with_type(
-                                        argument_expr,
-                                        expected_param,
-                                    ) {
-                                        coerce_literal_node_type(
-                                            self.node_types,
+                                    for (expected_param, argument_expr) in
+                                        substituted_params.iter().zip(arguments.iter())
+                                    {
+                                        if is_literal_compatible_with_type(
                                             argument_expr,
                                             expected_param,
-                                        );
+                                        ) {
+                                            coerce_literal_node_type(
+                                                self.node_types,
+                                                argument_expr,
+                                                expected_param,
+                                            );
+                                        }
                                     }
+                                    self.resolved_symbols.insert(*span, ctor_id);
+                                    found_ctor = true;
+                                    break;
                                 }
-                                self.resolved_symbols.insert(*span, ctor_id);
-                                found_ctor = true;
-                                break;
                             }
                         }
                         if !found_ctor {

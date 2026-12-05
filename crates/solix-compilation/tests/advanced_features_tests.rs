@@ -7,6 +7,7 @@ use solix_common::span::Span;
 use solix_common::tokens::TokenKind;
 use solix_common::types::{PrimitiveKind, Type};
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+use solix_compilation::CompilationPipeline;
 use solix_compilation::phases::binder::layout::ClassLayout;
 use solix_compilation::phases::binder::symbols::SymbolId;
 use solix_compilation::phases::emitter::{ConstantPoolBuilder, Emitter, RegisterAllocator};
@@ -762,5 +763,84 @@ void test() {
     assert!(
         errors.iter().any(|e| e.error_code() == "E0203"),
         "Expected error code E0203 (TypeMismatch for throw)"
+    );
+}
+
+#[test]
+fn test_issue_441_generic_ctor_validation_and_same_arity_overloads() {
+    let valid_overloads = r#"
+public class Pair {
+    public int32 kind;
+
+    public Pair(int32 a, int32 b) {
+        this.kind = a + b;
+    }
+
+    public Pair(string a, string b) {
+        this.kind = 99;
+    }
+}
+
+public class Box<T> {
+    public T value;
+
+    public Box(T value) {
+        this.value = value;
+    }
+}
+
+int32 main() {
+    Pair p1 = new Pair(1, 2);
+    Pair p2 = new Pair("a", "b");
+    Box<int32> b = new Box<int32>(42);
+    return p1.kind + p2.kind + b.value;
+}
+"#;
+    let options = CompilationOptions::new().with_source("ctor_overloads.slx", valid_overloads);
+    let mut context = CompilationContext::new(options);
+    let mut pipeline = CompilationPipeline::standard();
+    let res = pipeline.execute(&mut context);
+    assert!(
+        res.is_ok(),
+        "Same-arity constructor overloads and valid generic constructor must compile: {res:?}"
+    );
+
+    let bad_generic_ctor = r#"
+public class Box<T> {
+    public T value;
+    public Box(T value) {
+        this.value = value;
+    }
+}
+
+void main() {
+    Box<int32> b = new Box<int32>("wrong");
+}
+"#;
+    let bad_options =
+        CompilationOptions::new().with_source("bad_generic_ctor.slx", bad_generic_ctor);
+    let mut bad_ctx = CompilationContext::new(bad_options);
+    bad_ctx.lex_source(0).expect("lex");
+    bad_ctx.parse_source(0).expect("parse");
+    let bad_res = solix_compilation::phases::binder::bind(&mut bad_ctx);
+    assert!(
+        bad_res.is_err(),
+        "Generic constructor with mismatched argument type must fail binding"
+    );
+
+    let dup_ctor = r#"
+public class Dup {
+    public Dup(int32 a) {}
+    public Dup(int32 b) {}
+}
+"#;
+    let dup_options = CompilationOptions::new().with_source("dup_ctor.slx", dup_ctor);
+    let mut dup_ctx = CompilationContext::new(dup_options);
+    dup_ctx.lex_source(0).expect("lex");
+    dup_ctx.parse_source(0).expect("parse");
+    let dup_res = solix_compilation::phases::binder::bind(&mut dup_ctx);
+    assert!(
+        dup_res.is_err(),
+        "Duplicate constructor with identical parameter types must fail binding"
     );
 }

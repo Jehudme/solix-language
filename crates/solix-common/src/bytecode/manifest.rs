@@ -90,6 +90,8 @@ pub struct ExportedParameter {
     pub name: String,
     /// Canonical semantic type of the parameter.
     pub param_type: Type,
+    /// Optional default-argument expression text preserved from the declaration.
+    pub default_value: Option<String>,
 }
 
 /// Metadata describing an exported function, method, constructor, or destructor.
