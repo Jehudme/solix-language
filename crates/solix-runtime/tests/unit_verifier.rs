@@ -369,8 +369,8 @@ fn test_issue_444_verifier_rejects_load_f64_forloop_flags_window_overflow_and_ca
         );
     }
 
-    // 2. ForLoopI32 internal 0x10 / 0x20 flags rejected
-    for bad_flag in [0x10u8, 0x20u8, 0xA0u8] {
+    // 2. ForLoopI32 internal 0x10 / reserved low flags rejected (while 0x20 FLAG_ARRAY_FILL_LOOP is valid)
+    for bad_flag in [0x10u8, 0x01u8, 0x1Fu8] {
         let mut binary = BinaryProgram::new();
         let mut func = CompiledFunction::new("main", 0, 0, 4);
         func.instructions
@@ -383,6 +383,23 @@ fn test_issue_444_verifier_rejects_load_f64_forloop_flags_window_overflow_and_ca
             matches!(err, RuntimeError::BinaryLoadError { .. }),
             "Expected ForLoopI32 flag 0x{bad_flag:02X} rejection, got {err:?}"
         );
+    }
+    for valid_flag in [0x20u8, 0x60u8, 0xA0u8] {
+        let mut binary = BinaryProgram::new();
+        let mut func = CompiledFunction::new("main", 0, 0, 4);
+        func.instructions.push(Instruction::format_a(
+            OpCode::ForLoopI32,
+            valid_flag,
+            0,
+            1,
+            0,
+        ));
+        func.instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        binary.functions.push(func);
+        RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).unwrap_or_else(|err| {
+            panic!("Expected ForLoopI32 flag 0x{valid_flag:02X} to be accepted, got {err:?}")
+        });
     }
 
     // 3. CallDirect register-window u16::MAX overflow rejected

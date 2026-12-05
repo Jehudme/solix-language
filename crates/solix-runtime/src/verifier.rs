@@ -724,16 +724,9 @@ fn verify_instruction(
             check_reg(instruction.src1(), "bound_reg")?;
             let loop_flags = instruction.flags();
             if (loop_flags & 0x80) != 0 {
-                if (loop_flags & 0x20) != 0 {
-                    return Err(RuntimeError::BinaryLoadError {
-                        reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: invalid ForLoopI32 reserved/internal flags 0x{loop_flags:02X}"
-                        ),
-                    });
-                }
                 let step_reg = (loop_flags & 0x1F) as u16;
                 check_reg(step_reg, "step_reg")?;
-            } else if (loop_flags & 0x3F) != 0 {
+            } else if (loop_flags & 0x1F) != 0 {
                 return Err(RuntimeError::BinaryLoadError {
                     reason: format!(
                         "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: invalid ForLoopI32 reserved/internal flags 0x{loop_flags:02X}"

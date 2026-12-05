@@ -1354,7 +1354,14 @@ pub fn execute_pass2_type_hierarchy(
                             span: field_declaration.span.to_source_span(),
                         });
                     }
-                    if let Some(unres) = field_type.first_unresolved_name()
+                    // `extern` classes retain `private` fields in `.slxp` API headers for
+                    // field layout/offset parity, and those private fields may reference
+                    // package-private implementation types that are intentionally not exported.
+                    let is_extern_private_field =
+                        class_declaration.modifiers.contains(&Modifier::Extern)
+                            && field_declaration.modifiers.contains(&Modifier::Private);
+                    if !is_extern_private_field
+                        && let Some(unres) = field_type.first_unresolved_name()
                         && !class_generic_names.contains(unres)
                     {
                         accumulated_errors.push(BindingError::UnknownTypeInDeclaration {
