@@ -469,6 +469,10 @@ pub fn collect_unused_symbols_diagnostics(
             && symbol_entry.is_private()
             && !used_ids.contains(&symbol_entry.id)
             && symbol_entry.name != "main"
+            && !symbol_entry.name.starts_with('@')
+            && symbol_entry.name != "constructor"
+            && !symbol_entry.name.starts_with('~')
+            && !symbol_entry.name.starts_with("operator")
         {
             let range = span_to_range(source_text, symbol_entry.span);
             diagnostics.push(Diagnostic {

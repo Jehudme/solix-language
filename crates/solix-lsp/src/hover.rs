@@ -18,7 +18,27 @@ pub fn hover(snapshot: &AnalysisSnapshot, position: Position) -> Option<Hover> {
 
         // 1. Code block with symbol signature
         let signature_line = match &symbol.symbol_type {
-            Type::Class { symbol_name, .. } => format!("class {symbol_name}"),
+            Type::Class { symbol_name, .. }
+                if symbol.name == *symbol_name
+                    || symbol.fully_qualified_name == *symbol_name
+                    || symbol.name == symbol_name.split("::").last().unwrap_or(symbol_name) =>
+            {
+                format!("class {symbol_name}")
+            }
+            Type::Interface { symbol_name, .. }
+                if symbol.name == *symbol_name
+                    || symbol.fully_qualified_name == *symbol_name
+                    || symbol.name == symbol_name.split("::").last().unwrap_or(symbol_name) =>
+            {
+                format!("interface {symbol_name}")
+            }
+            Type::Enum { symbol_name }
+                if symbol.name == *symbol_name
+                    || symbol.fully_qualified_name == *symbol_name
+                    || symbol.name == symbol_name.split("::").last().unwrap_or(symbol_name) =>
+            {
+                format!("enum {symbol_name}")
+            }
             Type::FunctionPointer { .. } => {
                 if symbol.is_static {
                     format!("static {}", symbol.to_signature_string())
@@ -73,19 +93,25 @@ pub fn hover(snapshot: &AnalysisSnapshot, position: Position) -> Option<Hover> {
         }
 
         // 3. Attached doc comments (/// and /** ... */)
-        if let Some(doc_comment) = snapshot.extract_doc_comment_for_span(symbol.span) {
+        if symbol.source_id == snapshot.source_id
+            && let Some(doc_comment) = snapshot.extract_doc_comment_for_span(symbol.span)
+        {
             markdown_sections.push(doc_comment);
         }
 
         let combined_markdown = markdown_sections.join("\n\n---\n\n");
-        let range = span_to_range(&snapshot.source_text, symbol.span);
+        let token_range = snapshot
+            .tokens
+            .iter()
+            .find(|tok| (tok.span.start as usize) <= offset && offset <= (tok.span.end as usize))
+            .map(|tok| span_to_range(&snapshot.source_text, tok.span));
 
         Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
                 kind: MarkupKind::Markdown,
                 value: combined_markdown,
             }),
-            range: Some(range),
+            range: token_range,
         })
     } else if let Some(evaluated_type) = snapshot.type_at_offset(offset) {
         let markdown = format!("```solix\n{evaluated_type}\n```");

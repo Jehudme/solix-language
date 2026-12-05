@@ -162,7 +162,8 @@ impl AnalysisSnapshot {
     #[must_use]
     pub fn extract_doc_comment_for_span(&self, span: Span) -> Option<String> {
         let start_offset = span.start as usize;
-        if start_offset > self.source_text.len() {
+        if start_offset > self.source_text.len() || !self.source_text.is_char_boundary(start_offset)
+        {
             return None;
         }
 
@@ -235,6 +236,24 @@ impl AnalysisSnapshot {
             doc_lines.reverse();
             Some(doc_lines.join("\n"))
         }
+    }
+
+    /// Safely extracts doc comments for a symbol in its declaring workspace snapshot.
+    #[must_use]
+    pub fn extract_doc_comment_for_symbol(
+        &self,
+        workspace: &WorkspaceManager,
+        symbol_source_id: u16,
+        span: Span,
+    ) -> Option<String> {
+        if symbol_source_id == self.source_id {
+            return self.extract_doc_comment_for_span(span);
+        }
+        workspace
+            .all_snapshots()
+            .into_iter()
+            .find(|snap| snap.source_id == symbol_source_id)
+            .and_then(|snap| snap.extract_doc_comment_for_span(span))
     }
 }
 
@@ -464,6 +483,7 @@ impl WorkspaceManager {
                 if exported_function.is_constructor
                     || exported_function.is_destructor
                     || exported_function.is_operator
+                    || exported_function.simple_name.starts_with('@')
                 {
                     continue;
                 }
@@ -481,6 +501,9 @@ impl WorkspaceManager {
                 } else {
                     split_symbol_namespace(cleaned_symbol, target_package_name)
                 };
+                if func_name.starts_with('@') {
+                    continue;
+                }
                 insert_namespace_and_ancestors(&mut built_index.namespaces, &namespace_path);
                 let detail_string = format!("fn {}(...)", func_name);
                 built_index

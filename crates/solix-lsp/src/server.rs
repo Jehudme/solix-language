@@ -425,7 +425,16 @@ impl LanguageServer for SolixLanguageServer {
     }
 
     async fn completion_resolve(&self, params: CompletionItem) -> Result<CompletionItem> {
-        if let Some(snapshot) = self.workspace.all_snapshots().into_iter().next() {
+        let target_snapshot = params
+            .data
+            .as_ref()
+            .and_then(|val| val.get("uri"))
+            .and_then(|uri_val| uri_val.as_str())
+            .and_then(|uri_str| Url::parse(uri_str).ok())
+            .and_then(|uri| self.workspace.get_live_snapshot(&uri))
+            .or_else(|| self.workspace.all_snapshots().into_iter().next());
+
+        if let Some(snapshot) = target_snapshot {
             Ok(resolve_completion_item(&self.workspace, &snapshot, params))
         } else {
             Ok(params)

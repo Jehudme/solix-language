@@ -158,6 +158,7 @@ pub fn bind_context(
                 tracked_locals: std::collections::HashSet::new(),
                 initialized_locals: std::collections::HashSet::new(),
                 suppress_uninit_ident_check: None,
+                current_scope_span: None,
                 type_substitutions: std::collections::HashMap::new(),
             };
 
@@ -233,6 +234,7 @@ pub fn bind_context(
                 tracked_locals: std::collections::HashSet::new(),
                 initialized_locals: std::collections::HashSet::new(),
                 suppress_uninit_ident_check: None,
+                current_scope_span: None,
                 type_substitutions,
             };
             visitor.visit_class_declaration(&mono_cls);

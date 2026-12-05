@@ -181,6 +181,8 @@ pub struct TypeCheckingVisitor<'ctx> {
     pub initialized_locals: std::collections::HashSet<SymbolId>,
     /// Temporarily holds the target `Identifier` span of a plain assignment so LHS writes do not trigger `E0272`.
     pub suppress_uninit_ident_check: Option<Span>,
+    /// Enclosing lexical block or callable span for local variable scope tracking.
+    pub current_scope_span: Option<Span>,
     /// Concrete generic parameter substitutions active when checking a monomorphized class body.
     pub type_substitutions: HashMap<String, Type>,
 }
@@ -3364,6 +3366,11 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         self.current_method_return_type = Some(return_type.clone());
         let previous_static = self.is_static_method;
         self.is_static_method = node.modifiers.contains(&Modifier::Static);
+        let previous_scope_span = self.current_scope_span.replace(
+            node.body
+                .as_ref()
+                .map_or(node.span, |body_block| body_block.span),
+        );
 
         self.symbol_table.enter_scope();
         let saved_tracked_locals = std::mem::take(&mut self.tracked_locals);
@@ -3487,6 +3494,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         self.tracked_locals = saved_tracked_locals;
         self.initialized_locals = saved_initialized_locals;
         self.symbol_table.exit_scope();
+        self.current_scope_span = previous_scope_span;
         self.current_method_return_type = previous_return;
         self.is_static_method = previous_static;
         self.current_method_generic_names = previous_method_generic_names;
@@ -3494,6 +3502,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
     fn visit_constructor_declaration(&mut self, node: &ConstructorDeclaration) {
         self.symbol_table.enter_scope();
+        let previous_scope_span = self.current_scope_span.replace(node.body.span);
         let saved_tracked_locals = std::mem::take(&mut self.tracked_locals);
         let saved_initialized_locals = std::mem::take(&mut self.initialized_locals);
         for (slot_index, parameter) in node.parameters.iter().enumerate() {
@@ -3648,6 +3657,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         self.tracked_locals = saved_tracked_locals;
         self.initialized_locals = saved_initialized_locals;
         self.symbol_table.exit_scope();
+        self.current_scope_span = previous_scope_span;
     }
 
     fn visit_destructor_declaration(&mut self, node: &DestructorDeclaration) {
@@ -3659,6 +3669,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         self.is_inside_destructor = true;
 
         self.symbol_table.enter_scope();
+        let previous_scope_span = self.current_scope_span.replace(node.body.span);
         let saved_tracked_locals = std::mem::take(&mut self.tracked_locals);
         let saved_initialized_locals = std::mem::take(&mut self.initialized_locals);
         for statement in &node.body.statements {
@@ -3666,6 +3677,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         }
         self.tracked_locals = saved_tracked_locals;
         self.initialized_locals = saved_initialized_locals;
+        self.current_scope_span = previous_scope_span;
         self.symbol_table.exit_scope();
 
         self.is_inside_destructor = previous_destructor;
@@ -3681,6 +3693,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         self.current_method_return_type = Some(return_type.clone());
         let previous_static = self.is_static_method;
         self.is_static_method = node.modifiers.contains(&Modifier::Static);
+        let previous_scope_span = self.current_scope_span.replace(node.body.span);
 
         self.symbol_table.enter_scope();
         let saved_tracked_locals = std::mem::take(&mut self.tracked_locals);
@@ -3748,6 +3761,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
         self.tracked_locals = saved_tracked_locals;
         self.initialized_locals = saved_initialized_locals;
+        self.current_scope_span = previous_scope_span;
         self.symbol_table.exit_scope();
         self.current_method_return_type = previous_return;
         self.is_static_method = previous_static;
@@ -3755,9 +3769,11 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
     fn visit_block_statement(&mut self, node: &BlockStatement) {
         self.symbol_table.enter_scope();
+        let previous_scope_span = self.current_scope_span.replace(node.span);
         for statement in &node.statements {
             self.visit_statement(statement);
         }
+        self.current_scope_span = previous_scope_span;
         self.symbol_table.exit_scope();
     }
 
@@ -3983,11 +3999,17 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         };
         let var_id = self.symbol_table.insert_symbol(var_symbol);
         self.symbol_table.declare_local(var_name, var_id);
+        let local_scope_span = Span::new(
+            self.source_id,
+            node.name_span.start,
+            self.current_scope_span
+                .map_or(node.span.end, |enclosing| enclosing.end.max(node.span.end)),
+        );
         self.symbol_table.record_local_symbol(LocalSymbolEntry {
             name: var_name.to_string(),
             symbol_type: declared_type.clone(),
             decl_span: node.name_span,
-            scope_span: node.span,
+            scope_span: local_scope_span,
             source_id: self.source_id,
             is_const,
             symbol_id: var_id,
@@ -4147,6 +4169,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
     fn visit_for_statement(&mut self, node: &ForStatement) {
         self.symbol_table.enter_scope();
+        let previous_scope_span = self.current_scope_span.replace(node.span);
         if let Some(init) = &node.initializer {
             self.visit_statement(init);
         }
@@ -4168,6 +4191,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             self.evaluate_expression_type(update);
         }
         self.initialized_locals = before_loop;
+        self.current_scope_span = previous_scope_span;
         self.symbol_table.exit_scope();
     }
 
