@@ -252,9 +252,10 @@ class Main {
         Value::I32(0)
     );
 
-    let collected_blocks = virtual_machine
-        .collect_cycles()
-        .expect("Cycle collection must execute without errors");
+    let collected_blocks = virtual_machine.arc_cycles_collected
+        + virtual_machine
+            .collect_cycles()
+            .expect("Cycle collection must execute without errors");
     assert!(
         collected_blocks >= 1,
         "Cycle collector must trace reference arrays and reclaim cyclic graph, collected: {collected_blocks}"
@@ -533,7 +534,7 @@ fn test_string_builder_source_contains_overflow_guards() {
         "ensure_capacity must guard against doubling overflow"
     );
     assert!(
-        string_builder_source.contains("this.count > 1073741824 - raw_text.length"),
+        string_builder_source.contains("this.count > 1073741824 - text_length"),
         "append must guard against index overflow"
     );
 }

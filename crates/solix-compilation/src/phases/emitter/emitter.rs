@@ -1038,43 +1038,50 @@ impl<'ctx> Emitter<'ctx> {
                             format!("{base_name}<{}>", substituted_args.join(", "));
                     }
                 }
-                let (type_tag, vtable_id) = if !generic_substitutions.is_empty() {
-                    if let Some(array_depth) =
-                        resolved_element_name.matches("[]").count().checked_add(1)
-                        && array_depth > 1
-                    {
-                        (0x80, 0)
-                    } else {
-                        let tag = self.resolve_type_tag(&resolved_element_name);
-                        let vtable = self.resolve_vtable_id(&resolved_element_name);
-                        (tag, vtable)
+                let array_type = self.query_type(*span);
+                let has_concrete_query_array = match &array_type {
+                    Type::Array { element_type, .. } => {
+                        !matches!(element_type.as_ref(), Type::GenericParameter { .. })
                     }
-                } else {
-                    let array_type = self.query_type(*span);
-                    match array_type {
-                        Type::Array {
-                            element_type: ref array_element_type,
-                            depth: 1,
-                        } => {
-                            let inner_tag = self.resolve_type_tag_for_type(array_element_type);
-                            let vtable = self.resolve_vtable_id_for_type(array_element_type);
-                            if inner_tag == 0x80 {
-                                let tag = self.resolve_type_tag(&resolved_element_name);
-                                let vtable_from_name =
-                                    self.resolve_vtable_id(&resolved_element_name);
-                                (tag, if vtable > 0 { vtable } else { vtable_from_name })
-                            } else {
-                                (inner_tag, vtable)
-                            }
-                        }
-                        Type::Array { depth, .. } if depth > 1 => (0x80, 0),
-                        _ => {
+                    _ => false,
+                };
+                let (type_tag, vtable_id) =
+                    if !has_concrete_query_array && !generic_substitutions.is_empty() {
+                        if let Some(array_depth) =
+                            resolved_element_name.matches("[]").count().checked_add(1)
+                            && array_depth > 1
+                        {
+                            (0x80, 0)
+                        } else {
                             let tag = self.resolve_type_tag(&resolved_element_name);
                             let vtable = self.resolve_vtable_id(&resolved_element_name);
                             (tag, vtable)
                         }
-                    }
-                };
+                    } else {
+                        match array_type {
+                            Type::Array {
+                                element_type: ref array_element_type,
+                                depth: 1,
+                            } => {
+                                let inner_tag = self.resolve_type_tag_for_type(array_element_type);
+                                let vtable = self.resolve_vtable_id_for_type(array_element_type);
+                                if inner_tag == 0x80 {
+                                    let tag = self.resolve_type_tag(&resolved_element_name);
+                                    let vtable_from_name =
+                                        self.resolve_vtable_id(&resolved_element_name);
+                                    (tag, if vtable > 0 { vtable } else { vtable_from_name })
+                                } else {
+                                    (inner_tag, vtable)
+                                }
+                            }
+                            Type::Array { depth, .. } if depth > 1 => (0x80, 0),
+                            _ => {
+                                let tag = self.resolve_type_tag(&resolved_element_name);
+                                let vtable = self.resolve_vtable_id(&resolved_element_name);
+                                (tag, vtable)
+                            }
+                        }
+                    };
                 let elem_size: u16 = match type_tag {
                     1 | 5 | 11 | 12 => 1,
                     2 | 6 => 2,
