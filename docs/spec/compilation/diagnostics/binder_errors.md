@@ -194,13 +194,13 @@ When two overloads are equally specific for a call's argument types (such as a `
 
 ```solix
 class Printer {
-    public void print(string s) {}
+    public void print(string message) {}
     public void print(int32[] nums) {}
 }
 
-void demo(Printer p) {
-    p.print(null);                // E0214: ambiguous between print(string) and print(int32[])
-    p.print(cast(null, string));  // OK: explicit target type disambiguates overload
+void demo(Printer printer) {
+    printer.print(null);                // E0214: ambiguous between print(string) and print(int32[])
+    printer.print(cast(null, string));  // OK: explicit target type disambiguates overload
 }
 ```
 
@@ -214,9 +214,9 @@ class Counter {
     public int32 value = 1;
 }
 
-void demo(Counter c) {
-    int32 a = c.total;         // E0226: StaticAccessViaDot -> use Counter::total
-    int32 b = Counter::value;  // E0227: InstanceAccessViaScopeResolution -> use c.value
+void demo(Counter counter) {
+    int32 total_count = counter.total;   // E0226: StaticAccessViaDot -> use Counter::total
+    int32 current_val = Counter::value;  // E0227: InstanceAccessViaScopeResolution -> use counter.value
 }
 ```
 
@@ -241,10 +241,10 @@ int32 compute(bool flag) {
 Value-matching `case` arms in a `switch` over a class instance lower to `operator ==` comparisons. Classes that do not define `operator ==` (or `operator !=`) cannot be matched by value in `switch`.
 
 ```solix
-class Point { public int32 x; }
+class Point { public int32 coord_x; }
 
-void classify(Point p, Point origin) {
-    switch (p) {
+void classify(Point point, Point origin) {
+    switch (point) {
         case origin: { break; }  // E0292: Point lacks 'operator ==' / 'operator !='
         default: { break; }
     }
@@ -258,8 +258,8 @@ void classify(Point p, Point origin) {
 After Pass 3, `validate_static_field_dependencies` builds a dependency graph of `Class::field` references inside static field initializers so runtime `@init` order is well-defined.
 
 ```solix
-class A { public static int32 x = B::y + 1; }  // E0319: cycle A::x -> B::y -> A::x
-class B { public static int32 y = A::x + 1; }
+class Alpha { public static int32 seed_a = Beta::seed_b + 1; }  // E0319: cycle Alpha::seed_a -> Beta::seed_b -> Alpha::seed_a
+class Beta { public static int32 seed_b = Alpha::seed_a + 1; }
 ```
 
 **Fix:** Initialize at least one static field with a constant or defer initialization into an explicit init method.

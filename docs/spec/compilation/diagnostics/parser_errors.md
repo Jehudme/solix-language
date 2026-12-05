@@ -164,8 +164,8 @@ The subsections below illustrate non-obvious grammar rules, disambiguation cases
 After `new Type`, the parser must immediately see either constructor arguments `(...)` or an array length `[size]`. Omitting both triggers `E0170`; writing empty brackets `new Type[]` triggers `E0108`.
 
 ```solix
-var a = new int32[];       // E0108: ArrayAllocationRequiresSize (use new int32[10] or [1, 2])
-var b = new User;          // E0170: ExpectedConstructorCallOrSize (use new User())
+var items = new int32[];       // E0108: ArrayAllocationRequiresSize (use new int32[10] or [1, 2])
+var user = new User;           // E0170: ExpectedConstructorCallOrSize (use new User())
 ```
 
 ### `E0109` & `E0187` — Parenthesized Expressions, Tuples & Lambdas
@@ -173,8 +173,8 @@ var b = new User;          // E0170: ExpectedConstructorCallOrSize (use new User
 Because `(...)` introduces grouping, tuple literals, and lambda parameter lists, empty `()` without a trailing `=>` is rejected as an empty tuple (`E0187`), and a typed parameter list without `=>` triggers `E0109`.
 
 ```solix
-var empty = ();                 // E0187: EmptyTupleExpression
-var bad = (int32 x) { return x; }; // E0109: ExpectedLambdaArrow -> use (int32 x) => { return x; }
+var empty = ();                          // E0187: EmptyTupleExpression
+var bad = (int32 value) { return value; }; // E0109: ExpectedLambdaArrow -> use (int32 value) => { return value; }
 ```
 
 ### `E0120` — Solitary Variable Declaration in Branch or Loop
