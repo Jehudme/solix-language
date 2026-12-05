@@ -83,7 +83,18 @@ impl VirtualMachine {
                 }
             }
 
-            self.run_fast_step()?;
+            if let Err(runtime_error) = self.run_fast_step() {
+                let signal =
+                    hook.on_uncaught_exception(self, function_id, current_pc, &runtime_error)?;
+                match signal {
+                    DebugSignal::Pause => return Ok(DebugSignal::Pause),
+                    DebugSignal::Terminate => {
+                        self.halted = true;
+                        return Ok(DebugSignal::Terminate);
+                    }
+                    DebugSignal::Continue => return Err(runtime_error),
+                }
+            }
         }
 
         Ok(DebugSignal::Continue)

@@ -33,35 +33,110 @@ fn strip_enclosing_parentheses(input_text: &str) -> &str {
     current_slice
 }
 
-/// Finds the byte offset of an operator token occurring strictly at parenthesis depth zero.
+/// Finds the byte offset of an operator token occurring at depth zero (outside `()`, `[]`, and quotes).
 fn find_operator_at_zero_depth(
     input_text: &str,
     operator_token: &str,
     from_right: bool,
 ) -> Option<usize> {
-    let mut nesting_depth = 0i32;
-    if from_right {
-        for (byte_index, character) in input_text.char_indices().rev() {
-            if character == ')' {
-                nesting_depth += 1;
-            } else if character == '(' {
-                nesting_depth -= 1;
-            } else if nesting_depth == 0 && input_text[byte_index..].starts_with(operator_token) {
-                return Some(byte_index);
+    let bytes = input_text.as_bytes();
+    let mut paren_depth = 0i32;
+    let mut bracket_depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut matches = Vec::new();
+    let mut idx = 0usize;
+
+    while idx < bytes.len() {
+        let ch = bytes[idx];
+        if let Some(q) = quote {
+            if ch == b'\\' {
+                idx += 2;
+                continue;
             }
-        }
-    } else {
-        for (byte_index, character) in input_text.char_indices() {
-            if character == '(' {
-                nesting_depth += 1;
-            } else if character == ')' {
-                nesting_depth -= 1;
-            } else if nesting_depth == 0 && input_text[byte_index..].starts_with(operator_token) {
-                return Some(byte_index);
+            if ch == q {
+                quote = None;
             }
+            idx += 1;
+            continue;
         }
+        match ch {
+            b'"' | b'\'' => quote = Some(ch),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth -= 1,
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth -= 1,
+            _ if paren_depth == 0
+                && bracket_depth == 0
+                && input_text.is_char_boundary(idx)
+                && input_text[idx..].starts_with(operator_token) =>
+            {
+                matches.push(idx);
+            }
+            _ => {}
+        }
+        idx += 1;
     }
-    None
+
+    if from_right {
+        matches.last().copied()
+    } else {
+        matches.first().copied()
+    }
+}
+
+fn find_rightmost_group_operator<'a>(
+    input_text: &str,
+    operators: &[&'a str],
+) -> Option<(usize, &'a str)> {
+    let mut best: Option<(usize, &'a str)> = None;
+    let bytes = input_text.as_bytes();
+    let mut paren_depth = 0i32;
+    let mut bracket_depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut idx = 0usize;
+
+    while idx < bytes.len() {
+        let ch = bytes[idx];
+        if let Some(q) = quote {
+            if ch == b'\\' {
+                idx += 2;
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+            idx += 1;
+            continue;
+        }
+        match ch {
+            b'"' | b'\'' => quote = Some(ch),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth -= 1,
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth -= 1,
+            _ if paren_depth == 0 && bracket_depth == 0 && input_text.is_char_boundary(idx) => {
+                for &op in operators {
+                    if input_text[idx..].starts_with(op) {
+                        // Skip unary leading '-' or '+' at index 0 or right after another operator
+                        if (op == "-" || op == "+")
+                            && (idx == 0
+                                || input_text[..idx].trim_end().ends_with([
+                                    '+', '-', '*', '/', '%', '(', '[', '=', '<', '>', '!', '&', '|',
+                                ]))
+                        {
+                            continue;
+                        }
+                        if best.is_none_or(|(best_pos, _)| idx > best_pos) {
+                            best = Some((idx, op));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    best
 }
 
 /// Evaluates a user expression in the context of an active stack frame.
@@ -163,13 +238,46 @@ pub fn evaluate_expression_in_frame(
         if let Some(operator_position) =
             find_operator_at_zero_depth(trimmed_expression, comparison_operator, false)
         {
-            let left_operand_text = &trimmed_expression[..operator_position];
+            let left_operand_text = trimmed_expression[..operator_position].trim();
             let right_operand_text =
-                &trimmed_expression[operator_position + comparison_operator.len()..];
+                trimmed_expression[operator_position + comparison_operator.len()..].trim();
+
+            if (*comparison_operator == "==" || *comparison_operator == "!=")
+                && (is_quoted_string_literal(left_operand_text)
+                    || is_quoted_string_literal(right_operand_text))
+            {
+                let left_str =
+                    resolve_string_operand(left_operand_text, virtual_machine, frame_index)?;
+                let right_str =
+                    resolve_string_operand(right_operand_text, virtual_machine, frame_index)?;
+                let eq = left_str == right_str;
+                return Ok(Value::Bool(if *comparison_operator == "==" {
+                    eq
+                } else {
+                    !eq
+                }));
+            }
+
             let left_evaluated_value =
                 evaluate_expression_in_frame(left_operand_text, virtual_machine, frame_index)?;
             let right_evaluated_value =
                 evaluate_expression_in_frame(right_operand_text, virtual_machine, frame_index)?;
+
+            if (*comparison_operator == "==" || *comparison_operator == "!=")
+                && let (Value::Ref(l_addr), Value::Ref(r_addr)) =
+                    (&left_evaluated_value, &right_evaluated_value)
+                && let (Ok(l_str), Ok(r_str)) = (
+                    virtual_machine.heap.read_string(*l_addr),
+                    virtual_machine.heap.read_string(*r_addr),
+                )
+            {
+                let eq = l_str == r_str;
+                return Ok(Value::Bool(if *comparison_operator == "==" {
+                    eq
+                } else {
+                    !eq
+                }));
+            }
 
             let comparison_result = evaluate_binary_comparison(
                 &left_evaluated_value,
@@ -180,52 +288,45 @@ pub fn evaluate_expression_in_frame(
         }
     }
 
-    // Check low-precedence binary arithmetic operators (+, -) at depth zero
-    for arithmetic_operator in &["+", "-"] {
-        if *arithmetic_operator == "-" && trimmed_expression.starts_with('-') {
-            continue;
-        }
-        if let Some(operator_position) =
-            find_operator_at_zero_depth(trimmed_expression, arithmetic_operator, true)
-        {
-            let left_operand_text = &trimmed_expression[..operator_position];
-            let right_operand_text =
-                &trimmed_expression[operator_position + arithmetic_operator.len()..];
-            if !left_operand_text.trim().is_empty() && !right_operand_text.trim().is_empty() {
-                let left_evaluated_value =
-                    evaluate_expression_in_frame(left_operand_text, virtual_machine, frame_index)?;
-                let right_evaluated_value =
-                    evaluate_expression_in_frame(right_operand_text, virtual_machine, frame_index)?;
+    // Check low-precedence binary arithmetic operators (+, -) left-to-right at depth zero
+    if let Some((operator_position, arithmetic_operator)) =
+        find_rightmost_group_operator(trimmed_expression, &["+", "-"])
+    {
+        let left_operand_text = &trimmed_expression[..operator_position];
+        let right_operand_text =
+            &trimmed_expression[operator_position + arithmetic_operator.len()..];
+        if !left_operand_text.trim().is_empty() && !right_operand_text.trim().is_empty() {
+            let left_evaluated_value =
+                evaluate_expression_in_frame(left_operand_text, virtual_machine, frame_index)?;
+            let right_evaluated_value =
+                evaluate_expression_in_frame(right_operand_text, virtual_machine, frame_index)?;
 
-                return evaluate_binary_arithmetic(
-                    &left_evaluated_value,
-                    arithmetic_operator,
-                    &right_evaluated_value,
-                );
-            }
+            return evaluate_binary_arithmetic(
+                &left_evaluated_value,
+                arithmetic_operator,
+                &right_evaluated_value,
+            );
         }
     }
 
-    // Check high-precedence binary arithmetic operators (*, /, %) at depth zero
-    for arithmetic_operator in &["*", "/", "%"] {
-        if let Some(operator_position) =
-            find_operator_at_zero_depth(trimmed_expression, arithmetic_operator, true)
-        {
-            let left_operand_text = &trimmed_expression[..operator_position];
-            let right_operand_text =
-                &trimmed_expression[operator_position + arithmetic_operator.len()..];
-            if !left_operand_text.trim().is_empty() && !right_operand_text.trim().is_empty() {
-                let left_evaluated_value =
-                    evaluate_expression_in_frame(left_operand_text, virtual_machine, frame_index)?;
-                let right_evaluated_value =
-                    evaluate_expression_in_frame(right_operand_text, virtual_machine, frame_index)?;
+    // Check high-precedence binary arithmetic operators (*, /, %) left-to-right at depth zero
+    if let Some((operator_position, arithmetic_operator)) =
+        find_rightmost_group_operator(trimmed_expression, &["*", "/", "%"])
+    {
+        let left_operand_text = &trimmed_expression[..operator_position];
+        let right_operand_text =
+            &trimmed_expression[operator_position + arithmetic_operator.len()..];
+        if !left_operand_text.trim().is_empty() && !right_operand_text.trim().is_empty() {
+            let left_evaluated_value =
+                evaluate_expression_in_frame(left_operand_text, virtual_machine, frame_index)?;
+            let right_evaluated_value =
+                evaluate_expression_in_frame(right_operand_text, virtual_machine, frame_index)?;
 
-                return evaluate_binary_arithmetic(
-                    &left_evaluated_value,
-                    arithmetic_operator,
-                    &right_evaluated_value,
-                );
-            }
+            return evaluate_binary_arithmetic(
+                &left_evaluated_value,
+                arithmetic_operator,
+                &right_evaluated_value,
+            );
         }
     }
 
@@ -246,8 +347,8 @@ pub fn evaluate_expression_in_frame(
         let operand_value =
             evaluate_expression_in_frame(stripped_neg, virtual_machine, frame_index)?;
         return match operand_value {
-            Value::I32(int_val) => Ok(Value::I32(-int_val)),
-            Value::I64(long_val) => Ok(Value::I64(-long_val)),
+            Value::I32(int_val) => Ok(Value::I32(int_val.wrapping_neg())),
+            Value::I64(long_val) => Ok(Value::I64(long_val.wrapping_neg())),
             Value::F64(float_val) => Ok(Value::F64(-float_val)),
             other_value => Err(format!(
                 "Unary operator '-' requires numeric operand, found '{}'",
@@ -256,8 +357,21 @@ pub fn evaluate_expression_in_frame(
         };
     }
 
-    // Check member access (e.g. `player.position.x` or `this.field`) right-to-left for chaining
-    if let Some(dot_position) = find_operator_at_zero_depth(trimmed_expression, ".", true) {
+    // Check postfix operators (`.` vs `[]`) in right-to-left order
+    let dot_pos_opt = find_operator_at_zero_depth(trimmed_expression, ".", true);
+    let bracket_pos_opt = if trimmed_expression.ends_with(']') {
+        find_matching_open_bracket(trimmed_expression)
+    } else {
+        None
+    };
+
+    let prefer_bracket = match (dot_pos_opt, bracket_pos_opt) {
+        (Some(d), Some(b)) => b > d,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+
+    if !prefer_bracket && let Some(dot_position) = dot_pos_opt {
         let object_expression = &trimmed_expression[..dot_position];
         let field_identifier = trimmed_expression[dot_position + 1..].trim();
         let target_object_value =
@@ -279,73 +393,65 @@ pub fn evaluate_expression_in_frame(
         ));
     }
 
-    // Check array indexing (e.g. `items[0]` or `matrix[row]`) at depth zero
-    if trimmed_expression.ends_with(']') {
-        if let Some(open_bracket_index) = find_matching_open_bracket(trimmed_expression) {
-            let target_array_text = trimmed_expression[..open_bracket_index].trim();
-            let index_expression_text =
-                trimmed_expression[open_bracket_index + 1..trimmed_expression.len() - 1].trim();
-            if !target_array_text.is_empty() && !index_expression_text.is_empty() {
-                let target_array_value =
-                    evaluate_expression_in_frame(target_array_text, virtual_machine, frame_index)?;
-                let index_value = evaluate_expression_in_frame(
-                    index_expression_text,
-                    virtual_machine,
-                    frame_index,
-                )?;
-                let index_integer = match index_value {
-                    Value::I32(val) if val >= 0 => val as usize,
-                    Value::I64(val) if val >= 0 => val as usize,
-                    Value::I32(_) | Value::I64(_) => {
-                        return Err("Array index cannot be negative".to_string());
-                    }
-                    other => {
-                        return Err(format!(
-                            "Array index must be an integer, found '{}'",
-                            other.type_name()
-                        ));
-                    }
-                };
-                if let Value::Ref(array_heap_address) = target_array_value {
-                    let array_elements = virtual_machine
-                        .inspect_array_elements(array_heap_address)
-                        .map_err(|runtime_error| runtime_error.message())?;
-                    if index_integer < array_elements.len() {
-                        return Ok(array_elements[index_integer].2);
-                    }
+    // Check array indexing (e.g. `items[0]` or `obj.arr[0]`) at depth zero
+    if let Some(open_bracket_index) = bracket_pos_opt {
+        let target_array_text = trimmed_expression[..open_bracket_index].trim();
+        let index_expression_text =
+            trimmed_expression[open_bracket_index + 1..trimmed_expression.len() - 1].trim();
+        if !target_array_text.is_empty() && !index_expression_text.is_empty() {
+            let target_array_value =
+                evaluate_expression_in_frame(target_array_text, virtual_machine, frame_index)?;
+            let index_value =
+                evaluate_expression_in_frame(index_expression_text, virtual_machine, frame_index)?;
+            let index_integer = match index_value {
+                Value::I32(val) if val >= 0 => val as usize,
+                Value::I64(val) if val >= 0 => val as usize,
+                Value::I32(_) | Value::I64(_) => {
+                    return Err("Array index cannot be negative".to_string());
+                }
+                other => {
                     return Err(format!(
-                        "Array index out of bounds: index {index_integer} >= length {}",
-                        array_elements.len()
+                        "Array index must be an integer, found '{}'",
+                        other.type_name()
                     ));
                 }
+            };
+            if let Value::Ref(array_heap_address) = target_array_value {
+                let array_elements = virtual_machine
+                    .inspect_array_elements(array_heap_address)
+                    .map_err(|runtime_error| runtime_error.message())?;
+                if index_integer < array_elements.len() {
+                    return Ok(array_elements[index_integer].2);
+                }
                 return Err(format!(
-                    "Cannot index non-array value of type '{}'",
-                    target_array_value.type_name()
+                    "Array index out of bounds: index {index_integer} >= length {}",
+                    array_elements.len()
                 ));
             }
+            return Err(format!(
+                "Cannot index non-array value of type '{}'",
+                target_array_value.type_name()
+            ));
         }
     }
 
-    // Check register lookup (e.g. `r0`, `r1`)
-    if let Some(stripped_register) = trimmed_expression.strip_prefix('r') {
-        if let Ok(register_number) = stripped_register.parse::<u16>() {
-            if let Some(target_frame) = virtual_machine.call_frames.get(frame_index) {
-                let absolute_register_index =
-                    target_frame.register_base as usize + register_number as usize;
-                if let Some(register_value) =
-                    virtual_machine.register_stack.get(absolute_register_index)
-                {
-                    return Ok(*register_value);
-                }
-            }
-        }
-    }
-
-    // Identifier lookup in local variables and parameters
+    // Identifier lookup in local variables and parameters FIRST (before raw register names like r0)
     let frame_locals = virtual_machine.inspect_frame_locals(frame_index);
     for (variable_name, _variable_type, variable_value) in frame_locals {
         if variable_name == trimmed_expression {
             return Ok(variable_value);
+        }
+    }
+
+    // Check register lookup (e.g. `r0`, `r1`)
+    if let Some(stripped_register) = trimmed_expression.strip_prefix('r')
+        && let Ok(register_number) = stripped_register.parse::<u16>()
+        && let Some(target_frame) = virtual_machine.call_frames.get(frame_index)
+    {
+        let absolute_register_index =
+            target_frame.register_base as usize + register_number as usize;
+        if let Some(register_value) = virtual_machine.register_stack.get(absolute_register_index) {
+            return Ok(*register_value);
         }
     }
 
@@ -421,31 +527,41 @@ fn evaluate_binary_comparison(
         (Value::F64(_), Value::I64(right_long)) => {
             evaluate_binary_comparison(left_value, operator_string, &Value::F64(*right_long as f64))
         }
-        (Value::Bool(left_bool), Value::Bool(right_bool)) => Ok(match operator_string {
-            "==" => left_bool == right_bool,
-            "!=" => left_bool != right_bool,
-            _ => false,
-        }),
-        (Value::Ref(left_ref), Value::Ref(right_ref)) => Ok(match operator_string {
-            "==" => left_ref == right_ref,
-            "!=" => left_ref != right_ref,
-            _ => false,
-        }),
-        (Value::Null, Value::Ref(right_ref)) => Ok(match operator_string {
-            "==" => *right_ref == 0,
-            "!=" => *right_ref != 0,
-            _ => false,
-        }),
-        (Value::Ref(left_ref), Value::Null) => Ok(match operator_string {
-            "==" => *left_ref == 0,
-            "!=" => *left_ref != 0,
-            _ => false,
-        }),
-        (Value::Null, Value::Null) => Ok(match operator_string {
-            "==" => true,
-            "!=" => false,
-            _ => false,
-        }),
+        (Value::Bool(left_bool), Value::Bool(right_bool)) => match operator_string {
+            "==" => Ok(left_bool == right_bool),
+            "!=" => Ok(left_bool != right_bool),
+            _ => Err(format!(
+                "Operator '{operator_string}' is not valid for bool operands"
+            )),
+        },
+        (Value::Ref(left_ref), Value::Ref(right_ref)) => match operator_string {
+            "==" => Ok(left_ref == right_ref),
+            "!=" => Ok(left_ref != right_ref),
+            _ => Err(format!(
+                "Operator '{operator_string}' is not valid for reference operands"
+            )),
+        },
+        (Value::Null, Value::Ref(right_ref)) => match operator_string {
+            "==" => Ok(*right_ref == 0),
+            "!=" => Ok(*right_ref != 0),
+            _ => Err(format!(
+                "Operator '{operator_string}' is not valid for null/reference operands"
+            )),
+        },
+        (Value::Ref(left_ref), Value::Null) => match operator_string {
+            "==" => Ok(*left_ref == 0),
+            "!=" => Ok(*left_ref != 0),
+            _ => Err(format!(
+                "Operator '{operator_string}' is not valid for reference/null operands"
+            )),
+        },
+        (Value::Null, Value::Null) => match operator_string {
+            "==" => Ok(true),
+            "!=" => Ok(false),
+            _ => Err(format!(
+                "Operator '{operator_string}' is not valid for null operands"
+            )),
+        },
         _ => Err(format!(
             "Cannot compare values of type '{}' and '{}'",
             left_value.type_name(),
@@ -641,7 +757,19 @@ pub fn interpolate_log_template(
                 match evaluate_expression_in_frame(&expression_buffer, virtual_machine, frame_index)
                 {
                     Ok(evaluated_value) => {
-                        rendered_output.push_str(&format!("{evaluated_value:?}"));
+                        let formatted = match evaluated_value {
+                            Value::Null => "null".to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            Value::I32(v) => v.to_string(),
+                            Value::I64(v) => v.to_string(),
+                            Value::F64(v) => v.to_string(),
+                            Value::Ref(addr) => virtual_machine
+                                .heap
+                                .read_string(addr)
+                                .unwrap_or_else(|_| format!("Object@0x{addr:08X}")),
+                            Value::FnPtr(fn_id) => format!("fn#{fn_id}"),
+                        };
+                        rendered_output.push_str(&formatted);
                     }
                     Err(evaluation_error) => {
                         rendered_output.push_str(&format!("<error: {evaluation_error}>"));
@@ -657,6 +785,33 @@ pub fn interpolate_log_template(
     }
 
     rendered_output
+}
+
+fn is_quoted_string_literal(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"')
+}
+
+fn resolve_string_operand(
+    operand_text: &str,
+    virtual_machine: &VirtualMachine,
+    frame_index: usize,
+) -> Result<String, String> {
+    let trimmed = operand_text.trim();
+    if is_quoted_string_literal(trimmed) {
+        return Ok(trimmed[1..trimmed.len() - 1].to_string());
+    }
+    let val = evaluate_expression_in_frame(trimmed, virtual_machine, frame_index)?;
+    match val {
+        Value::Ref(addr) => virtual_machine
+            .heap
+            .read_string(addr)
+            .map_err(|err| err.message()),
+        other => Err(format!(
+            "Expected string operand, found '{}'",
+            other.type_name()
+        )),
+    }
 }
 
 fn find_matching_open_bracket(expression_text: &str) -> Option<usize> {
