@@ -309,6 +309,8 @@ fn test_case_57_5_cross_binary_generic_template_monomorphization() {
 
     // Consumer instantiates Container<int32>
     let app_code = r#"
+        import generic_pkg.Container;
+
         class Main {
             public static int32 main() {
                 Container<int32> c = new Container<int32>(99);
