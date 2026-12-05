@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/net/TcpStream.slx`](../../../../libraries/solixlib/src/net/TcpStream.slx), [`libraries/solixlib/natives/solixlib_native/src/net_bridge.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/net_bridge.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -19,7 +19,46 @@ Connection methods validate non-null `host_port` arguments and positive native h
 > [!NOTE]
 > `TcpStream` is not a subclass of `Stream` from `solix.io`; it provides its own `read`, `read_string`, `write`, `write_string`, timeout, and `close` methods tailored to socket descriptors. For native bridge ABI rules, see [Native Companion](../packaging/native_companion.md).
 
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `socket_id` | `int64` | — | Native `SOCKET_MAP` descriptor handle (`0` when closed). |
+| `TcpStream(int64 handle)` | `TcpStream` | — | Wraps an already-connected native TCP stream handle. |
+| `~TcpStream()` | — | — | Deterministic ARC destructor calling `this.close()`. |
+| `TcpStream::connect(string \| String host_port)` | `TcpStream` | `NetworkException` (`[E0333]`), `R0015` | Opens a blocking TCP connection to `"host:port"`. |
+| `TcpStream::connect_timeout(string \| String host_port, int32 timeout_ms)` | `TcpStream` | `NetworkException` (`[E0333]`), `R0015` | Connects to `"host:port"` with a millisecond timeout (`<= 0` falls back to blocking). |
+| `set_read_timeout(int32 timeout_ms)` | `bool` | `R0015` (`[E0333]`) on OS failure | Configures or clears (`<= 0`) the socket read timeout; returns `false` if closed. |
+| `set_write_timeout(int32 timeout_ms)` | `bool` | `R0015` (`[E0333]`) on OS failure | Configures or clears (`<= 0`) the socket write timeout; returns `false` if closed. |
+| `write(int8[] buffer)` | `int32` | `R0015` (`[E0333]`) on OS failure | Writes bytes to the stream (`0` if `buffer == null` or closed). |
+| `write_string(string \| String text)` | `int32` | `R0015` (`[E0333]`) on OS failure | Encodes `text` as UTF-8 and writes it to the stream (`0` if `null` or closed). |
+| `read(int32 max_bytes)` | `int8[]` | `R0015` (`[E0333]`) on OS failure | Reads up to `max_bytes` bytes (empty `int8[0]` on EOF, closed handle, or `max_bytes <= 0`). |
+| `read_string(int32 max_bytes)` | `String` | `R0015` (`[E0333]`) on OS failure | Reads up to `max_bytes` bytes and decodes UTF-8 (`""` on EOF/empty). |
+| `close()` | `void` | — | Idempotently releases the OS socket descriptor and resets `socket_id` to `0`. |
+
 ## Construction, Ownership, and `close()` Lifecycle
+
+```solix
+public class TcpStream {
+    public int64 socket_id;
+
+    public TcpStream(int64 handle);
+    ~TcpStream();
+
+    public static TcpStream connect(string host_port);
+    public static TcpStream connect(String host_port);
+    public static TcpStream connect_timeout(string host_port, int32 timeout_ms);
+    public static TcpStream connect_timeout(String host_port, int32 timeout_ms);
+    public bool set_read_timeout(int32 timeout_ms);
+    public bool set_write_timeout(int32 timeout_ms);
+    public int32 write(int8[] buffer);
+    public int32 write_string(string text);
+    public int32 write_string(String text);
+    public int8[] read(int32 max_bytes);
+    public String read_string(int32 max_bytes);
+    public void close();
+}
+```
 
 `TcpStream` exposes `public int64 socket_id` and `public TcpStream(int64 handle)`, which stores `this.socket_id = handle`. User code normally obtains instances from `TcpStream::connect`, `TcpStream::connect_timeout`, or `TcpListener::accept`.
 

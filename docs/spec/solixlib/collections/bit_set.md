@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/BitSet.slx`](../../../../libraries/solixlib/src/collections/BitSet.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -18,6 +18,19 @@ Under Solix's Automatic Reference Counting (ARC) model, a `BitSet` instance owns
 
 > [!NOTE]
 > Unlike `List<T>` or `HashSet<T>`, `BitSet` does not implement `ICollection<T>` or `IIterable<T>` because its elements are unboxed bit positions rather than generic `T` values. For generic unique integer sets backed by hash tables or balanced trees, see [`HashSet`](hash_set.md) and [`TreeSet`](tree_set.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `BitSet()` / `BitSet(int32 initial_bit_count)` | `BitSet` | `IllegalArgumentException` (negative count) | Constructs a bit vector with default (64-bit) or custom initial capacity. |
+| `size()` / `length()` / `is_empty()` / `cardinality()` | `int32` / `bool` | — | Queries allocated bit capacity, logical highest-set-bit + 1, emptiness, or popcount. |
+| `get(int32 bit_index)` | `bool` | `IndexOutOfBoundsException` (negative index) | Returns whether bit `bit_index` is set (`false` beyond allocated words). |
+| `set(int32)` / `set_value(int32, bool)` / `clear(int32)` / `flip(int32)` | `void` | `IndexOutOfBoundsException`, `IllegalArgumentException` (capacity overflow) | Mutates a single bit, growing backing `int64[]` words as needed. |
+| `clear_all()` | `void` | — | Zeroes all allocated `int64` words. |
+| `and_with` / `and` / `or_with` / `or` / `xor_with` / `xor` / `and_not` | `void` | `IllegalArgumentException` (`null` operand or overflow) | Applies in-place bitwise set operations against `other_bitset`. |
+| `next_set_bit(int32 from_index)` / `next_clear_bit(int32 from_index)` | `int32` | `IndexOutOfBoundsException` (negative index) | Scans forward from `from_index` for the next set (`-1` if none) or clear bit. |
+| `to_string()` | `String` | — | Formats set bit indices as `"{i0, i1, ...}"`. |
 
 ## Constructors and Backing Word Growth
 

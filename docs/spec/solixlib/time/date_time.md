@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/time/DateTime.slx`](../../../../libraries/solixlib/src/time/DateTime.slx), [`libraries/solixlib/natives/solixlib_native/src/math_time.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/math_time.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -19,7 +19,34 @@ Constructing a `DateTime` eagerly decomposes its `epoch_ms` value into seven `in
 
 `DateTime` implements `IStringable`, `IEquatable<DateTime>`, `IComparable<DateTime>`, and `ICloneable<DateTime>` from [`solix.core`](../core/interfaces.md). Because instances hold only primitive fields and are never mutated after construction, `DateTime` values behave as immutable ARC-managed objects whose arithmetic and comparison methods operate cleanly without cycles or side effects.
 
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `DateTime(int64 epoch_ms, bool is_utc)` | `DateTime` | — | Constructs a `DateTime` and eagerly decomposes calendar fields. |
+| `DateTime::now()` / `now_local()` | `DateTime` | — | Samples the system wall clock with `is_utc == false`. |
+| `DateTime::now_utc()` / `utc_now()` | `DateTime` | — | Samples the system wall clock with `is_utc == true`. |
+| `DateTime::from_epoch_millis(int64 epoch_ms, bool is_utc)` | `DateTime` | — | Static factory forwarding to `new DateTime(epoch_ms, is_utc)`. |
+| `epoch_millis()` / `is_utc()` | `int64` / `bool` | — | Returns signed Unix-epoch milliseconds or UTC mode flag. |
+| `year()` / `month()` / `day()` / `hour()` / `minute()` / `second()` / `millisecond()` | `int32` | — | Returns cached Gregorian calendar components (`month` 1–12, `day` 1–31, etc.). |
+| `add(Duration)` / `operator+(Duration)` | `DateTime` | — | Shifts timestamp forward by `duration.to_milliseconds()` (`this` if `null`). |
+| `subtract(Duration)` / `operator-(Duration)` | `DateTime` | — | Shifts timestamp backward by `duration.to_milliseconds()` (`this` if `null`). |
+| `subtract(DateTime)` / `operator-(DateTime)` | `Duration` | — | Computes elapsed `Duration` between two `DateTime` timestamps. |
+| `equals(DateTime)` / `operator==` / `operator!=` | `bool` | — | Compares `epoch_millis()` equality (`false` for `null`). |
+| `compare_to(DateTime)` / `<` / `<=` / `>` / `>=` | `int32` / `bool` | — | Orders timestamps by `epoch_millis()` (`null` sorts less than non-null). |
+| `clone()` | `DateTime` | — | Returns a copy with identical `epoch_millis()` and `is_utc()`. |
+| `to_iso_string()` / `to_string()` | `String` | — | Formats ISO-8601 (`YYYY-MM-DDTHH:MM:SS.mmm[Z]`). |
+
 ## Constructors & Static Factories
+
+```solix
+public DateTime(int64 epoch_ms, bool is_utc);
+public static DateTime now();
+public static DateTime now_local();
+public static DateTime now_utc();
+public static DateTime utc_now();
+public static DateTime from_epoch_millis(int64 epoch_ms, bool is_utc);
+```
 
 Programs construct `DateTime` instances either from an explicit Unix-epoch millisecond offset or by sampling the host wall clock. Calling the public constructor `DateTime(int64 epoch_ms, bool is_utc)` stores `epoch_ms` and `is_utc`, allocates `new int64[7]`, populates the seven calendar fields through the native decomposition bridge, and caches them as private `int32` fields (`year_component` through `millisecond_component`) for constant-time accessor reads.
 
@@ -27,11 +54,43 @@ The static factory `DateTime::from_epoch_millis(int64 epoch_ms, bool is_utc)` fo
 
 ## Properties & Calendar Accessors
 
+```solix
+public int64 epoch_millis();
+public bool is_utc();
+public int32 year();
+public int32 month();
+public int32 day();
+public int32 hour();
+public int32 minute();
+public int32 second();
+public int32 millisecond();
+```
+
 Every `DateTime` exposes its raw epoch offset, timezone-mode flag, and decomposed calendar fields through zero-argument instance methods. Calling `epoch_millis()` returns the signed `int64` millisecond count since `1970-01-01T00:00:00.000Z`, and `is_utc()` returns the `bool` flag passed at construction.
 
 The seven calendar component accessors return `int32` values computed during construction: `year()`, `month()` (`1`–`12`), `day()` (`1`–`31`), `hour()` (`0`–`23`), `minute()` (`0`–`59`), `second()` (`0`–`59`), and `millisecond()` (`0`–`999`). Because these fields are cached on the `DateTime` instance, repeated calls incur no native FFI overhead.
 
 ## Arithmetic, Comparison & Formatting
+
+```solix
+public DateTime add(Duration duration);
+public DateTime subtract(Duration duration);
+public Duration subtract(DateTime earlier_time);
+public DateTime operator+(Duration duration);
+public DateTime operator-(Duration duration);
+public Duration operator-(DateTime earlier_time);
+public bool equals(DateTime other_time);
+public bool operator==(DateTime other_time);
+public bool operator!=(DateTime other_time);
+public int32 compare_to(DateTime other_time);
+public bool operator<(DateTime other_time);
+public bool operator<=(DateTime other_time);
+public bool operator>(DateTime other_time);
+public bool operator>=(DateTime other_time);
+public DateTime clone();
+public String to_iso_string();
+public String to_string();
+```
 
 `DateTime` supports calendar shifting with [`Duration`](duration.md) and timestamp differencing via both named methods and overloaded operators. Calling `add(Duration duration)` or `operator+(Duration duration)` returns a new `DateTime` shifted forward by `duration.to_milliseconds()` while preserving `this.is_utc()`; if `duration` is `null`, it returns `this` unchanged. Symmetrically, `subtract(Duration duration)` and the `Duration` overload of `operator-` shift backward by `duration.to_milliseconds()`, returning `this` when `duration` is `null`. Subtracting another timestamp via `subtract(DateTime earlier_time)` or `operator-(DateTime earlier_time)` returns `Duration::from_millis(this.epoch_millis() - earlier_time.epoch_millis())`, or `Duration::from_millis(this.epoch_millis())` when `earlier_time` is `null`.
 

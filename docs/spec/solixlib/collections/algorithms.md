@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/Algorithms.slx`](../../../../libraries/solixlib/src/collections/Algorithms.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -18,6 +18,22 @@ Because every `Algorithms` routine mutates or inspects an existing `List<T>` thr
 
 > [!NOTE]
 > `List<T>::sort` delegates to `Algorithms::sort<T>` when ordering elements with a comparator; see [`List`](list.md) for container-level methods and [`Collections`](collections_util.md) for `are_equal` and `to_string`.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Algorithms::reverse<T>(List<T> list)` | `void` | — | Reverses elements of `list` in place (no-op if `null` or size `< 2`). |
+| `Algorithms::swap<T>(List<T> list, int32 first_index, int32 second_index)` | `void` | `IndexOutOfBoundsException` (via `List`) | Swaps two elements by index in place. |
+| `Algorithms::fill<T>(List<T> list, T value)` | `void` | — | Overwrites every index in `list` with `value`. |
+| `Algorithms::copy<T>(List<T> source, List<T> destination)` | `void` | — | Copies `min(source.size(), destination.size())` elements from `source` to `destination`. |
+| `Algorithms::sort_int32` / `sort_int64` / `sort_float64` | `void` | — | In-place quicksort over specialized numeric `List` types. |
+| `Algorithms::sort<T>(List<T> list, int32(*)(T, T) comparator)` | `void` | — | In-place generic quicksort using `comparator`. |
+| `Algorithms::binary_search_int32` / `binary_search_int64` / `binary_search<T>` | `int32` | — | Binary search over a sorted `List`; returns index or `-1` if absent. |
+| `Algorithms::min<T>` / `max<T>` | `T` | — | Scans `list` for minimum or maximum element (`default(T)` if `null`/empty). |
+| `Algorithms::equals<T>(List<T>, List<T>, bool(*)(T, T))` | `bool` | — | Element-wise equality comparison across two lists. |
+| `Algorithms::is_sorted<T>(List<T>, int32(*)(T, T))` | `bool` | — | Returns `true` if `list` is non-decreasing under `comparator`. |
+| `Algorithms::shuffle<T>(List<T> list)` | `void` | — | In-place Fisher-Yates shuffle over `list`. |
 
 ## In-Place Sequence Manipulation
 

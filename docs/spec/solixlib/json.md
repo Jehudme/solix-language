@@ -1,25 +1,49 @@
-# `solix.json` — JsonValue
+# `solix.json` — JSON Parsing & Serialization
 
 | Field | Value |
 | :--- | :--- |
 | **Tier** | Leaf Specification |
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`libraries/solixlib/src/json/JsonValue.slx`](../../../../libraries/solixlib/src/json/JsonValue.slx), [`libraries/solixlib/natives/solixlib_native/src/json_bridge.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/json_bridge.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Source Scope** | [`libraries/solixlib/src/json/JsonValue.slx`](../../../libraries/solixlib/src/json/JsonValue.slx), [`libraries/solixlib/natives/solixlib_native/src/json_bridge.rs`](../../../libraries/solixlib/natives/solixlib_native/src/json_bridge.rs) |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix.json` package exposes four public classes—`JsonException`, `JsonValue`, `JsonObject`, and `JsonArray`—for parsing, inspecting, querying, building, and serializing JSON documents. Under deterministic ARC, `JsonValue` avoids allocating a recursive tree of heap-allocated AST nodes by storing a single `public String raw_json` field containing the raw JSON text. Copying or passing a `JsonValue` retains only a single reference-counted object wrapping that immutable [`String`](../core/string.md), while nested queries materialize new `JsonValue` instances on demand.
+The `solix.json` package exposes four public classes—`JsonException`, `JsonValue`, `JsonObject`, and `JsonArray`—for parsing, inspecting, querying, building, and serializing JSON documents. Under deterministic ARC, `JsonValue` avoids allocating a recursive tree of heap-allocated AST nodes by storing a single `public String raw_json` field containing the raw JSON text. Copying or passing a `JsonValue` retains only a single reference-counted object wrapping that immutable [`String`](core/string.md), while nested queries materialize new `JsonValue` instances on demand.
 
-The boundary between pure Solix bytecode and [`__native_solixlib`](../packaging/native_companion.md) is split cleanly by responsibility. `JsonValue` delegates syntax validation, RFC 6901 JSON Pointer traversal, compact and pretty-printed serialization, variant kind classification, container sizing, object key enumeration, and JSON string escaping/unescaping to `serde_json` via `private static native` callbacks in `json_bridge.rs`. Conversely, `JsonObject` and `JsonArray` manage mutable collections in pure Solix using [`HashMap`](../collections/hash_map.md), [`List`](../collections/list.md), and [`StringBuilder`](../core/string_builder.md), serializing their contents into a JSON string and validating the result through `JsonValue::parse`.
+The boundary between pure Solix bytecode and [`__native_solixlib`](packaging/native_companion.md) is split cleanly by responsibility. `JsonValue` delegates syntax validation, RFC 6901 JSON Pointer traversal, compact and pretty-printed serialization, variant kind classification, container sizing, object key enumeration, and JSON string escaping/unescaping to `serde_json` via `private static native` callbacks in `json_bridge.rs`. Conversely, `JsonObject` and `JsonArray` manage mutable collections in pure Solix using [`HashMap`](collections/hash_map.md), [`List`](collections/list.md), and [`StringBuilder`](core/string_builder.md), serializing their contents into a JSON string and validating the result through `JsonValue::parse`.
 
 > [!IMPORTANT]
-> `E0332` JSON parse diagnostics operate at two layers: `JsonValue::parse` throws a catchable `JsonException` on `null` input or failed validation, whereas `json_bridge.rs` invokes `set_native_error` (surfacing as an uncatchable `R0015` VM trap) if malformed raw JSON is passed directly to `native_parse_and_validate`, `native_pointer_query`, or `native_stringify`. See [Stdlib Errors](../errors/stdlib_errors.md) for recovery guidance.
+> `E0332` JSON parse diagnostics operate at two layers: `JsonValue::parse` throws a catchable `JsonException` on `null` input or failed validation, whereas `json_bridge.rs` invokes `set_native_error` (surfacing as an uncatchable `R0015` VM trap) if malformed raw JSON is passed directly to `native_parse_and_validate`, `native_pointer_query`, or `native_stringify`. See [Stdlib Errors](errors/stdlib_errors.md) for recovery guidance.
+
+## API Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `JsonException()` / `(string)` / `(String)` | `JsonException` | — | Constructs a JSON parse/syntax exception (default `"JSON error"`). |
+| `JsonValue.raw_json` | `String` | — | Underlying raw JSON text stored by the `JsonValue` wrapper. |
+| `JsonValue(string raw)` / `(String raw)` | `JsonValue` | — | Wraps raw JSON text without validation (`null` becomes `"null"`). |
+| `JsonValue::parse(string \| String json_text)` | `JsonValue` | `JsonException` (`[E0332]`), `R0015` (`[E0332]`) | Validates RFC 8259 JSON syntax via `serde_json` and returns a `JsonValue`. |
+| `JsonValue.stringify()` / `(bool pretty)` | `String` | `R0015` (`[E0332]`) on malformed `raw_json` | Serializes compact or pretty-printed JSON text. |
+| `JsonValue::encode_json_string(string raw_text)` | `String` | — | Returns a quoted, JSON-escaped `String`. |
+| `JsonValue.is_null()` / `is_bool()` / `is_boolean()` / `is_number()` / `is_string()` / `is_array()` / `is_object()` | `bool` | — | Inspects the root JSON variant kind via `serde_json`. |
+| `JsonValue.size()` / `keys()` | `int32` / `String[]` | — | Returns array/object length (`0` for scalars) or object keys array. |
+| `JsonValue.as_string()` / `as_int64()` / `as_float64()` / `as_bool()` / `as_boolean()` | `String` / `int64` / `float64` / `bool` | `NumberFormatException` (numeric extractors) | Extracts and converts scalar JSON values. |
+| `JsonValue.query(string \| String pointer_path)` | `JsonValue` | `R0015` (`[E0332]`) on malformed `raw_json` | Evaluates an RFC 6901 JSON Pointer (`null` if absent). |
+| `JsonValue.get(string \| String key)` / `get(int32 index)` | `JsonValue` | `R0015` (`[E0332]`) on malformed `raw_json` | Looks up an escaped object key or array element (`null` if absent). |
+| `JsonValue.has(string \| String key)` | `bool` | `R0015` (`[E0332]`) on malformed `raw_json` | Returns `true` when `get(key) != null`. |
+| `JsonValue.get_string_or` / `get_int64_or` / `get_float64_or` / `get_bool_or` | `String` / `int64` / `float64` / `bool` | `NumberFormatException` (if numeric parse fails) | Returns typed field value or supplied fallback when missing/mismatched. |
+| `JsonObject()` / `size()` / `is_empty()` / `has(key)` / `get(key)` / `remove(key)` | varies | — | Constructs, queries, and mutates an insertion-ordered JSON object builder. |
+| `JsonObject.set(key, ...)` / `set_null(key)` | `JsonObject` | — | Fluent key-value setters for `JsonValue`, primitives, `String`, `JsonObject`, `JsonArray`, and `null`. |
+| `JsonObject.stringify(...)` / `to_json_value()` | `String` / `JsonValue` | `JsonException` / `R0015` (`[E0332]`) | Serializes and validates the built JSON object. |
+| `JsonArray()` / `size()` / `is_empty()` / `get(index)` | varies | `IndexOutOfBoundsException` (`get`) | Constructs and inspects an ordered JSON array builder. |
+| `JsonArray.add(...)` / `add_null()` | `JsonArray` | — | Fluent element appenders for `JsonValue`, primitives, `String`, `JsonObject`, `JsonArray`, and `null`. |
+| `JsonArray.stringify(...)` / `to_json_value()` | `String` / `JsonValue` | `JsonException` / `R0015` (`[E0332]`) | Serializes and validates the built JSON array. |
 
 ## `JsonException` and `E0332` Diagnostics
 
-`JsonException` extends [`Exception`](../core/exceptions.md) to represent JSON parsing and syntax failures in managed Solix code:
+`JsonException` extends [`Exception`](core/exceptions.md) to represent JSON parsing and syntax failures in managed Solix code:
 
 ```solix
 public class JsonException extends Exception {
@@ -210,14 +234,16 @@ public class Main {
 ## References
 
 ### Uses / Redirects To
-- [JSON Index](README.md) — Parent `solix.json` category overview indexing JSON capabilities.
-- [Native Companion Library (`__native_solixlib`)](../packaging/native_companion.md) — Documents the `solixlib_native` C-ABI boundary used by `json_bridge.rs`.
-- [Stdlib Errors](../errors/stdlib_errors.md) — Documents `E0332` error codes for both catchable `JsonException` throws and `R0015` native traps.
-- [`String`](../core/string.md) — Documents the immutable string type backing `JsonValue.raw_json` and scalar conversions.
-- [`StringBuilder`](../core/string_builder.md) — Documents the mutable text accumulator used by `JsonObject` and `JsonArray`.
-- [`HashMap`](../collections/hash_map.md) — Documents the hash table storing `JsonObject` entries.
-- [`List`](../collections/list.md) — Documents the dynamic array storing `JsonObject` key order and `JsonArray` elements.
+- [Solixlib Index](README.md) — Parent standard-library overview indexing all `solix.*` domains.
+- [Native Companion Library (`__native_solixlib`)](packaging/native_companion.md) — Documents the `solixlib_native` C-ABI boundary used by `json_bridge.rs`.
+- [Stdlib Errors](errors/stdlib_errors.md) — Documents `E0332` error codes for both catchable `JsonException` throws and `R0015` native traps.
+- [`String`](core/string.md) — Documents the immutable string type backing `JsonValue.raw_json` and scalar conversions.
+- [`StringBuilder`](core/string_builder.md) — Documents the mutable text accumulator used by `JsonObject` and `JsonArray`.
+- [`HashMap`](collections/hash_map.md) — Documents the hash table storing `JsonObject` entries.
+- [`List`](collections/list.md) — Documents the dynamic array storing `JsonObject` key order and `JsonArray` elements.
 
 ### Used By / Referenced From
-- [JSON Index](README.md) — Parent category index linking to this specification.
-- [Stdlib Errors](../errors/stdlib_errors.md) — Cross-references `JsonValue::parse` and `JsonException` as the `E0332` source.
+- [Solixlib Index](README.md) — Parent standard-library index routing `solix.json` readers to this specification.
+- [Solixlib Architecture](../../architecture/solixlib.md) — Architectural monograph summarizing `solix.json` within the standard library module map.
+- [Stdlib Errors](errors/stdlib_errors.md) — Cross-references `JsonValue::parse` and `JsonException` as the `E0332` source.
+- [Native Companion Library (`__native_solixlib`)](packaging/native_companion.md) — Cross-references `json_bridge.rs` (`serde_json`) backing for JSON parsing and pointer queries.

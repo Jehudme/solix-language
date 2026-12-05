@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/core/Result.slx`](../../../../libraries/solixlib/src/core/Result.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,19 @@ Implemented in 100% pure Solix bytecode with zero native FFI dependencies, `Resu
 
 > [!NOTE]
 > Use `Result<T, E>` when callers need structured error context (`E`) for recoverable failures; use [`Optional<T>`](optional.md) when a missing value carries no error detail, and [`Exception`](exceptions.md) subclasses when an error should unwind the call stack.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `ok_value` / `error_value` / `is_ok_flag` | `T` / `E` / `bool` | — | Public fields storing the active payload and discriminant flag. |
+| `Result()` | `Result<T, E>` | — | Default constructor initializing `is_ok_flag = false`. |
+| `Result::ok(T value)` / `Result::err(E error)` | `Result<T, E>` | — | Static factories constructing a success (`Ok`) or failure (`Err`) outcome. |
+| `is_ok()` / `is_err()` | `bool` | — | Queries whether the outcome holds an `Ok` or `Err` payload. |
+| `unwrap()` | `T` | `InvalidOperationException` | Returns `ok_value` or throws when `is_err()`. |
+| `unwrap_err()` | `E` | `InvalidOperationException` | Returns `error_value` or throws when `is_ok()`. |
+| `unwrap_or(T fallback)` | `T` | — | Returns `ok_value` if `is_ok()`, otherwise `fallback`. |
+| `to_string()` | `String` | — | Formats `"Ok(<ok_value>)"` or `"Err(<error_value>)"`. |
 
 ## Constructors, Public Fields, and Static Factories
 

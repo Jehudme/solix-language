@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/KeyValuePair.slx`](../../../../libraries/solixlib/src/collections/KeyValuePair.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,15 @@ Implemented entirely in pure Solix bytecode without `__native_solixlib` FFI call
 
 > [!NOTE]
 > Entries returned by `HashMap::entries()` and `TreeMap::entries()` are newly allocated `KeyValuePair<K, V>` snapshots copying the key and value references at call time. Mutating a returned `KeyValuePair`'s public `key` or `value` field does not modify the originating map's internal entry.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `key` / `value` | `K` / `V` | — | Public fields storing the entry's key and value. |
+| `KeyValuePair(K key, V value)` | `KeyValuePair<K, V>` | — | Constructs a key-value pair storing `key` and `value`. |
+| `get_key()` / `get_value()` | `K` / `V` | — | Accessors returning `this.key` and `this.value`. |
+| `to_string()` | `String` | — | Formats `"<key>=<value>"`. |
 
 ## Representation, Fields & Constructor
 

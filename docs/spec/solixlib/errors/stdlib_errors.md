@@ -124,6 +124,6 @@ public class Main {
 - [Errors Index](README.md) — Indexes this catalog as the authoritative `E0330`–`E0334` specification.
 - [File](../io/file.md) — Documents `File::resolve_mount_path` and `mount://` write protection emitting `E0330`.
 - [String](../core/string.md) — Documents `String::format` and `String::format_array` template rules emitting `E0331`.
-- [JsonValue](../json/json_value.md) — Documents `JsonValue::parse` and `JsonException` emitting `E0332`.
+- [JSON (`JsonValue`)](../json.md) — Documents `JsonValue::parse` and `JsonException` emitting `E0332`.
 - [HttpClient](../net/http_client.md) — Documents HTTP/1.1 scheme and response validation emitting `E0333`.
 - [Gzip](../compress/gzip.md) — Documents `Gzip::decompress` stream validation emitting `E0334`.

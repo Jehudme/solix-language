@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/Stack.slx`](../../../../libraries/solixlib/src/collections/Stack.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,18 @@ Internally, `Stack<T>` delegates storage to a private [`List<T>`](list.md) (`inn
 
 > [!NOTE]
 > `Stack<T>` and `StackIterator<T>` are implemented **100% in pure Solix** on top of `List<T>`, with no `__native_solixlib` FFI dependency (see [Native Companion](../packaging/native_companion.md)).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Stack()` / `Stack(int32 initial_capacity)` | `Stack<T>` | `IllegalArgumentException` (negative capacity) | Constructs a LIFO stack backed by `List<T>`. |
+| `push(T item)` / `add(T item)` | `void` | `OutOfMemoryException` (via `List`) | Pushes `item` onto the top of the stack in amortized $O(1)$. |
+| `pop()` / `peek()` | `T` | `NoSuchElementException` | Removes and returns (`pop`) or inspects (`peek`) the top element. |
+| `get(int32 index)` | `T` | `IndexOutOfBoundsException` | Reads the element at backing index `index` (bottom `0` to top `size() - 1`). |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries height/emptiness or clears all slots. |
+| `contains(T item)` / `remove(T item)` | `bool` | — | Linear search or first-match removal via `List<T>`. |
+| `to_array()` / `iterator()` / `to_string()` | `T[]` / `IIterator<T>` / `String` | `NoSuchElementException` (`next()`) | Copies elements, opens LIFO `StackIterator<T>`, or formats as string. |
 
 ## Backing List & Generic Constraints
 

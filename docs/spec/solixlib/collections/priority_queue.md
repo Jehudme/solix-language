@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/PriorityQueue.slx`](../../../../libraries/solixlib/src/collections/PriorityQueue.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,17 @@ The heap is stored in a flat [`List<T>`](list.md) (`heap_elements`) using standa
 
 > [!NOTE]
 > `PriorityQueue<T>` and `PriorityQueueIterator<T>` are implemented **100% in pure Solix** on top of `List<T>` without `__native_solixlib` FFI calls (see [Native Companion](../packaging/native_companion.md)).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `PriorityQueue()` / `PriorityQueue(int32(*)(T, T) comparator)` | `PriorityQueue<T>` | — | Constructs a min-heap using `IComparable<T>` / natural order or custom `comparator`. |
+| `enqueue(T item)` / `push(T item)` | `void` | `OutOfMemoryException` (via `List`) | Inserts `item` and restores binary-heap order via sift-up in $O(\log n)$. |
+| `dequeue()` / `pop()` | `T` | `InvalidOperationException` | Removes and returns the highest-priority (minimum) element in $O(\log n)$. |
+| `peek()` | `T` | `InvalidOperationException` | Inspects the root minimum element in $O(1)$ without removal. |
+| `size()` / `is_empty()` / `clear()` / `contains(T)` | `int32` / `bool` / `void` | — | Queries count/emptiness/membership or clears the backing heap list. |
+| `to_array()` / `for_each(...)` / `iterator()` / `to_string()` | `T[]` / `void` / `IIterator<T>` / `String` | `NoSuchElementException` (`next()`) | Traverses backing heap-array order or formats as string. |
 
 ## Binary-Heap Semantics & Generic Constraints
 

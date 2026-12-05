@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/core/Primitives.slx`](../../../../libraries/solixlib/src/core/Primitives.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,20 @@ Because all members of `Primitives` are static constants or static functions ope
 
 > [!NOTE]
 > The native implementations backing `Primitives` are registered in [`string_prim.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/string_prim.rs) under both `Primitives::native_*` and legacy `Int_native_*` / `Double_native_*` symbol variants. See [Native Companion (`__native_solixlib`)](../packaging/native_companion.md) for the FFI registration contract.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `MIN_INT8`..`MAX_INT64`, `MIN_UINT8`..`MAX_UINT16`, `NaN`, `POSITIVE_INFINITY`, `NEGATIVE_INFINITY`, `MIN_DOUBLE`, `MAX_DOUBLE` | scalar | — | Exact integer bounds and IEEE-754 floating-point sentinel constants. |
+| `count_leading_zeros32` / `count_trailing_zeros32` / `bit_count32` / `reverse_bytes32` / `rotate_left32` / `rotate_right32` | `int32` | — | 32-bit unsigned bitwise intrinsics backed by `string_prim.rs`. |
+| `highest_one_bit32` / `lowest_one_bit32` / `is_power_of_two32` / `next_power_of_two32` | `int32` / `bool` | — | 32-bit bit-isolation and power-of-two helpers. |
+| `count_leading_zeros64` / `count_trailing_zeros64` / `bit_count64` / `reverse_bytes64` / `rotate_left64` / `rotate_right64` / `is_power_of_two64` | `int32` / `int64` / `bool` | — | 64-bit bitwise intrinsics and power-of-two predicate. |
+| `is_nan` / `is_infinite` / `is_finite` | `bool` | — | IEEE-754 classification predicates for `float64`. |
+| `nan()` / `pos_inf()` / `neg_inf()` / `min_double()` / `max_double()` | `float64` | — | Native IEEE-754 special constant queries. |
+| `float_to_raw_bits` / `raw_bits_to_float` / `double_to_raw_bits` / `raw_bits_to_double` | `int32` / `int64` / `float64` | — | Raw IEEE-754 bit-pattern reinterpretation conversions. |
+| `hash_any<T>(T value)` | `int32` | — | Generic 64-bit payload hash fallback for non-`IHashable` values. |
+| `is_digit` / `is_letter` / `is_whitespace` / `is_upper_case` / `is_lower_case` / `to_upper_case` / `to_lower_case` | `bool` / `char` | — | ASCII character classification and case conversion helpers. |
 
 ## Package Aliases and Numeric Constants
 

@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/Interfaces.slx`](../../../../libraries/solixlib/src/collections/Interfaces.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,19 @@ Every interface in this module is declared in pure Solix bytecode with zero `__n
 
 > [!NOTE]
 > Interface contracts here rely on [`IStringable`](../core/interfaces.md) and [`String`](../core/string.md) from `solix.core`. Concrete implementations also depend on [`List`](list.md) and [`KeyValuePair`](key_value_pair.md) for `IMap<K, V>` view methods (`keys()`, `values()`, `entries()`).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `IIterator<T>`: `has_next()`, `next()` | `bool`, `T` | `NoSuchElementException` (`next()`) | Forward cursor over elements of a collection. |
+| `IIterable<T>`: `iterator()` | `IIterator<T>` | — | Produces a fresh iterator over elements. |
+| `IReadOnlyCollection<T>`: `size()`, `is_empty()`, `contains(T)`, `to_string()` | `int32`, `bool`, `bool`, `String` | — | Extends `IIterable<T>` & `IStringable` with read-only size and membership queries. |
+| `ICollection<T>`: `add(T)`, `remove(T)`, `clear()`, `to_array()` | `void`, `bool`, `void`, `T[]` | — | Extends `IReadOnlyCollection<T>` with mutation and array export. |
+| `IList<T>`: `get`, `set`, `insert`, `remove_at`, `index_of` | `T`, `T`, `void`, `T`, `int32` | `IndexOutOfBoundsException` | Extends `ICollection<T>` with positional indexed access. |
+| `IDeque<T>`: `add_first`, `add_last`, `remove_first`, `remove_last`, `peek_first`, `peek_last` | `void`, `T` | `NoSuchElementException` | Extends `ICollection<T>` with double-ended queue operations. |
+| `ISet<T>`: `add`, `remove`, `clear`, `to_array`, `union_with`, `intersect_with`, `difference_with`, `is_subset_of`, `is_superset_of` | `bool`, `void`, `T[]` | — | Extends `IReadOnlyCollection<T>` with unique membership and set algebra. |
+| `IMap<K, V>`: `size`, `is_empty`, `clear`, `contains_key`, `contains_value`, `get`, `get_or_default`, `put`, `remove`, `keys`, `values`, `entries` | varies | `KeyNotFoundException` (`get`) | Extends `IStringable` with associative key-value operations. |
 
 ## Iteration & Read-Only Collection Contracts
 

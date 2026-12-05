@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/manifest.yaml`](../../../../libraries/solixlib/manifest.yaml), [`libraries/solixlib/src/lib.slx`](../../../../libraries/solixlib/src/lib.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -21,7 +21,15 @@ When packaged for distribution, the build pipeline emits byte-identical `solix.s
 
 ## Root Package Identity and Source Tree
 
-The `configuration` block of [`libraries/solixlib/manifest.yaml`](../../../../libraries/solixlib/manifest.yaml) sets `name: solix`, `version: "2.3.0"`, `description: Solix Standard Library`, `license: Apache-2.0`, and an empty `authors: []` list. At the root of the `src/` directory, [`libraries/solixlib/src/lib.slx`](../../../../libraries/solixlib/src/lib.slx) declares `package solix;` and exports a single public class `Solix` containing one static method, `public static int32 version()`, which returns `1` as the library API generation marker.
+The `configuration` block of [`libraries/solixlib/manifest.yaml`](../../../../libraries/solixlib/manifest.yaml) sets `name: solix`, `version: "2.3.0"`, `description: Solix Standard Library`, `license: Apache-2.0`, and an empty `authors: []` list. At the root of the `src/` directory, [`libraries/solixlib/src/lib.slx`](../../../../libraries/solixlib/src/lib.slx) declares `package solix;` and exports a single public class `Solix` containing one static method returning `1` as the library API generation marker:
+
+```solix
+package solix;
+
+public class Solix {
+    public static int32 version();
+}
+```
 
 Beneath `libraries/solixlib/src/`, source files are partitioned into ten subdirectories corresponding to the ten standard-library namespaces: `core/`, `collections/`, `io/`, `json/`, `compress/`, `crypto/`, `math/`, `net/`, `system/`, and `time/`. Every `.slx` file within those subdirectories declares its matching `package solix.<namespace>;` header and is compiled together into the single `binaries.slxb` module image when `sources: [src]` is resolved.
 

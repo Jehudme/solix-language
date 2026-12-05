@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/CircularBuffer.slx`](../../../../libraries/solixlib/src/collections/CircularBuffer.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,19 @@ When the buffer reaches `capacity()` (`is_full() == true`), subsequent `write(T 
 
 > [!NOTE]
 > `CircularBuffer<T>` and `CircularBufferIterator<T>` are implemented **100% in pure Solix** with no `__native_solixlib` FFI dependency (see [Native Companion](../packaging/native_companion.md)).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `CircularBuffer(int32 fixed_capacity)` | `CircularBuffer<T>` | — | Allocates a fixed-size ring buffer (`<= 0` clamps to `1`). |
+| `capacity()` / `size()` / `is_empty()` / `is_full()` | `int32` / `bool` | — | Queries fixed ring capacity, active element count, emptiness, or full state. |
+| `write(T item)` / `add(T item)` | `void` | — | Appends `item`, silently overwriting the oldest slot when `is_full()`. |
+| `read()` / `peek()` | `T` | `NoSuchElementException` | Removes and returns (`read`) or inspects (`peek`) the oldest element. |
+| `get(int32 index)` | `T` | `IndexOutOfBoundsException` | Returns the logical `index`-th element from oldest (`0`) to newest (`size() - 1`). |
+| `contains(T item)` / `remove(T item)` | `bool` | — | Linear membership check or first-match removal preserving FIFO order. |
+| `clear()` / `to_array()` | `void` / `T[]` | — | Clears all slots (`default(T)`) or snapshots elements in oldest-to-newest order. |
+| `iterator()` / `to_string()` | `IIterator<T>` / `String` | `NoSuchElementException` (`next()`) | Returns a `CircularBufferIterator<T>` or formatted string representation. |
 
 ## Ring-Buffer Semantics & Generic Constraints
 

@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/net/NetworkException.slx`](../../../../libraries/solixlib/src/net/NetworkException.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -19,7 +19,24 @@ Across `solix.net`, pure-Solix argument checks and post-call handle checks prefi
 > [!NOTE]
 > For the full `Exception` base contract, causal chaining semantics, and sibling standard-library exception classes, see [Exceptions](../core/exceptions.md). For the complete `[E0330]`–`[E0334]` diagnostic catalog, see [Stdlib Errors (`E0330`–`E0334`)](../errors/stdlib_errors.md).
 
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `NetworkException()` | `NetworkException` | — | Constructs a `NetworkException` with default message `"Network error"`. |
+| `NetworkException(string message)` | `NetworkException` | — | Constructs a `NetworkException` with the supplied primitive `string` message. |
+| `NetworkException(String message)` | `NetworkException` | — | Constructs a `NetworkException` from a boxed `String` (`null` normalizes to `""`). |
+| `get_message()` / `get_cause()` / `to_string()` | `string` / `Exception` / `String` | — | Inherited `Exception` accessors ([Exceptions](../core/exceptions.md)). |
+
 ## Inheritance, Constructors, and ARC Lifecycle
+
+```solix
+public class NetworkException extends Exception {
+    public NetworkException();
+    public NetworkException(string message);
+    public NetworkException(String message);
+}
+```
 
 `NetworkException` inherits directly from `solix.core.Exception` and defines three public constructors that forward messages to `super(...)`. The zero-argument constructor `NetworkException()` initializes the inherited `message` field to `"Network error"`. The primitive overload `NetworkException(string message)` passes `message` directly to `super(message)`, while the boxed overload `NetworkException(String message)` extracts `message.data` when `message != null` and falls back to an empty string `""` when `message` is `null`.
 

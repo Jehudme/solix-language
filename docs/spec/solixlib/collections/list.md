@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/List.slx`](../../../../libraries/solixlib/src/collections/List.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,20 @@ Both classes are written in pure Solix bytecode without `__native_solixlib` FFI 
 
 > [!NOTE]
 > Element equality checks in `index_of`, `contains`, and `remove` delegate to [`Collections::are_equal`](collections_util.md), while `sort` delegates to [`Algorithms::sort`](algorithms.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `data` / `count` | `T[]` / `int32` | — | Public backing storage array and active element count. |
+| `List()` / `(int32)` / `(T[])` / `(ICollection<T>)` / `List::of<T, args...>(...)` | `List<T>` | `IllegalArgumentException` (negative capacity) | Constructs a dynamic array list or packs variadic arguments. |
+| `size()` / `capacity()` / `is_empty()` / `clear()` / `shrink_to_fit()` | `int32` / `bool` / `void` | — | Queries dimensions, clears slots to `default(T)`, or compacts backing array. |
+| `ensure_capacity(int32 minimum_capacity)` | `void` | `OutOfMemoryException` (beyond `2^30`) | Ensures backing capacity is at least `minimum_capacity`. |
+| `get(int32)` / `set(int32, T)` / `insert(int32, T)` / `remove_at(int32)` | `T` / `void` | `IndexOutOfBoundsException` | Indexed read, replace, insertion, or removal. |
+| `add(T)` / `remove(T)` / `index_of(T)` / `contains(T)` | `void` / `bool` / `int32` / `bool` | `OutOfMemoryException` (`add` overflow) | Appends element, removes first match, or searches via `Collections::are_equal`. |
+| `sub_list(int32, int32)` / `reverse()` / `sort(comparator)` | `List<T>` / `void` | `IndexOutOfBoundsException` (`sub_list`), `ArgumentNullException` (`sort`) | Slices a sub-range, reverses in place, or sorts via `Algorithms::sort`. |
+| `filter` / `map<U>` / `reduce` / `any` / `all` / `count_if` / `find` / `for_each` | varies | `ArgumentNullException`, `NoSuchElementException` (1-arg `reduce` on empty) | Higher-order functional queries and transformations. |
+| `to_array()` / `iterator()` / `to_string()` | `T[]` / `IIterator<T>` / `String` | `NoSuchElementException` (`next()`) | Copies elements, opens `ListIterator<T>`, or formats as string. |
 
 ## Internal Representation, Capacity & ARC Ownership
 

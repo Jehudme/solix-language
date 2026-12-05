@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/HashMap.slx`](../../../../libraries/solixlib/src/collections/HashMap.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,20 @@ Implemented entirely in pure Solix bytecode with zero `__native_solixlib` FFI de
 
 > [!NOTE]
 > `HashMap<K, V>` does not preserve insertion or sorted key order. When ordered traversal or range/navigable queries (`first_key`, `floor_key`, `ceiling_key`) are required, use [`TreeMap<K, V>`](tree_map.md). For unique element sets backed by `HashMap`, see [`HashSet<T>`](hash_set.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `HashMap(...)` (6 overloads) | `HashMap<K, V>` | — | Constructs a map with optional initial capacity, custom `hasher`, and `key_equality` callbacks. |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries entry count/emptiness or clears all hash buckets. |
+| `contains_key(K)` / `contains_value(V)` | `bool` | — | Tests key presence ($O(1)$ avg) or value presence ($O(n)$ scan). |
+| `get(K lookup_key)` | `V` | `KeyNotFoundException` | Returns the value mapped to `lookup_key` or throws if absent. |
+| `get_or_default(K lookup_key, V default_val)` | `V` | — | Returns the mapped value or `default_val` if absent. |
+| `put(K insert_key, V insert_value)` | `void` | `OutOfMemoryException` (resize beyond `2^30`) | Inserts or updates a key-value mapping, rehashing at 0.75 load factor. |
+| `remove(K target_key)` | `V` | — | Removes `target_key` and returns its previous value (`default(V)` if absent). |
+| `keys()` / `values()` / `entries()` | `List<K>` / `List<V>` / `List<KeyValuePair<K, V>>` | — | Materializes snapshot lists of keys, values, or `KeyValuePair<K, V>` entries. |
+| `for_each(void(*)(K, V) action_callback)` / `to_string()` | `void` / `String` | — | Invokes `action_callback` over each entry or formats `"{k=v, ...}"`. |
 
 ## Constructors, Capacity, and Load-Factor Resizing
 

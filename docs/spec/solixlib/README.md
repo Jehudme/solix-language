@@ -27,7 +27,7 @@ Memory safety and deterministic resource cleanup across `solixlib` rest on Autom
 | **Core** | `solix.core` | Primitive utilities, immutable UTF-8 `String`, `StringBuilder`, `Optional<T>`, `Result<T, E>`, trait interfaces, and the `Exception` hierarchy. | [Core Index](core/README.md) |
 | **Collections** | `solix.collections` | Generic container traits, `List<T>`, `LinkedList<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `CircularBuffer<T>`, `HashMap<K, V>`, `HashSet<T>`, `TreeMap<K, V>`, `TreeSet<T>`, `BitSet`, and `Algorithms`. | [Collections Index](collections/README.md) |
 | **I/O & Streams** | `solix.io` | Console, host filesystem (`File`, `Directory`, `Path`), `mount://` resource resolution, and layered byte/text streams. | [I/O Index](io/README.md) |
-| **JSON** | `solix.json` | Managed DOM `JsonValue`, JSON Pointer queries, and `serde_json`-backed parsing and serialization. | [JSON Index](json/README.md) |
+| **JSON** | `solix.json` | Managed DOM `JsonValue`, JSON Pointer queries, builders (`JsonObject`, `JsonArray`), and `serde_json`-backed parsing and serialization. | [JSON Specification](json.md) |
 | **Compression** | `solix.compress` | RFC-compliant `Gzip`, `Zlib`, and `Deflate` buffer codecs over `flate2`. | [Compress Index](compress/README.md) |
 | **Cryptography & Encodings** | `solix.crypto` | Cryptographic digest hashing (`Hash`), `Base64`, and `Hex` transport encodings. | [Crypto Index](crypto/README.md) |
 | **Mathematics & PRNG** | `solix.math` | Pure bytecode arithmetic, transcendental `Math` intrinsics, and SplitMix64 `Random`. | [Math Index](math/README.md) |
@@ -45,7 +45,7 @@ Memory safety and deterministic resource cleanup across `solixlib` rest on Autom
 - [Core Index](core/README.md) — Documents primitive helpers, `String`, `StringBuilder`, `Optional<T>`, `Result<T, E>`, core traits, and exception classes.
 - [Collections Index](collections/README.md) — Documents all generic sequence, associative, bit-level, and algorithmic utilities in `solix.collections`.
 - [IO Index](io/README.md) — Documents console I/O, host filesystem facades, `mount://` protections, and layered stream classes.
-- [JSON Index](json/README.md) — Documents `JsonValue` DOM construction, pointer queries, and `JsonException` handling.
+- [JSON Specification](json.md) — Documents `JsonValue` DOM construction, pointer queries, builders, and `JsonException` handling.
 - [Compress Index](compress/README.md) — Documents `Gzip`, `Zlib`, and `Deflate` compression and decompression codecs.
 - [Crypto Index](crypto/README.md) — Documents cryptographic hashing and `Base64` / `Hex` encoding utilities.
 - [Math Index](math/README.md) — Documents `Math` constants, transcendental functions, and the `Random` PRNG.
@@ -61,7 +61,7 @@ Memory safety and deterministic resource cleanup across `solixlib` rest on Autom
 - [Core Index](core/README.md) — Child domain defining foundational types and exceptions used by all sibling namespaces.
 - [Collections Index](collections/README.md) — Child domain providing generic data structures across `solixlib`.
 - [IO Index](io/README.md) — Child domain providing filesystem, console, and stream abstractions.
-- [JSON Index](json/README.md) — Child domain providing structured JSON parsing and serialization.
+- [JSON Specification](json.md) — Child specification providing structured JSON parsing and serialization.
 - [Compress Index](compress/README.md) — Child domain providing RFC compression codecs.
 - [Crypto Index](crypto/README.md) — Child domain providing hashing and binary-to-text encodings.
 - [Math Index](math/README.md) — Child domain providing numerical constants, intrinsics, and PRNG facilities.

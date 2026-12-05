@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/Deque.slx`](../../../../libraries/solixlib/src/collections/Deque.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,20 @@ Internally, `Deque<T>` maintains a contiguous backing array (`T[] buffer`) manag
 
 > [!NOTE]
 > `Deque<T>` and its companion `DequeIterator<T>` are implemented **100% in pure Solix** without native `__native_solixlib` FFI calls (see [Native Companion](../packaging/native_companion.md)). All bounds and empty-state checks throw pure-Solix exceptions from [`solix.core`](../core/exceptions.md) rather than emitting `E0330`–`E0334` native stdlib error codes.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `buffer` / `head_index` / `tail_index` / `count` | `T[]` / `int32` | — | Public circular ring-buffer backing array, cursor indices, and active count. |
+| `Deque()` / `Deque(int32 initial_capacity)` | `Deque<T>` | — | Constructs a resizable ring-buffer deque (default capacity `16`). |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries count/emptiness or zeroes all slots and resets cursors. |
+| `add_first` / `push_front` / `add_last` / `push_back` / `add` | `void` | `OutOfMemoryException` (beyond `2^30`) | Inserts an element at the front or back in amortized $O(1)$ time. |
+| `remove_first` / `pop_front` / `remove_last` / `pop_back` | `T` | `NoSuchElementException` | Removes and returns the front or back element, clearing the vacated slot. |
+| `peek_first()` / `peek_last()` | `T` | `NoSuchElementException` | Inspects the front or back element without removal. |
+| `get(int32 index)` | `T` | `IndexOutOfBoundsException` | Random-access read at logical offset `index` in $O(1)$ time. |
+| `contains(T item)` / `remove(T item)` | `bool` | — | Linear search or first-match removal preserving element order. |
+| `to_array()` / `iterator()` / `to_string()` | `T[]` / `IIterator<T>` / `String` | `NoSuchElementException` (`next()`) | Copies to array, opens `DequeIterator<T>`, or formats as string. |
 
 ## Ring-Buffer Representation & Generic Constraints
 
