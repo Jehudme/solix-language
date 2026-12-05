@@ -20,6 +20,18 @@ fn get_resource_root() -> PathBuf {
         .join("resources")
 }
 
+fn resolve_resource_path(path_str: &str) -> PathBuf {
+    if let Some(stripped_prefix) = path_str.strip_prefix("res://") {
+        let clean_relative = stripped_prefix.trim_start_matches(['/', '\\']);
+        get_resource_root().join(clean_relative)
+    } else if Path::new(path_str).is_absolute() {
+        PathBuf::from(path_str)
+    } else {
+        let clean_relative = path_str.trim_start_matches(['/', '\\']);
+        get_resource_root().join(clean_relative)
+    }
+}
+
 fn resolve_target_path(path_str: &str) -> PathBuf {
     if let Some(stripped_prefix) = path_str.strip_prefix("res://") {
         let clean_relative = stripped_prefix.trim_start_matches(['/', '\\']);
@@ -31,7 +43,7 @@ fn resolve_target_path(path_str: &str) -> PathBuf {
 
 // --- Path Natives ---
 
-pub unsafe extern "C" fn path_native_combine(
+pub unsafe extern "C-unwind" fn path_native_combine(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -51,7 +63,7 @@ pub unsafe extern "C" fn path_native_combine(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn path_native_get_directory_name(
+pub unsafe extern "C-unwind" fn path_native_get_directory_name(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -70,7 +82,7 @@ pub unsafe extern "C" fn path_native_get_directory_name(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn path_native_get_file_name(
+pub unsafe extern "C-unwind" fn path_native_get_file_name(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -89,7 +101,7 @@ pub unsafe extern "C" fn path_native_get_file_name(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn path_native_get_extension(
+pub unsafe extern "C-unwind" fn path_native_get_extension(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -108,7 +120,7 @@ pub unsafe extern "C" fn path_native_get_extension(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn path_native_get_file_name_without_extension(
+pub unsafe extern "C-unwind" fn path_native_get_file_name_without_extension(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -127,7 +139,7 @@ pub unsafe extern "C" fn path_native_get_file_name_without_extension(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn path_native_is_absolute(
+pub unsafe extern "C-unwind" fn path_native_is_absolute(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -141,7 +153,7 @@ pub unsafe extern "C" fn path_native_is_absolute(
     SolixCValue::bool_val(Path::new(&path_str).is_absolute())
 }
 
-pub unsafe extern "C" fn path_native_get_temp_path(
+pub unsafe extern "C-unwind" fn path_native_get_temp_path(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -152,7 +164,7 @@ pub unsafe extern "C" fn path_native_get_temp_path(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn path_native_normalize(
+pub unsafe extern "C-unwind" fn path_native_normalize(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -164,24 +176,49 @@ pub unsafe extern "C" fn path_native_normalize(
     let address = unsafe { (*args.add(0)).as_ref() };
     let path_str = unsafe { read_solix_chars(vm_context, address) };
     let input_path = Path::new(&path_str);
-    let mut normalized_components = Vec::new();
+    let mut prefix = String::new();
+    let mut has_root = false;
+    let mut normalized_components: Vec<String> = Vec::new();
     for component in input_path.components() {
         match component {
+            Component::Prefix(prefix_comp) => {
+                prefix = prefix_comp.as_os_str().to_string_lossy().replace('\\', "/");
+            }
+            Component::RootDir => {
+                has_root = true;
+            }
             Component::CurDir => {}
             Component::ParentDir => {
-                normalized_components.pop();
+                if normalized_components
+                    .last()
+                    .is_some_and(|last| last != "..")
+                {
+                    normalized_components.pop();
+                } else if !has_root {
+                    normalized_components.push("..".to_string());
+                }
             }
-            normal_component => {
-                normalized_components.push(normal_component.as_os_str().to_string_lossy());
+            Component::Normal(normal_component) => {
+                normalized_components.push(normal_component.to_string_lossy().into_owned());
             }
         }
     }
-    let joined = normalized_components.join("/").replace('\\', "/");
+    let mut joined = String::new();
+    if !prefix.is_empty() {
+        joined.push_str(&prefix);
+    }
+    if has_root {
+        joined.push('/');
+    }
+    joined.push_str(&normalized_components.join("/"));
+    if joined.is_empty() {
+        joined.push('.');
+    }
     let allocated_address = unsafe { alloc_solix_chars(vm_context, &joined) };
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn path_native_get_separator(
+pub unsafe extern "C-unwind" fn path_native_get_separator(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -192,7 +229,7 @@ pub unsafe extern "C" fn path_native_get_separator(
 
 // --- File Natives ---
 
-pub unsafe extern "C" fn file_native_exists(
+pub unsafe extern "C-unwind" fn file_native_exists(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -207,7 +244,7 @@ pub unsafe extern "C" fn file_native_exists(
     SolixCValue::bool_val(target.is_file())
 }
 
-pub unsafe extern "C" fn file_native_read_all_text(
+pub unsafe extern "C-unwind" fn file_native_read_all_text(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -238,7 +275,7 @@ pub unsafe extern "C" fn file_native_read_all_text(
     }
 }
 
-pub unsafe extern "C" fn file_native_read_all_bytes(
+pub unsafe extern "C-unwind" fn file_native_read_all_bytes(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -269,7 +306,7 @@ pub unsafe extern "C" fn file_native_read_all_bytes(
     }
 }
 
-pub unsafe extern "C" fn file_native_write_all_text(
+pub unsafe extern "C-unwind" fn file_native_write_all_text(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -288,7 +325,7 @@ pub unsafe extern "C" fn file_native_write_all_text(
     SolixCValue::bool_val(write_success)
 }
 
-pub unsafe extern "C" fn file_native_append_all_text(
+pub unsafe extern "C-unwind" fn file_native_append_all_text(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -313,7 +350,7 @@ pub unsafe extern "C" fn file_native_append_all_text(
     SolixCValue::bool_val(append_success)
 }
 
-pub unsafe extern "C" fn file_native_delete(
+pub unsafe extern "C-unwind" fn file_native_delete(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -328,7 +365,7 @@ pub unsafe extern "C" fn file_native_delete(
     SolixCValue::bool_val(fs::remove_file(target).is_ok())
 }
 
-pub unsafe extern "C" fn file_native_copy(
+pub unsafe extern "C-unwind" fn file_native_copy(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -349,7 +386,7 @@ pub unsafe extern "C" fn file_native_copy(
     SolixCValue::bool_val(copy_success)
 }
 
-pub unsafe extern "C" fn file_native_move(
+pub unsafe extern "C-unwind" fn file_native_move(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -370,7 +407,7 @@ pub unsafe extern "C" fn file_native_move(
     SolixCValue::bool_val(rename_success)
 }
 
-pub unsafe extern "C" fn file_native_get_size(
+pub unsafe extern "C-unwind" fn file_native_get_size(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -388,7 +425,7 @@ pub unsafe extern "C" fn file_native_get_size(
     SolixCValue::i64_val(file_size)
 }
 
-pub unsafe extern "C" fn file_native_get_last_modified(
+pub unsafe extern "C-unwind" fn file_native_get_last_modified(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -411,7 +448,7 @@ pub unsafe extern "C" fn file_native_get_last_modified(
 
 // --- Directory Natives ---
 
-pub unsafe extern "C" fn directory_native_exists(
+pub unsafe extern "C-unwind" fn directory_native_exists(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -426,7 +463,7 @@ pub unsafe extern "C" fn directory_native_exists(
     SolixCValue::bool_val(target.is_dir())
 }
 
-pub unsafe extern "C" fn directory_native_create(
+pub unsafe extern "C-unwind" fn directory_native_create(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -441,7 +478,7 @@ pub unsafe extern "C" fn directory_native_create(
     SolixCValue::bool_val(fs::create_dir_all(target).is_ok())
 }
 
-pub unsafe extern "C" fn directory_native_delete(
+pub unsafe extern "C-unwind" fn directory_native_delete(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -466,7 +503,7 @@ pub unsafe extern "C" fn directory_native_delete(
     SolixCValue::bool_val(result)
 }
 
-pub unsafe extern "C" fn directory_native_list_entries(
+pub unsafe extern "C-unwind" fn directory_native_list_entries(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -513,7 +550,7 @@ pub unsafe extern "C" fn directory_native_list_entries(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn directory_native_get_current(
+pub unsafe extern "C-unwind" fn directory_native_get_current(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -526,7 +563,7 @@ pub unsafe extern "C" fn directory_native_get_current(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn directory_native_set_current(
+pub unsafe extern "C-unwind" fn directory_native_set_current(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -542,7 +579,7 @@ pub unsafe extern "C" fn directory_native_set_current(
 
 // --- Resource Natives ---
 
-pub unsafe extern "C" fn resource_native_get_resource_root(
+pub unsafe extern "C-unwind" fn resource_native_get_resource_root(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -553,7 +590,7 @@ pub unsafe extern "C" fn resource_native_get_resource_root(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn resource_native_get_path(
+pub unsafe extern "C-unwind" fn resource_native_get_path(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -564,14 +601,14 @@ pub unsafe extern "C" fn resource_native_get_path(
     }
     let address = unsafe { (*args.add(0)).as_ref() };
     let uri_string = unsafe { read_solix_chars(vm_context, address) };
-    let resolved = resolve_target_path(&uri_string)
+    let resolved = resolve_resource_path(&uri_string)
         .to_string_lossy()
         .replace('\\', "/");
     let allocated_address = unsafe { alloc_solix_chars(vm_context, &resolved) };
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn resource_native_exists(
+pub unsafe extern "C-unwind" fn resource_native_exists(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -582,11 +619,11 @@ pub unsafe extern "C" fn resource_native_exists(
     }
     let address = unsafe { (*args.add(0)).as_ref() };
     let uri_string = unsafe { read_solix_chars(vm_context, address) };
-    let target = resolve_target_path(&uri_string);
+    let target = resolve_resource_path(&uri_string);
     SolixCValue::bool_val(target.is_file())
 }
 
-pub unsafe extern "C" fn resource_native_read_all_text(
+pub unsafe extern "C-unwind" fn resource_native_read_all_text(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -597,7 +634,7 @@ pub unsafe extern "C" fn resource_native_read_all_text(
     }
     let address = unsafe { (*args.add(0)).as_ref() };
     let uri_string = unsafe { read_solix_chars(vm_context, address) };
-    let target = resolve_target_path(&uri_string);
+    let target = resolve_resource_path(&uri_string);
     match fs::read_to_string(&target) {
         Ok(content) => {
             let allocated_address = unsafe { alloc_solix_chars(vm_context, &content) };

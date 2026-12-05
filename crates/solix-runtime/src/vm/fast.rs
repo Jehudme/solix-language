@@ -3363,75 +3363,6 @@ impl VirtualMachine {
         }
     }
 
-    /// Scans backwards from `throw_pc` in `instructions` to determine whether temporary register `reg`
-    /// holds a freshly allocated / call-returned owned reference (`true`) rather than a borrowed load (`false`).
-    fn is_temp_reg_owned_at_throw(instructions: &[Instruction], throw_pc: usize, reg: u16) -> bool {
-        for idx in (0..throw_pc.min(instructions.len())).rev() {
-            let inst = instructions[idx];
-            let Ok(op) = inst.opcode(idx) else {
-                return false;
-            };
-            if matches!(
-                op,
-                OpCode::Jump
-                    | OpCode::JumpIfTrue
-                    | OpCode::JumpIfFalse
-                    | OpCode::Switch
-                    | OpCode::Throw
-                    | OpCode::Return
-                    | OpCode::ReturnValue
-            ) {
-                return false;
-            }
-            let dst = match op {
-                OpCode::CallDirect
-                | OpCode::TailCallDirect
-                | OpCode::CallNativeDirect
-                | OpCode::CallSymbol
-                | OpCode::CallExtern
-                | OpCode::CallCallable
-                | OpCode::CallVirtual
-                | OpCode::CallInterface
-                | OpCode::CallVirtualDirect
-                | OpCode::PackClosure => Some(inst.call_dst()),
-                OpCode::AllocObject
-                | OpCode::AllocObjectExtern
-                | OpCode::AllocArray
-                | OpCode::AllocTuple
-                | OpCode::LoadConst
-                | OpCode::Mov
-                | OpCode::GetField
-                | OpCode::GetArray
-                | OpCode::GetTuple
-                | OpCode::GetStatic
-                | OpCode::GetStaticDirect
-                | OpCode::GetStaticGlobal => Some(inst.dst()),
-                _ => None,
-            };
-            if dst == Some(reg) {
-                return matches!(
-                    op,
-                    OpCode::CallDirect
-                        | OpCode::TailCallDirect
-                        | OpCode::CallNativeDirect
-                        | OpCode::CallSymbol
-                        | OpCode::CallExtern
-                        | OpCode::CallCallable
-                        | OpCode::CallVirtual
-                        | OpCode::CallInterface
-                        | OpCode::CallVirtualDirect
-                        | OpCode::PackClosure
-                        | OpCode::AllocObject
-                        | OpCode::AllocObjectExtern
-                        | OpCode::AllocArray
-                        | OpCode::AllocTuple
-                        | OpCode::LoadConst
-                );
-            }
-        }
-        false
-    }
-
     #[cold]
     #[inline(never)]
     fn execute_throw(
@@ -3468,27 +3399,16 @@ impl VirtualMachine {
         if let Value::Ref(exc_addr) = exc_val
             && exc_addr > 0
         {
-            let mut need_retain = true;
-            if let (Some(reg_idx), Ok(frame)) = (exc_reg, self.current_frame_fast())
+            let is_borrowed_param = if let (Some(reg_idx), Ok(frame)) =
+                (exc_reg, self.current_frame_fast())
                 && let Some(throwing_func) = self.context.get_function(frame.function_id)
             {
-                let is_owned_local = throwing_func.reference_registers.contains(&reg_idx);
-                let is_owned_temp = !is_owned_local
-                    && reg_idx >= throwing_func.param_count
-                    && Self::is_temp_reg_owned_at_throw(
-                        &throwing_func.instructions,
-                        frame.pc.saturating_sub(1) as usize,
-                        reg_idx,
-                    );
-                if is_owned_local || is_owned_temp {
-                    let abs_idx = frame.register_base as usize + reg_idx as usize;
-                    if let Some(slot) = self.register_stack.get_mut(abs_idx) {
-                        *slot = Value::Null;
-                        need_retain = false;
-                    }
-                }
-            }
-            if need_retain {
+                reg_idx < throwing_func.param_count
+                    && !throwing_func.reference_registers.contains(&reg_idx)
+            } else {
+                true
+            };
+            if is_borrowed_param {
                 let _ = crate::memory::arc::inc_ref(&mut self.heap, exc_addr);
                 retained_flight_ref = true;
             }
@@ -3499,6 +3419,7 @@ impl VirtualMachine {
             exc_val.as_ref().ok().filter(|addr| *addr > 0)
         };
 
+        let mut is_throwing_frame = true;
         loop {
             if self.call_frames.is_empty() {
                 let message = self.format_exception_message(exc_val);
@@ -3538,11 +3459,23 @@ impl VirtualMachine {
                                     if let Ok(string_content) =
                                         self.heap.read_string(object_address)
                                     {
-                                        if string_content.starts_with("AssertionError:") {
-                                            type_symbol == "AssertionError"
+                                        const NATIVE_EXCEPTION_PREFIXES: &[(&str, &str)] = &[
+                                            ("AssertionError:", "AssertionError"),
+                                            ("JsonException:", "JsonException"),
+                                            ("NetworkException:", "NetworkException"),
+                                            ("CompressionException:", "CompressionException"),
+                                            ("IOException:", "IOException"),
+                                            ("FormatException:", "FormatException"),
+                                        ];
+                                        if let Some((_, exc_name)) = NATIVE_EXCEPTION_PREFIXES
+                                            .iter()
+                                            .find(|(prefix, _)| string_content.starts_with(prefix))
+                                        {
+                                            type_symbol == *exc_name
                                                 || type_symbol == "Exception"
                                                 || type_symbol == "RuntimeException"
-                                                || type_symbol.ends_with(".AssertionError")
+                                                || type_symbol.ends_with(&format!(".{exc_name}"))
+                                                || type_symbol.ends_with(&format!("::{exc_name}"))
                                                 || type_symbol.ends_with(".Exception")
                                                 || type_symbol.ends_with(".RuntimeException")
                                                 || type_symbol == "string"
@@ -3646,6 +3579,7 @@ impl VirtualMachine {
                 return Ok(());
             }
 
+            let exception_address = exc_val.as_ref().ok().unwrap_or(0);
             let curr_frame = self.current_frame_fast()?;
             let curr_reg_base = curr_frame.register_base as usize;
             let ref_regs = func.reference_registers.clone();
@@ -3654,10 +3588,15 @@ impl VirtualMachine {
                 if let Value::Ref(addr) = reg_val
                     && addr > 0
                 {
+                    if is_throwing_frame && addr == exception_address {
+                        self.register_stack[curr_reg_base + ref_reg as usize] = Value::Null;
+                        continue;
+                    }
                     let _ = self.release_reference(addr);
                     self.register_stack[curr_reg_base + ref_reg as usize] = Value::Null;
                 }
             }
+            is_throwing_frame = false;
 
             let _frame = self.call_frames.pop().ok_or_else(VmTrap::null_reference)?;
 
@@ -3675,6 +3614,54 @@ impl VirtualMachine {
                 return Err(VmTrap::from_error(RuntimeError::UserException { message }));
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_throw_native_error(&mut self, trap: VmTrap, target_depth: usize) -> Result<(), VmTrap> {
+        let RuntimeError::NativeFunctionError { ref reason, .. } = *trap.0 else {
+            return Err(trap);
+        };
+        let has_handler = self.call_frames.iter().skip(target_depth).any(|frame| {
+            self.context
+                .get_function(frame.function_id)
+                .is_some_and(|func| !func.exception_handlers.is_empty())
+        });
+        if !has_handler {
+            return Err(trap);
+        }
+        let exc_class = if reason.starts_with("[E0332]") || reason.contains("JsonException") {
+            "JsonException"
+        } else if reason.starts_with("[E0333]") || reason.contains("NetworkException") {
+            "NetworkException"
+        } else if reason.starts_with("[E0334]") || reason.contains("CompressionException") {
+            "CompressionException"
+        } else if reason.starts_with("[E0335]") || reason.contains("IOException") {
+            "IOException"
+        } else if reason.contains("FormatException")
+            || reason.contains("Invalid format")
+            || reason.starts_with("[E0336]")
+        {
+            "FormatException"
+        } else {
+            "Exception"
+        };
+        let tagged_message = format!("{exc_class}: {reason}");
+        let msg_bytes = tagged_message.as_bytes();
+        let str_addr = self
+            .heap
+            .allocate(msg_bytes.len(), BlockTag::String)
+            .map_err(VmTrap::from_error)?;
+        self.heap
+            .write_bytes(str_addr, msg_bytes)
+            .map_err(VmTrap::from_error)?;
+        // Ownership of `str_addr` (ref_count = 1) transfers into execute_throw via a dummy owned temp
+        self.execute_throw(Value::Ref(str_addr), None, target_depth)
+            .inspect_err(|_| {
+                let _ = self.release_reference(str_addr);
+            })?;
+        let _ = self.release_reference(str_addr);
+        Ok(())
     }
 
     #[inline(never)]
@@ -3849,7 +3836,7 @@ impl VirtualMachine {
         {
             return jit_result.map_err(VmTrap::into_inner);
         }
-        if SINGLE_STEP {
+        let res = if SINGLE_STEP {
             self.run_fast_trap::<true, true>(target_depth)
                 .map_err(VmTrap::into_inner)
         } else if self.track_metrics {
@@ -3858,7 +3845,22 @@ impl VirtualMachine {
         } else {
             self.run_fast_trap::<false, false>(target_depth)
                 .map_err(VmTrap::into_inner)
+        };
+        if let Err(ref err) = res
+            && std::env::var_os("SOLIX_TRACE_TRAPS").is_some()
+        {
+            for (depth, frame) in self.call_frames.iter().enumerate() {
+                let sym = self
+                    .context
+                    .get_function(frame.function_id)
+                    .map_or("<unknown>", |func| func.symbol.as_str());
+                eprintln!(
+                    "VM TRAP frame[{depth}]: {err} at fn={} ({sym}) pc={}",
+                    frame.function_id, frame.pc
+                );
+            }
         }
+        res
     }
 
     #[cfg(all(
@@ -5316,19 +5318,32 @@ impl VirtualMachine {
                         let caller_arg_start = caller_frame.register_base as usize + arg_base;
 
                         flush_inst_count!();
-                        (
-                            inst_ptr,
-                            inst_len,
-                            pc,
-                            reg_base,
-                            current_binary_id,
-                            current_static_base,
-                        ) = self.invoke_native_call_id(
+                        match self.invoke_native_call_id(
                             global_func_id,
                             caller_dst,
                             caller_arg_start,
                             arg_count,
-                        )?;
+                        ) {
+                            Ok((
+                                next_inst_ptr,
+                                next_inst_len,
+                                next_pc,
+                                next_reg_base,
+                                next_binary_id,
+                                next_static_base,
+                            )) => {
+                                inst_ptr = next_inst_ptr;
+                                inst_len = next_inst_len;
+                                pc = next_pc;
+                                reg_base = next_reg_base;
+                                current_binary_id = next_binary_id;
+                                current_static_base = next_static_base;
+                            }
+                            Err(trap) => {
+                                self.try_throw_native_error(trap, target_depth)?;
+                                reload_frame!();
+                            }
+                        }
                         finish_instruction!();
                         continue 'dispatch_loop;
                     }
@@ -5473,7 +5488,9 @@ impl VirtualMachine {
 
                     OpCode::CallSymbol => {
                         flush_inst_count!();
-                        self.execute_call_symbol(inst, pc)?;
+                        if let Err(trap) = self.execute_call_symbol(inst, pc) {
+                            self.try_throw_native_error(trap, target_depth)?;
+                        }
                         reload_frame!();
                         finish_instruction!();
                         continue 'dispatch_loop;
@@ -5481,7 +5498,9 @@ impl VirtualMachine {
 
                     OpCode::CallExtern => {
                         flush_inst_count!();
-                        self.execute_call_extern(inst, pc)?;
+                        if let Err(trap) = self.execute_call_extern(inst, pc) {
+                            self.try_throw_native_error(trap, target_depth)?;
+                        }
                         reload_frame!();
                         finish_instruction!();
                         continue 'dispatch_loop;
@@ -7019,24 +7038,37 @@ impl VirtualMachine {
                 if span.is_native {
                     flush_inst_count!();
                 }
-                (
-                    inst_ptr,
-                    inst_len,
-                    pc,
-                    reg_base,
-                    current_binary_id,
-                    current_static_base,
-                ) = self.dispatch_call_slow(
+                match self.dispatch_call_slow(
                     call_func_id,
                     call_dst,
                     caller_arg_start,
                     call_arg_count,
-                )?;
-                if let Some(closure_nonnull) = std::num::NonZeroU32::new(call_closure_addr)
-                    && !span.is_native
-                    && let Some(new_frame) = self.call_frames.last_mut()
-                {
-                    new_frame.active_closure = Some(closure_nonnull);
+                ) {
+                    Ok((
+                        next_inst_ptr,
+                        next_inst_len,
+                        next_pc,
+                        next_reg_base,
+                        next_binary_id,
+                        next_static_base,
+                    )) => {
+                        inst_ptr = next_inst_ptr;
+                        inst_len = next_inst_len;
+                        pc = next_pc;
+                        reg_base = next_reg_base;
+                        current_binary_id = next_binary_id;
+                        current_static_base = next_static_base;
+                        if let Some(closure_nonnull) = std::num::NonZeroU32::new(call_closure_addr)
+                            && !span.is_native
+                            && let Some(new_frame) = self.call_frames.last_mut()
+                        {
+                            new_frame.active_closure = Some(closure_nonnull);
+                        }
+                    }
+                    Err(trap) => {
+                        self.try_throw_native_error(trap, target_depth)?;
+                        reload_frame!();
+                    }
                 }
             }
             finish_instruction!();

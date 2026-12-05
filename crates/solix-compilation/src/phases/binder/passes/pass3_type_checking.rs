@@ -422,6 +422,22 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     if let Some(class_id) = self.current_class
                         && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
                     {
+                        if let Type::Class {
+                            ref symbol_name,
+                            ref type_arguments,
+                        } = class_entry.symbol_type
+                            && type_arguments.is_empty()
+                            && !class_entry.parameter_names.is_empty()
+                        {
+                            return Type::Class {
+                                symbol_name: symbol_name.clone(),
+                                type_arguments: class_entry
+                                    .parameter_names
+                                    .iter()
+                                    .map(|name| Type::Unresolved(name.clone()))
+                                    .collect(),
+                            };
+                        }
                         return class_entry.symbol_type.clone();
                     }
                     self.errors
@@ -2028,12 +2044,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 span,
             } => {
                 let src_type = self.evaluate_expression_type(expression);
-                let tgt_type = resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    target_type,
-                    self.symbol_table,
-                );
+                let tgt_type = self.resolve_type(target_type);
 
                 if let (
                     Type::Class {
@@ -2062,12 +2073,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 span,
             } => {
                 let src_type = self.evaluate_expression_type(expression);
-                let tgt_type = resolve_type_annotation(
-                    self.source_id,
-                    self.source_text,
-                    target_type,
-                    self.symbol_table,
-                );
+                let tgt_type = self.resolve_type(target_type);
                 let is_tuple_access = if let Expression::ArrayAccess { array, .. } = &**expression {
                     matches!(
                         self.evaluate_expression_type(array),
@@ -2077,7 +2083,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     false
                 };
 
-                if !is_tuple_access && (src_type.is_primitive() || tgt_type.is_primitive()) {
+                if !is_tuple_access
+                    && ((self.type_substitutions.is_empty() && src_type.is_primitive())
+                        || tgt_type.is_primitive())
+                {
                     self.errors.push(BindingError::InvalidTypeForInstanceOf {
                         found: if src_type.is_primitive() {
                             src_type.to_string()
@@ -2648,7 +2657,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         type_annotation,
                         self.symbol_table,
                     );
-                    substitutions.insert(param_name.clone(), resolved_type);
+                    let substituted_type =
+                        Self::substitute_type(&resolved_type, &self.type_substitutions);
+                    substitutions.insert(param_name.clone(), substituted_type);
                 }
             } else {
                 for (parameter_type, argument_type) in
@@ -2694,7 +2705,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
 
     fn collect_generic_params(target_type: &Type, generic_param_order: &mut Vec<String>) {
         match target_type {
-            Type::Unresolved(name) => {
+            Type::Unresolved(name) | Type::GenericParameter { name, .. } => {
                 if !generic_param_order.contains(name) {
                     generic_param_order.push(name.clone());
                 }
@@ -2731,7 +2742,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
         substitutions: &mut HashMap<String, Type>,
     ) -> bool {
         match pattern_type {
-            Type::Unresolved(param_name) => {
+            Type::Unresolved(param_name)
+            | Type::GenericParameter {
+                name: param_name, ..
+            } => {
                 if let Some(existing_type) = substitutions.get(param_name) {
                     existing_type == concrete_type
                 } else {
@@ -2880,16 +2894,25 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
 
     fn substitute_type(target_type: &Type, substitutions: &HashMap<String, Type>) -> Type {
         match target_type {
-            Type::Unresolved(name) => substitutions
+            Type::Unresolved(name) | Type::GenericParameter { name, .. } => substitutions
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| target_type.clone()),
             Type::Array {
                 element_type,
                 depth,
-            } => Type::Array {
-                element_type: Box::new(Self::substitute_type(element_type, substitutions)),
-                depth: *depth,
+            } => match Self::substitute_type(element_type, substitutions) {
+                Type::Array {
+                    element_type: inner_element,
+                    depth: inner_depth,
+                } => Type::Array {
+                    element_type: inner_element,
+                    depth: depth + inner_depth,
+                },
+                substituted_element => Type::Array {
+                    element_type: Box::new(substituted_element),
+                    depth: *depth,
+                },
             },
             Type::Tuple(element_types) => Type::Tuple(
                 element_types

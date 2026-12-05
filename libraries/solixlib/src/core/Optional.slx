@@ -9,8 +9,12 @@ public class Optional<T> implements IStringable {
     }
 
     public Optional(T value) {
-        this.value_field = value;
-        this.has_value_flag = true;
+        if (value == null) {
+            this.has_value_flag = false;
+        } else {
+            this.value_field = value;
+            this.has_value_flag = true;
+        }
     }
 
     public static Optional<T> of(T value) {
@@ -68,17 +72,26 @@ public class Optional<T> implements IStringable {
         if (this.has_value_flag) {
             return this.value_field;
         }
+        if (supplier == null) {
+            throw new ArgumentNullException("supplier", "Supplier callback cannot be null.");
+        }
         return supplier();
     }
 
     public void if_present(void(*)(T) consumer) {
         if (this.has_value_flag) {
+            if (consumer == null) {
+                throw new ArgumentNullException("consumer", "Consumer callback cannot be null.");
+            }
             consumer(this.value_field);
         }
     }
 
     public Optional<T> filter(bool(*)(T) predicate) {
         if (this.has_value_flag) {
+            if (predicate == null) {
+                throw new ArgumentNullException("predicate", "Predicate callback cannot be null.");
+            }
             if (predicate(this.value_field)) {
                 return this;
             }

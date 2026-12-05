@@ -175,7 +175,13 @@ public class Primitives {
 
     // Generic Hash Fallback
     public static int32 hash_any<T>(T value) {
-        return Primitives::native_hash_any((int64)value);
+        if (value == null) {
+            return 0;
+        }
+        if (value instanceof IHashable) {
+            return ((IHashable)value).hash_code();
+        }
+        return (new String("" + value)).hash_code();
     }
 
     // Char utilities

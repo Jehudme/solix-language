@@ -120,17 +120,19 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
     }
 
     public String substring(int32 start_index) {
-        return this.substring(start_index, this.data.length - start_index);
+        char[] chars_array = this.to_chars();
+        return this.substring(start_index, chars_array.length - start_index);
     }
 
     public String substring(int32 start_index, int32 count) {
-        if (start_index < 0 || count < 0 || start_index > this.data.length || count > this.data.length - start_index) {
-            throw new IndexOutOfBoundsException("Substring range out of bounds", start_index, 0, this.data.length);
+        char[] chars_array = this.to_chars();
+        if (start_index < 0 || count < 0 || start_index > chars_array.length || count > chars_array.length - start_index) {
+            throw new IndexOutOfBoundsException("Substring range out of bounds", start_index, 0, chars_array.length);
         }
         char[] result_buffer = new char[count];
         int32 copy_index = 0;
         while (copy_index < count) {
-            result_buffer[copy_index] = this.data[start_index + copy_index];
+            result_buffer[copy_index] = chars_array[start_index + copy_index];
             copy_index = copy_index + 1;
         }
         return new String(result_buffer);
@@ -140,8 +142,9 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
         if (start_index < 0) {
             start_index = 0;
         }
-        if (end_index > this.data.length) {
-            end_index = this.data.length;
+        char[] chars_array = this.to_chars();
+        if (end_index > chars_array.length) {
+            end_index = chars_array.length;
         }
         if (start_index >= end_index) {
             return new String("");
@@ -309,6 +312,9 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
     }
 
     public int32 index_of(char needle, int32 start_index) {
+        if (start_index < 0) {
+            start_index = 0;
+        }
         char[] chars_array = this.to_chars();
         int32 current_position = start_index;
         while (current_position < chars_array.length) {
@@ -442,11 +448,12 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
         if (this.data.length <= 1) {
             return this;
         }
-        char[] reversed_buffer = new char[this.data.length];
-        int32 source_index = this.data.length - 1;
+        char[] chars_array = this.to_chars();
+        char[] reversed_buffer = new char[chars_array.length];
+        int32 source_index = chars_array.length - 1;
         int32 target_index = 0;
         while (source_index >= 0) {
-            reversed_buffer[target_index] = this.data[source_index];
+            reversed_buffer[target_index] = chars_array[source_index];
             source_index = source_index - 1;
             target_index = target_index + 1;
         }
@@ -454,15 +461,16 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
     }
 
     public String[] split(char delimiter) {
-        if (this.data.length == 0) {
+        char[] chars_array = this.to_chars();
+        if (chars_array.length == 0) {
             String[] empty_result = new String[1];
             empty_result[0] = new String("");
             return empty_result;
         }
         int32 segment_count = 1;
         int32 scan_index = 0;
-        while (scan_index < this.data.length) {
-            if (this.data[scan_index] == delimiter) {
+        while (scan_index < chars_array.length) {
+            if (chars_array[scan_index] == delimiter) {
                 segment_count = segment_count + 1;
             }
             scan_index = scan_index + 1;
@@ -471,15 +479,15 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
         int32 segment_index = 0;
         int32 start_pos = 0;
         scan_index = 0;
-        while (scan_index < this.data.length) {
-            if (this.data[scan_index] == delimiter) {
-                segments[segment_index] = this.substring(start_pos, scan_index - start_pos);
+        while (scan_index < chars_array.length) {
+            if (chars_array[scan_index] == delimiter) {
+                segments[segment_index] = new String(chars_array, start_pos, scan_index - start_pos);
                 segment_index = segment_index + 1;
                 start_pos = scan_index + 1;
             }
             scan_index = scan_index + 1;
         }
-        segments[segment_index] = this.substring(start_pos, this.data.length - start_pos);
+        segments[segment_index] = new String(chars_array, start_pos, chars_array.length - start_pos);
         return segments;
     }
 
@@ -522,7 +530,14 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
 
     public static String format<args...>(string format_string, args... arguments) {
         String wrapped_string = (format_string != null) ? new String(format_string) : new String("");
-        return String::format(wrapped_string, arguments);
+        tuple arguments_tuple = arguments;
+        String[] arguments_array = new String[arguments_tuple.length];
+        int32 tuple_index = 0;
+        while (tuple_index < arguments_tuple.length) {
+            arguments_array[tuple_index] = String::from_any(arguments_tuple[tuple_index]);
+            tuple_index = tuple_index + 1;
+        }
+        return String::format_array(wrapped_string, arguments_array);
     }
 
     public static String format<args...>(String format_string, args... arguments) {
@@ -555,6 +570,9 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
     public static String from_any<T>(T value) {
         if (value == null) {
             return new String("null");
+        }
+        if (value instanceof IStringable) {
+            return ((IStringable)value).to_string();
         }
         return new String("" + value);
     }

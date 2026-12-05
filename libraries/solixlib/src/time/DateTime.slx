@@ -183,9 +183,14 @@ public class DateTime implements IStringable, IEquatable<DateTime>, IComparable<
     }
 
     private static String pad_digits(int32 number_value, int32 total_digits) {
-        String number_string = new String("" + number_value);
+        bool is_negative = number_value < 0;
+        int64 abs_val = is_negative ? -((int64)number_value) : (int64)number_value;
+        String number_string = new String("" + abs_val);
         while (number_string.length() < total_digits) {
             number_string = new String("0" + number_string);
+        }
+        if (is_negative) {
+            return new String("-" + number_string.data);
         }
         return number_string;
     }

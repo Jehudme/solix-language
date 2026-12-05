@@ -667,8 +667,8 @@ impl VirtualMachine {
             } else if header.tag == BlockTag::ArrayRef {
                 let len = self.heap.read_u32(current_addr).unwrap_or(0);
                 let elem_type_tag = self.heap.read_u8(current_addr + 7).unwrap_or(0);
-                if elem_type_tag == 13 || elem_type_tag >= 0x80 {
-                    let elem_size = self.heap.read_u8(current_addr + 4).unwrap_or(8) as usize;
+                let elem_size = self.heap.read_u8(current_addr + 4).unwrap_or(8) as usize;
+                if elem_size == 8 && (elem_type_tag == 13 || elem_type_tag >= 0x80) {
                     for index in 0..len {
                         let elem_addr = current_addr + 8 + (index as usize * elem_size) as u32;
                         let child_addr = self.heap.read_u64(elem_addr).unwrap_or(0) as u32;

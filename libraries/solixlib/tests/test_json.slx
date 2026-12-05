@@ -1,6 +1,7 @@
 package solix.tests;
 
 import solix.core.String;
+import solix.core.Primitives;
 import solix.json.JsonArray;
 import solix.json.JsonObject;
 import solix.json.JsonValue;
@@ -103,6 +104,14 @@ public class TestJson {
             return false;
         }
         if (parsed.keys().length != 2) {
+            return false;
+        }
+
+        JsonObject non_finite = new JsonObject()
+            .set("nan_val", Primitives::NaN)
+            .set("inf_val", Primitives::POSITIVE_INFINITY);
+        JsonValue nf_parsed = non_finite.to_json_value();
+        if (!nf_parsed.get("nan_val").is_null() || !nf_parsed.get("inf_val").is_null()) {
             return false;
         }
 

@@ -24,6 +24,8 @@ pub struct Emitter<'ctx> {
     pub pool: &'ctx mut ConstantPoolBuilder,
     /// Semantic types of AST nodes mapped by span (from semantic binding phase).
     pub node_types: Option<&'ctx HashMap<Span, Type>>,
+    /// Per-monomorphized-class expression types keyed by `(class_fqn, Span)`.
+    pub monomorphized_node_types: Option<&'ctx HashMap<(String, Span), Type>>,
     /// Source code contents indexed by source_id.
     pub sources: Option<&'ctx [String]>,
     /// Module static memory partition layout.
@@ -69,6 +71,7 @@ impl<'ctx> Emitter<'ctx> {
             allocator,
             pool,
             node_types: None,
+            monomorphized_node_types: None,
             sources: None,
             static_layout: None,
             class_layouts: None,
@@ -224,6 +227,16 @@ impl<'ctx> Emitter<'ctx> {
     #[must_use]
     pub fn with_node_types(mut self, node_types: &'ctx HashMap<Span, Type>) -> Self {
         self.node_types = Some(node_types);
+        self
+    }
+
+    /// Attaches per-monomorphized-class semantic node types from binder artifacts.
+    #[must_use]
+    pub fn with_monomorphized_node_types(
+        mut self,
+        monomorphized_node_types: &'ctx HashMap<(String, Span), Type>,
+    ) -> Self {
+        self.monomorphized_node_types = Some(monomorphized_node_types);
         self
     }
 
@@ -1025,27 +1038,41 @@ impl<'ctx> Emitter<'ctx> {
                             format!("{base_name}<{}>", substituted_args.join(", "));
                     }
                 }
-                let array_type = self.query_type(*span);
-                let (type_tag, vtable_id) = match array_type {
-                    Type::Array {
-                        element_type: ref array_element_type,
-                        depth: 1,
-                    } => {
-                        let inner_tag = self.resolve_type_tag_for_type(array_element_type);
-                        let vtable = self.resolve_vtable_id_for_type(array_element_type);
-                        if inner_tag == 0x80 {
-                            let tag = self.resolve_type_tag(&resolved_element_name);
-                            let vtable_from_name = self.resolve_vtable_id(&resolved_element_name);
-                            (tag, if vtable > 0 { vtable } else { vtable_from_name })
-                        } else {
-                            (inner_tag, vtable)
-                        }
-                    }
-                    Type::Array { depth, .. } if depth > 1 => (0x80, 0),
-                    _ => {
+                let (type_tag, vtable_id) = if !generic_substitutions.is_empty() {
+                    if let Some(array_depth) =
+                        resolved_element_name.matches("[]").count().checked_add(1)
+                        && array_depth > 1
+                    {
+                        (0x80, 0)
+                    } else {
                         let tag = self.resolve_type_tag(&resolved_element_name);
                         let vtable = self.resolve_vtable_id(&resolved_element_name);
                         (tag, vtable)
+                    }
+                } else {
+                    let array_type = self.query_type(*span);
+                    match array_type {
+                        Type::Array {
+                            element_type: ref array_element_type,
+                            depth: 1,
+                        } => {
+                            let inner_tag = self.resolve_type_tag_for_type(array_element_type);
+                            let vtable = self.resolve_vtable_id_for_type(array_element_type);
+                            if inner_tag == 0x80 {
+                                let tag = self.resolve_type_tag(&resolved_element_name);
+                                let vtable_from_name =
+                                    self.resolve_vtable_id(&resolved_element_name);
+                                (tag, if vtable > 0 { vtable } else { vtable_from_name })
+                            } else {
+                                (inner_tag, vtable)
+                            }
+                        }
+                        Type::Array { depth, .. } if depth > 1 => (0x80, 0),
+                        _ => {
+                            let tag = self.resolve_type_tag(&resolved_element_name);
+                            let vtable = self.resolve_vtable_id(&resolved_element_name);
+                            (tag, vtable)
+                        }
                     }
                 };
                 let elem_size: u16 = match type_tag {
@@ -1234,12 +1261,21 @@ impl<'ctx> Emitter<'ctx> {
                 instance_type,
                 arguments,
             } => {
+                let generic_substitutions = self.get_enclosing_generic_substitutions();
                 let mut resolved_class_name = match self.query_type(*span).unwrap_alias() {
                     Type::Class {
                         symbol_name,
                         type_arguments,
                     } => {
-                        if !type_arguments.is_empty() && !symbol_name.contains('<') {
+                        let base_sym = symbol_name.split('<').next().unwrap_or(symbol_name);
+                        let lexeme = self.get_lexeme(instance_type.span());
+                        if !generic_substitutions.is_empty() && lexeme.contains('<') {
+                            if let Some((_, lexeme_args)) = lexeme.split_once('<') {
+                                format!("{base_sym}<{lexeme_args}")
+                            } else {
+                                symbol_name.clone()
+                            }
+                        } else if !type_arguments.is_empty() && !symbol_name.contains('<') {
                             format!(
                                 "{symbol_name}<{}>",
                                 type_arguments
@@ -1254,7 +1290,6 @@ impl<'ctx> Emitter<'ctx> {
                     }
                     _ => self.get_lexeme(instance_type.span()).to_string(),
                 };
-                let generic_substitutions = self.get_enclosing_generic_substitutions();
                 if !generic_substitutions.is_empty() {
                     if let Some(substituted_name) = generic_substitutions.get(&resolved_class_name)
                     {
@@ -3927,6 +3962,12 @@ impl<'ctx> Emitter<'ctx> {
 
     #[must_use]
     pub fn query_type(&self, span: Span) -> Type {
+        if let Some(enclosing_class) = self.enclosing_class.as_deref()
+            && let Some(mono_types) = self.monomorphized_node_types
+            && let Some(mono_type) = mono_types.get(&(enclosing_class.to_string(), span))
+        {
+            return mono_type.clone();
+        }
         if let Some(node_type) = self.node_types.and_then(|types| types.get(&span)) {
             return node_type.clone();
         }

@@ -78,7 +78,7 @@ public class Environment {
             return environment_map;
         }
         String combined_text = new String(raw_entries);
-        String[] line_entries = combined_text.lines();
+        String[] line_entries = combined_text.split('\0');
         int32 entry_index = 0;
         while (entry_index < line_entries.length) {
             String single_line = line_entries[entry_index];

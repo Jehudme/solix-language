@@ -1,6 +1,7 @@
 package solix.tests;
 
 import solix.core.String;
+import solix.core.FormatException;
 import solix.crypto.Hash;
 import solix.crypto.Base64;
 import solix.crypto.Hex;
@@ -74,6 +75,16 @@ public class TestCrypto {
             return false;
         }
 
+        bool caught_invalid_b64 = false;
+        try {
+            Base64::decode("!!!");
+        } catch (FormatException err) {
+            caught_invalid_b64 = true;
+        }
+        if (!caught_invalid_b64) {
+            return false;
+        }
+
         return true;
     }
 
@@ -94,6 +105,16 @@ public class TestCrypto {
             return false;
         }
         if (decoded_from_hex[0] != (int8)0xCA || decoded_from_hex[1] != (int8)0xFE) {
+            return false;
+        }
+
+        bool caught_invalid_hex = false;
+        try {
+            Hex::decode("zz");
+        } catch (FormatException err) {
+            caught_invalid_hex = true;
+        }
+        if (!caught_invalid_hex) {
             return false;
         }
 

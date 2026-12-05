@@ -27,7 +27,7 @@ fn parse_json_or_set_error(
     }
 }
 
-pub unsafe extern "C" fn json_native_parse_and_validate(
+pub unsafe extern "C-unwind" fn json_native_parse_and_validate(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -41,7 +41,7 @@ pub unsafe extern "C" fn json_native_parse_and_validate(
     SolixCValue::bool_val(is_valid)
 }
 
-pub unsafe extern "C" fn json_native_pointer_query(
+pub unsafe extern "C-unwind" fn json_native_pointer_query(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -73,7 +73,7 @@ pub unsafe extern "C" fn json_native_pointer_query(
     }
 }
 
-pub unsafe extern "C" fn json_native_stringify(
+pub unsafe extern "C-unwind" fn json_native_stringify(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn json_native_stringify(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn json_native_type_kind(
+pub unsafe extern "C-unwind" fn json_native_type_kind(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -125,7 +125,7 @@ pub unsafe extern "C" fn json_native_type_kind(
     SolixCValue::i32_val(kind_code)
 }
 
-pub unsafe extern "C" fn json_native_size(
+pub unsafe extern "C-unwind" fn json_native_size(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -144,7 +144,7 @@ pub unsafe extern "C" fn json_native_size(
     SolixCValue::i32_val(container_len)
 }
 
-pub unsafe extern "C" fn json_native_keys(
+pub unsafe extern "C-unwind" fn json_native_keys(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn json_native_keys(
     }
 }
 
-pub unsafe extern "C" fn json_native_decode_string(
+pub unsafe extern "C-unwind" fn json_native_decode_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -184,7 +184,7 @@ pub unsafe extern "C" fn json_native_decode_string(
     SolixCValue::ref_val(unsafe { alloc_solix_chars(vm_context, &decoded) })
 }
 
-pub unsafe extern "C" fn json_native_encode_string(
+pub unsafe extern "C-unwind" fn json_native_encode_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,

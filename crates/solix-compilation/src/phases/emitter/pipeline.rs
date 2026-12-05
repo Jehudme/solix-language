@@ -49,6 +49,7 @@ struct PipelineEmitEnv<'ctx> {
     enum_variants: &'ctx HashMap<String, u32>,
     static_layout: &'ctx StaticLayout,
     node_types: &'ctx HashMap<Span, Type>,
+    monomorphized_node_types: &'ctx HashMap<(String, Span), Type>,
     external_mangler: &'ctx ExternalSymbolMangler,
     import_aliases_by_source: &'ctx HashMap<u16, HashMap<String, String>>,
 }
@@ -76,6 +77,7 @@ impl<'ctx> PipelineEmitEnv<'ctx> {
             .with_enum_variants(self.enum_variants)
             .with_static_layout(self.static_layout)
             .with_node_types(self.node_types)
+            .with_monomorphized_node_types(self.monomorphized_node_types)
             .with_synthesized_functions(synthesized_lambdas)
             .with_external_mangler(self.external_mangler);
         if let Some(aliases) = self.import_aliases_by_source.get(&function_source_id) {
@@ -370,6 +372,11 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .as_ref()
         .map(|artifacts| artifacts.node_types.clone())
         .unwrap_or_default();
+    let monomorphized_node_types = context
+        .binding_artifacts
+        .as_ref()
+        .map(|artifacts| artifacts.monomorphized_node_types.clone())
+        .unwrap_or_default();
 
     // 2. Collect class layouts and function symbols to allocate IDs
     let class_layouts: HashMap<String, ClassLayout> = context
@@ -616,6 +623,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         enum_variants: &enum_variants,
         static_layout: &static_layout,
         node_types: &node_types,
+        monomorphized_node_types: &monomorphized_node_types,
         external_mangler: &external_mangler,
         import_aliases_by_source: &import_aliases_by_source,
     };

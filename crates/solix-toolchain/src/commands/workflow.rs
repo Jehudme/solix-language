@@ -201,11 +201,17 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
 
         let runtime_ctx = RuntimeContext::new(runtime_options)
             .map_err(|err| anyhow::anyhow!("Runtime initialization failed: {err}"))?;
+        let resolved_func_id = runtime_ctx
+            .all_functions
+            .iter()
+            .position(|func| func.symbol == *func_name)
+            .map_or(*func_id, |idx| idx as u32);
         let mut virtual_machine = VirtualMachine::new(runtime_ctx);
         let start_time = Instant::now();
         let exec_result = virtual_machine
-            .push_frame(*func_id, 0, &[])
-            .and_then(|()| virtual_machine.run());
+            .initialize_statics()
+            .and_then(|()| virtual_machine.push_frame(resolved_func_id, 0, &[]))
+            .and_then(|()| virtual_machine.run_loop(0));
         let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
 
         match exec_result {

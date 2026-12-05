@@ -120,7 +120,7 @@ public class Math {
         if (target_val < 0.0) {
             return -target_val;
         }
-        return target_val;
+        return target_val == 0.0 ? 0.0 : target_val;
     }
 
     public static float64 min(float64 first_val, float64 second_val) {
@@ -162,7 +162,7 @@ public class Math {
 
     public static float64 copy_sign(float64 magnitude, float64 sign_source) {
         float64 abs_magnitude = Math::abs(magnitude);
-        if (sign_source < 0.0) {
+        if (Primitives::double_to_raw_bits(sign_source) < 0L) {
             return -abs_magnitude;
         }
         return abs_magnitude;
@@ -297,17 +297,17 @@ public class Math {
 
     // Integer utilities
     public static int64 gcd(int64 first_val, int64 second_val) {
-        if (first_val == -9223372036854775808L && second_val == -9223372036854775808L) {
-            return 9223372036854775807L;
-        }
-        int64 operand_a = (first_val == -9223372036854775808L) ? 9223372036854775807L : Math::abs(first_val);
-        int64 operand_b = (second_val == -9223372036854775808L) ? 9223372036854775807L : Math::abs(second_val);
+        int64 operand_a = (first_val > 0L) ? -first_val : first_val;
+        int64 operand_b = (second_val > 0L) ? -second_val : second_val;
         while (operand_b != 0L) {
             int64 remainder_val = operand_a % operand_b;
             operand_a = operand_b;
             operand_b = remainder_val;
         }
-        return operand_a;
+        if (operand_a == -9223372036854775808L) {
+            throw new ArithmeticException("Arithmetic overflow in Math::gcd");
+        }
+        return -operand_a;
     }
 
     public static int64 lcm(int64 first_val, int64 second_val) {

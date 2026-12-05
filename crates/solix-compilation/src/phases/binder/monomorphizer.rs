@@ -343,7 +343,7 @@ impl GenericBlueprintRegistry {
             span: monomorphized_ast.span,
             modifiers: monomorphized_ast.modifiers.clone(),
             symbol_type: Type::Class {
-                symbol_name: mangled_name.clone(),
+                symbol_name: blueprint.fully_qualified_name.replace('.', "::"),
                 type_arguments: type_arguments.to_vec(),
             },
             parent_symbol: resolved_parent_symbol,
@@ -824,9 +824,18 @@ pub fn resolve_type_annotation_with_subs(
             Type::Array {
                 element_type,
                 depth,
-            } => Type::Array {
-                element_type: Box::new(substitute(*element_type, substitutions)),
-                depth,
+            } => match substitute(*element_type, substitutions) {
+                Type::Array {
+                    element_type: inner_element,
+                    depth: inner_depth,
+                } => Type::Array {
+                    element_type: inner_element,
+                    depth: depth + inner_depth,
+                },
+                substituted_element => Type::Array {
+                    element_type: Box::new(substituted_element),
+                    depth,
+                },
             },
             Type::Tuple(elements) => Type::Tuple(
                 elements

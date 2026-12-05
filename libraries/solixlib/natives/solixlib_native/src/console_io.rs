@@ -17,7 +17,7 @@ static NEXT_STREAM_HANDLE: LazyLock<Mutex<i64>> = LazyLock::new(|| Mutex::new(1)
 
 // --- Console Natives ---
 
-pub unsafe extern "C" fn console_native_print_string(
+pub unsafe extern "C-unwind" fn console_native_print_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -31,7 +31,7 @@ pub unsafe extern "C" fn console_native_print_string(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_print_int(
+pub unsafe extern "C-unwind" fn console_native_print_int(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -44,7 +44,7 @@ pub unsafe extern "C" fn console_native_print_int(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_print_double(
+pub unsafe extern "C-unwind" fn console_native_print_double(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -57,7 +57,7 @@ pub unsafe extern "C" fn console_native_print_double(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_print_bool(
+pub unsafe extern "C-unwind" fn console_native_print_bool(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn console_native_print_bool(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_print_char(
+pub unsafe extern "C-unwind" fn console_native_print_char(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn console_native_print_char(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_println(
+pub unsafe extern "C-unwind" fn console_native_println(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -93,7 +93,7 @@ pub unsafe extern "C" fn console_native_println(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_error_string(
+pub unsafe extern "C-unwind" fn console_native_error_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -107,7 +107,7 @@ pub unsafe extern "C" fn console_native_error_string(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_error_int(
+pub unsafe extern "C-unwind" fn console_native_error_int(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -120,7 +120,7 @@ pub unsafe extern "C" fn console_native_error_int(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_warning_string(
+pub unsafe extern "C-unwind" fn console_native_warning_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -134,7 +134,7 @@ pub unsafe extern "C" fn console_native_warning_string(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_warning_int(
+pub unsafe extern "C-unwind" fn console_native_warning_int(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn console_native_warning_int(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_info_string(
+pub unsafe extern "C-unwind" fn console_native_info_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -161,7 +161,7 @@ pub unsafe extern "C" fn console_native_info_string(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_info_int(
+pub unsafe extern "C-unwind" fn console_native_info_int(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -174,7 +174,7 @@ pub unsafe extern "C" fn console_native_info_int(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_success_string(
+pub unsafe extern "C-unwind" fn console_native_success_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -188,7 +188,7 @@ pub unsafe extern "C" fn console_native_success_string(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_success_int(
+pub unsafe extern "C-unwind" fn console_native_success_int(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -201,7 +201,7 @@ pub unsafe extern "C" fn console_native_success_int(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_read_line(
+pub unsafe extern "C-unwind" fn console_native_read_line(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -221,7 +221,7 @@ pub unsafe extern "C" fn console_native_read_line(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn console_native_read_char(
+pub unsafe extern "C-unwind" fn console_native_read_char(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -237,7 +237,7 @@ pub unsafe extern "C" fn console_native_read_char(
     }
 }
 
-pub unsafe extern "C" fn console_native_clear(
+pub unsafe extern "C-unwind" fn console_native_clear(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -248,7 +248,7 @@ pub unsafe extern "C" fn console_native_clear(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_flush(
+pub unsafe extern "C-unwind" fn console_native_flush(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -258,7 +258,7 @@ pub unsafe extern "C" fn console_native_flush(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_set_color(
+pub unsafe extern "C-unwind" fn console_native_set_color(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -268,14 +268,14 @@ pub unsafe extern "C" fn console_native_set_color(
         let color_index = unsafe { (*args.add(0)).as_i32() };
         let escape_code = match color_index {
             0 => "\x1b[30m", // Black
-            1 => "\x1b[34m", // Blue
+            1 => "\x1b[31m", // Red
             2 => "\x1b[32m", // Green
-            3 => "\x1b[36m", // Cyan
-            4 => "\x1b[31m", // Red
+            3 => "\x1b[33m", // Yellow
+            4 => "\x1b[34m", // Blue
             5 => "\x1b[35m", // Magenta
-            6 => "\x1b[33m", // Yellow
+            6 => "\x1b[36m", // Cyan
             7 => "\x1b[37m", // White
-            8 => "\x1b[90m", // Gray
+            8 => "\x1b[0m",  // Reset
             _ => "\x1b[0m",
         };
         print!("{escape_code}");
@@ -284,7 +284,7 @@ pub unsafe extern "C" fn console_native_set_color(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_reset_color(
+pub unsafe extern "C-unwind" fn console_native_reset_color(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -295,22 +295,22 @@ pub unsafe extern "C" fn console_native_reset_color(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_set_cursor_position(
+pub unsafe extern "C-unwind" fn console_native_set_cursor_position(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
     _out_error: *mut SolixCValue,
 ) -> SolixCValue {
     if arg_count >= 2 && !args.is_null() {
-        let x_column = unsafe { (*args.add(0)).as_i32() } + 1;
-        let y_row = unsafe { (*args.add(1)).as_i32() } + 1;
+        let y_row = unsafe { (*args.add(0)).as_i32() } + 1;
+        let x_column = unsafe { (*args.add(1)).as_i32() } + 1;
         print!("\x1b[{y_row};{x_column}H");
         let _ = std::io::stdout().flush();
     }
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_set_title(
+pub unsafe extern "C-unwind" fn console_native_set_title(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -325,7 +325,7 @@ pub unsafe extern "C" fn console_native_set_title(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn console_native_try_parse_double(
+pub unsafe extern "C-unwind" fn console_native_try_parse_double(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -348,7 +348,7 @@ pub unsafe extern "C" fn console_native_try_parse_double(
 
 // --- FileStream Natives ---
 
-pub unsafe extern "C" fn filestream_native_open(
+pub unsafe extern "C-unwind" fn filestream_native_open(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -397,7 +397,7 @@ pub unsafe extern "C" fn filestream_native_open(
     }
 }
 
-pub unsafe extern "C" fn filestream_native_close(
+pub unsafe extern "C-unwind" fn filestream_native_close(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -413,7 +413,7 @@ pub unsafe extern "C" fn filestream_native_close(
     SolixCValue::i64_val(1)
 }
 
-pub unsafe extern "C" fn filestream_native_read_byte(
+pub unsafe extern "C-unwind" fn filestream_native_read_byte(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -432,7 +432,7 @@ pub unsafe extern "C" fn filestream_native_read_byte(
     SolixCValue::i32_val(-1)
 }
 
-pub unsafe extern "C" fn filestream_native_write_byte(
+pub unsafe extern "C-unwind" fn filestream_native_write_byte(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -449,14 +449,14 @@ pub unsafe extern "C" fn filestream_native_write_byte(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn filestream_native_read(
+pub unsafe extern "C-unwind" fn filestream_native_read(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
     _out_error: *mut SolixCValue,
 ) -> SolixCValue {
     if arg_count < 4 || args.is_null() {
-        return SolixCValue::i32_val(0);
+        return SolixCValue::i64_val(0);
     }
     let stream_handle = unsafe { (*args.add(0)).as_i64() };
     let buffer_address = unsafe { (*args.add(1)).as_ref() };
@@ -464,7 +464,7 @@ pub unsafe extern "C" fn filestream_native_read(
     let raw_count = unsafe { (*args.add(3)).as_i32() };
 
     if raw_offset < 0 || raw_count <= 0 {
-        return SolixCValue::i32_val(0);
+        return SolixCValue::i64_val(0);
     }
     let offset = raw_offset as usize;
     let count = (raw_count as usize).min(64 * 1024 * 1024);
@@ -495,14 +495,14 @@ pub unsafe extern "C" fn filestream_native_read(
         }
     }
 
-    SolixCValue::i32_val(bytes_read_count as i32)
+    SolixCValue::i64_val(bytes_read_count as i64)
 }
 
-pub unsafe extern "C" fn filestream_native_write(
+pub unsafe extern "C-unwind" fn filestream_native_write(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
-    _out_error: *mut SolixCValue,
+    out_error: *mut SolixCValue,
 ) -> SolixCValue {
     if arg_count < 4 || args.is_null() {
         return SolixCValue::null();
@@ -516,8 +516,7 @@ pub unsafe extern "C" fn filestream_native_write(
         return SolixCValue::i32_val(0);
     }
     let offset = raw_offset as usize;
-    let count = (raw_count as usize).min(64 * 1024 * 1024);
-
+    let count = raw_count as usize;
     let mut temp_bytes = vec![0u8; count];
     if !vm_context.is_null() {
         let context_ref = unsafe { &*(vm_context as *const SolixVmContext) };
@@ -535,15 +534,31 @@ pub unsafe extern "C" fn filestream_native_write(
         }
     }
 
-    let mut stream_table_guard = crate::lock_poison_safe(&STREAM_TABLE);
-    if let Some(file_handle) = stream_table_guard.get_mut(&stream_handle) {
-        let _ = file_handle.write_all(&temp_bytes);
+    let write_res = {
+        let mut stream_table_guard = crate::lock_poison_safe(&STREAM_TABLE);
+        if let Some(file_handle) = stream_table_guard.get_mut(&stream_handle) {
+            file_handle.write_all(&temp_bytes)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("invalid or closed stream handle {stream_handle}"),
+            ))
+        }
+    };
+    if let Err(write_err) = write_res {
+        unsafe {
+            crate::set_native_error(
+                vm_context,
+                out_error,
+                &format!("IOException: write failed: {write_err}"),
+            );
+        }
     }
 
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn filestream_native_seek(
+pub unsafe extern "C-unwind" fn filestream_native_seek(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -557,10 +572,15 @@ pub unsafe extern "C" fn filestream_native_seek(
     let origin = unsafe { (*args.add(2)).as_i32() };
 
     let seek_from = match origin {
-        0 => SeekFrom::Start(offset.max(0) as u64),
+        0 => {
+            if offset < 0 {
+                return SolixCValue::i64_val(-1);
+            }
+            SeekFrom::Start(offset as u64)
+        }
         1 => SeekFrom::Current(offset),
         2 => SeekFrom::End(offset),
-        _ => SeekFrom::Start(0),
+        _ => return SolixCValue::i64_val(-1),
     };
 
     let mut stream_table_guard = crate::lock_poison_safe(&STREAM_TABLE);
@@ -572,7 +592,7 @@ pub unsafe extern "C" fn filestream_native_seek(
     SolixCValue::i64_val(-1)
 }
 
-pub unsafe extern "C" fn filestream_native_tell(
+pub unsafe extern "C-unwind" fn filestream_native_tell(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -590,7 +610,7 @@ pub unsafe extern "C" fn filestream_native_tell(
     SolixCValue::i64_val(-1)
 }
 
-pub unsafe extern "C" fn filestream_native_length(
+pub unsafe extern "C-unwind" fn filestream_native_length(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -608,7 +628,7 @@ pub unsafe extern "C" fn filestream_native_length(
     SolixCValue::i64_val(-1)
 }
 
-pub unsafe extern "C" fn filestream_native_flush(
+pub unsafe extern "C-unwind" fn filestream_native_flush(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,

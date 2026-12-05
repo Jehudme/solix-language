@@ -256,7 +256,7 @@ public class List<T> implements IList<T>, ICollection<T>, IIterable<T>, IStringa
     }
 
     public List<T> sub_list(int32 start_index, int32 count_to_take) {
-        if (start_index < 0 || count_to_take < 0 || start_index + count_to_take > this.count) {
+        if (start_index < 0 || count_to_take < 0 || start_index > this.count || count_to_take > this.count - start_index) {
             throw new IndexOutOfBoundsException("sub_list range out of bounds", start_index, 0, this.count);
         }
         List<T> sub_result = new List<T>(count_to_take);
@@ -398,11 +398,11 @@ public class List<T> implements IList<T>, ICollection<T>, IIterable<T>, IStringa
         int32 scan_index = 0;
         while (scan_index < this.count) {
             if (predicate(this.data[scan_index])) {
-                return Optional::of(this.data[scan_index]);
+                return new Optional<T>(this.data[scan_index]);
             }
             scan_index = scan_index + 1;
         }
-        return Optional::empty();
+        return new Optional<T>();
     }
 
     public void sort(int32(*)(T, T) comparator) {
