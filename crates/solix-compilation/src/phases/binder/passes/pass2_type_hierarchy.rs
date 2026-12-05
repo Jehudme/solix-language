@@ -1504,7 +1504,15 @@ pub fn execute_pass2_type_hierarchy(
                         symbol_table,
                     );
 
-                    if let Some(unres) = return_type.first_unresolved_name()
+                    // `extern` generic classes retain non-public helper methods in `.slxp`
+                    // API headers for monomorphization, which may reference unexported
+                    // package-private implementation types from the originating package.
+                    let is_extern_internal_method =
+                        class_declaration.modifiers.contains(&Modifier::Extern)
+                            && !method_declaration.modifiers.contains(&Modifier::Public)
+                            && !method_declaration.modifiers.contains(&Modifier::Protected);
+                    if !is_extern_internal_method
+                        && let Some(unres) = return_type.first_unresolved_name()
                         && !class_generic_names.contains(unres)
                         && !method_generic_names.contains(unres)
                     {
@@ -1540,7 +1548,8 @@ pub fn execute_pass2_type_hierarchy(
                                     span: parameter.span.to_source_span(),
                                 });
                             }
-                            if let Some(unres) = p_type.first_unresolved_name()
+                            if !is_extern_internal_method
+                                && let Some(unres) = p_type.first_unresolved_name()
                                 && !class_generic_names.contains(unres)
                                 && !method_generic_names.contains(unres)
                             {
