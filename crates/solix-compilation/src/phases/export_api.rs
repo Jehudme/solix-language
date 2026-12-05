@@ -230,10 +230,22 @@ impl<'a> ApiExportContext<'a> {
             .map(|parameter| {
                 let type_string = self.format_type_annotation(&parameter.param_type, false);
                 let name_string = get_span_text(parameter.name_span, self.source_text);
+                let default_suffix = parameter
+                    .default_value
+                    .as_ref()
+                    .map(|default_expr| {
+                        let default_text = get_span_text(default_expr.span(), self.source_text);
+                        if default_text.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" = {default_text}")
+                        }
+                    })
+                    .unwrap_or_default();
                 if parameter.is_variadic {
-                    format!("{type_string}... {name_string}")
+                    format!("{type_string}... {name_string}{default_suffix}")
                 } else {
-                    format!("{type_string} {name_string}")
+                    format!("{type_string} {name_string}{default_suffix}")
                 }
             })
             .collect::<Vec<_>>()
@@ -491,7 +503,10 @@ fn emit_class_header(
                 output_buffer.push_str(&format!("{field_type_str} {field_name_str};\n"));
             }
             ClassMember::Method(method_declaration) => {
-                if !is_debug && method_declaration.modifiers.contains(&Modifier::Private) {
+                if !is_debug
+                    && !is_generic_class
+                    && method_declaration.modifiers.contains(&Modifier::Private)
+                {
                     continue;
                 }
                 let method_name = get_span_text(method_declaration.name_span, source_code);
@@ -563,7 +578,21 @@ fn emit_class_header(
                     export_ctx.format_parameters(&constructor_declaration.parameters);
                 if is_generic_class {
                     let body_str = get_span_text(constructor_declaration.body.span, source_code);
-                    output_buffer.push_str(&format!("{class_name}({parameters_str}) {body_str}\n"));
+                    let super_str = constructor_declaration
+                        .super_call_args
+                        .as_ref()
+                        .map(|args| {
+                            let args_text = args
+                                .iter()
+                                .map(|arg| get_span_text(arg.span(), source_code))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!(" : super({args_text})")
+                        })
+                        .unwrap_or_default();
+                    output_buffer.push_str(&format!(
+                        "{class_name}({parameters_str}){super_str} {body_str}\n"
+                    ));
                 } else {
                     output_buffer.push_str(&format!("{class_name}({parameters_str});\n"));
                 }
@@ -584,7 +613,7 @@ fn emit_class_header(
                 append_declaration_modifiers(
                     output_buffer,
                     &operator_declaration.modifiers,
-                    &[Modifier::Public, Modifier::Protected, Modifier::Static],
+                    &[Modifier::Public, Modifier::Inline],
                 );
                 let return_type_str =
                     export_ctx.format_type_annotation(&operator_declaration.return_type, false);
@@ -605,7 +634,16 @@ fn emit_class_header(
                     emit_enum_header(output_buffer, enum_declaration, "", source_code);
                 }
             }
-            ClassMember::Class(_) | ClassMember::Interface(_) => {}
+            ClassMember::Class(nested_class) => {
+                if nested_class.modifiers.contains(&Modifier::Public) {
+                    emit_class_header(output_buffer, nested_class, "", export_ctx);
+                }
+            }
+            ClassMember::Interface(nested_interface) => {
+                if nested_interface.modifiers.contains(&Modifier::Public) {
+                    emit_interface_header(output_buffer, nested_interface, "", export_ctx);
+                }
+            }
         }
     }
 

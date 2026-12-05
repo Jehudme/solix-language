@@ -159,3 +159,182 @@ fn test_case_4_8_raylib_value_type_structural_equality() {
     let (res, _) = compile_and_run(code);
     assert_eq!(res, Value::I32(0));
 }
+
+#[test]
+fn test_index_operator_get_set_and_compound_assignment() {
+    let code = r#"
+        class IntBox {
+            public int32[] items;
+            public IntBox() {
+                this.items = new int32[4];
+            }
+            public int32 operator[](int32 index) {
+                return this.items[index];
+            }
+            public void operator[](int32 index, int32 value) {
+                this.items[index] = value;
+            }
+        }
+
+        class StringLookup {
+            public int32 alpha;
+            public int32 beta;
+            public StringLookup() {
+                this.alpha = 10;
+                this.beta = 20;
+            }
+            public int32 operator[](string key) {
+                if (key == "alpha") return this.alpha;
+                if (key == "beta") return this.beta;
+                return -1;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                IntBox box = new IntBox();
+                box[0] = 40;
+                box[1] = 2;
+                box[1] += 8;
+                if (box[0] != 40) return 1;
+                if (box[1] != 10) return 2;
+
+                StringLookup lookup = new StringLookup();
+                if (lookup["alpha"] != 10) return 3;
+                if (lookup["beta"] != 20) return 4;
+                if (lookup["missing"] != -1) return 5;
+                return 0;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(0));
+}
+
+#[test]
+fn test_unary_bitwise_overloaded_rhs_and_inherited_operators() {
+    let code = r#"
+        class BaseMask {
+            public int32 bits;
+            public BaseMask(int32 bits) { this.bits = bits; }
+            public BaseMask operator&(BaseMask other) {
+                return new BaseMask(this.bits & other.bits);
+            }
+            public BaseMask operator|(BaseMask other) {
+                return new BaseMask(this.bits | other.bits);
+            }
+            public BaseMask operator~() {
+                return new BaseMask(~this.bits);
+            }
+            public bool operator!() {
+                return this.bits == 0;
+            }
+            public BaseMask operator-() {
+                return new BaseMask(-this.bits);
+            }
+            public BaseMask operator++() {
+                this.bits = this.bits + 1;
+                return this;
+            }
+        }
+
+        class ChildMask extends BaseMask {
+            public ChildMask(int32 bits) : super(bits) {}
+            public int32 operator*(int32 scale) {
+                return this.bits * scale;
+            }
+            public int32 operator*(ChildMask other) {
+                return this.bits * other.bits;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                BaseMask left = new BaseMask(6);
+                BaseMask right = new BaseMask(3);
+                BaseMask combined = (left & right) | new BaseMask(8);
+                if (combined.bits != 10) return 1;
+
+                BaseMask zero = new BaseMask(0);
+                if (!zero != true) return 2;
+                if (!left != false) return 3;
+
+                BaseMask neg = -left;
+                if (neg.bits != -6) return 4;
+
+                BaseMask inv = ~zero;
+                if (inv.bits != -1) return 5;
+
+                ++left;
+                if (left.bits != 7) return 6;
+
+                ChildMask child = new ChildMask(5);
+                if (child * 3 != 15) return 7;
+                if (child * new ChildMask(4) != 20) return 8;
+                BaseMask inherited = child & right;
+                if (inherited.bits != 1) return 9;
+                return 0;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(0));
+}
+
+#[test]
+fn test_generic_class_index_operator() {
+    let code = r#"
+        class GenericBox<ItemType> {
+            public ItemType[] storage;
+            public GenericBox() {
+                this.storage = new ItemType[4];
+            }
+            public ItemType operator[](int32 index) {
+                return this.storage[index];
+            }
+            public void operator[](int32 index, ItemType value) {
+                this.storage[index] = value;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                GenericBox<int32> numbers = new GenericBox<int32>();
+                numbers[2] = 77;
+                return numbers[2] == 77 ? 0 : 1;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(0));
+}
+
+#[test]
+fn test_negative_operator_index_and_unary_arity_errors() {
+    let bad_index_arity = r#"
+        class BadBox {
+            public int32 operator[]() { return 0; }
+        }
+    "#;
+    assert_compile_error(bad_index_arity, "E0220");
+
+    let bad_unary_arity = r#"
+        class BadUnary {
+            public bool operator!(BadUnary other) { return false; }
+        }
+    "#;
+    assert_compile_error(bad_unary_arity, "E0220");
+
+    let non_indexable = r#"
+        class Plain {
+            public int32 value;
+        }
+        class Main {
+            public static int32 main() {
+                Plain item = new Plain();
+                return item[0];
+            }
+        }
+    "#;
+    assert_compile_error(non_indexable, "E0221");
+}

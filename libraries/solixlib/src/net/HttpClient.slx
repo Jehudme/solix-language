@@ -138,9 +138,21 @@ public class HttpClient {
             throw new NetworkException("[E0333] Unsupported URL scheme in HttpClient (expected http://): " + trimmed_url.data);
         }
 
+        int32 frag_pos = target_url.index_of('#');
+        if (frag_pos >= 0) {
+            target_url = target_url.substring(0, frag_pos);
+        }
         int32 slash_pos = target_url.index_of('/');
-        String host_port = (slash_pos > 0) ? target_url.substring(0, slash_pos) : target_url;
-        String path = (slash_pos > 0) ? target_url.substring(slash_pos, target_url.length() - slash_pos) : new String("/");
+        int32 query_pos = target_url.index_of('?');
+        String host_port = target_url;
+        String path = new String("/");
+        if (slash_pos > 0) {
+            host_port = target_url.substring(0, slash_pos);
+            path = target_url.substring(slash_pos, target_url.length() - slash_pos);
+        } else if (query_pos > 0) {
+            host_port = target_url.substring(0, query_pos);
+            path = new String("/" + target_url.substring(query_pos, target_url.length() - query_pos).data);
+        }
 
         if (host_port.is_empty()) {
             throw new NetworkException("[E0333] Network operation failed on socket: missing host in url " + url.data);
@@ -166,7 +178,11 @@ public class HttpClient {
                 String header_key = header_keys.get(header_index);
                 String header_val = custom_headers.get(header_key);
                 if (header_key != null && header_val != null) {
-                    if (header_key.to_lower().equals(new String("content-length"))) {
+                    String lower_key = header_key.to_lower();
+                    if (lower_key.equals(new String("host")) || lower_key.equals(new String("connection"))) {
+                        continue;
+                    }
+                    if (lower_key.equals(new String("content-length"))) {
                         has_content_length = true;
                     }
                     request_builder.append(header_key);

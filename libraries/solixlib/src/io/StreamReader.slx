@@ -35,20 +35,22 @@ public class StreamReader {
         if (this.closed_flag) {
             throw new IOException("Reader is closed");
         }
-        StringBuilder content_builder = new StringBuilder();
+        MemoryStream byte_buffer = new MemoryStream(256);
         while (true) {
-            int32 current_char = this.buffered_reader.read();
-            if (current_char == -1) {
+            int32 current_byte = this.buffered_reader.read();
+            if (current_byte == -1) {
                 break;
             }
-            content_builder.append_char((char)current_char);
+            byte_buffer.write_byte(current_byte);
         }
-        return content_builder.to_string();
+        return String::from_utf8_bytes(byte_buffer.to_array());
     }
 
     public void close() {
         if (!this.closed_flag) {
-            this.buffered_reader.close();
+            if (this.buffered_reader != null) {
+                this.buffered_reader.close();
+            }
             this.closed_flag = true;
         }
     }

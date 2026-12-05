@@ -124,6 +124,25 @@ pub fn document_symbols(snapshot: &AnalysisSnapshot) -> Option<DocumentSymbolRes
                                 deprecated: None,
                             });
                         }
+                        ClassMember::Operator(op_decl) => {
+                            let op_name = format!(
+                                "operator{}",
+                                get_span_text(&snapshot.source_text, op_decl.operator_span)
+                            );
+                            let op_range = span_to_range(&snapshot.source_text, op_decl.span);
+                            let op_sel =
+                                span_to_range(&snapshot.source_text, op_decl.operator_span);
+                            children.push(DocumentSymbol {
+                                name: op_name,
+                                detail: Some("operator".to_string()),
+                                kind: SymbolKind::OPERATOR,
+                                tags: None,
+                                range: op_range,
+                                selection_range: op_sel,
+                                children: None,
+                                deprecated: None,
+                            });
+                        }
                         _ => {}
                     }
                 }
@@ -250,18 +269,40 @@ pub fn workspace_symbols(
     let mut results = Vec::new();
     let query_lower = query.to_lowercase();
 
+    let mut seen_keys = std::collections::HashSet::new();
+
     for snapshot in workspace.all_snapshots() {
         if let Some(semantic) = &snapshot.last_good_semantic {
+            let local_ids: std::collections::HashSet<_> = semantic
+                .symbol_table
+                .local_symbols
+                .iter()
+                .map(|local| local.symbol_id)
+                .collect();
+
             for symbol in &semantic.symbol_table.symbols {
-                if query_lower.is_empty()
+                if symbol.source_id != snapshot.source_id
+                    || local_ids.contains(&symbol.id)
+                    || crate::completion::is_internal_synthetic_symbol(&symbol.name)
+                {
+                    continue;
+                }
+                if (query_lower.is_empty()
                     || symbol.name.to_lowercase().contains(&query_lower)
                     || symbol
                         .fully_qualified_name
                         .to_lowercase()
-                        .contains(&query_lower)
+                        .contains(&query_lower))
+                    && seen_keys.insert((
+                        symbol.source_id,
+                        symbol.span,
+                        symbol.fully_qualified_name.clone(),
+                    ))
                 {
                     let kind = match &symbol.symbol_type {
                         solix_common::types::Type::Class { .. } => SymbolKind::CLASS,
+                        solix_common::types::Type::Interface { .. } => SymbolKind::INTERFACE,
+                        solix_common::types::Type::Enum { .. } => SymbolKind::ENUM,
                         solix_common::types::Type::FunctionPointer { .. } => SymbolKind::METHOD,
                         _ => SymbolKind::FIELD,
                     };

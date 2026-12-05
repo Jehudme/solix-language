@@ -5,7 +5,11 @@
 
 use solix_ffi::{SolixCValue, SolixVmContext, solix_export};
 use std::ffi::{
-    CStr, CString, c_char, c_int, c_longlong, c_short, c_uint, c_ulonglong, c_ushort, c_void,
+    CStr, CString, c_char, c_int, c_long, c_longlong, c_short, c_uint, c_ulong, c_ulonglong, c_ushort, c_void,
+};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 // ===========================================================================
@@ -668,7 +672,8 @@ unsafe fn writeback_vector2(vm_context: *mut c_void, addr: u32, val: &C_Vector2)
 
 unsafe fn pack_vector2(vm_context: *mut c_void, val: C_Vector2) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Vector2");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Vector2");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Vector2") };
     let addr = ctx.alloc_object(class_vtable_id, 2);
     if addr > 0 {
         writeback_vector2(vm_context, addr, &val);
@@ -695,7 +700,8 @@ unsafe fn writeback_vector3(vm_context: *mut c_void, addr: u32, val: &C_Vector3)
 
 unsafe fn pack_vector3(vm_context: *mut c_void, val: C_Vector3) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Vector3");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Vector3");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Vector3") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_vector3(vm_context, addr, &val);
@@ -724,7 +730,8 @@ unsafe fn writeback_vector4(vm_context: *mut c_void, addr: u32, val: &C_Vector4)
 
 unsafe fn pack_vector4(vm_context: *mut c_void, val: C_Vector4) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Vector4");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Vector4");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Vector4") };
     let addr = ctx.alloc_object(class_vtable_id, 4);
     if addr > 0 {
         writeback_vector4(vm_context, addr, &val);
@@ -766,7 +773,8 @@ unsafe fn writeback_matrix(vm_context: *mut c_void, addr: u32, val: &C_Matrix) {
 
 unsafe fn pack_matrix(vm_context: *mut c_void, val: C_Matrix) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Matrix");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Matrix");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Matrix") };
     let addr = ctx.alloc_object(class_vtable_id, 16);
     if addr > 0 {
         writeback_matrix(vm_context, addr, &val);
@@ -808,7 +816,8 @@ unsafe fn writeback_color(vm_context: *mut c_void, addr: u32, val: &C_Color) {
 
 unsafe fn pack_color(vm_context: *mut c_void, val: C_Color) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Color");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Color");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Color") };
     let addr = ctx.alloc_object(class_vtable_id, 4);
     if addr > 0 {
         writeback_color(vm_context, addr, &val);
@@ -838,7 +847,8 @@ unsafe fn writeback_rectangle(vm_context: *mut c_void, addr: u32, val: &C_Rectan
 
 unsafe fn pack_rectangle(vm_context: *mut c_void, val: C_Rectangle) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Rectangle");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Rectangle");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Rectangle") };
     let addr = ctx.alloc_object(class_vtable_id, 4);
     if addr > 0 {
         writeback_rectangle(vm_context, addr, &val);
@@ -869,7 +879,8 @@ unsafe fn writeback_image(vm_context: *mut c_void, addr: u32, val: &C_Image) {
 
 unsafe fn pack_image(vm_context: *mut c_void, val: C_Image) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Image");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Image");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Image") };
     let addr = ctx.alloc_object(class_vtable_id, 5);
     if addr > 0 {
         writeback_image(vm_context, addr, &val);
@@ -901,7 +912,8 @@ unsafe fn writeback_texture(vm_context: *mut c_void, addr: u32, val: &C_Texture)
 
 unsafe fn pack_texture(vm_context: *mut c_void, val: C_Texture) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Texture");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Texture");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Texture") };
     let addr = ctx.alloc_object(class_vtable_id, 5);
     if addr > 0 {
         writeback_texture(vm_context, addr, &val);
@@ -943,7 +955,8 @@ unsafe fn writeback_render_texture(vm_context: *mut c_void, addr: u32, val: &C_R
 
 unsafe fn pack_render_texture(vm_context: *mut c_void, val: C_RenderTexture) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("RenderTexture");
+    let q_vtable = ctx.get_class_vtable_id("raylib::RenderTexture");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("RenderTexture") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_render_texture(vm_context, addr, &val);
@@ -980,7 +993,8 @@ unsafe fn writeback_n_patch_info(vm_context: *mut c_void, addr: u32, val: &C_NPa
 
 unsafe fn pack_n_patch_info(vm_context: *mut c_void, val: C_NPatchInfo) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("NPatchInfo");
+    let q_vtable = ctx.get_class_vtable_id("raylib::NPatchInfo");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("NPatchInfo") };
     let addr = ctx.alloc_object(class_vtable_id, 6);
     if addr > 0 {
         writeback_n_patch_info(vm_context, addr, &val);
@@ -1019,7 +1033,8 @@ unsafe fn writeback_glyph_info(vm_context: *mut c_void, addr: u32, val: &C_Glyph
 
 unsafe fn pack_glyph_info(vm_context: *mut c_void, val: C_GlyphInfo) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("GlyphInfo");
+    let q_vtable = ctx.get_class_vtable_id("raylib::GlyphInfo");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("GlyphInfo") };
     let addr = ctx.alloc_object(class_vtable_id, 5);
     if addr > 0 {
         writeback_glyph_info(vm_context, addr, &val);
@@ -1058,7 +1073,8 @@ unsafe fn writeback_font(vm_context: *mut c_void, addr: u32, val: &C_Font) {
 
 unsafe fn pack_font(vm_context: *mut c_void, val: C_Font) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Font");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Font");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Font") };
     let addr = ctx.alloc_object(class_vtable_id, 6);
     if addr > 0 {
         writeback_font(vm_context, addr, &val);
@@ -1109,7 +1125,8 @@ unsafe fn writeback_camera3d(vm_context: *mut c_void, addr: u32, val: &C_Camera3
 
 unsafe fn pack_camera3d(vm_context: *mut c_void, val: C_Camera3D) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Camera3D");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Camera3D");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Camera3D") };
     let addr = ctx.alloc_object(class_vtable_id, 5);
     if addr > 0 {
         writeback_camera3d(vm_context, addr, &val);
@@ -1152,7 +1169,8 @@ unsafe fn writeback_camera2d(vm_context: *mut c_void, addr: u32, val: &C_Camera2
 
 unsafe fn pack_camera2d(vm_context: *mut c_void, val: C_Camera2D) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Camera2D");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Camera2D");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Camera2D") };
     let addr = ctx.alloc_object(class_vtable_id, 4);
     if addr > 0 {
         writeback_camera2d(vm_context, addr, &val);
@@ -1194,7 +1212,8 @@ unsafe fn writeback_mesh(vm_context: *mut c_void, addr: u32, val: &C_Mesh) {
 
 unsafe fn pack_mesh(vm_context: *mut c_void, val: C_Mesh) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Mesh");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Mesh");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Mesh") };
     let addr = ctx.alloc_object(class_vtable_id, 16);
     if addr > 0 {
         writeback_mesh(vm_context, addr, &val);
@@ -1234,7 +1253,8 @@ unsafe fn writeback_shader(vm_context: *mut c_void, addr: u32, val: &C_Shader) {
 
 unsafe fn pack_shader(vm_context: *mut c_void, val: C_Shader) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Shader");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Shader");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Shader") };
     let addr = ctx.alloc_object(class_vtable_id, 2);
     if addr > 0 {
         writeback_shader(vm_context, addr, &val);
@@ -1273,7 +1293,8 @@ unsafe fn writeback_material_map(vm_context: *mut c_void, addr: u32, val: &C_Mat
 
 unsafe fn pack_material_map(vm_context: *mut c_void, val: C_MaterialMap) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("MaterialMap");
+    let q_vtable = ctx.get_class_vtable_id("raylib::MaterialMap");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("MaterialMap") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_material_map(vm_context, addr, &val);
@@ -1303,12 +1324,12 @@ unsafe fn writeback_material(vm_context: *mut c_void, addr: u32, val: &C_Materia
     }
     ctx.write_field_u64_by_index(addr, 1, val.maps as usize as u64);
     let existing_arr_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
-    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 4 { existing_arr_2 } else { ctx.alloc_array(4, 0) };
+    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 4 { existing_arr_2 } else { ctx.alloc_array(4, 9) };
     if arr_addr_2 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_2, elem_idx, (val.params[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_2 == 0 {
+        if arr_addr_2 != existing_arr_2 {
             ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
         }
     }
@@ -1316,7 +1337,8 @@ unsafe fn writeback_material(vm_context: *mut c_void, addr: u32, val: &C_Materia
 
 unsafe fn pack_material(vm_context: *mut c_void, val: C_Material) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Material");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Material");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Material") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_material(vm_context, addr, &val);
@@ -1369,7 +1391,8 @@ unsafe fn writeback_transform(vm_context: *mut c_void, addr: u32, val: &C_Transf
 
 unsafe fn pack_transform(vm_context: *mut c_void, val: C_Transform) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Transform");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Transform");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Transform") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_transform(vm_context, addr, &val);
@@ -1405,7 +1428,8 @@ unsafe fn writeback_bone_info(vm_context: *mut c_void, addr: u32, val: &C_BoneIn
 
 unsafe fn pack_bone_info(vm_context: *mut c_void, val: C_BoneInfo) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("BoneInfo");
+    let q_vtable = ctx.get_class_vtable_id("raylib::BoneInfo");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("BoneInfo") };
     let addr = ctx.alloc_object(class_vtable_id, 2);
     if addr > 0 {
         writeback_bone_info(vm_context, addr, &val);
@@ -1438,7 +1462,8 @@ unsafe fn writeback_model_skeleton(vm_context: *mut c_void, addr: u32, val: &C_M
 
 unsafe fn pack_model_skeleton(vm_context: *mut c_void, val: C_ModelSkeleton) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("ModelSkeleton");
+    let q_vtable = ctx.get_class_vtable_id("raylib::ModelSkeleton");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("ModelSkeleton") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_model_skeleton(vm_context, addr, &val);
@@ -1484,7 +1509,8 @@ unsafe fn writeback_model(vm_context: *mut c_void, addr: u32, val: &C_Model) {
 
 unsafe fn pack_model(vm_context: *mut c_void, val: C_Model) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Model");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Model");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Model") };
     let addr = ctx.alloc_object(class_vtable_id, 9);
     if addr > 0 {
         writeback_model(vm_context, addr, &val);
@@ -1528,7 +1554,8 @@ unsafe fn writeback_model_animation(vm_context: *mut c_void, addr: u32, val: &C_
 
 unsafe fn pack_model_animation(vm_context: *mut c_void, val: C_ModelAnimation) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("ModelAnimation");
+    let q_vtable = ctx.get_class_vtable_id("raylib::ModelAnimation");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("ModelAnimation") };
     let addr = ctx.alloc_object(class_vtable_id, 4);
     if addr > 0 {
         writeback_model_animation(vm_context, addr, &val);
@@ -1574,7 +1601,8 @@ unsafe fn writeback_ray(vm_context: *mut c_void, addr: u32, val: &C_Ray) {
 
 unsafe fn pack_ray(vm_context: *mut c_void, val: C_Ray) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Ray");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Ray");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Ray") };
     let addr = ctx.alloc_object(class_vtable_id, 2);
     if addr > 0 {
         writeback_ray(vm_context, addr, &val);
@@ -1614,7 +1642,8 @@ unsafe fn writeback_ray_collision(vm_context: *mut c_void, addr: u32, val: &C_Ra
 
 unsafe fn pack_ray_collision(vm_context: *mut c_void, val: C_RayCollision) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("RayCollision");
+    let q_vtable = ctx.get_class_vtable_id("raylib::RayCollision");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("RayCollision") };
     let addr = ctx.alloc_object(class_vtable_id, 4);
     if addr > 0 {
         writeback_ray_collision(vm_context, addr, &val);
@@ -1654,7 +1683,8 @@ unsafe fn writeback_bounding_box(vm_context: *mut c_void, addr: u32, val: &C_Bou
 
 unsafe fn pack_bounding_box(vm_context: *mut c_void, val: C_BoundingBox) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("BoundingBox");
+    let q_vtable = ctx.get_class_vtable_id("raylib::BoundingBox");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("BoundingBox") };
     let addr = ctx.alloc_object(class_vtable_id, 2);
     if addr > 0 {
         writeback_bounding_box(vm_context, addr, &val);
@@ -1683,7 +1713,8 @@ unsafe fn writeback_wave(vm_context: *mut c_void, addr: u32, val: &C_Wave) {
 
 unsafe fn pack_wave(vm_context: *mut c_void, val: C_Wave) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Wave");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Wave");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Wave") };
     let addr = ctx.alloc_object(class_vtable_id, 5);
     if addr > 0 {
         writeback_wave(vm_context, addr, &val);
@@ -1715,7 +1746,8 @@ unsafe fn writeback_audio_stream(vm_context: *mut c_void, addr: u32, val: &C_Aud
 
 unsafe fn pack_audio_stream(vm_context: *mut c_void, val: C_AudioStream) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("AudioStream");
+    let q_vtable = ctx.get_class_vtable_id("raylib::AudioStream");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("AudioStream") };
     let addr = ctx.alloc_object(class_vtable_id, 5);
     if addr > 0 {
         writeback_audio_stream(vm_context, addr, &val);
@@ -1750,7 +1782,8 @@ unsafe fn writeback_sound(vm_context: *mut c_void, addr: u32, val: &C_Sound) {
 
 unsafe fn pack_sound(vm_context: *mut c_void, val: C_Sound) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Sound");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Sound");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Sound") };
     let addr = ctx.alloc_object(class_vtable_id, 2);
     if addr > 0 {
         writeback_sound(vm_context, addr, &val);
@@ -1785,7 +1818,8 @@ unsafe fn writeback_music(vm_context: *mut c_void, addr: u32, val: &C_Music) {
 
 unsafe fn pack_music(vm_context: *mut c_void, val: C_Music) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("Music");
+    let q_vtable = ctx.get_class_vtable_id("raylib::Music");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("Music") };
     let addr = ctx.alloc_object(class_vtable_id, 5);
     if addr > 0 {
         writeback_music(vm_context, addr, &val);
@@ -1816,22 +1850,22 @@ unsafe fn writeback_vr_device_info(vm_context: *mut c_void, addr: u32, val: &C_V
     ctx.write_field_u64_by_index(addr, 5, val.lensSeparationDistance.to_bits() as u64);
     ctx.write_field_u64_by_index(addr, 6, val.interpupillaryDistance.to_bits() as u64);
     let existing_arr_7 = ctx.read_field_u64_by_index(addr, 7) as u32;
-    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 4 { existing_arr_7 } else { ctx.alloc_array(4, 0) };
+    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 4 { existing_arr_7 } else { ctx.alloc_array(4, 9) };
     if arr_addr_7 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_7, elem_idx, (val.lensDistortionValues[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_7 == 0 {
+        if arr_addr_7 != existing_arr_7 {
             ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
         }
     }
     let existing_arr_8 = ctx.read_field_u64_by_index(addr, 8) as u32;
-    let arr_addr_8 = if existing_arr_8 > 0 && ctx.array_len(existing_arr_8) == 4 { existing_arr_8 } else { ctx.alloc_array(4, 0) };
+    let arr_addr_8 = if existing_arr_8 > 0 && ctx.array_len(existing_arr_8) == 4 { existing_arr_8 } else { ctx.alloc_array(4, 9) };
     if arr_addr_8 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_8, elem_idx, (val.chromaAbCorrection[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_8 == 0 {
+        if arr_addr_8 != existing_arr_8 {
             ctx.write_field_u64_by_index(addr, 8, arr_addr_8 as u64);
         }
     }
@@ -1839,7 +1873,8 @@ unsafe fn writeback_vr_device_info(vm_context: *mut c_void, addr: u32, val: &C_V
 
 unsafe fn pack_vr_device_info(vm_context: *mut c_void, val: C_VrDeviceInfo) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("VrDeviceInfo");
+    let q_vtable = ctx.get_class_vtable_id("raylib::VrDeviceInfo");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("VrDeviceInfo") };
     let addr = ctx.alloc_object(class_vtable_id, 9);
     if addr > 0 {
         writeback_vr_device_info(vm_context, addr, &val);
@@ -1881,7 +1916,7 @@ unsafe fn writeback_vr_stereo_config(vm_context: *mut c_void, addr: u32, val: &C
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
     let existing_arr_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
-    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 2 { existing_arr_0 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 2 { existing_arr_0 } else { ctx.alloc_array(2, 13) };
     if arr_addr_0 != 0 {
         for elem_idx in 0..2u32 {
             let existing_child = ctx.array_get_u64(arr_addr_0, elem_idx) as u32;
@@ -1892,12 +1927,12 @@ unsafe fn writeback_vr_stereo_config(vm_context: *mut c_void, addr: u32, val: &C
                 ctx.array_set_u64(arr_addr_0, elem_idx, child_addr as u64);
             }
         }
-        if existing_arr_0 == 0 {
+        if arr_addr_0 != existing_arr_0 {
             ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
         }
     }
     let existing_arr_1 = ctx.read_field_u64_by_index(addr, 1) as u32;
-    let arr_addr_1 = if existing_arr_1 > 0 && ctx.array_len(existing_arr_1) == 2 { existing_arr_1 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_1 = if existing_arr_1 > 0 && ctx.array_len(existing_arr_1) == 2 { existing_arr_1 } else { ctx.alloc_array(2, 13) };
     if arr_addr_1 != 0 {
         for elem_idx in 0..2u32 {
             let existing_child = ctx.array_get_u64(arr_addr_1, elem_idx) as u32;
@@ -1908,67 +1943,67 @@ unsafe fn writeback_vr_stereo_config(vm_context: *mut c_void, addr: u32, val: &C
                 ctx.array_set_u64(arr_addr_1, elem_idx, child_addr as u64);
             }
         }
-        if existing_arr_1 == 0 {
+        if arr_addr_1 != existing_arr_1 {
             ctx.write_field_u64_by_index(addr, 1, arr_addr_1 as u64);
         }
     }
     let existing_arr_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
-    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 2 { existing_arr_2 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 2 { existing_arr_2 } else { ctx.alloc_array(2, 9) };
     if arr_addr_2 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_2, elem_idx, (val.leftLensCenter[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_2 == 0 {
+        if arr_addr_2 != existing_arr_2 {
             ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
         }
     }
     let existing_arr_3 = ctx.read_field_u64_by_index(addr, 3) as u32;
-    let arr_addr_3 = if existing_arr_3 > 0 && ctx.array_len(existing_arr_3) == 2 { existing_arr_3 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_3 = if existing_arr_3 > 0 && ctx.array_len(existing_arr_3) == 2 { existing_arr_3 } else { ctx.alloc_array(2, 9) };
     if arr_addr_3 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_3, elem_idx, (val.rightLensCenter[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_3 == 0 {
+        if arr_addr_3 != existing_arr_3 {
             ctx.write_field_u64_by_index(addr, 3, arr_addr_3 as u64);
         }
     }
     let existing_arr_4 = ctx.read_field_u64_by_index(addr, 4) as u32;
-    let arr_addr_4 = if existing_arr_4 > 0 && ctx.array_len(existing_arr_4) == 2 { existing_arr_4 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_4 = if existing_arr_4 > 0 && ctx.array_len(existing_arr_4) == 2 { existing_arr_4 } else { ctx.alloc_array(2, 9) };
     if arr_addr_4 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_4, elem_idx, (val.leftScreenCenter[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_4 == 0 {
+        if arr_addr_4 != existing_arr_4 {
             ctx.write_field_u64_by_index(addr, 4, arr_addr_4 as u64);
         }
     }
     let existing_arr_5 = ctx.read_field_u64_by_index(addr, 5) as u32;
-    let arr_addr_5 = if existing_arr_5 > 0 && ctx.array_len(existing_arr_5) == 2 { existing_arr_5 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_5 = if existing_arr_5 > 0 && ctx.array_len(existing_arr_5) == 2 { existing_arr_5 } else { ctx.alloc_array(2, 9) };
     if arr_addr_5 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_5, elem_idx, (val.rightScreenCenter[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_5 == 0 {
+        if arr_addr_5 != existing_arr_5 {
             ctx.write_field_u64_by_index(addr, 5, arr_addr_5 as u64);
         }
     }
     let existing_arr_6 = ctx.read_field_u64_by_index(addr, 6) as u32;
-    let arr_addr_6 = if existing_arr_6 > 0 && ctx.array_len(existing_arr_6) == 2 { existing_arr_6 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_6 = if existing_arr_6 > 0 && ctx.array_len(existing_arr_6) == 2 { existing_arr_6 } else { ctx.alloc_array(2, 9) };
     if arr_addr_6 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_6, elem_idx, (val.scale[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_6 == 0 {
+        if arr_addr_6 != existing_arr_6 {
             ctx.write_field_u64_by_index(addr, 6, arr_addr_6 as u64);
         }
     }
     let existing_arr_7 = ctx.read_field_u64_by_index(addr, 7) as u32;
-    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 2 { existing_arr_7 } else { ctx.alloc_array(2, 0) };
+    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 2 { existing_arr_7 } else { ctx.alloc_array(2, 9) };
     if arr_addr_7 != 0 {
         for elem_idx in 0..2u32 {
             ctx.array_set_u64(arr_addr_7, elem_idx, (val.scaleIn[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_7 == 0 {
+        if arr_addr_7 != existing_arr_7 {
             ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
         }
     }
@@ -1976,7 +2011,8 @@ unsafe fn writeback_vr_stereo_config(vm_context: *mut c_void, addr: u32, val: &C
 
 unsafe fn pack_vr_stereo_config(vm_context: *mut c_void, val: C_VrStereoConfig) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("VrStereoConfig");
+    let q_vtable = ctx.get_class_vtable_id("raylib::VrStereoConfig");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("VrStereoConfig") };
     let addr = ctx.alloc_object(class_vtable_id, 8);
     if addr > 0 {
         writeback_vr_stereo_config(vm_context, addr, &val);
@@ -2064,7 +2100,8 @@ unsafe fn writeback_file_path_list(vm_context: *mut c_void, addr: u32, val: &C_F
 
 unsafe fn pack_file_path_list(vm_context: *mut c_void, val: C_FilePathList) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("FilePathList");
+    let q_vtable = ctx.get_class_vtable_id("raylib::FilePathList");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("FilePathList") };
     let addr = ctx.alloc_object(class_vtable_id, 2);
     if addr > 0 {
         writeback_file_path_list(vm_context, addr, &val);
@@ -2087,12 +2124,12 @@ unsafe fn writeback_automation_event(vm_context: *mut c_void, addr: u32, val: &C
     ctx.write_field_u64_by_index(addr, 0, val.frame as u64);
     ctx.write_field_u64_by_index(addr, 1, val.r#type as u64);
     let existing_arr_2 = ctx.read_field_u64_by_index(addr, 2) as u32;
-    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 4 { existing_arr_2 } else { ctx.alloc_array(4, 0) };
+    let arr_addr_2 = if existing_arr_2 > 0 && ctx.array_len(existing_arr_2) == 4 { existing_arr_2 } else { ctx.alloc_array(4, 3) };
     if arr_addr_2 != 0 {
         for elem_idx in 0..4u32 {
             ctx.array_set_u64(arr_addr_2, elem_idx, val.params[elem_idx as usize] as u64);
         }
-        if existing_arr_2 == 0 {
+        if arr_addr_2 != existing_arr_2 {
             ctx.write_field_u64_by_index(addr, 2, arr_addr_2 as u64);
         }
     }
@@ -2100,7 +2137,8 @@ unsafe fn writeback_automation_event(vm_context: *mut c_void, addr: u32, val: &C
 
 unsafe fn pack_automation_event(vm_context: *mut c_void, val: C_AutomationEvent) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("AutomationEvent");
+    let q_vtable = ctx.get_class_vtable_id("raylib::AutomationEvent");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("AutomationEvent") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_automation_event(vm_context, addr, &val);
@@ -2135,7 +2173,8 @@ unsafe fn writeback_automation_event_list(vm_context: *mut c_void, addr: u32, va
 
 unsafe fn pack_automation_event_list(vm_context: *mut c_void, val: C_AutomationEventList) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("AutomationEventList");
+    let q_vtable = ctx.get_class_vtable_id("raylib::AutomationEventList");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("AutomationEventList") };
     let addr = ctx.alloc_object(class_vtable_id, 3);
     if addr > 0 {
         writeback_automation_event_list(vm_context, addr, &val);
@@ -2164,12 +2203,12 @@ unsafe fn writeback_rl_vertex_buffer(vm_context: *mut c_void, addr: u32, val: &C
     ctx.write_field_u64_by_index(addr, 5, val.indices as usize as u64);
     ctx.write_field_u64_by_index(addr, 6, val.vaoId as u64);
     let existing_arr_7 = ctx.read_field_u64_by_index(addr, 7) as u32;
-    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 5 { existing_arr_7 } else { ctx.alloc_array(5, 0) };
+    let arr_addr_7 = if existing_arr_7 > 0 && ctx.array_len(existing_arr_7) == 5 { existing_arr_7 } else { ctx.alloc_array(5, 7) };
     if arr_addr_7 != 0 {
         for elem_idx in 0..5u32 {
             ctx.array_set_u64(arr_addr_7, elem_idx, val.vboId[elem_idx as usize] as u64);
         }
-        if existing_arr_7 == 0 {
+        if arr_addr_7 != existing_arr_7 {
             ctx.write_field_u64_by_index(addr, 7, arr_addr_7 as u64);
         }
     }
@@ -2177,7 +2216,8 @@ unsafe fn writeback_rl_vertex_buffer(vm_context: *mut c_void, addr: u32, val: &C
 
 unsafe fn pack_rl_vertex_buffer(vm_context: *mut c_void, val: C_rlVertexBuffer) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("rlVertexBuffer");
+    let q_vtable = ctx.get_class_vtable_id("raylib::rlVertexBuffer");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("rlVertexBuffer") };
     let addr = ctx.alloc_object(class_vtable_id, 8);
     if addr > 0 {
         writeback_rl_vertex_buffer(vm_context, addr, &val);
@@ -2218,7 +2258,8 @@ unsafe fn writeback_rl_draw_call(vm_context: *mut c_void, addr: u32, val: &C_rlD
 
 unsafe fn pack_rl_draw_call(vm_context: *mut c_void, val: C_rlDrawCall) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("rlDrawCall");
+    let q_vtable = ctx.get_class_vtable_id("raylib::rlDrawCall");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("rlDrawCall") };
     let addr = ctx.alloc_object(class_vtable_id, 4);
     if addr > 0 {
         writeback_rl_draw_call(vm_context, addr, &val);
@@ -2250,7 +2291,8 @@ unsafe fn writeback_rl_render_batch(vm_context: *mut c_void, addr: u32, val: &C_
 
 unsafe fn pack_rl_render_batch(vm_context: *mut c_void, val: C_rlRenderBatch) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("rlRenderBatch");
+    let q_vtable = ctx.get_class_vtable_id("raylib::rlRenderBatch");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("rlRenderBatch") };
     let addr = ctx.alloc_object(class_vtable_id, 6);
     if addr > 0 {
         writeback_rl_render_batch(vm_context, addr, &val);
@@ -2275,12 +2317,12 @@ unsafe fn writeback_float3(vm_context: *mut c_void, addr: u32, val: &C_float3) {
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
     let existing_arr_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
-    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 3 { existing_arr_0 } else { ctx.alloc_array(3, 0) };
+    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 3 { existing_arr_0 } else { ctx.alloc_array(3, 9) };
     if arr_addr_0 != 0 {
         for elem_idx in 0..3u32 {
             ctx.array_set_u64(arr_addr_0, elem_idx, (val.v[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_0 == 0 {
+        if arr_addr_0 != existing_arr_0 {
             ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
         }
     }
@@ -2288,7 +2330,8 @@ unsafe fn writeback_float3(vm_context: *mut c_void, addr: u32, val: &C_float3) {
 
 unsafe fn pack_float3(vm_context: *mut c_void, val: C_float3) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("float3");
+    let q_vtable = ctx.get_class_vtable_id("raylib::float3");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("float3") };
     let addr = ctx.alloc_object(class_vtable_id, 1);
     if addr > 0 {
         writeback_float3(vm_context, addr, &val);
@@ -2315,12 +2358,12 @@ unsafe fn writeback_float16(vm_context: *mut c_void, addr: u32, val: &C_float16)
     if addr == 0 { return; }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return; };
     let existing_arr_0 = ctx.read_field_u64_by_index(addr, 0) as u32;
-    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 16 { existing_arr_0 } else { ctx.alloc_array(16, 0) };
+    let arr_addr_0 = if existing_arr_0 > 0 && ctx.array_len(existing_arr_0) == 16 { existing_arr_0 } else { ctx.alloc_array(16, 9) };
     if arr_addr_0 != 0 {
         for elem_idx in 0..16u32 {
             ctx.array_set_u64(arr_addr_0, elem_idx, (val.v[elem_idx as usize] as f64).to_bits());
         }
-        if existing_arr_0 == 0 {
+        if arr_addr_0 != existing_arr_0 {
             ctx.write_field_u64_by_index(addr, 0, arr_addr_0 as u64);
         }
     }
@@ -2328,7 +2371,8 @@ unsafe fn writeback_float16(vm_context: *mut c_void, addr: u32, val: &C_float16)
 
 unsafe fn pack_float16(vm_context: *mut c_void, val: C_float16) -> u32 {
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };
-    let class_vtable_id = ctx.get_class_vtable_id("float16");
+    let q_vtable = ctx.get_class_vtable_id("raylib::float16");
+    let class_vtable_id = if q_vtable != 0 { q_vtable } else { ctx.get_class_vtable_id("float16") };
     let addr = ctx.alloc_object(class_vtable_id, 1);
     if addr > 0 {
         writeback_float16(vm_context, addr, &val);
@@ -2370,6 +2414,10 @@ unsafe fn writeback_camera(vm_context: *mut c_void, addr: u32, val: &C_Camera) {
 // ===========================================================================
 // Upstream Extern "C" Declarations
 // ===========================================================================
+static AUTOMATION_EVENT_LIST_PTR: AtomicUsize = AtomicUsize::new(0);
+static RL_RENDER_BATCH_PTR: AtomicUsize = AtomicUsize::new(0);
+static RL_SHADER_LOCS: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
+
 unsafe extern "C" {
     pub fn InitWindow(arg_0: c_int, arg_1: c_int, arg_2: *const c_char);
     pub fn CloseWindow();
@@ -2505,7 +2553,7 @@ unsafe extern "C" {
     pub fn IsFileExtension(arg_0: *const c_char, arg_1: *const c_char) -> bool;
     pub fn IsFileHidden(arg_0: *const c_char) -> bool;
     pub fn GetFileLength(arg_0: *const c_char) -> c_int;
-    pub fn GetFileModTime(arg_0: *const c_char) -> c_longlong;
+    pub fn GetFileModTime(arg_0: *const c_char) -> c_long;
     pub fn GetFileExtension(arg_0: *const c_char) -> *const c_char;
     pub fn GetFileName(arg_0: *const c_char) -> *const c_char;
     pub fn GetFileNameWithoutExt(arg_0: *const c_char) -> *const c_char;
@@ -3323,7 +3371,7 @@ pub unsafe extern "C-unwind" fn Raylib_InitWindow(
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     InitWindow((*args.add(0)).as_i32() as c_int, (*args.add(1)).as_i32() as c_int, str_ptr_2);
     SolixCValue::null()
 }
@@ -3563,10 +3611,19 @@ pub unsafe extern "C-unwind" fn Raylib_SetWindowIcons(
         }
         return SolixCValue::null();
     }
-    let image_addr_0 = (*args.add(0)).as_ref();
-    let mut image_mut_0 = unpack_image(vm_context, image_addr_0);
-    SetWindowIcons(&mut image_mut_0, (*args.add(1)).as_i32() as c_int);
-    writeback_image(vm_context, image_addr_0, &image_mut_0);
+    let arr_addr_0 = (*args.add(0)).as_ref();
+    let mut struct_vec_0: Vec<C_Image> = Vec::new();
+    if arr_addr_0 > 0 {
+        if let Some(ctx) = SolixVmContext::validate(vm_context) {
+            let total_count = ctx.array_len(arr_addr_0);
+            struct_vec_0.reserve_exact(total_count as usize);
+            for elem_idx in 0..total_count {
+                let child_addr = ctx.array_get_u64(arr_addr_0, elem_idx) as u32;
+                struct_vec_0.push(unpack_image(vm_context, child_addr));
+            }
+        }
+    }
+    SetWindowIcons(if struct_vec_0.is_empty() { std::ptr::null_mut() } else { struct_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int);
     SolixCValue::null()
 }
 
@@ -3589,7 +3646,7 @@ pub unsafe extern "C-unwind" fn Raylib_SetWindowTitle(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     SetWindowTitle(str_ptr_0);
     SolixCValue::null()
 }
@@ -3923,10 +3980,13 @@ pub unsafe extern "C-unwind" fn Raylib_GetMonitorName(
     }
     let call_result = GetMonitorName((*args.add(0)).as_i32() as c_int);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -3950,7 +4010,7 @@ pub unsafe extern "C-unwind" fn Raylib_SetClipboardText(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     SetClipboardText(str_ptr_0);
     SolixCValue::null()
 }
@@ -3964,10 +4024,13 @@ pub unsafe extern "C-unwind" fn Raylib_GetClipboardText(
 ) -> SolixCValue {
     let call_result = GetClipboardText();
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -4359,14 +4422,14 @@ pub unsafe extern "C-unwind" fn Raylib_LoadShader(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadShader(str_ptr_0, str_ptr_1);
     SolixCValue::from_ref(pack_shader(vm_context, call_result))
 }
@@ -4390,14 +4453,14 @@ pub unsafe extern "C-unwind" fn Raylib_LoadShaderFromMemory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadShaderFromMemory(str_ptr_0, str_ptr_1);
     SolixCValue::from_ref(pack_shader(vm_context, call_result))
 }
@@ -4438,7 +4501,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetShaderLocation(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetShaderLocation(unpack_shader(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -4462,7 +4525,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetShaderLocationAttrib(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetShaderLocationAttrib(unpack_shader(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -4864,7 +4927,7 @@ pub unsafe extern "C-unwind" fn Raylib_TakeScreenshot(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     TakeScreenshot(str_ptr_0);
     SolixCValue::null()
 }
@@ -4905,7 +4968,7 @@ pub unsafe extern "C-unwind" fn Raylib_OpenURL(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     OpenURL(str_ptr_0);
     SolixCValue::null()
 }
@@ -4946,7 +5009,7 @@ pub unsafe extern "C-unwind" fn Raylib_TraceLog(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     TraceLog((*args.add(0)).as_i32() as c_int, c"%s".as_ptr(), str_ptr_1);
     SolixCValue::null()
 }
@@ -5038,7 +5101,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFileData(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -5051,7 +5114,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFileData(
             }
         }
     }
-    let call_result = LoadFileData(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadFileData(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -5100,7 +5163,7 @@ pub unsafe extern "C-unwind" fn Raylib_SaveFileData(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = SaveFileData(str_ptr_0, (*args.add(1)).payload as usize as *mut c_void, (*args.add(2)).as_i32() as c_int);
     SolixCValue::from_bool(call_result)
 }
@@ -5136,8 +5199,8 @@ pub unsafe extern "C-unwind" fn Raylib_ExportDataAsCode(
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    let call_result = ExportDataAsCode(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int, str_ptr_2);
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
+    let call_result = ExportDataAsCode(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int, str_ptr_2);
     SolixCValue::from_bool(call_result)
 }
 
@@ -5160,13 +5223,17 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFileText(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadFileText(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
+    MemFree(call_result as *mut c_void);
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5178,20 +5245,6 @@ pub unsafe extern "C-unwind" fn Raylib_UnloadFileText(
     arg_count: u32,
     out_error: *mut SolixCValue,
 ) -> SolixCValue {
-    if args.is_null() || (arg_count as usize) < 1 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            ctx.set_error(out_error, "UnloadFileText expected 1 arguments");
-        }
-        return SolixCValue::null();
-    }
-    let str_addr_0 = (*args.add(0)).as_ref();
-    let str_keepalive_0: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_0).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    UnloadFileText(str_ptr_0);
     SolixCValue::null()
 }
 
@@ -5214,14 +5267,14 @@ pub unsafe extern "C-unwind" fn Raylib_SaveFileText(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = SaveFileText(str_ptr_0, str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -5313,14 +5366,14 @@ pub unsafe extern "C-unwind" fn Raylib_FileRename(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = FileRename(str_ptr_0, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5344,7 +5397,7 @@ pub unsafe extern "C-unwind" fn Raylib_FileRemove(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = FileRemove(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5368,14 +5421,14 @@ pub unsafe extern "C-unwind" fn Raylib_FileCopy(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = FileCopy(str_ptr_0, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5399,14 +5452,14 @@ pub unsafe extern "C-unwind" fn Raylib_FileMove(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = FileMove(str_ptr_0, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5430,21 +5483,21 @@ pub unsafe extern "C-unwind" fn Raylib_FileTextReplace(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_2 = (*args.add(2)).as_ref();
     let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = FileTextReplace(str_ptr_0, str_ptr_1, str_ptr_2);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5468,14 +5521,14 @@ pub unsafe extern "C-unwind" fn Raylib_FileTextFindIndex(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = FileTextFindIndex(str_ptr_0, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5499,7 +5552,7 @@ pub unsafe extern "C-unwind" fn Raylib_FileExists(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = FileExists(str_ptr_0);
     SolixCValue::from_bool(call_result)
 }
@@ -5523,7 +5576,7 @@ pub unsafe extern "C-unwind" fn Raylib_DirectoryExists(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = DirectoryExists(str_ptr_0);
     SolixCValue::from_bool(call_result)
 }
@@ -5547,14 +5600,14 @@ pub unsafe extern "C-unwind" fn Raylib_IsFileExtension(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = IsFileExtension(str_ptr_0, str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -5578,7 +5631,7 @@ pub unsafe extern "C-unwind" fn Raylib_IsFileHidden(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = IsFileHidden(str_ptr_0);
     SolixCValue::from_bool(call_result)
 }
@@ -5602,7 +5655,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetFileLength(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetFileLength(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5626,7 +5679,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetFileModTime(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetFileModTime(str_ptr_0);
     SolixCValue::from_i64(call_result as i64)
 }
@@ -5650,13 +5703,16 @@ pub unsafe extern "C-unwind" fn Raylib_GetFileExtension(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetFileExtension(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5680,13 +5736,16 @@ pub unsafe extern "C-unwind" fn Raylib_GetFileName(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetFileName(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5710,13 +5769,16 @@ pub unsafe extern "C-unwind" fn Raylib_GetFileNameWithoutExt(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetFileNameWithoutExt(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5740,13 +5802,16 @@ pub unsafe extern "C-unwind" fn Raylib_GetDirectoryPath(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetDirectoryPath(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5770,13 +5835,16 @@ pub unsafe extern "C-unwind" fn Raylib_GetPrevDirectoryPath(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetPrevDirectoryPath(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5790,10 +5858,13 @@ pub unsafe extern "C-unwind" fn Raylib_GetWorkingDirectory(
 ) -> SolixCValue {
     let call_result = GetWorkingDirectory();
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5807,10 +5878,13 @@ pub unsafe extern "C-unwind" fn Raylib_GetApplicationDirectory(
 ) -> SolixCValue {
     let call_result = GetApplicationDirectory();
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -5834,7 +5908,7 @@ pub unsafe extern "C-unwind" fn Raylib_MakeDirectory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = MakeDirectory(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5858,7 +5932,7 @@ pub unsafe extern "C-unwind" fn Raylib_ChangeDirectory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ChangeDirectory(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -5882,7 +5956,7 @@ pub unsafe extern "C-unwind" fn Raylib_IsPathFile(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = IsPathFile(str_ptr_0);
     SolixCValue::from_bool(call_result)
 }
@@ -5906,7 +5980,7 @@ pub unsafe extern "C-unwind" fn Raylib_IsPathDirectory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = IsPathDirectory(str_ptr_0);
     SolixCValue::from_bool(call_result)
 }
@@ -5930,7 +6004,7 @@ pub unsafe extern "C-unwind" fn Raylib_IsPathAbsolute(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = IsPathAbsolute(str_ptr_0);
     SolixCValue::from_bool(call_result)
 }
@@ -5954,7 +6028,7 @@ pub unsafe extern "C-unwind" fn Raylib_IsFileNameValid(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = IsFileNameValid(str_ptr_0);
     SolixCValue::from_bool(call_result)
 }
@@ -5978,7 +6052,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadDirectoryFiles(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadDirectoryFiles(str_ptr_0);
     SolixCValue::from_ref(pack_file_path_list(vm_context, call_result))
 }
@@ -6002,14 +6076,14 @@ pub unsafe extern "C-unwind" fn Raylib_LoadDirectoryFilesEx(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadDirectoryFilesEx(str_ptr_0, str_ptr_1, (*args.add(2)).as_bool());
     SolixCValue::from_ref(pack_file_path_list(vm_context, call_result))
 }
@@ -6089,7 +6163,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetDirectoryFileCount(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetDirectoryFileCount(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -6113,14 +6187,14 @@ pub unsafe extern "C-unwind" fn Raylib_GetDirectoryFileCountEx(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetDirectoryFileCountEx(str_ptr_0, str_ptr_1, (*args.add(2)).as_bool());
     SolixCValue::from_i32(call_result as i32)
 }
@@ -6162,7 +6236,7 @@ pub unsafe extern "C-unwind" fn Raylib_CompressData(
             }
         }
     }
-    let call_result = CompressData(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = CompressData(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() });
     if arr_addr_2 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_2);
@@ -6212,7 +6286,7 @@ pub unsafe extern "C-unwind" fn Raylib_DecompressData(
             }
         }
     }
-    let call_result = DecompressData(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = DecompressData(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() });
     if arr_addr_2 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_2);
@@ -6262,7 +6336,7 @@ pub unsafe extern "C-unwind" fn Raylib_EncodeDataBase64(
             }
         }
     }
-    let call_result = EncodeDataBase64(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = EncodeDataBase64(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() });
     if arr_addr_2 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_2);
@@ -6273,10 +6347,14 @@ pub unsafe extern "C-unwind" fn Raylib_EncodeDataBase64(
         }
     }
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
+    MemFree(call_result as *mut c_void);
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -6300,7 +6378,7 @@ pub unsafe extern "C-unwind" fn Raylib_DecodeDataBase64(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -6313,7 +6391,7 @@ pub unsafe extern "C-unwind" fn Raylib_DecodeDataBase64(
             }
         }
     }
-    let call_result = DecodeDataBase64(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = DecodeDataBase64(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -6351,7 +6429,7 @@ pub unsafe extern "C-unwind" fn Raylib_ComputeCRC32(
             }
         }
     }
-    let call_result = ComputeCRC32(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int);
+    let call_result = ComputeCRC32(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int);
     SolixCValue::from_i32(call_result as i32)
 }
 
@@ -6380,7 +6458,7 @@ pub unsafe extern "C-unwind" fn Raylib_ComputeMD5(
             }
         }
     }
-    let call_result = ComputeMD5(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int);
+    let call_result = ComputeMD5(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int);
     SolixCValue::from_i64(call_result as usize as i64)
 }
 
@@ -6409,7 +6487,7 @@ pub unsafe extern "C-unwind" fn Raylib_ComputeSHA1(
             }
         }
     }
-    let call_result = ComputeSHA1(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int);
+    let call_result = ComputeSHA1(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int);
     SolixCValue::from_i64(call_result as usize as i64)
 }
 
@@ -6438,7 +6516,7 @@ pub unsafe extern "C-unwind" fn Raylib_ComputeSHA256(
             }
         }
     }
-    let call_result = ComputeSHA256(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int);
+    let call_result = ComputeSHA256(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int);
     SolixCValue::from_i64(call_result as usize as i64)
 }
 
@@ -6461,7 +6539,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadAutomationEventList(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadAutomationEventList(str_ptr_0);
     SolixCValue::from_ref(pack_automation_event_list(vm_context, call_result))
 }
@@ -6502,7 +6580,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportAutomationEventList(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportAutomationEventList(unpack_automation_event_list(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -6520,10 +6598,17 @@ pub unsafe extern "C-unwind" fn Raylib_SetAutomationEventList(
         }
         return SolixCValue::null();
     }
-    let automation_event_list_addr_0 = (*args.add(0)).as_ref();
-    let mut automation_event_list_mut_0 = unpack_automation_event_list(vm_context, automation_event_list_addr_0);
-    SetAutomationEventList(&mut automation_event_list_mut_0);
-    writeback_automation_event_list(vm_context, automation_event_list_addr_0, &automation_event_list_mut_0);
+    let addr = (*args.add(0)).as_ref();
+    if addr == 0 {
+        SetAutomationEventList(std::ptr::null_mut());
+        let prev = AUTOMATION_EVENT_LIST_PTR.swap(0, Ordering::AcqRel);
+        if prev != 0 { drop(Box::from_raw(prev as *mut C_AutomationEventList)); }
+    } else {
+        let boxed_ptr = Box::into_raw(Box::new(unpack_automation_event_list(vm_context, addr)));
+        SetAutomationEventList(boxed_ptr);
+        let prev = AUTOMATION_EVENT_LIST_PTR.swap(boxed_ptr as usize, Ordering::AcqRel);
+        if prev != 0 && prev != boxed_ptr as usize { drop(Box::from_raw(prev as *mut C_AutomationEventList)); }
+    }
     SolixCValue::null()
 }
 
@@ -6705,10 +6790,13 @@ pub unsafe extern "C-unwind" fn Raylib_GetKeyName(
     }
     let call_result = GetKeyName((*args.add(0)).as_i32() as c_int);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -6762,10 +6850,13 @@ pub unsafe extern "C-unwind" fn Raylib_GetGamepadName(
     }
     let call_result = GetGamepadName((*args.add(0)).as_i32() as c_int);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -6902,7 +6993,7 @@ pub unsafe extern "C-unwind" fn Raylib_SetGamepadMappings(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = SetGamepadMappings(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -7482,7 +7573,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawLineStrip(
             }
         }
     }
-    DrawLineStrip(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
+    DrawLineStrip(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
     SolixCValue::null()
 }
 
@@ -7613,7 +7704,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawTriangleFan(
             }
         }
     }
-    DrawTriangleFan(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
+    DrawTriangleFan(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
     SolixCValue::null()
 }
 
@@ -7642,7 +7733,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawTriangleStrip(
             }
         }
     }
-    DrawTriangleStrip(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
+    DrawTriangleStrip(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
     SolixCValue::null()
 }
 
@@ -8215,7 +8306,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawSplineLinear(
             }
         }
     }
-    DrawSplineLinear(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    DrawSplineLinear(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
     SolixCValue::null()
 }
 
@@ -8244,7 +8335,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawSplineBasis(
             }
         }
     }
-    DrawSplineBasis(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    DrawSplineBasis(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
     SolixCValue::null()
 }
 
@@ -8273,7 +8364,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawSplineCatmullRom(
             }
         }
     }
-    DrawSplineCatmullRom(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    DrawSplineCatmullRom(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
     SolixCValue::null()
 }
 
@@ -8302,7 +8393,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawSplineBezierQuadratic(
             }
         }
     }
-    DrawSplineBezierQuadratic(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    DrawSplineBezierQuadratic(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
     SolixCValue::null()
 }
 
@@ -8331,7 +8422,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawSplineBezierCubic(
             }
         }
     }
-    DrawSplineBezierCubic(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    DrawSplineBezierCubic(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_f64() as f32, unpack_color(vm_context, (*args.add(3)).as_ref()));
     SolixCValue::null()
 }
 
@@ -8666,7 +8757,7 @@ pub unsafe extern "C-unwind" fn Raylib_CheckCollisionPointPoly(
             }
         }
     }
-    let call_result = CheckCollisionPointPoly(unpack_vector2(vm_context, (*args.add(0)).as_ref()), if arr_addr_1 > 0 { struct_vec_1.as_ptr() } else { std::ptr::null() }, (*args.add(2)).as_i32() as c_int);
+    let call_result = CheckCollisionPointPoly(unpack_vector2(vm_context, (*args.add(0)).as_ref()), if struct_vec_1.is_empty() { std::ptr::null() } else { struct_vec_1.as_ptr() }, (*args.add(2)).as_i32() as c_int);
     SolixCValue::from_bool(call_result)
 }
 
@@ -8726,7 +8817,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImage(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadImage(str_ptr_0);
     SolixCValue::from_ref(pack_image(vm_context, call_result))
 }
@@ -8750,7 +8841,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImageRaw(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadImageRaw(str_ptr_0, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, (*args.add(4)).as_i32() as c_int);
     SolixCValue::from_ref(pack_image(vm_context, call_result))
 }
@@ -8774,7 +8865,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImageAnim(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -8787,7 +8878,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImageAnim(
             }
         }
     }
-    let call_result = LoadImageAnim(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadImageAnim(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -8819,7 +8910,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImageAnimFromMemory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<u8> = Vec::new();
     if arr_addr_1 > 0 {
@@ -8844,7 +8935,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImageAnimFromMemory(
             }
         }
     }
-    let call_result = LoadImageAnimFromMemory(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int, if arr_addr_3 > 0 { prim_vec_3.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadImageAnimFromMemory(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int, if prim_vec_3.is_empty() { std::ptr::null_mut() } else { prim_vec_3.as_mut_ptr() });
     if arr_addr_3 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_3);
@@ -8876,7 +8967,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImageFromMemory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<u8> = Vec::new();
     if arr_addr_1 > 0 {
@@ -8889,7 +8980,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImageFromMemory(
             }
         }
     }
-    let call_result = LoadImageFromMemory(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int);
+    let call_result = LoadImageFromMemory(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int);
     SolixCValue::from_ref(pack_image(vm_context, call_result))
 }
 
@@ -8974,7 +9065,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportImage(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportImage(unpack_image(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -8998,7 +9089,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportImageToMemory(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_2 = (*args.add(2)).as_ref();
     let mut prim_vec_2: Vec<c_int> = Vec::new();
     if arr_addr_2 > 0 {
@@ -9011,7 +9102,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportImageToMemory(
             }
         }
     }
-    let call_result = ExportImageToMemory(unpack_image(vm_context, (*args.add(0)).as_ref()), str_ptr_1, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = ExportImageToMemory(unpack_image(vm_context, (*args.add(0)).as_ref()), str_ptr_1, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() });
     if arr_addr_2 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_2);
@@ -9043,7 +9134,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportImageAsCode(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportImageAsCode(unpack_image(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -9203,7 +9294,7 @@ pub unsafe extern "C-unwind" fn Raylib_GenImageText(
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GenImageText((*args.add(0)).as_i32() as c_int, (*args.add(1)).as_i32() as c_int, str_ptr_2);
     SolixCValue::from_ref(pack_image(vm_context, call_result))
 }
@@ -9278,7 +9369,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageText(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ImageText(str_ptr_0, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
     SolixCValue::from_ref(pack_image(vm_context, call_result))
 }
@@ -9302,7 +9393,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageTextEx(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ImageTextEx(unpack_font(vm_context, (*args.add(0)).as_ref()), str_ptr_1, (*args.add(2)).as_f64() as f32, (*args.add(3)).as_f64() as f32, unpack_color(vm_context, (*args.add(4)).as_ref()));
     SolixCValue::from_ref(pack_image(vm_context, call_result))
 }
@@ -9494,7 +9585,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageKernelConvolution(
             }
         }
     }
-    ImageKernelConvolution(&mut image_mut_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int);
+    ImageKernelConvolution(&mut image_mut_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int);
     writeback_image(vm_context, image_addr_0, &image_mut_0);
     SolixCValue::null()
 }
@@ -9861,7 +9952,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadImagePalette(
             }
         }
     }
-    let call_result = LoadImagePalette(unpack_image(vm_context, (*args.add(0)).as_ref()), (*args.add(1)).as_i32() as c_int, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadImagePalette(unpack_image(vm_context, (*args.add(0)).as_ref()), (*args.add(1)).as_i32() as c_int, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() });
     if arr_addr_2 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_2);
@@ -10089,7 +10180,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageDrawLineStrip(
             }
         }
     }
-    ImageDrawLineStrip(&mut image_mut_0, if arr_addr_1 > 0 { struct_vec_1.as_ptr() } else { std::ptr::null() }, (*args.add(2)).as_i32() as c_int, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    ImageDrawLineStrip(&mut image_mut_0, if struct_vec_1.is_empty() { std::ptr::null() } else { struct_vec_1.as_ptr() }, (*args.add(2)).as_i32() as c_int, unpack_color(vm_context, (*args.add(3)).as_ref()));
     writeback_image(vm_context, image_addr_0, &image_mut_0);
     SolixCValue::null()
 }
@@ -10181,7 +10272,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageDrawTriangleFan(
             }
         }
     }
-    ImageDrawTriangleFan(&mut image_mut_0, if arr_addr_1 > 0 { struct_vec_1.as_ptr() } else { std::ptr::null() }, (*args.add(2)).as_i32() as c_int, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    ImageDrawTriangleFan(&mut image_mut_0, if struct_vec_1.is_empty() { std::ptr::null() } else { struct_vec_1.as_ptr() }, (*args.add(2)).as_i32() as c_int, unpack_color(vm_context, (*args.add(3)).as_ref()));
     writeback_image(vm_context, image_addr_0, &image_mut_0);
     SolixCValue::null()
 }
@@ -10213,7 +10304,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageDrawTriangleStrip(
             }
         }
     }
-    ImageDrawTriangleStrip(&mut image_mut_0, if arr_addr_1 > 0 { struct_vec_1.as_ptr() } else { std::ptr::null() }, (*args.add(2)).as_i32() as c_int, unpack_color(vm_context, (*args.add(3)).as_ref()));
+    ImageDrawTriangleStrip(&mut image_mut_0, if struct_vec_1.is_empty() { std::ptr::null() } else { struct_vec_1.as_ptr() }, (*args.add(2)).as_i32() as c_int, unpack_color(vm_context, (*args.add(3)).as_ref()));
     writeback_image(vm_context, image_addr_0, &image_mut_0);
     SolixCValue::null()
 }
@@ -10559,7 +10650,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageDrawText(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     ImageDrawText(&mut image_mut_0, str_ptr_1, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, (*args.add(4)).as_i32() as c_int, unpack_color(vm_context, (*args.add(5)).as_ref()));
     writeback_image(vm_context, image_addr_0, &image_mut_0);
     SolixCValue::null()
@@ -10586,7 +10677,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageDrawTextEx(
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     ImageDrawTextEx(&mut image_mut_0, unpack_font(vm_context, (*args.add(1)).as_ref()), str_ptr_2, unpack_vector2(vm_context, (*args.add(3)).as_ref()), (*args.add(4)).as_f64() as f32, (*args.add(5)).as_f64() as f32, unpack_color(vm_context, (*args.add(6)).as_ref()));
     writeback_image(vm_context, image_addr_0, &image_mut_0);
     SolixCValue::null()
@@ -10613,7 +10704,7 @@ pub unsafe extern "C-unwind" fn Raylib_ImageDrawTextPro(
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     ImageDrawTextPro(&mut image_mut_0, unpack_font(vm_context, (*args.add(1)).as_ref()), str_ptr_2, unpack_vector2(vm_context, (*args.add(3)).as_ref()), unpack_vector2(vm_context, (*args.add(4)).as_ref()), (*args.add(5)).as_f64() as f32, (*args.add(6)).as_f64() as f32, (*args.add(7)).as_f64() as f32, unpack_color(vm_context, (*args.add(8)).as_ref()));
     writeback_image(vm_context, image_addr_0, &image_mut_0);
     SolixCValue::null()
@@ -10638,7 +10729,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadTexture(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadTexture(str_ptr_0);
     SolixCValue::from_ref(pack_texture(vm_context, call_result))
 }
@@ -11288,7 +11379,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFont(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadFont(str_ptr_0);
     SolixCValue::from_ref(pack_font(vm_context, call_result))
 }
@@ -11312,7 +11403,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFontEx(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_2 = (*args.add(2)).as_ref();
     let mut prim_vec_2: Vec<c_int> = Vec::new();
     if arr_addr_2 > 0 {
@@ -11325,7 +11416,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFontEx(
             }
         }
     }
-    let call_result = LoadFontEx(str_ptr_0, (*args.add(1)).as_i32() as c_int, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(3)).as_i32() as c_int);
+    let call_result = LoadFontEx(str_ptr_0, (*args.add(1)).as_i32() as c_int, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() }, (*args.add(3)).as_i32() as c_int);
     SolixCValue::from_ref(pack_font(vm_context, call_result))
 }
 
@@ -11365,7 +11456,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFontFromMemory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<u8> = Vec::new();
     if arr_addr_1 > 0 {
@@ -11390,7 +11481,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFontFromMemory(
             }
         }
     }
-    let call_result = LoadFontFromMemory(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, if arr_addr_4 > 0 { prim_vec_4.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(5)).as_i32() as c_int);
+    let call_result = LoadFontFromMemory(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, if prim_vec_4.is_empty() { std::ptr::null_mut() } else { prim_vec_4.as_mut_ptr() }, (*args.add(5)).as_i32() as c_int);
     SolixCValue::from_ref(pack_font(vm_context, call_result))
 }
 
@@ -11460,7 +11551,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadFontData(
             }
         }
     }
-    let call_result = LoadFontData(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_i32() as c_int, if arr_addr_3 > 0 { prim_vec_3.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(4)).as_i32() as c_int, (*args.add(5)).as_i32() as c_int, if arr_addr_6 > 0 { prim_vec_6.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadFontData(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_i32() as c_int, if prim_vec_3.is_empty() { std::ptr::null_mut() } else { prim_vec_3.as_mut_ptr() }, (*args.add(4)).as_i32() as c_int, (*args.add(5)).as_i32() as c_int, if prim_vec_6.is_empty() { std::ptr::null_mut() } else { prim_vec_6.as_mut_ptr() });
     if arr_addr_6 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_6);
@@ -11498,7 +11589,7 @@ pub unsafe extern "C-unwind" fn Raylib_GenImageFontAtlas(
             }
         }
     }
-    let call_result = GenImageFontAtlas(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).payload as usize as *mut c_void, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, (*args.add(4)).as_i32() as c_int, (*args.add(5)).as_i32() as c_int);
+    let call_result = GenImageFontAtlas(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).payload as usize as *mut c_void, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, (*args.add(4)).as_i32() as c_int, (*args.add(5)).as_i32() as c_int);
     SolixCValue::from_ref(pack_image(vm_context, call_result))
 }
 
@@ -11555,7 +11646,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportFontAsCode(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportFontAsCode(unpack_font(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -11596,7 +11687,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawText(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     DrawText(str_ptr_0, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, unpack_color(vm_context, (*args.add(4)).as_ref()));
     SolixCValue::null()
 }
@@ -11620,7 +11711,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawTextEx(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     DrawTextEx(unpack_font(vm_context, (*args.add(0)).as_ref()), str_ptr_1, unpack_vector2(vm_context, (*args.add(2)).as_ref()), (*args.add(3)).as_f64() as f32, (*args.add(4)).as_f64() as f32, unpack_color(vm_context, (*args.add(5)).as_ref()));
     SolixCValue::null()
 }
@@ -11644,7 +11735,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawTextPro(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     DrawTextPro(unpack_font(vm_context, (*args.add(0)).as_ref()), str_ptr_1, unpack_vector2(vm_context, (*args.add(2)).as_ref()), unpack_vector2(vm_context, (*args.add(3)).as_ref()), (*args.add(4)).as_f64() as f32, (*args.add(5)).as_f64() as f32, (*args.add(6)).as_f64() as f32, unpack_color(vm_context, (*args.add(7)).as_ref()));
     SolixCValue::null()
 }
@@ -11691,7 +11782,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawTextCodepoints(
             }
         }
     }
-    DrawTextCodepoints(unpack_font(vm_context, (*args.add(0)).as_ref()), if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int, unpack_vector2(vm_context, (*args.add(3)).as_ref()), (*args.add(4)).as_f64() as f32, (*args.add(5)).as_f64() as f32, unpack_color(vm_context, (*args.add(6)).as_ref()));
+    DrawTextCodepoints(unpack_font(vm_context, (*args.add(0)).as_ref()), if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int, unpack_vector2(vm_context, (*args.add(3)).as_ref()), (*args.add(4)).as_f64() as f32, (*args.add(5)).as_f64() as f32, unpack_color(vm_context, (*args.add(6)).as_ref()));
     SolixCValue::null()
 }
 
@@ -11731,7 +11822,7 @@ pub unsafe extern "C-unwind" fn Raylib_MeasureText(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = MeasureText(str_ptr_0, (*args.add(1)).as_i32() as c_int);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -11755,7 +11846,7 @@ pub unsafe extern "C-unwind" fn Raylib_MeasureTextEx(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = MeasureTextEx(unpack_font(vm_context, (*args.add(0)).as_ref()), str_ptr_1, (*args.add(2)).as_f64() as f32, (*args.add(3)).as_f64() as f32);
     SolixCValue::from_ref(pack_vector2(vm_context, call_result))
 }
@@ -11785,7 +11876,7 @@ pub unsafe extern "C-unwind" fn Raylib_MeasureTextCodepoints(
             }
         }
     }
-    let call_result = MeasureTextCodepoints(unpack_font(vm_context, (*args.add(0)).as_ref()), if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_f64() as f32, (*args.add(4)).as_f64() as f32);
+    let call_result = MeasureTextCodepoints(unpack_font(vm_context, (*args.add(0)).as_ref()), if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_f64() as f32, (*args.add(4)).as_f64() as f32);
     SolixCValue::from_ref(pack_vector2(vm_context, call_result))
 }
 
@@ -11865,12 +11956,16 @@ pub unsafe extern "C-unwind" fn Raylib_LoadUTF8(
             }
         }
     }
-    let call_result = LoadUTF8(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(1)).as_i32() as c_int);
+    let call_result = LoadUTF8(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
+    MemFree(call_result as *mut c_void);
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -11882,20 +11977,6 @@ pub unsafe extern "C-unwind" fn Raylib_UnloadUTF8(
     arg_count: u32,
     out_error: *mut SolixCValue,
 ) -> SolixCValue {
-    if args.is_null() || (arg_count as usize) < 1 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            ctx.set_error(out_error, "UnloadUTF8 expected 1 arguments");
-        }
-        return SolixCValue::null();
-    }
-    let str_addr_0 = (*args.add(0)).as_ref();
-    let str_keepalive_0: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_0).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    UnloadUTF8(str_ptr_0);
     SolixCValue::null()
 }
 
@@ -11918,7 +11999,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadCodepoints(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -11931,7 +12012,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadCodepoints(
             }
         }
     }
-    let call_result = LoadCodepoints(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadCodepoints(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -11980,7 +12061,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetCodepointCount(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetCodepointCount(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -12004,7 +12085,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetCodepoint(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -12017,7 +12098,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetCodepoint(
             }
         }
     }
-    let call_result = GetCodepoint(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = GetCodepoint(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -12049,7 +12130,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetCodepointNext(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -12062,7 +12143,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetCodepointNext(
             }
         }
     }
-    let call_result = GetCodepointNext(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = GetCodepointNext(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -12094,7 +12175,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetCodepointPrevious(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -12107,7 +12188,7 @@ pub unsafe extern "C-unwind" fn Raylib_GetCodepointPrevious(
             }
         }
     }
-    let call_result = GetCodepointPrevious(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = GetCodepointPrevious(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -12145,7 +12226,7 @@ pub unsafe extern "C-unwind" fn Raylib_CodepointToUTF8(
             }
         }
     }
-    let call_result = CodepointToUTF8((*args.add(0)).as_i32() as c_int, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = CodepointToUTF8((*args.add(0)).as_i32() as c_int, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -12156,10 +12237,13 @@ pub unsafe extern "C-unwind" fn Raylib_CodepointToUTF8(
         }
     }
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12183,7 +12267,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadTextLines(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -12196,7 +12280,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadTextLines(
             }
         }
     }
-    let call_result = LoadTextLines(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadTextLines(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -12233,28 +12317,7 @@ pub unsafe extern "C-unwind" fn Raylib_TextCopy(
     arg_count: u32,
     out_error: *mut SolixCValue,
 ) -> SolixCValue {
-    if args.is_null() || (arg_count as usize) < 2 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            ctx.set_error(out_error, "TextCopy expected 2 arguments");
-        }
-        return SolixCValue::null();
-    }
-    let str_addr_0 = (*args.add(0)).as_ref();
-    let str_keepalive_0: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_0).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    let str_addr_1 = (*args.add(1)).as_ref();
-    let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    let call_result = TextCopy(str_ptr_0, str_ptr_1);
-    SolixCValue::from_i32(call_result as i32)
+    SolixCValue::from_i32(0)
 }
 
 #[unsafe(no_mangle)]
@@ -12276,14 +12339,14 @@ pub unsafe extern "C-unwind" fn Raylib_TextIsEqual(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextIsEqual(str_ptr_0, str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -12307,7 +12370,7 @@ pub unsafe extern "C-unwind" fn Raylib_TextLength(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextLength(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -12331,13 +12394,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextFormat(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextFormat(c"%s".as_ptr(), str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12361,13 +12427,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextSubtext(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextSubtext(str_ptr_0, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_i32() as c_int);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12391,13 +12460,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextRemoveSpaces(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextRemoveSpaces(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12421,27 +12493,30 @@ pub unsafe extern "C-unwind" fn Raylib_GetTextBetween(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_2 = (*args.add(2)).as_ref();
     let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = GetTextBetween(str_ptr_0, str_ptr_1, str_ptr_2);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12465,27 +12540,30 @@ pub unsafe extern "C-unwind" fn Raylib_TextReplace(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_2 = (*args.add(2)).as_ref();
     let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextReplace(str_ptr_0, str_ptr_1, str_ptr_2);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12509,27 +12587,30 @@ pub unsafe extern "C-unwind" fn Raylib_TextReplaceAlloc(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_2 = (*args.add(2)).as_ref();
     let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextReplaceAlloc(str_ptr_0, str_ptr_1, str_ptr_2);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12553,34 +12634,37 @@ pub unsafe extern "C-unwind" fn Raylib_TextReplaceBetween(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_2 = (*args.add(2)).as_ref();
     let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_3 = (*args.add(3)).as_ref();
     let str_keepalive_3: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_3).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_3 = str_keepalive_3.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_3 = str_keepalive_3.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextReplaceBetween(str_ptr_0, str_ptr_1, str_ptr_2, str_ptr_3);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12604,34 +12688,37 @@ pub unsafe extern "C-unwind" fn Raylib_TextReplaceBetweenAlloc(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_2 = (*args.add(2)).as_ref();
     let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_3 = (*args.add(3)).as_ref();
     let str_keepalive_3: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_3).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_3 = str_keepalive_3.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_3 = str_keepalive_3.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextReplaceBetweenAlloc(str_ptr_0, str_ptr_1, str_ptr_2, str_ptr_3);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12655,20 +12742,23 @@ pub unsafe extern "C-unwind" fn Raylib_TextInsert(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextInsert(str_ptr_0, str_ptr_1, (*args.add(2)).as_i32() as c_int);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12692,20 +12782,23 @@ pub unsafe extern "C-unwind" fn Raylib_TextInsertAlloc(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextInsertAlloc(str_ptr_0, str_ptr_1, (*args.add(2)).as_i32() as c_int);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12723,19 +12816,44 @@ pub unsafe extern "C-unwind" fn Raylib_TextJoin(
         }
         return SolixCValue::null();
     }
+    let arr_addr_0 = (*args.add(0)).as_ref();
+    let mut str_keepalive_0: Vec<CString> = Vec::new();
+    let mut str_ptrs_0: Vec<*mut c_char> = Vec::new();
+    if arr_addr_0 > 0 {
+        if let Some(ctx) = SolixVmContext::validate(vm_context) {
+            let total_count = ctx.array_len(arr_addr_0);
+            str_keepalive_0.reserve_exact(total_count as usize);
+            str_ptrs_0.reserve_exact(total_count as usize);
+            for elem_idx in 0..total_count {
+                let elem_addr = ctx.array_get_u64(arr_addr_0, elem_idx) as u32;
+                let c_str = if elem_addr > 0 {
+                    ctx.read_string(elem_addr).and_then(|s| CString::new(s).ok()).unwrap_or_default()
+                } else {
+                    CString::default()
+                };
+                str_keepalive_0.push(c_str);
+            }
+            for c_str in &str_keepalive_0 {
+                str_ptrs_0.push(c_str.as_ptr() as *mut c_char);
+            }
+        }
+    }
     let str_addr_2 = (*args.add(2)).as_ref();
     let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    let call_result = TextJoin((*args.add(0)).payload as usize as *mut *mut c_char, (*args.add(1)).as_i32() as c_int, str_ptr_2);
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
+    let call_result = TextJoin(if str_ptrs_0.is_empty() { std::ptr::null_mut() } else { str_ptrs_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int, str_ptr_2);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12759,7 +12877,7 @@ pub unsafe extern "C-unwind" fn Raylib_TextSplit(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_2 = (*args.add(2)).as_ref();
     let mut prim_vec_2: Vec<c_int> = Vec::new();
     if arr_addr_2 > 0 {
@@ -12772,7 +12890,7 @@ pub unsafe extern "C-unwind" fn Raylib_TextSplit(
             }
         }
     }
-    let call_result = TextSplit(str_ptr_0, (*args.add(1)).as_i32() as c_char, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = TextSplit(str_ptr_0, (*args.add(1)).as_i32() as c_char, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() });
     if arr_addr_2 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_2);
@@ -12792,48 +12910,6 @@ pub unsafe extern "C-unwind" fn Raylib_TextAppend(
     arg_count: u32,
     out_error: *mut SolixCValue,
 ) -> SolixCValue {
-    if args.is_null() || (arg_count as usize) < 3 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            ctx.set_error(out_error, "TextAppend expected 3 arguments");
-        }
-        return SolixCValue::null();
-    }
-    let str_addr_0 = (*args.add(0)).as_ref();
-    let str_keepalive_0: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_0).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    let str_addr_1 = (*args.add(1)).as_ref();
-    let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    let arr_addr_2 = (*args.add(2)).as_ref();
-    let mut prim_vec_2: Vec<c_int> = Vec::new();
-    if arr_addr_2 > 0 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            let total_count = ctx.array_len(arr_addr_2);
-            prim_vec_2.reserve_exact(total_count as usize);
-            for elem_idx in 0..total_count {
-                let raw_val = ctx.array_get_u64(arr_addr_2, elem_idx);
-                prim_vec_2.push(raw_val as c_int);
-            }
-        }
-    }
-    TextAppend(str_ptr_0, str_ptr_1, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
-    if arr_addr_2 > 0 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            let total_count = ctx.array_len(arr_addr_2);
-            for elem_idx in 0..total_count {
-                let updated_elem = prim_vec_2[elem_idx as usize];
-                ctx.array_set_u64(arr_addr_2, elem_idx, updated_elem as u64);
-            }
-        }
-    }
     SolixCValue::null()
 }
 
@@ -12856,14 +12932,14 @@ pub unsafe extern "C-unwind" fn Raylib_TextFindIndex(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextFindIndex(str_ptr_0, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -12887,13 +12963,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextToUpper(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextToUpper(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12917,13 +12996,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextToLower(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextToLower(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12947,13 +13029,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextToPascal(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextToPascal(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -12977,13 +13062,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextToSnake(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextToSnake(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -13007,13 +13095,16 @@ pub unsafe extern "C-unwind" fn Raylib_TextToCamel(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextToCamel(str_ptr_0);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -13037,7 +13128,7 @@ pub unsafe extern "C-unwind" fn Raylib_TextToInteger(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextToInteger(str_ptr_0);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -13061,7 +13152,7 @@ pub unsafe extern "C-unwind" fn Raylib_TextToFloat(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = TextToFloat(str_ptr_0);
     SolixCValue::from_f64(call_result as f64)
 }
@@ -13159,7 +13250,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawTriangleStrip3D(
             }
         }
     }
-    DrawTriangleStrip3D(if arr_addr_0 > 0 { struct_vec_0.as_ptr() } else { std::ptr::null() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
+    DrawTriangleStrip3D(if struct_vec_0.is_empty() { std::ptr::null() } else { struct_vec_0.as_ptr() }, (*args.add(1)).as_i32() as c_int, unpack_color(vm_context, (*args.add(2)).as_ref()));
     SolixCValue::null()
 }
 
@@ -13454,7 +13545,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadModel(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadModel(str_ptr_0);
     SolixCValue::from_ref(pack_model(vm_context, call_result))
 }
@@ -13759,7 +13850,7 @@ pub unsafe extern "C-unwind" fn Raylib_DrawMeshInstanced(
             }
         }
     }
-    DrawMeshInstanced(unpack_mesh(vm_context, (*args.add(0)).as_ref()), unpack_material(vm_context, (*args.add(1)).as_ref()), if arr_addr_2 > 0 { struct_vec_2.as_ptr() } else { std::ptr::null() }, (*args.add(3)).as_i32() as c_int);
+    DrawMeshInstanced(unpack_mesh(vm_context, (*args.add(0)).as_ref()), unpack_material(vm_context, (*args.add(1)).as_ref()), if struct_vec_2.is_empty() { std::ptr::null() } else { struct_vec_2.as_ptr() }, (*args.add(3)).as_i32() as c_int);
     SolixCValue::null()
 }
 
@@ -13819,7 +13910,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportMesh(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportMesh(unpack_mesh(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -13843,7 +13934,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportMeshAsCode(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportMeshAsCode(unpack_mesh(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -14054,7 +14145,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadMaterials(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -14067,7 +14158,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadMaterials(
             }
         }
     }
-    let call_result = LoadMaterials(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadMaterials(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -14184,7 +14275,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadModelAnimations(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<c_int> = Vec::new();
     if arr_addr_1 > 0 {
@@ -14197,7 +14288,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadModelAnimations(
             }
         }
     }
-    let call_result = LoadModelAnimations(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
+    let call_result = LoadModelAnimations(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -14494,7 +14585,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadWave(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadWave(str_ptr_0);
     SolixCValue::from_ref(pack_wave(vm_context, call_result))
 }
@@ -14518,7 +14609,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadWaveFromMemory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<u8> = Vec::new();
     if arr_addr_1 > 0 {
@@ -14531,7 +14622,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadWaveFromMemory(
             }
         }
     }
-    let call_result = LoadWaveFromMemory(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int);
+    let call_result = LoadWaveFromMemory(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int);
     SolixCValue::from_ref(pack_wave(vm_context, call_result))
 }
 
@@ -14571,7 +14662,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadSound(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadSound(str_ptr_0);
     SolixCValue::from_ref(pack_sound(vm_context, call_result))
 }
@@ -14714,7 +14805,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportWave(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportWave(unpack_wave(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -14738,7 +14829,7 @@ pub unsafe extern "C-unwind" fn Raylib_ExportWaveAsCode(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = ExportWaveAsCode(unpack_wave(vm_context, (*args.add(0)).as_ref()), str_ptr_1);
     SolixCValue::from_bool(call_result)
 }
@@ -14989,7 +15080,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadMusicStream(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = LoadMusicStream(str_ptr_0);
     SolixCValue::from_ref(pack_music(vm_context, call_result))
 }
@@ -15013,7 +15104,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadMusicStreamFromMemory(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let arr_addr_1 = (*args.add(1)).as_ref();
     let mut prim_vec_1: Vec<u8> = Vec::new();
     if arr_addr_1 > 0 {
@@ -15026,7 +15117,7 @@ pub unsafe extern "C-unwind" fn Raylib_LoadMusicStreamFromMemory(
             }
         }
     }
-    let call_result = LoadMusicStreamFromMemory(str_ptr_0, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, (*args.add(2)).as_i32() as c_int);
+    let call_result = LoadMusicStreamFromMemory(str_ptr_0, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, (*args.add(2)).as_i32() as c_int);
     SolixCValue::from_ref(pack_music(vm_context, call_result))
 }
 
@@ -15717,7 +15808,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlMultMatrixf(
             }
         }
     }
-    rlMultMatrixf(if arr_addr_0 > 0 { prim_vec_0.as_mut_ptr() } else { std::ptr::null_mut() });
+    rlMultMatrixf(if prim_vec_0.is_empty() { std::ptr::null_mut() } else { prim_vec_0.as_mut_ptr() });
     SolixCValue::null()
 }
 
@@ -16822,7 +16913,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlGetProcAddress(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = rlGetProcAddress(str_ptr_0);
     SolixCValue::from_i64(call_result as usize as i64)
 }
@@ -16994,10 +17085,17 @@ pub unsafe extern "C-unwind" fn Raylib_rlSetRenderBatchActive(
         }
         return SolixCValue::null();
     }
-    let rl_render_batch_addr_0 = (*args.add(0)).as_ref();
-    let mut rl_render_batch_mut_0 = unpack_rl_render_batch(vm_context, rl_render_batch_addr_0);
-    rlSetRenderBatchActive(&mut rl_render_batch_mut_0);
-    writeback_rl_render_batch(vm_context, rl_render_batch_addr_0, &rl_render_batch_mut_0);
+    let addr = (*args.add(0)).as_ref();
+    if addr == 0 {
+        rlSetRenderBatchActive(std::ptr::null_mut());
+        let prev = RL_RENDER_BATCH_PTR.swap(0, Ordering::AcqRel);
+        if prev != 0 { drop(Box::from_raw(prev as *mut C_rlRenderBatch)); }
+    } else {
+        let boxed_ptr = Box::into_raw(Box::new(unpack_rl_render_batch(vm_context, addr)));
+        rlSetRenderBatchActive(boxed_ptr);
+        let prev = RL_RENDER_BATCH_PTR.swap(boxed_ptr as usize, Ordering::AcqRel);
+        if prev != 0 && prev != boxed_ptr as usize { drop(Box::from_raw(prev as *mut C_rlRenderBatch)); }
+    }
     SolixCValue::null()
 }
 
@@ -17395,7 +17493,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlGetGlTextureFormats(
             }
         }
     }
-    rlGetGlTextureFormats((*args.add(0)).as_i32() as c_int, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() }, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() }, if arr_addr_3 > 0 { prim_vec_3.as_mut_ptr() } else { std::ptr::null_mut() });
+    rlGetGlTextureFormats((*args.add(0)).as_i32() as c_int, if prim_vec_1.is_empty() { std::ptr::null_mut() } else { prim_vec_1.as_mut_ptr() }, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() }, if prim_vec_3.is_empty() { std::ptr::null_mut() } else { prim_vec_3.as_mut_ptr() });
     if arr_addr_1 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_1);
@@ -17441,10 +17539,13 @@ pub unsafe extern "C-unwind" fn Raylib_rlGetPixelFormatName(
     }
     let call_result = rlGetPixelFormatName((*args.add(0)).payload as c_uint);
     if call_result.is_null() { return SolixCValue::null(); }
-    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
-    let c_str = CStr::from_ptr(call_result);
-    let sanitized_str = c_str.to_string_lossy();
-    let addr = ctx.alloc_string(sanitized_str.as_ref());
+    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
+        let c_str = CStr::from_ptr(call_result);
+        let sanitized_str = c_str.to_string_lossy();
+        ctx.alloc_string(sanitized_str.as_ref())
+    } else {
+        0
+    };
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -17491,7 +17592,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlGenTextureMipmaps(
             }
         }
     }
-    rlGenTextureMipmaps((*args.add(0)).payload as c_uint, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, if arr_addr_4 > 0 { prim_vec_4.as_mut_ptr() } else { std::ptr::null_mut() });
+    rlGenTextureMipmaps((*args.add(0)).payload as c_uint, (*args.add(1)).as_i32() as c_int, (*args.add(2)).as_i32() as c_int, (*args.add(3)).as_i32() as c_int, if prim_vec_4.is_empty() { std::ptr::null_mut() } else { prim_vec_4.as_mut_ptr() });
     if arr_addr_4 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
             let total_count = ctx.array_len(arr_addr_4);
@@ -17653,7 +17754,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlLoadShader(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = rlLoadShader(str_ptr_0, (*args.add(1)).as_i32() as c_int);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -17677,14 +17778,14 @@ pub unsafe extern "C-unwind" fn Raylib_rlLoadShaderProgram(
     } else {
         None
     };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let str_addr_1 = (*args.add(1)).as_ref();
     let str_keepalive_1: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
         ctx.read_string(str_addr_1).and_then(|decoded_str| CString::new(decoded_str).ok())
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = rlLoadShaderProgram(str_ptr_0, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -17776,7 +17877,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlGetLocationUniform(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = rlGetLocationUniform((*args.add(0)).payload as c_uint, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -17800,7 +17901,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlGetLocationAttrib(
     } else {
         None
     };
-    let str_ptr_1 = str_keepalive_1.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let str_ptr_1 = str_keepalive_1.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
     let call_result = rlGetLocationAttrib((*args.add(0)).payload as c_uint, str_ptr_1);
     SolixCValue::from_i32(call_result as i32)
 }
@@ -17864,7 +17965,7 @@ pub unsafe extern "C-unwind" fn Raylib_rlSetUniformMatrices(
             }
         }
     }
-    rlSetUniformMatrices((*args.add(0)).as_i32() as c_int, if arr_addr_1 > 0 { struct_vec_1.as_ptr() } else { std::ptr::null() }, (*args.add(2)).as_i32() as c_int);
+    rlSetUniformMatrices((*args.add(0)).as_i32() as c_int, if struct_vec_1.is_empty() { std::ptr::null() } else { struct_vec_1.as_ptr() }, (*args.add(2)).as_i32() as c_int);
     SolixCValue::null()
 }
 
@@ -17898,28 +17999,23 @@ pub unsafe extern "C-unwind" fn Raylib_rlSetShader(
         }
         return SolixCValue::null();
     }
-    let arr_addr_1 = (*args.add(1)).as_ref();
-    let mut prim_vec_1: Vec<c_int> = Vec::new();
-    if arr_addr_1 > 0 {
+    let shader_id = (*args.add(0)).payload as c_uint;
+    let locs_addr = (*args.add(1)).as_ref();
+    let mut locs_vec: Vec<c_int> = Vec::new();
+    if locs_addr > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            let total_count = ctx.array_len(arr_addr_1);
-            prim_vec_1.reserve_exact(total_count as usize);
+            let total_count = ctx.array_len(locs_addr);
+            locs_vec.reserve_exact(total_count as usize);
             for elem_idx in 0..total_count {
-                let raw_val = ctx.array_get_u64(arr_addr_1, elem_idx);
-                prim_vec_1.push(raw_val as c_int);
+                locs_vec.push(ctx.array_get_u64(locs_addr, elem_idx) as c_int);
             }
         }
     }
-    rlSetShader((*args.add(0)).payload as c_uint, if arr_addr_1 > 0 { prim_vec_1.as_mut_ptr() } else { std::ptr::null_mut() });
-    if arr_addr_1 > 0 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            let total_count = ctx.array_len(arr_addr_1);
-            for elem_idx in 0..total_count {
-                let updated_elem = prim_vec_1[elem_idx as usize];
-                ctx.array_set_u64(arr_addr_1, elem_idx, updated_elem as u64);
-            }
-        }
-    }
+    let mut guard = RL_SHADER_LOCS.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = locs_vec;
+    let locs_ptr = if guard.is_empty() { std::ptr::null_mut() } else { guard.as_mut_ptr() };
+    drop(guard);
+    rlSetShader(shader_id, locs_ptr);
     SolixCValue::null()
 }
 
@@ -20581,7 +20677,7 @@ pub unsafe extern "C-unwind" fn Raylib_QuaternionToAxisAngle(
             }
         }
     }
-    QuaternionToAxisAngle(unpack_vector4(vm_context, (*args.add(0)).as_ref()), &mut vector3_mut_1, if arr_addr_2 > 0 { prim_vec_2.as_mut_ptr() } else { std::ptr::null_mut() });
+    QuaternionToAxisAngle(unpack_vector4(vm_context, (*args.add(0)).as_ref()), &mut vector3_mut_1, if prim_vec_2.is_empty() { std::ptr::null_mut() } else { prim_vec_2.as_mut_ptr() });
     writeback_vector3(vm_context, vector3_addr_1, &vector3_mut_1);
     if arr_addr_2 > 0 {
         if let Some(ctx) = SolixVmContext::validate(vm_context) {

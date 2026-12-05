@@ -240,6 +240,7 @@ class ParamIR:
     is_mutable_primitive_array: bool
     base_struct_name: str | None
     base_primitive_name: str | None
+    is_string_array: bool = False
 
 
 @dataclass
@@ -533,9 +534,13 @@ def parse_api_to_ir(api_data: dict, define_guard: str | list[str] | set[str]) ->
             return "c_short"
         if normalized in ("unsigned short", "uint16", "ushort"):
             return "c_ushort"
-        if normalized in ("long", "long long", "int64"):
+        if normalized in ("long",):
+            return "c_long"
+        if normalized in ("long long", "int64"):
             return "c_longlong"
-        if normalized in ("unsigned long", "unsigned long long", "uint64"):
+        if normalized in ("unsigned long",):
+            return "c_ulong"
+        if normalized in ("unsigned long long", "uint64"):
             return "c_ulonglong"
 
         if normalized in ("const char *", "char *"):
@@ -585,8 +590,8 @@ def parse_api_to_ir(api_data: dict, define_guard: str | list[str] | set[str]) ->
             "unsigned char": "u8", "uint8": "u8", "uchar": "u8",
             "short": "c_short", "int16": "c_short",
             "unsigned short": "c_ushort", "uint16": "c_ushort", "ushort": "c_ushort",
-            "long": "c_longlong", "long long": "c_longlong", "int64": "c_longlong",
-            "unsigned long": "c_ulonglong", "unsigned long long": "c_ulonglong", "uint64": "c_ulonglong",
+            "long": "c_long", "long long": "c_longlong", "int64": "c_longlong",
+            "unsigned long": "c_ulong", "unsigned long long": "c_ulonglong", "uint64": "c_ulonglong",
         }
         if pointer_depth == 1 and base_name in primitive_rust:
             mut_or_const = "*const" if is_const else "*mut"
@@ -767,7 +772,7 @@ def parse_api_to_ir(api_data: dict, define_guard: str | list[str] | set[str]) ->
         is_variadic = any(param.get("type") == "..." for param in raw_params)
 
         params_ir: list[ParamIR] = []
-        for param_item in raw_params:
+        for param_idx, param_item in enumerate(raw_params):
             param_name = param_item.get("name", "argument")
             raw_param_type = param_item.get("type", "void").strip()
 
@@ -799,9 +804,11 @@ def parse_api_to_ir(api_data: dict, define_guard: str | list[str] | set[str]) ->
                 is_struct_val = (ptr_depth == 0 and concrete_struct is not None)
                 is_mutable_struct_ptr = (
                     ptr_depth == 1 and not is_const_param and concrete_struct is not None
+                    and not (func_name == "SetWindowIcons" and param_idx == 0)
                 )
                 is_struct_array = (
-                    ptr_depth == 1 and is_const_param and concrete_struct is not None
+                    (ptr_depth == 1 and is_const_param and concrete_struct is not None)
+                    or (func_name == "SetWindowIcons" and param_idx == 0 and concrete_struct is not None)
                 )
 
                 primitive_names = (
@@ -816,7 +823,11 @@ def parse_api_to_ir(api_data: dict, define_guard: str | list[str] | set[str]) ->
                     base_param in raw_callback_names or resolved_param in raw_callback_names
                 )
                 is_str = raw_param_type in ("const char *", "char *")
-                solix_param_type = map_c_type_to_solix(raw_param_type)
+                is_str_arr = raw_param_type in ("const char **", "char **")
+                if func_name == "SetWindowIcons" and param_idx == 0 and concrete_struct is not None:
+                    solix_param_type = f"{base_param}[]"
+                else:
+                    solix_param_type = map_c_type_to_solix(raw_param_type)
                 rust_param_type = map_c_type_to_rust(raw_param_type)
 
             params_ir.append(
@@ -837,6 +848,7 @@ def parse_api_to_ir(api_data: dict, define_guard: str | list[str] | set[str]) ->
                     is_mutable_primitive_array=is_mut_primitive_arr,
                     base_struct_name=concrete_struct,
                     base_primitive_name=base_param if is_primitive_arr else None,
+                    is_string_array=is_str_arr,
                 )
             )
 
@@ -1029,7 +1041,10 @@ def _emit_matrix_ergonomics(lines: list[str]) -> None:
             "",
             f"    public Matrix operator{op_sym}(Matrix other) {{",
             "        Matrix result = new Matrix();",
-            "        if (other == null) { return this; }",
+            "        if (other == null) {",
+            "\n".join(f"            result.{fld} = this.{fld};" for fld in matrix_fields),
+            "            return result;",
+            "        }",
             assigns,
             "        return result;",
             "    }",
@@ -1098,6 +1113,14 @@ def _emit_color_ergonomics(lines: list[str]) -> None:
         "    }",
         "",
         "    public static Color from_hex(int32 rgba_hex) {",
+        "        uint8 red_byte = (uint8)((rgba_hex >> 24) & 255);",
+        "        uint8 green_byte = (uint8)((rgba_hex >> 16) & 255);",
+        "        uint8 blue_byte = (uint8)((rgba_hex >> 8) & 255);",
+        "        uint8 alpha_byte = (uint8)(rgba_hex & 255);",
+        "        return new Color(red_byte, green_byte, blue_byte, alpha_byte);",
+        "    }",
+        "",
+        "    public static Color from_hex(int64 rgba_hex) {",
         "        uint8 red_byte = (uint8)((rgba_hex >> 24) & 255);",
         "        uint8 green_byte = (uint8)((rgba_hex >> 16) & 255);",
         "        uint8 blue_byte = (uint8)((rgba_hex >> 8) & 255);",
@@ -1241,6 +1264,88 @@ def _emit_solix_struct_ergonomics(lines: list[str], struct_name: str, ir: ApiIR)
         _emit_color_ergonomics(lines)
     elif struct_name == "Rectangle":
         _emit_rectangle_ergonomics(lines, "Vector2" in ir.struct_map)
+    elif struct_name == "Camera3D":
+        lines.extend([
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = new Vector3((float32)0.0, (float32)1.0, (float32)0.0);",
+            "        this.fovy = (float32)45.0;",
+            "        this.projection = 0;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = (float32)45.0;",
+            "        this.projection = 0;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, float32 init_fovy) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = init_fovy;",
+            "        this.projection = 0;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, float64 init_fovy, int32 init_projection = 0) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = (float32)init_fovy;",
+            "        this.projection = init_projection;",
+            "    }",
+            "",
+            "    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, int32 init_fovy, int32 init_projection = 0) {",
+            "        this.position = init_position;",
+            "        this.target = init_target;",
+            "        this.up = init_up;",
+            "        this.fovy = (float32)init_fovy;",
+            "        this.projection = init_projection;",
+            "    }",
+        ])
+    elif struct_name == "Camera2D":
+        lines.extend([
+            "",
+            "    public Camera2D(Vector2 init_offset, Vector2 init_target) {",
+            "        this.offset = init_offset;",
+            "        this.target = init_target;",
+            "        this.rotation = (float32)0.0;",
+            "        this.zoom = (float32)1.0;",
+            "    }",
+            "",
+            "    public Camera2D(Vector2 init_offset, Vector2 init_target, float32 init_rotation) {",
+            "        this.offset = init_offset;",
+            "        this.target = init_target;",
+            "        this.rotation = init_rotation;",
+            "        this.zoom = (float32)1.0;",
+            "    }",
+            "",
+            "    public Camera2D(Vector2 init_offset, Vector2 init_target, float64 init_rotation, float64 init_zoom = 1.0) {",
+            "        this.offset = init_offset;",
+            "        this.target = init_target;",
+            "        this.rotation = (float32)init_rotation;",
+            "        this.zoom = (float32)init_zoom;",
+            "    }",
+        ])
+    elif struct_name == "Transform":
+        lines.extend([
+            "",
+            "    public Transform(Vector3 init_translation) {",
+            "        this.translation = init_translation;",
+            "        this.rotation = new Quaternion((float32)0.0, (float32)0.0, (float32)0.0, (float32)1.0);",
+            "        this.scale = new Vector3((float32)1.0, (float32)1.0, (float32)1.0);",
+            "    }",
+            "",
+            "    public Transform(Vector3 init_translation, Quaternion init_rotation) {",
+            "        this.translation = init_translation;",
+            "        this.rotation = init_rotation;",
+            "        this.scale = new Vector3((float32)1.0, (float32)1.0, (float32)1.0);",
+            "    }",
+        ])
 
 
 def _emit_solix_managed_wrappers_and_scopes(lines: list[str], ir: ApiIR) -> None:
@@ -1255,8 +1360,14 @@ def _emit_solix_managed_wrappers_and_scopes(lines: list[str], ir: ApiIR) -> None
             "// Internal Vector Math Helpers",
             "// ===========================================================================",
             "float32 _raylib_sqrt_f32(float32 value) {",
+            "    if (value != value) {",
+            "        return value;",
+            "    }",
             "    if (value <= (float32)0.0) {",
             "        return (float32)0.0;",
+            "    }",
+            "    if (value > (float32)3.4028234e38) {",
+            "        return value;",
             "    }",
             "    float64 scaled_val = (float64)value;",
             "    float64 scale_factor = 1.0;",
@@ -1304,10 +1415,12 @@ def _emit_solix_managed_wrappers_and_scopes(lines: list[str], ir: ApiIR) -> None
             f"public class {wrapper_name} {{",
             f"    public {res_type} resource;",
             "    private bool owns_resource;",
+            "    private bool is_disposed;",
             "",
             f"    public {wrapper_name}({res_type} handle) {{",
             "        this.resource = handle;",
             "        this.owns_resource = handle != null;",
+            "        this.is_disposed = false;",
             "    }",
         ])
         if load_fn_name in func_names:
@@ -1320,7 +1433,7 @@ def _emit_solix_managed_wrappers_and_scopes(lines: list[str], ir: ApiIR) -> None
         lines.extend([
             "",
             "    public bool is_valid() {",
-            f"        return this.resource != null && ({active_expr});",
+            f"        return !this.is_disposed && this.resource != null && ({active_expr});",
             "    }",
             "",
             f"    public {res_type} get() {{",
@@ -1333,10 +1446,11 @@ def _emit_solix_managed_wrappers_and_scopes(lines: list[str], ir: ApiIR) -> None
             "    }",
             "",
             "    public void dispose() {",
-            f"        if (this.owns_resource && this.resource != null && ({active_expr})) {{",
+            f"        if (this.owns_resource && !this.is_disposed && this.resource != null && ({active_expr})) {{",
             f"            {unload_fn}(this.resource);",
             "        }",
             "        this.owns_resource = false;",
+            "        this.is_disposed = true;",
             "    }",
             "",
             f"    ~{wrapper_name}() {{",
@@ -1442,11 +1556,21 @@ def emit_solix_declarations(ir: ApiIR, package_name: str, _class_name: str = "")
             lines.append(f"    public {field_obj.solix_type} {field_obj.escaped_solix_name};")
         lines.append("")
 
-        # Default zero constructor
+        # Default constructor (with non-degenerate defaults for camera/transform structs)
+        _DEFAULT_FIELD_OVERRIDES: dict[tuple[str, str], str] = {
+            ("Camera3D", "up"): "new Vector3((float32)0.0, (float32)1.0, (float32)0.0)",
+            ("Camera3D", "fovy"): "(float32)45.0",
+            ("Camera2D", "zoom"): "(float32)1.0",
+            ("Transform", "rotation"): "new Quaternion((float32)0.0, (float32)0.0, (float32)0.0, (float32)1.0)",
+            ("Transform", "scale"): "new Vector3((float32)1.0, (float32)1.0, (float32)1.0)",
+        }
         lines.append(f"    public {struct_obj.name}() {{")
         for field_obj in struct_obj.fields:
             field_name = field_obj.escaped_solix_name
-            if field_obj.is_array:
+            override_expr = _DEFAULT_FIELD_OVERRIDES.get((struct_obj.name, field_name))
+            if override_expr is not None:
+                lines.append(f"        this.{field_name} = {override_expr};")
+            elif field_obj.is_array:
                 if field_obj.array_base_type in ("char", "const char"):
                     lines.append(f'        this.{field_name} = "";')
                 else:
@@ -1565,7 +1689,11 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
         "",
         "use solix_ffi::{SolixCValue, SolixVmContext, solix_export};",
         "use std::ffi::{",
-        "    CStr, CString, c_char, c_int, c_longlong, c_short, c_uint, c_ulonglong, c_ushort, c_void,",
+        "    CStr, CString, c_char, c_int, c_long, c_longlong, c_short, c_uint, c_ulong, c_ulonglong, c_ushort, c_void,",
+        "};",
+        "use std::sync::{",
+        "    Mutex,",
+        "    atomic::{AtomicUsize, Ordering},",
         "};",
         "",
         "// ===========================================================================",
@@ -1665,7 +1793,7 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                     )
                     nested_snake = to_snake_case(resolved_struct)
                     lines.append(f"    let existing_arr_{field_idx} = ctx.read_field_u64_by_index(addr, {field_idx}) as u32;")
-                    lines.append(f"    let arr_addr_{field_idx} = if existing_arr_{field_idx} > 0 && ctx.array_len(existing_arr_{field_idx}) == {size_str} {{ existing_arr_{field_idx} }} else {{ ctx.alloc_array({size_str}, 0) }};")
+                    lines.append(f"    let arr_addr_{field_idx} = if existing_arr_{field_idx} > 0 && ctx.array_len(existing_arr_{field_idx}) == {size_str} {{ existing_arr_{field_idx} }} else {{ ctx.alloc_array({size_str}, 13) }};")
                     lines.append(f"    if arr_addr_{field_idx} != 0 {{")
                     lines.append(f"        for elem_idx in 0..{size_str}u32 {{")
                     lines.append(f"            let existing_child = ctx.array_get_u64(arr_addr_{field_idx}, elem_idx) as u32;")
@@ -1676,13 +1804,26 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                     lines.append(f"                ctx.array_set_u64(arr_addr_{field_idx}, elem_idx, child_addr as u64);")
                     lines.append(f"            }}")
                     lines.append("        }")
-                    lines.append(f"        if existing_arr_{field_idx} == 0 {{")
+                    lines.append(f"        if arr_addr_{field_idx} != existing_arr_{field_idx} {{")
                     lines.append(f"            ctx.write_field_u64_by_index(addr, {field_idx}, arr_addr_{field_idx} as u64);")
                     lines.append("        }")
                     lines.append("    }")
                 else:
+                    prim_array_tag_map = {
+                        "char": 1, "int8": 1,
+                        "short": 2, "int16": 2,
+                        "int": 3, "i32": 3,
+                        "long": 4, "long long": 4, "int64": 4,
+                        "unsigned char": 5, "uint8": 5, "uchar": 5,
+                        "unsigned short": 6, "uint16": 6, "ushort": 6,
+                        "unsigned int": 7, "uint": 7, "u32": 7,
+                        "unsigned long": 8, "unsigned long long": 8, "uint64": 8,
+                        "float": 9, "f32": 9,
+                        "double": 10, "f64": 10,
+                    }
+                    prim_tag = prim_array_tag_map.get(base_elem, 0)
                     lines.append(f"    let existing_arr_{field_idx} = ctx.read_field_u64_by_index(addr, {field_idx}) as u32;")
-                    lines.append(f"    let arr_addr_{field_idx} = if existing_arr_{field_idx} > 0 && ctx.array_len(existing_arr_{field_idx}) == {size_str} {{ existing_arr_{field_idx} }} else {{ ctx.alloc_array({size_str}, 0) }};")
+                    lines.append(f"    let arr_addr_{field_idx} = if existing_arr_{field_idx} > 0 && ctx.array_len(existing_arr_{field_idx}) == {size_str} {{ existing_arr_{field_idx} }} else {{ ctx.alloc_array({size_str}, {prim_tag}) }};")
                     lines.append(f"    if arr_addr_{field_idx} != 0 {{")
                     lines.append(f"        for elem_idx in 0..{size_str}u32 {{")
                     if base_elem in ("float", "f32"):
@@ -1692,7 +1833,7 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                     else:
                         lines.append(f"            ctx.array_set_u64(arr_addr_{field_idx}, elem_idx, val.{field_name}[elem_idx as usize] as u64);")
                     lines.append("        }")
-                    lines.append(f"        if existing_arr_{field_idx} == 0 {{")
+                    lines.append(f"        if arr_addr_{field_idx} != existing_arr_{field_idx} {{")
                     lines.append(f"            ctx.write_field_u64_by_index(addr, {field_idx}, arr_addr_{field_idx} as u64);")
                     lines.append("        }")
                     lines.append("    }")
@@ -1720,7 +1861,8 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
         # 2. Pack
         lines.append(f"unsafe fn pack_{snake_name}(vm_context: *mut c_void, val: C_{struct_obj.name}) -> u32 {{")
         lines.append("    let Some(ctx) = SolixVmContext::validate(vm_context) else { return 0; };")
-        lines.append(f'    let class_vtable_id = ctx.get_class_vtable_id("{struct_obj.name}");')
+        lines.append(f'    let q_vtable = ctx.get_class_vtable_id("{package_name}::{struct_obj.name}");')
+        lines.append(f'    let class_vtable_id = if q_vtable != 0 {{ q_vtable }} else {{ ctx.get_class_vtable_id("{struct_obj.name}") }};')
         lines.append(f"    let addr = ctx.alloc_object(class_vtable_id, {field_count});")
         lines.append("    if addr > 0 {")
         lines.append(f"        writeback_{snake_name}(vm_context, addr, &val);")
@@ -1830,6 +1972,17 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
     lines.append("// ===========================================================================")
     lines.append("// Upstream Extern \"C\" Declarations")
     lines.append("// ===========================================================================")
+    func_names_set = {f.name for f in ir.functions}
+    needs_memfree = bool(func_names_set & {"LoadFileText", "LoadUTF8", "EncodeDataBase64"})
+    if "SetAutomationEventList" in func_names_set:
+        lines.append("static AUTOMATION_EVENT_LIST_PTR: AtomicUsize = AtomicUsize::new(0);")
+    if "rlSetRenderBatchActive" in func_names_set:
+        lines.append("static RL_RENDER_BATCH_PTR: AtomicUsize = AtomicUsize::new(0);")
+    if "rlSetShader" in func_names_set:
+        lines.append("static RL_SHADER_LOCS: Mutex<Vec<c_int>> = Mutex::new(Vec::new());")
+    if func_names_set & {"SetAutomationEventList", "rlSetRenderBatchActive", "rlSetShader"}:
+        lines.append("")
+
     lines.append("unsafe extern \"C\" {")
 
     for func_obj in ir.functions:
@@ -1841,6 +1994,9 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                 param_decls.append(f"arg_{param_idx}: {param.rust_type}")
         ret_suffix = "" if func_obj.rust_return_type == "()" else f" -> {func_obj.rust_return_type}"
         lines.append(f"    pub fn {func_obj.name}({', '.join(param_decls)}){ret_suffix};")
+
+    if needs_memfree and "MemFree" not in func_names_set:
+        lines.append("    pub fn MemFree(ptr: *mut c_void);")
 
     lines.append("}")
     lines.append("")
@@ -1861,6 +2017,82 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
         lines.append("    arg_count: u32,")
         lines.append("    out_error: *mut SolixCValue,")
         lines.append(") -> SolixCValue {")
+
+        if func_obj.name in ("UnloadFileText", "UnloadUTF8", "TextAppend"):
+            lines.append("    SolixCValue::null()")
+            lines.append("}")
+            lines.append("")
+            registration_entries.append((f"{package_name}::{func_obj.name}", wrapper_name))
+            registration_entries.append((func_obj.name, wrapper_name))
+            continue
+        if func_obj.name == "TextCopy":
+            lines.append("    SolixCValue::from_i32(0)")
+            lines.append("}")
+            lines.append("")
+            registration_entries.append((f"{package_name}::{func_obj.name}", wrapper_name))
+            registration_entries.append((func_obj.name, wrapper_name))
+            continue
+        if func_obj.name in ("SetAutomationEventList", "rlSetRenderBatchActive") and func_obj.params and func_obj.params[0].base_struct_name:
+            st_name = func_obj.params[0].base_struct_name
+            st_snake = to_snake_case(st_name)
+            static_sym = "AUTOMATION_EVENT_LIST_PTR" if func_obj.name == "SetAutomationEventList" else "RL_RENDER_BATCH_PTR"
+            lines.extend([
+                "    if args.is_null() || (arg_count as usize) < 1 {",
+                "        if let Some(ctx) = SolixVmContext::validate(vm_context) {",
+                f'            ctx.set_error(out_error, "{func_obj.name} expected 1 arguments");',
+                "        }",
+                "        return SolixCValue::null();",
+                "    }",
+                "    let addr = (*args.add(0)).as_ref();",
+                "    if addr == 0 {",
+                f"        {func_obj.name}(std::ptr::null_mut());",
+                f"        let prev = {static_sym}.swap(0, Ordering::AcqRel);",
+                f"        if prev != 0 {{ drop(Box::from_raw(prev as *mut C_{st_name})); }}",
+                "    } else {",
+                f"        let boxed_ptr = Box::into_raw(Box::new(unpack_{st_snake}(vm_context, addr)));",
+                f"        {func_obj.name}(boxed_ptr);",
+                f"        let prev = {static_sym}.swap(boxed_ptr as usize, Ordering::AcqRel);",
+                f"        if prev != 0 && prev != boxed_ptr as usize {{ drop(Box::from_raw(prev as *mut C_{st_name})); }}",
+                "    }",
+                "    SolixCValue::null()",
+                "}",
+                "",
+            ])
+            registration_entries.append((f"{package_name}::{func_obj.name}", wrapper_name))
+            registration_entries.append((func_obj.name, wrapper_name))
+            continue
+        if func_obj.name == "rlSetShader":
+            lines.extend([
+                "    if args.is_null() || (arg_count as usize) < 2 {",
+                "        if let Some(ctx) = SolixVmContext::validate(vm_context) {",
+                '            ctx.set_error(out_error, "rlSetShader expected 2 arguments");',
+                "        }",
+                "        return SolixCValue::null();",
+                "    }",
+                "    let shader_id = (*args.add(0)).payload as c_uint;",
+                "    let locs_addr = (*args.add(1)).as_ref();",
+                "    let mut locs_vec: Vec<c_int> = Vec::new();",
+                "    if locs_addr > 0 {",
+                "        if let Some(ctx) = SolixVmContext::validate(vm_context) {",
+                "            let total_count = ctx.array_len(locs_addr);",
+                "            locs_vec.reserve_exact(total_count as usize);",
+                "            for elem_idx in 0..total_count {",
+                "                locs_vec.push(ctx.array_get_u64(locs_addr, elem_idx) as c_int);",
+                "            }",
+                "        }",
+                "    }",
+                "    let mut guard = RL_SHADER_LOCS.lock().unwrap_or_else(|e| e.into_inner());",
+                "    *guard = locs_vec;",
+                "    let locs_ptr = if guard.is_empty() { std::ptr::null_mut() } else { guard.as_mut_ptr() };",
+                "    drop(guard);",
+                "    rlSetShader(shader_id, locs_ptr);",
+                "    SolixCValue::null()",
+                "}",
+                "",
+            ])
+            registration_entries.append((f"{package_name}::{func_obj.name}", wrapper_name))
+            registration_entries.append((func_obj.name, wrapper_name))
+            continue
 
         call_args: list[str] = []
         pre_call_lines: list[str] = []
@@ -1895,9 +2127,13 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                 call_args.append(f"{arg_expr}.as_i32() as c_char")
             elif raw_param in ("unsigned char", "uint8", "uchar"):
                 call_args.append(f"{arg_expr}.payload as u8")
-            elif raw_param in ("long", "long long", "int64"):
+            elif raw_param == "long":
+                call_args.append(f"{arg_expr}.as_i64() as c_long")
+            elif raw_param in ("long long", "int64"):
                 call_args.append(f"{arg_expr}.as_i64() as c_longlong")
-            elif raw_param in ("unsigned long", "unsigned long long", "uint64"):
+            elif raw_param == "unsigned long":
+                call_args.append(f"{arg_expr}.payload as c_ulong")
+            elif raw_param in ("unsigned long long", "uint64"):
                 call_args.append(f"{arg_expr}.payload as c_ulonglong")
             elif raw_param in ("float", "f32"):
                 call_args.append(f"{arg_expr}.as_f64() as f32")
@@ -1915,8 +2151,35 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                 pre_call_lines.append("    } else {")
                 pre_call_lines.append("        None")
                 pre_call_lines.append("    };")
-                pre_call_lines.append(f'    let {ptr_var} = {keepalive_var}.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());')
+                pre_call_lines.append(f"    let {ptr_var} = {keepalive_var}.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());")
                 call_args.append(ptr_var)
+            elif param.is_string_array:
+                arr_name = f"arr_addr_{param_idx}"
+                keepalive_vec = f"str_keepalive_{param_idx}"
+                ptr_vec = f"str_ptrs_{param_idx}"
+                pre_call_lines.append(f"    let {arr_name} = {arg_expr}.as_ref();")
+                pre_call_lines.append(f"    let mut {keepalive_vec}: Vec<CString> = Vec::new();")
+                pre_call_lines.append(f"    let mut {ptr_vec}: Vec<*mut c_char> = Vec::new();")
+                pre_call_lines.append(f"    if {arr_name} > 0 {{")
+                pre_call_lines.append("        if let Some(ctx) = SolixVmContext::validate(vm_context) {")
+                pre_call_lines.append(f"            let total_count = ctx.array_len({arr_name});")
+                pre_call_lines.append(f"            {keepalive_vec}.reserve_exact(total_count as usize);")
+                pre_call_lines.append(f"            {ptr_vec}.reserve_exact(total_count as usize);")
+                pre_call_lines.append("            for elem_idx in 0..total_count {")
+                pre_call_lines.append(f"                let elem_addr = ctx.array_get_u64({arr_name}, elem_idx) as u32;")
+                pre_call_lines.append("                let c_str = if elem_addr > 0 {")
+                pre_call_lines.append("                    ctx.read_string(elem_addr).and_then(|s| CString::new(s).ok()).unwrap_or_default()")
+                pre_call_lines.append("                } else {")
+                pre_call_lines.append("                    CString::default()")
+                pre_call_lines.append("                };")
+                pre_call_lines.append(f"                {keepalive_vec}.push(c_str);")
+                pre_call_lines.append("            }")
+                pre_call_lines.append(f"            for c_str in &{keepalive_vec} {{")
+                pre_call_lines.append(f"                {ptr_vec}.push(c_str.as_ptr() as *mut c_char);")
+                pre_call_lines.append("            }")
+                pre_call_lines.append("        }")
+                pre_call_lines.append("    }")
+                call_args.append(f"if {ptr_vec}.is_empty() {{ std::ptr::null_mut() }} else {{ {ptr_vec}.as_mut_ptr() }}")
             elif param.is_callback:
                 call_args.append(
                     f"if {arg_expr}.payload == 0 {{ None }} else {{ Some(std::mem::transmute({arg_expr}.payload as usize)) }}"
@@ -1949,7 +2212,10 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                 pre_call_lines.append("            }")
                 pre_call_lines.append("        }")
                 pre_call_lines.append("    }")
-                call_args.append(f"if {arr_name} > 0 {{ {vec_name}.as_ptr() }} else {{ std::ptr::null() }}")
+                if param.rust_type.startswith("*mut "):
+                    call_args.append(f"if {vec_name}.is_empty() {{ std::ptr::null_mut() }} else {{ {vec_name}.as_mut_ptr() }}")
+                else:
+                    call_args.append(f"if {vec_name}.is_empty() {{ std::ptr::null() }} else {{ {vec_name}.as_ptr() }}")
             elif param.is_primitive_array and param.base_primitive_name:
                 base_prim = param.base_primitive_name
                 rust_elem = param.rust_type.replace("*const ", "").replace("*mut ", "")
@@ -1972,7 +2238,7 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
                 pre_call_lines.append("            }")
                 pre_call_lines.append("        }")
                 pre_call_lines.append("    }")
-                call_args.append(f"if {arr_name} > 0 {{ {vec_name}.as_mut_ptr() }} else {{ std::ptr::null_mut() }}")
+                call_args.append(f"if {vec_name}.is_empty() {{ std::ptr::null_mut() }} else {{ {vec_name}.as_mut_ptr() }}")
 
                 if param.is_mutable_primitive_array:
                     post_call_lines.append(f"    if {arr_name} > 0 {{")
@@ -2042,10 +2308,15 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
             for post_line in post_call_lines:
                 lines.append(post_line)
             lines.append("    if call_result.is_null() { return SolixCValue::null(); }")
-            lines.append("    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };")
-            lines.append("    let c_str = CStr::from_ptr(call_result);")
-            lines.append("    let sanitized_str = c_str.to_string_lossy();")
-            lines.append("    let addr = ctx.alloc_string(sanitized_str.as_ref());")
+            lines.append("    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {")
+            lines.append("        let c_str = CStr::from_ptr(call_result);")
+            lines.append("        let sanitized_str = c_str.to_string_lossy();")
+            lines.append("        ctx.alloc_string(sanitized_str.as_ref())")
+            lines.append("    } else {")
+            lines.append("        0")
+            lines.append("    };")
+            if func_obj.name in ("LoadFileText", "LoadUTF8", "EncodeDataBase64"):
+                lines.append("    MemFree(call_result as *mut c_void);")
             lines.append("    if addr == 0 { return SolixCValue::null(); }")
             lines.append("    SolixCValue::from_ref(addr)")
         elif ret_ptr_depth == 0 and (base_ret in ir.struct_map or resolved_ret in ir.struct_map):

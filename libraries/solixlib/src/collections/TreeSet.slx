@@ -123,8 +123,8 @@ public class TreeSet<T> implements ISet<T>, IReadOnlyCollection<T>, IIterable<T>
                 is_ge_from = this.custom_comparator(current_element, from_element) >= 0;
                 is_lt_to = this.custom_comparator(current_element, to_element) < 0;
             } else {
-                is_ge_from = current_element >= from_element;
-                is_lt_to = current_element < to_element;
+                is_ge_from = Collections::compare_values<T>(current_element, from_element) >= 0;
+                is_lt_to = Collections::compare_values<T>(current_element, to_element) < 0;
             }
             if (is_ge_from && is_lt_to) {
                 result_subset.add(current_element);

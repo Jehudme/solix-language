@@ -22,7 +22,7 @@ fn splitmix64(state: &mut u64) -> u64 {
 
 // --- Math Natives ---
 
-pub unsafe extern "C" fn math_native_sqrt(
+pub unsafe extern "C-unwind" fn math_native_sqrt(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -35,7 +35,7 @@ pub unsafe extern "C" fn math_native_sqrt(
     SolixCValue::f64_val(value.sqrt())
 }
 
-pub unsafe extern "C" fn math_native_cbrt(
+pub unsafe extern "C-unwind" fn math_native_cbrt(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -48,7 +48,7 @@ pub unsafe extern "C" fn math_native_cbrt(
     SolixCValue::f64_val(value.cbrt())
 }
 
-pub unsafe extern "C" fn math_native_hypot(
+pub unsafe extern "C-unwind" fn math_native_hypot(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -62,7 +62,7 @@ pub unsafe extern "C" fn math_native_hypot(
     SolixCValue::f64_val(x_value.hypot(y_value))
 }
 
-pub unsafe extern "C" fn math_native_pow(
+pub unsafe extern "C-unwind" fn math_native_pow(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -76,7 +76,7 @@ pub unsafe extern "C" fn math_native_pow(
     SolixCValue::f64_val(base_val.powf(exponent_val))
 }
 
-pub unsafe extern "C" fn math_native_exp(
+pub unsafe extern "C-unwind" fn math_native_exp(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -89,7 +89,7 @@ pub unsafe extern "C" fn math_native_exp(
     SolixCValue::f64_val(value.exp())
 }
 
-pub unsafe extern "C" fn math_native_log(
+pub unsafe extern "C-unwind" fn math_native_log(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn math_native_log(
     SolixCValue::f64_val(value.ln())
 }
 
-pub unsafe extern "C" fn math_native_log10(
+pub unsafe extern "C-unwind" fn math_native_log10(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -115,7 +115,7 @@ pub unsafe extern "C" fn math_native_log10(
     SolixCValue::f64_val(value.log10())
 }
 
-pub unsafe extern "C" fn math_native_log2(
+pub unsafe extern "C-unwind" fn math_native_log2(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -128,7 +128,7 @@ pub unsafe extern "C" fn math_native_log2(
     SolixCValue::f64_val(value.log2())
 }
 
-pub unsafe extern "C" fn math_native_sin(
+pub unsafe extern "C-unwind" fn math_native_sin(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -141,7 +141,7 @@ pub unsafe extern "C" fn math_native_sin(
     SolixCValue::f64_val(value.sin())
 }
 
-pub unsafe extern "C" fn math_native_cos(
+pub unsafe extern "C-unwind" fn math_native_cos(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -154,7 +154,7 @@ pub unsafe extern "C" fn math_native_cos(
     SolixCValue::f64_val(value.cos())
 }
 
-pub unsafe extern "C" fn math_native_tan(
+pub unsafe extern "C-unwind" fn math_native_tan(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -167,7 +167,7 @@ pub unsafe extern "C" fn math_native_tan(
     SolixCValue::f64_val(value.tan())
 }
 
-pub unsafe extern "C" fn math_native_asin(
+pub unsafe extern "C-unwind" fn math_native_asin(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -180,7 +180,7 @@ pub unsafe extern "C" fn math_native_asin(
     SolixCValue::f64_val(value.asin())
 }
 
-pub unsafe extern "C" fn math_native_acos(
+pub unsafe extern "C-unwind" fn math_native_acos(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -193,7 +193,7 @@ pub unsafe extern "C" fn math_native_acos(
     SolixCValue::f64_val(value.acos())
 }
 
-pub unsafe extern "C" fn math_native_atan(
+pub unsafe extern "C-unwind" fn math_native_atan(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -206,7 +206,7 @@ pub unsafe extern "C" fn math_native_atan(
     SolixCValue::f64_val(value.atan())
 }
 
-pub unsafe extern "C" fn math_native_atan2(
+pub unsafe extern "C-unwind" fn math_native_atan2(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -220,7 +220,7 @@ pub unsafe extern "C" fn math_native_atan2(
     SolixCValue::f64_val(y_value.atan2(x_value))
 }
 
-pub unsafe extern "C" fn math_native_sinh(
+pub unsafe extern "C-unwind" fn math_native_sinh(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -233,7 +233,7 @@ pub unsafe extern "C" fn math_native_sinh(
     SolixCValue::f64_val(value.sinh())
 }
 
-pub unsafe extern "C" fn math_native_cosh(
+pub unsafe extern "C-unwind" fn math_native_cosh(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -246,7 +246,7 @@ pub unsafe extern "C" fn math_native_cosh(
     SolixCValue::f64_val(value.cosh())
 }
 
-pub unsafe extern "C" fn math_native_tanh(
+pub unsafe extern "C-unwind" fn math_native_tanh(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -259,7 +259,7 @@ pub unsafe extern "C" fn math_native_tanh(
     SolixCValue::f64_val(value.tanh())
 }
 
-pub unsafe extern "C" fn math_native_floor(
+pub unsafe extern "C-unwind" fn math_native_floor(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -272,7 +272,7 @@ pub unsafe extern "C" fn math_native_floor(
     SolixCValue::f64_val(value.floor())
 }
 
-pub unsafe extern "C" fn math_native_ceil(
+pub unsafe extern "C-unwind" fn math_native_ceil(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -285,7 +285,7 @@ pub unsafe extern "C" fn math_native_ceil(
     SolixCValue::f64_val(value.ceil())
 }
 
-pub unsafe extern "C" fn math_native_round(
+pub unsafe extern "C-unwind" fn math_native_round(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -298,7 +298,7 @@ pub unsafe extern "C" fn math_native_round(
     SolixCValue::f64_val(value.round())
 }
 
-pub unsafe extern "C" fn math_native_trunc(
+pub unsafe extern "C-unwind" fn math_native_trunc(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -313,7 +313,7 @@ pub unsafe extern "C" fn math_native_trunc(
 
 // --- PRNG Natives ---
 
-pub unsafe extern "C" fn random_native_seed(
+pub unsafe extern "C-unwind" fn random_native_seed(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -326,7 +326,7 @@ pub unsafe extern "C" fn random_native_seed(
     SolixCValue::i64_val(seed_value as i64)
 }
 
-pub unsafe extern "C" fn random_native_init(
+pub unsafe extern "C-unwind" fn random_native_init(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -356,7 +356,7 @@ pub unsafe extern "C" fn random_native_init(
     SolixCValue::i64_val(assigned_handle as i64)
 }
 
-pub unsafe extern "C" fn random_native_next_u64(
+pub unsafe extern "C-unwind" fn random_native_next_u64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -375,7 +375,7 @@ pub unsafe extern "C" fn random_native_next_u64(
     }
 }
 
-pub unsafe extern "C" fn random_native_next_double(
+pub unsafe extern "C-unwind" fn random_native_next_double(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -397,7 +397,7 @@ pub unsafe extern "C" fn random_native_next_double(
 
 // --- Time Natives ---
 
-pub unsafe extern "C" fn time_native_steady_nanos(
+pub unsafe extern "C-unwind" fn time_native_steady_nanos(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -408,7 +408,7 @@ pub unsafe extern "C" fn time_native_steady_nanos(
     SolixCValue::i64_val(elapsed.as_nanos() as i64)
 }
 
-pub unsafe extern "C" fn time_native_system_millis(
+pub unsafe extern "C-unwind" fn time_native_system_millis(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -421,19 +421,13 @@ pub unsafe extern "C" fn time_native_system_millis(
     SolixCValue::i64_val(millis)
 }
 
-pub unsafe extern "C" fn time_native_utc_parts(
+unsafe fn write_epoch_parts(
     vm_context: *mut c_void,
-    args: *const SolixCValue,
-    arg_count: u32,
-    _out_error: *mut SolixCValue,
-) -> SolixCValue {
-    if arg_count < 2 || args.is_null() || vm_context.is_null() {
-        return SolixCValue::null();
-    }
-    let epoch_millis = unsafe { (*args.add(0)).as_i64() };
-    let out_array_address = unsafe { (*args.add(1)).as_ref() };
-
-    let total_seconds = epoch_millis.div_euclid(1000);
+    out_array_address: u32,
+    epoch_millis: i64,
+    tz_offset_secs: i64,
+) {
+    let total_seconds = epoch_millis.div_euclid(1000).saturating_add(tz_offset_secs);
     let remainder_millis = epoch_millis.rem_euclid(1000);
 
     // Days since UNIX epoch
@@ -482,21 +476,145 @@ pub unsafe extern "C" fn time_native_utc_parts(
             );
         }
     }
-
-    SolixCValue::null()
 }
 
-pub unsafe extern "C" fn time_native_local_parts(
+fn local_tz_offset_secs(epoch_secs: i64) -> i64 {
+    #[cfg(unix)]
+    {
+        let Ok(data) = std::fs::read("/etc/localtime") else {
+            return 0;
+        };
+        if data.len() < 44 || &data[0..4] != b"TZif" {
+            return 0;
+        }
+        let read_be_u32 = |off: usize| -> Option<usize> {
+            let bytes: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+            Some(u32::from_be_bytes(bytes) as usize)
+        };
+        let (Some(ttisgmt), Some(ttisstd), Some(leap), Some(timecnt), Some(typecnt), Some(charcnt)) = (
+            read_be_u32(20),
+            read_be_u32(24),
+            read_be_u32(28),
+            read_be_u32(32),
+            read_be_u32(36),
+            read_be_u32(40),
+        ) else {
+            return 0;
+        };
+        let v1_data_len =
+            timecnt * 4 + timecnt + typecnt * 6 + charcnt + leap * 8 + ttisstd + ttisgmt;
+        let v2_header = 44 + v1_data_len;
+        if matches!(data.get(4), Some(b'2' | b'3'))
+            && data.get(v2_header..v2_header + 4) == Some(b"TZif")
+        {
+            if let (Some(tc2), Some(ty2)) =
+                (read_be_u32(v2_header + 32), read_be_u32(v2_header + 36))
+            {
+                let base = v2_header + 44;
+                let types_start = base + tc2 * 9;
+                if types_start + ty2 * 6 <= data.len() && ty2 > 0 {
+                    let mut chosen_type = 0usize;
+                    for i in 0..tc2 {
+                        let t_off = base + i * 8;
+                        if let Some(t_bytes) = data.get(t_off..t_off + 8) {
+                            let trans = i64::from_be_bytes([
+                                t_bytes[0], t_bytes[1], t_bytes[2], t_bytes[3], t_bytes[4],
+                                t_bytes[5], t_bytes[6], t_bytes[7],
+                            ]);
+                            if trans <= epoch_secs {
+                                chosen_type = *data.get(base + tc2 * 8 + i).unwrap_or(&0) as usize;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if chosen_type < ty2 {
+                        if let Some(ut_bytes) = data
+                            .get(types_start + chosen_type * 6..types_start + chosen_type * 6 + 4)
+                        {
+                            return i64::from(i32::from_be_bytes([
+                                ut_bytes[0],
+                                ut_bytes[1],
+                                ut_bytes[2],
+                                ut_bytes[3],
+                            ]));
+                        }
+                    }
+                }
+            }
+        }
+        // v1 fallback
+        let base = 44usize;
+        let types_start = base + timecnt * 5;
+        if types_start + typecnt * 6 <= data.len() && typecnt > 0 {
+            let mut chosen_type = 0usize;
+            for i in 0..timecnt {
+                let t_off = base + i * 4;
+                if let Some(t_bytes) = data.get(t_off..t_off + 4) {
+                    let trans = i64::from(i32::from_be_bytes([
+                        t_bytes[0], t_bytes[1], t_bytes[2], t_bytes[3],
+                    ]));
+                    if trans <= epoch_secs {
+                        chosen_type = *data.get(base + timecnt * 4 + i).unwrap_or(&0) as usize;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if chosen_type < typecnt {
+                if let Some(ut_bytes) =
+                    data.get(types_start + chosen_type * 6..types_start + chosen_type * 6 + 4)
+                {
+                    return i64::from(i32::from_be_bytes([
+                        ut_bytes[0],
+                        ut_bytes[1],
+                        ut_bytes[2],
+                        ut_bytes[3],
+                    ]));
+                }
+            }
+        }
+        0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = epoch_secs;
+        0
+    }
+}
+
+pub unsafe extern "C-unwind" fn time_native_utc_parts(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
-    out_error: *mut SolixCValue,
+    _out_error: *mut SolixCValue,
 ) -> SolixCValue {
-    // For deterministic portability, local parts delegates to utc parts
-    unsafe { time_native_utc_parts(vm_context, args, arg_count, out_error) }
+    if arg_count < 2 || args.is_null() || vm_context.is_null() {
+        return SolixCValue::null();
+    }
+    let epoch_millis = unsafe { (*args.add(0)).as_i64() };
+    let out_array_address = unsafe { (*args.add(1)).as_ref() };
+    unsafe { write_epoch_parts(vm_context, out_array_address, epoch_millis, 0) };
+    SolixCValue::null()
 }
 
-pub unsafe extern "C" fn time_native_iso8601(
+pub unsafe extern "C-unwind" fn time_native_local_parts(
+    vm_context: *mut c_void,
+    args: *const SolixCValue,
+    arg_count: u32,
+    _out_error: *mut SolixCValue,
+) -> SolixCValue {
+    if arg_count < 2 || args.is_null() || vm_context.is_null() {
+        return SolixCValue::null();
+    }
+    let epoch_millis = unsafe { (*args.add(0)).as_i64() };
+    let out_array_address = unsafe { (*args.add(1)).as_ref() };
+    let tz_offset = local_tz_offset_secs(epoch_millis.div_euclid(1000));
+    unsafe { write_epoch_parts(vm_context, out_array_address, epoch_millis, tz_offset) };
+    SolixCValue::null()
+}
+
+pub unsafe extern "C-unwind" fn time_native_iso8601(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -538,7 +656,7 @@ pub unsafe extern "C" fn time_native_iso8601(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn time_native_sleep_millis(
+pub unsafe extern "C-unwind" fn time_native_sleep_millis(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,

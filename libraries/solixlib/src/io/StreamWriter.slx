@@ -30,12 +30,8 @@ public class StreamWriter {
         if (text == null || text.data == null) {
             return;
         }
-        int32 text_length = text.length();
-        int8[] byte_buffer = new int8[text_length];
-        for (int32 char_index = 0; char_index < text_length; char_index = char_index + 1) {
-            byte_buffer[char_index] = (int8)text.char_at(char_index);
-        }
-        this.underlying_stream.write(byte_buffer, 0, text_length);
+        int8[] byte_buffer = text.to_utf8_bytes();
+        this.underlying_stream.write(byte_buffer, 0, byte_buffer.length);
     }
 
     public void write_line(string text) {
@@ -65,8 +61,10 @@ public class StreamWriter {
 
     public void close() {
         if (!this.closed_flag) {
-            this.underlying_stream.flush();
-            this.underlying_stream.close();
+            if (this.underlying_stream != null) {
+                this.underlying_stream.flush();
+                this.underlying_stream.close();
+            }
             this.closed_flag = true;
         }
     }

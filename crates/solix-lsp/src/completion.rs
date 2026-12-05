@@ -9,19 +9,29 @@
 
 use crate::diagnostics::position_to_byte_offset;
 use crate::workspace::{AnalysisSnapshot, WorkspaceManager};
-use solix_common::Span;
 use solix_common::types::Type;
-use solix_compilation::phases::binder::symbols::SymbolEntry;
+use solix_common::{PrimitiveKind, Span};
+use solix_compilation::phases::binder::symbols::{SymbolEntry, SymbolId, SymbolTable};
+use solix_compilation::phases::parser::statements::Modifier;
 use solix_compilation::phases::parser::statements::declarations::Declaration;
+use std::collections::{HashMap, HashSet};
 use tower_lsp::lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
     CompletionParams, Documentation, InsertTextFormat, MarkupContent, MarkupKind, Position, Range,
     TextEdit,
 };
 
+/// Returns `true` if `name` is an internal compiler-generated symbol that must never surface in IDE UX.
+pub(crate) fn is_internal_synthetic_symbol(name: &str) -> bool {
+    name.starts_with('@')
+        || name == "constructor"
+        || name.starts_with('~')
+        || name.starts_with("operator")
+}
+
 /// Postfix completion templates supported in Solix.
 const POSTFIX_TEMPLATES: &[(&str, &str, &str)] = &[
-    ("var", "let name = $EXPR;", "Introduce variable"),
+    ("var", "var name = $EXPR;", "Introduce variable"),
     (
         "null",
         "if ($EXPR == null) {\n    $0\n}",
@@ -59,10 +69,36 @@ const DECLARATION_KEYWORDS: &[&str] = &[
     "alias",
 ];
 
-/// Solix control flow keywords.
+/// Solix control flow and expression keywords.
 const CONTROL_FLOW_KEYWORDS: &[&str] = &[
-    "if", "else", "while", "do", "for", "switch", "case", "default", "break", "continue", "return",
-    "try", "catch", "finally", "throw", "assert", "exit",
+    "if",
+    "else",
+    "while",
+    "do",
+    "for",
+    "switch",
+    "case",
+    "default",
+    "break",
+    "continue",
+    "return",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "assert",
+    "exit",
+    "new",
+    "this",
+    "super",
+    "instanceof",
+    "sizeof",
+    "extends",
+    "implements",
+    "true",
+    "false",
+    "null",
+    "tuple",
 ];
 
 /// Solix modifiers.
@@ -75,6 +111,7 @@ const MODIFIER_KEYWORDS: &[&str] = &[
     "inline",
     "native",
     "const",
+    "final",
     "virtual",
     "override",
     "weak",
@@ -150,6 +187,7 @@ pub fn parse_member_access_context(line_prefix: &str) -> Option<(String, AccessD
     let mut paren_depth: usize = 0;
     let mut bracket_depth: usize = 0;
     let mut brace_depth: usize = 0;
+    let mut angle_depth: usize = 0;
     let mut receiver_start = 0;
 
     for (char_byte_offset, character) in receiver_chars.iter().rev() {
@@ -181,14 +219,28 @@ pub fn parse_member_access_context(line_prefix: &str) -> Option<(String, AccessD
                     break;
                 }
             }
+            '>' => angle_depth += 1,
+            '<' => {
+                if angle_depth > 0 {
+                    angle_depth -= 1;
+                } else {
+                    receiver_start = char_byte_offset + character.len_utf8();
+                    break;
+                }
+            }
             _ => {
-                if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 {
+                if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth == 0 {
                     if character.is_alphanumeric()
                         || *character == '_'
                         || *character == '.'
                         || *character == ':'
                     {
                         receiver_start = *char_byte_offset;
+                    } else if *character == ' '
+                        && trimmed_before_delimiter[..*char_byte_offset + 1].ends_with("new ")
+                    {
+                        receiver_start = char_byte_offset.saturating_sub(3);
+                        break;
                     } else {
                         receiver_start = char_byte_offset + character.len_utf8();
                         break;
@@ -293,16 +345,22 @@ pub fn completions(
 /// Resolves additional documentation and text edits for a selected completion item.
 #[must_use]
 pub fn resolve_completion_item(
-    _workspace: &WorkspaceManager,
+    workspace: &WorkspaceManager,
     snapshot: &AnalysisSnapshot,
     mut item: CompletionItem,
 ) -> CompletionItem {
     if item.documentation.is_none()
+        && !is_internal_synthetic_symbol(&item.label)
         && let Some(semantic) = &snapshot.last_good_semantic
     {
         for symbol in &semantic.symbol_table.symbols {
             if symbol.name == item.label
-                && let Some(doc) = snapshot.extract_doc_comment_for_span(symbol.span)
+                && !is_internal_synthetic_symbol(&symbol.name)
+                && let Some(doc) = snapshot.extract_doc_comment_for_symbol(
+                    workspace,
+                    symbol.source_id,
+                    symbol.span,
+                )
             {
                 item.documentation = Some(Documentation::MarkupContent(MarkupContent {
                     kind: MarkupKind::Markdown,
@@ -316,6 +374,324 @@ pub fn resolve_completion_item(
     item
 }
 
+fn substitute_type_params(ty: &Type, substitutions: &HashMap<String, Type>) -> Type {
+    if substitutions.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        Type::GenericParameter { name, .. } | Type::Unresolved(name) => substitutions
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| ty.clone()),
+        Type::Class {
+            symbol_name,
+            type_arguments,
+        } => Type::Class {
+            symbol_name: symbol_name.clone(),
+            type_arguments: type_arguments
+                .iter()
+                .map(|arg| substitute_type_params(arg, substitutions))
+                .collect(),
+        },
+        Type::Interface {
+            symbol_name,
+            type_arguments,
+        } => Type::Interface {
+            symbol_name: symbol_name.clone(),
+            type_arguments: type_arguments
+                .iter()
+                .map(|arg| substitute_type_params(arg, substitutions))
+                .collect(),
+        },
+        Type::Array {
+            element_type,
+            depth,
+        } => Type::Array {
+            element_type: Box::new(substitute_type_params(element_type, substitutions)),
+            depth: *depth,
+        },
+        Type::Tuple(elements) => Type::Tuple(
+            elements
+                .iter()
+                .map(|elem| substitute_type_params(elem, substitutions))
+                .collect(),
+        ),
+        Type::FunctionPointer {
+            return_type,
+            parameter_types,
+        } => Type::FunctionPointer {
+            return_type: Box::new(substitute_type_params(return_type, substitutions)),
+            parameter_types: parameter_types
+                .iter()
+                .map(|param| substitute_type_params(param, substitutions))
+                .collect(),
+        },
+        Type::Alias {
+            alias_name,
+            target_type,
+        } => Type::Alias {
+            alias_name: alias_name.clone(),
+            target_type: Box::new(substitute_type_params(target_type, substitutions)),
+        },
+        _ => ty.clone(),
+    }
+}
+
+fn find_type_symbol<'a>(
+    symbol_table: &'a SymbolTable,
+    symbol_name: &str,
+) -> Option<&'a SymbolEntry> {
+    let base_name = symbol_name.split('<').next().unwrap_or(symbol_name).trim();
+    symbol_table.symbols.iter().find(|symbol| {
+        matches!(
+            symbol.symbol_type,
+            Type::Class { .. } | Type::Interface { .. } | Type::Enum { .. }
+        ) && (symbol.fully_qualified_name == symbol_name
+            || symbol.name == symbol_name
+            || symbol.fully_qualified_name == base_name
+            || symbol.name == base_name)
+    })
+}
+
+fn collect_generic_param_names(ty: &Type, out: &mut Vec<String>) {
+    match ty {
+        Type::GenericParameter { name, .. } | Type::Unresolved(name) => {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        Type::Class { type_arguments, .. } | Type::Interface { type_arguments, .. } => {
+            for arg in type_arguments {
+                collect_generic_param_names(arg, out);
+            }
+        }
+        Type::Array { element_type, .. } => collect_generic_param_names(element_type, out),
+        Type::Tuple(elems) => {
+            for elem in elems {
+                collect_generic_param_names(elem, out);
+            }
+        }
+        Type::FunctionPointer {
+            return_type,
+            parameter_types,
+        } => {
+            collect_generic_param_names(return_type, out);
+            for param in parameter_types {
+                collect_generic_param_names(param, out);
+            }
+        }
+        Type::Alias { target_type, .. } => collect_generic_param_names(target_type, out),
+        _ => {}
+    }
+}
+
+fn build_generic_substitutions(
+    symbol_table: &SymbolTable,
+    symbol_name: &str,
+    type_arguments: &[Type],
+) -> HashMap<String, Type> {
+    let mut substitutions = HashMap::new();
+    if type_arguments.is_empty() {
+        return substitutions;
+    }
+    let base_name = symbol_name.split('<').next().unwrap_or(symbol_name).trim();
+    if let Some(type_sym) = find_type_symbol(symbol_table, base_name) {
+        let mut param_names = Vec::new();
+        collect_generic_param_names(&type_sym.symbol_type, &mut param_names);
+        if param_names.is_empty() {
+            for member_id in &type_sym.members {
+                if let Some(member) = symbol_table.get_symbol(*member_id) {
+                    collect_generic_param_names(&member.symbol_type, &mut param_names);
+                }
+            }
+        }
+        for (param_name, concrete_arg) in param_names.iter().zip(type_arguments.iter()) {
+            substitutions.insert(param_name.clone(), concrete_arg.clone());
+        }
+    }
+    substitutions
+}
+
+fn split_top_level_dots(expr: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut angle_depth: usize = 0;
+    let mut start_idx = 0;
+
+    for (byte_idx, ch) in expr.char_indices() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            '<' => angle_depth += 1,
+            '>' => angle_depth = angle_depth.saturating_sub(1),
+            '.' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
+                segments.push(&expr[start_idx..byte_idx]);
+                start_idx = byte_idx + 1;
+            }
+            _ => {}
+        }
+    }
+    segments.push(&expr[start_idx..]);
+    segments
+}
+
+fn split_top_level_commas(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut angle_depth: usize = 0;
+    let mut start_idx = 0;
+    for (byte_idx, ch) in raw.char_indices() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            '<' => angle_depth += 1,
+            '>' => angle_depth = angle_depth.saturating_sub(1),
+            ',' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
+                parts.push(raw[start_idx..byte_idx].trim());
+                start_idx = byte_idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = raw[start_idx..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn resolve_type_name_text(symbol_table: &SymbolTable, raw_text: &str) -> Option<Type> {
+    let trimmed = raw_text.trim();
+    if let Some(inner) = trimmed.strip_suffix("[]") {
+        let elem = resolve_type_name_text(symbol_table, inner)?;
+        return Some(Type::Array {
+            element_type: Box::new(elem),
+            depth: 1,
+        });
+    }
+    match trimmed {
+        "int8" => return Some(Type::Primitive(PrimitiveKind::Int8)),
+        "int16" => return Some(Type::Primitive(PrimitiveKind::Int16)),
+        "int32" => return Some(Type::Primitive(PrimitiveKind::Int32)),
+        "int64" => return Some(Type::Primitive(PrimitiveKind::Int64)),
+        "uint8" => return Some(Type::Primitive(PrimitiveKind::UInt8)),
+        "uint16" => return Some(Type::Primitive(PrimitiveKind::UInt16)),
+        "uint32" => return Some(Type::Primitive(PrimitiveKind::UInt32)),
+        "uint64" => return Some(Type::Primitive(PrimitiveKind::UInt64)),
+        "float32" => return Some(Type::Primitive(PrimitiveKind::Float32)),
+        "float64" => return Some(Type::Primitive(PrimitiveKind::Float64)),
+        "bool" => return Some(Type::Primitive(PrimitiveKind::Bool)),
+        "char" => return Some(Type::Primitive(PrimitiveKind::Char)),
+        "string" => {
+            return Some(Type::Class {
+                symbol_name: "solix.core.String".to_string(),
+                type_arguments: Vec::new(),
+            });
+        }
+        "void" => return Some(Type::Primitive(PrimitiveKind::Void)),
+        _ => {}
+    }
+
+    let (base_name, type_arguments) = if let Some(lt_idx) = trimmed.find('<')
+        && trimmed.ends_with('>')
+    {
+        let args_str = &trimmed[lt_idx + 1..trimmed.len() - 1];
+        let parsed_args: Vec<Type> = split_top_level_commas(args_str)
+            .into_iter()
+            .filter_map(|arg| resolve_type_name_text(symbol_table, arg))
+            .collect();
+        (trimmed[..lt_idx].trim(), parsed_args)
+    } else {
+        (trimmed, Vec::new())
+    };
+
+    let sym = find_type_symbol(symbol_table, base_name)?;
+    match &sym.symbol_type {
+        Type::Class { symbol_name, .. } => Some(Type::Class {
+            symbol_name: symbol_name.clone(),
+            type_arguments,
+        }),
+        Type::Interface { symbol_name, .. } => Some(Type::Interface {
+            symbol_name: symbol_name.clone(),
+            type_arguments,
+        }),
+        Type::Enum { symbol_name } => Some(Type::Enum {
+            symbol_name: symbol_name.clone(),
+        }),
+        _ => None,
+    }
+}
+
+fn parse_new_expression_type(symbol_table: &SymbolTable, expr: &str) -> Option<Type> {
+    let trimmed = expr.trim().strip_prefix("new ")?.trim();
+    let type_part = trimmed.split('(').next()?.trim();
+    resolve_type_name_text(symbol_table, type_part)
+}
+
+fn is_subclass_of(
+    symbol_table: &SymbolTable,
+    mut candidate_class_id: SymbolId,
+    target_class_id: SymbolId,
+) -> bool {
+    let mut visited = HashSet::new();
+    while visited.insert(candidate_class_id) {
+        if candidate_class_id == target_class_id {
+            return true;
+        }
+        let Some(entry) = symbol_table.get_symbol(candidate_class_id) else {
+            break;
+        };
+        if let Some(parent_id) = entry.parent_symbol {
+            candidate_class_id = parent_id;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn is_member_visible_from(
+    symbol_table: &SymbolTable,
+    snapshot: &AnalysisSnapshot,
+    member: &SymbolEntry,
+    owner_class: &SymbolEntry,
+    cursor_offset: usize,
+) -> bool {
+    if member.is_public()
+        || (!member.modifiers.contains(&Modifier::Private)
+            && !member.modifiers.contains(&Modifier::Protected)
+            && !member.modifiers.contains(&Modifier::Internal))
+    {
+        return true;
+    }
+
+    let offset_u32 = cursor_offset as u32;
+    let enclosing_class = symbol_table.symbols.iter().find(|symbol| {
+        symbol.source_id == snapshot.source_id
+            && matches!(symbol.symbol_type, Type::Class { .. })
+            && symbol.span.start <= offset_u32
+            && offset_u32 <= symbol.span.end
+    });
+
+    if member.modifiers.contains(&Modifier::Private) {
+        return enclosing_class.is_some_and(|cls| cls.id == owner_class.id);
+    }
+    if member.modifiers.contains(&Modifier::Protected) {
+        return enclosing_class
+            .is_some_and(|cls| is_subclass_of(symbol_table, cls.id, owner_class.id));
+    }
+    if member.modifiers.contains(&Modifier::Internal) {
+        return member.source_id == snapshot.source_id;
+    }
+    true
+}
+
 fn resolve_receiver_type(
     _workspace: &WorkspaceManager,
     snapshot: &AnalysisSnapshot,
@@ -326,6 +702,10 @@ fn resolve_receiver_type(
     let target_offset = position_to_byte_offset(&snapshot.source_text, position) as u32;
 
     let resolve_simple_ident = |ident: &str| -> Option<Type> {
+        if ident.starts_with("new ") {
+            return parse_new_expression_type(&semantic.symbol_table, ident);
+        }
+
         if ident == "this" {
             for symbol in &semantic.symbol_table.symbols {
                 if symbol.source_id == snapshot.source_id
@@ -349,9 +729,27 @@ fn resolve_receiver_type(
             }
         }
 
-        for local_symbol in &semantic.symbol_table.local_symbols {
-            if local_symbol.source_id == snapshot.source_id && local_symbol.name == ident {
-                return Some(local_symbol.symbol_type.clone());
+        // Enclosing-method-bounded fallback when cursor is slightly outside decl span during edits
+        let enclosing_callable_span = semantic.symbol_table.symbols.iter().find_map(|symbol| {
+            if symbol.source_id == snapshot.source_id
+                && matches!(symbol.symbol_type, Type::FunctionPointer { .. })
+                && symbol.span.start <= target_offset
+                && target_offset <= symbol.span.end
+            {
+                Some(symbol.span)
+            } else {
+                None
+            }
+        });
+        if let Some(callable_span) = enclosing_callable_span {
+            for local_symbol in &semantic.symbol_table.local_symbols {
+                if local_symbol.source_id == snapshot.source_id
+                    && local_symbol.name == ident
+                    && local_symbol.decl_span.start >= callable_span.start
+                    && local_symbol.decl_span.end <= callable_span.end
+                {
+                    return Some(local_symbol.symbol_type.clone());
+                }
             }
         }
 
@@ -361,19 +759,30 @@ fn resolve_receiver_type(
                 && symbol.span.start <= target_offset
                 && target_offset <= symbol.span.end
             {
-                for member_id in &symbol.members {
-                    if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
-                        && member.name == ident
-                        && !member.is_static
-                    {
-                        return Some(member.symbol_type.clone());
+                let mut current_id = Some(symbol.id);
+                let mut visited = HashSet::new();
+                while let Some(class_id) = current_id {
+                    if !visited.insert(class_id) {
+                        break;
                     }
+                    let Some(class_entry) = semantic.symbol_table.get_symbol(class_id) else {
+                        break;
+                    };
+                    for member_id in &class_entry.members {
+                        if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
+                            && member.name == ident
+                            && !member.is_static
+                        {
+                            return Some(member.symbol_type.clone());
+                        }
+                    }
+                    current_id = class_entry.parent_symbol;
                 }
             }
         }
 
         for symbol in &semantic.symbol_table.symbols {
-            if symbol.name == ident && !symbol.is_static {
+            if symbol.name == ident && !symbol.is_static && symbol.parent_symbol.is_none() {
                 return Some(symbol.symbol_type.clone());
             }
         }
@@ -381,15 +790,13 @@ fn resolve_receiver_type(
         if let Some(ref program_ast) = snapshot.ast {
             for declaration in &program_ast.declarations {
                 if let Declaration::Method(method_declaration) = declaration
+                    && method_declaration.span.start <= target_offset
+                    && target_offset <= method_declaration.span.end
                     && let Some(ref method_body) = method_declaration.body
                 {
                     for statement in &method_body.statements {
                         if let solix_compilation::phases::parser::statements::Statement::VariableDeclaration(var_decl) = statement {
-                            let declared_var_name = if (var_decl.name_span.end as usize) <= snapshot.source_text.len() {
-                                &snapshot.source_text[var_decl.name_span.start as usize..var_decl.name_span.end as usize]
-                            } else {
-                                ""
-                            };
+                            let declared_var_name = get_span_text(&snapshot.source_text, var_decl.name_span);
                             if declared_var_name == ident {
                                 return Some(solix_compilation::phases::binder::type_resolver::resolve_type_annotation(
                                     snapshot.source_id,
@@ -408,48 +815,99 @@ fn resolve_receiver_type(
     };
 
     fn parse_segment_name_call_index(segment_text: &str) -> (&str, bool, bool) {
-        match (segment_text.find('('), segment_text.find('[')) {
-            (Some(parenthesis_index), Some(bracket_index)) => {
-                if parenthesis_index < bracket_index {
-                    (&segment_text[..parenthesis_index], true, true)
+        let mut angle_depth: usize = 0;
+        let mut paren_idx = None;
+        let mut bracket_idx = None;
+        for (byte_idx, ch) in segment_text.char_indices() {
+            match ch {
+                '<' => angle_depth += 1,
+                '>' => angle_depth = angle_depth.saturating_sub(1),
+                '(' if angle_depth == 0 && paren_idx.is_none() => paren_idx = Some(byte_idx),
+                '[' if angle_depth == 0 && bracket_idx.is_none() => bracket_idx = Some(byte_idx),
+                _ => {}
+            }
+        }
+        match (paren_idx, bracket_idx) {
+            (Some(p_idx), Some(b_idx)) => {
+                if p_idx < b_idx {
+                    (&segment_text[..p_idx], true, true)
                 } else {
-                    (&segment_text[..bracket_index], true, true)
+                    (&segment_text[..b_idx], true, true)
                 }
             }
-            (Some(parenthesis_index), None) => (&segment_text[..parenthesis_index], true, false),
-            (None, Some(bracket_index)) => (&segment_text[..bracket_index], false, true),
+            (Some(p_idx), None) => (&segment_text[..p_idx], true, false),
+            (None, Some(b_idx)) => (&segment_text[..b_idx], false, true),
             (None, None) => (segment_text, false, false),
         }
     }
 
     let resolve_member_on_type = |parent_type: &Type, member_segment: &str| -> Option<Type> {
         let (member_name, is_call, is_index) = parse_segment_name_call_index(member_segment);
+        let unwrapped_parent = parent_type.unwrap_alias();
 
-        let member_type = match parent_type {
-            Type::Class { symbol_name, .. } => {
+        let member_type = match unwrapped_parent {
+            Type::Class {
+                symbol_name,
+                type_arguments,
+            }
+            | Type::Interface {
+                symbol_name,
+                type_arguments,
+            } => {
+                let is_string_type = symbol_name == "solix.core.String" || symbol_name == "String";
+                if is_string_type && member_name == "length" && !is_call {
+                    return Some(Type::Primitive(PrimitiveKind::Int32));
+                }
+                let substitutions = build_generic_substitutions(
+                    &semantic.symbol_table,
+                    symbol_name,
+                    type_arguments,
+                );
                 let mut found_member_type = None;
-                for symbol in &semantic.symbol_table.symbols {
-                    if (symbol.name == *symbol_name || symbol.fully_qualified_name == *symbol_name)
-                        && matches!(symbol.symbol_type, Type::Class { .. })
-                    {
-                        for member_id in &symbol.members {
+                if let Some(start_symbol) = find_type_symbol(&semantic.symbol_table, symbol_name) {
+                    let mut current_id = Some(start_symbol.id);
+                    let mut visited = HashSet::new();
+                    while let Some(class_id) = current_id {
+                        if !visited.insert(class_id) {
+                            break;
+                        }
+                        let Some(class_entry) = semantic.symbol_table.get_symbol(class_id) else {
+                            break;
+                        };
+                        for member_id in &class_entry.members {
                             if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
                                 && member.name == member_name
                                 && !member.is_static
                             {
-                                found_member_type = Some(member.symbol_type.clone());
+                                found_member_type = Some(substitute_type_params(
+                                    &member.symbol_type,
+                                    &substitutions,
+                                ));
                                 break;
                             }
                         }
                         if found_member_type.is_some() {
                             break;
                         }
+                        current_id = class_entry.parent_symbol;
                     }
                 }
                 found_member_type?
             }
-            Type::Array { element_type, .. } if is_index => {
-                return Some((**element_type).clone());
+            Type::Array { element_type, .. } => {
+                if is_index {
+                    return Some((**element_type).clone());
+                }
+                if member_name == "length" && !is_call {
+                    return Some(Type::Primitive(PrimitiveKind::Int32));
+                }
+                return None;
+            }
+            Type::Tuple(_) | Type::Primitive(PrimitiveKind::TuplePrimitive) => {
+                if member_name == "length" && !is_call {
+                    return Some(Type::Primitive(PrimitiveKind::Int32));
+                }
+                return None;
             }
             _ => return None,
         };
@@ -480,57 +938,54 @@ fn resolve_receiver_type(
         }
     };
 
-    if receiver_expr.contains('.') {
-        let segments: Vec<&str> = receiver_expr.split('.').collect();
-        if segments.is_empty() {
-            return None;
-        }
+    let segments = split_top_level_dots(receiver_expr);
+    if segments.is_empty() {
+        return None;
+    }
 
-        let first_segment = segments[0];
+    let first_segment = segments[0];
+    let mut current_type = if first_segment.trim_start().starts_with("new ") {
+        parse_new_expression_type(&semantic.symbol_table, first_segment)?
+    } else {
         let (first_name, first_is_call, first_is_index) =
             parse_segment_name_call_index(first_segment);
-
-        let mut current_type = resolve_simple_ident(first_name)?;
+        let mut resolved = resolve_simple_ident(first_name)?;
         if first_is_call {
-            if let Type::FunctionPointer { return_type, .. } = current_type {
-                current_type = *return_type;
+            if let Type::FunctionPointer { return_type, .. } = resolved {
+                resolved = *return_type;
             } else {
                 return None;
             }
         }
         if first_is_index {
-            if let Type::Array { element_type, .. } = current_type {
-                current_type = *element_type;
+            if let Type::Array { element_type, .. } = resolved {
+                resolved = *element_type;
             } else {
                 return None;
             }
         }
+        resolved
+    };
 
-        for segment in &segments[1..] {
-            current_type = resolve_member_on_type(&current_type, segment)?;
-        }
-
-        Some(current_type)
-    } else {
-        let (base_name, is_call, is_index) = parse_segment_name_call_index(receiver_expr);
-
-        let mut base_type = resolve_simple_ident(base_name)?;
-        if is_call {
-            if let Type::FunctionPointer { return_type, .. } = base_type {
-                base_type = *return_type;
-            } else {
-                return None;
-            }
-        }
-        if is_index {
-            if let Type::Array { element_type, .. } = base_type {
-                base_type = *element_type;
-            } else {
-                return None;
-            }
-        }
-        Some(base_type)
+    for segment in &segments[1..] {
+        current_type = resolve_member_on_type(&current_type, segment)?;
     }
+
+    Some(current_type)
+}
+
+fn make_substituted_symbol_completion_item(
+    workspace: &WorkspaceManager,
+    snapshot: &AnalysisSnapshot,
+    symbol: &SymbolEntry,
+    substitutions: &HashMap<String, Type>,
+) -> CompletionItem {
+    if substitutions.is_empty() {
+        return make_symbol_completion_item(workspace, snapshot, symbol);
+    }
+    let mut cloned = symbol.clone();
+    cloned.symbol_type = substitute_type_params(&symbol.symbol_type, substitutions);
+    make_symbol_completion_item(workspace, snapshot, &cloned)
 }
 
 fn handle_dot_completion(
@@ -542,19 +997,28 @@ fn handle_dot_completion(
     items: &mut Vec<CompletionItem>,
 ) {
     let semantic = snapshot.last_good_semantic.as_ref();
+    let cursor_offset = position_to_byte_offset(&snapshot.source_text, position);
+    let partial_utf16_len = partial_member_prefix.encode_utf16().count() as u32;
 
-    // 1. Check if receiver is a known Class Name or Type Name
+    // 1. Check if receiver is a known Class, Interface, or Enum Name
     let mut is_type_name = false;
     if let Some(semantic_snapshot) = semantic {
         for symbol in &semantic_snapshot.symbol_table.symbols {
+            let matches_type_decl = match &symbol.symbol_type {
+                Type::Class { symbol_name, .. }
+                | Type::Interface { symbol_name, .. }
+                | Type::Enum { symbol_name } => {
+                    symbol.name == *symbol_name
+                        || symbol.fully_qualified_name == *symbol_name
+                        || symbol.name == symbol_name.split("::").last().unwrap_or(symbol_name)
+                }
+                _ => false,
+            };
             if (symbol.name == receiver_expr || symbol.fully_qualified_name == receiver_expr)
-                && let Type::Class { symbol_name, .. } = &symbol.symbol_type
-                && (symbol.name == *symbol_name || symbol.fully_qualified_name == *symbol_name)
+                && matches_type_decl
             {
                 is_type_name = true;
-                let dot_char = position
-                    .character
-                    .saturating_sub(1 + partial_member_prefix.len() as u32);
+                let dot_char = position.character.saturating_sub(1 + partial_utf16_len);
                 let replace_range = Range {
                     start: Position {
                         line: position.line,
@@ -566,21 +1030,58 @@ fn handle_dot_completion(
                     },
                 };
 
-                for member_id in &symbol.members {
-                    if let Some(member) = semantic_snapshot.symbol_table.get_symbol(*member_id)
-                        && (member.is_static || member.is_const)
-                        && member.name != "constructor"
-                        && !member.name.starts_with('~')
-                    {
-                        let mut item = make_symbol_completion_item(snapshot, member);
-                        item.additional_text_edits = Some(vec![TextEdit {
-                            range: replace_range,
-                            new_text: "::".to_string(),
-                        }]);
-                        item.detail = Some(format!("(Static) {}", member.to_signature_string()));
-                        item.sort_text = Some(format!("0_{}", member.name));
-                        items.push(item);
+                let mut seen_names = HashSet::new();
+                let mut current_id = Some(symbol.id);
+                let mut visited_classes = HashSet::new();
+                while let Some(class_id) = current_id {
+                    if !visited_classes.insert(class_id) {
+                        break;
                     }
+                    let Some(owner_class) = semantic_snapshot.symbol_table.get_symbol(class_id)
+                    else {
+                        break;
+                    };
+                    for member_id in &owner_class.members {
+                        if let Some(member) = semantic_snapshot.symbol_table.get_symbol(*member_id)
+                            && (member.is_static
+                                || member.is_const
+                                || matches!(symbol.symbol_type, Type::Enum { .. }))
+                            && !is_internal_synthetic_symbol(&member.name)
+                            && is_member_visible_from(
+                                &semantic_snapshot.symbol_table,
+                                snapshot,
+                                member,
+                                owner_class,
+                                cursor_offset,
+                            )
+                            && seen_names.insert(member.name.clone())
+                        {
+                            let mut item = if matches!(symbol.symbol_type, Type::Enum { .. }) {
+                                CompletionItem {
+                                    label: member.name.clone(),
+                                    kind: Some(CompletionItemKind::ENUM_MEMBER),
+                                    detail: Some(format!(
+                                        "enum variant {}::{}",
+                                        symbol.name, member.name
+                                    )),
+                                    ..Default::default()
+                                }
+                            } else {
+                                let mut built =
+                                    make_symbol_completion_item(workspace, snapshot, member);
+                                built.detail =
+                                    Some(format!("(Static) {}", member.to_signature_string()));
+                                built
+                            };
+                            item.additional_text_edits = Some(vec![TextEdit {
+                                range: replace_range,
+                                new_text: "::".to_string(),
+                            }]);
+                            item.sort_text = Some(format!("0_{}", member.name));
+                            items.push(item);
+                        }
+                    }
+                    current_id = owner_class.parent_symbol;
                 }
                 break;
             }
@@ -596,78 +1097,106 @@ fn handle_dot_completion(
     }
 
     // 2. Receiver is an instance expression
-    if let Some(semantic_snapshot) = semantic {
-        let receiver_type = resolve_receiver_type(workspace, snapshot, receiver_expr, position);
+    if let Some(semantic_snapshot) = semantic
+        && let Some(receiver_type) =
+            resolve_receiver_type(workspace, snapshot, receiver_expr, position)
+    {
+        let unwrapped_receiver = receiver_type.unwrap_alias().clone();
+        match &unwrapped_receiver {
+            Type::Class {
+                symbol_name,
+                type_arguments,
+            }
+            | Type::Interface {
+                symbol_name,
+                type_arguments,
+            } => {
+                let is_string_type = symbol_name == "solix.core.String" || symbol_name == "String";
+                let substitutions = build_generic_substitutions(
+                    &semantic_snapshot.symbol_table,
+                    symbol_name,
+                    type_arguments,
+                );
+                let mut seen_member_names = HashSet::new();
 
-        if let Some(Type::Class { symbol_name, .. }) = receiver_type {
-            let mut direct_member_names = std::collections::HashSet::new();
-
-            for symbol in &semantic_snapshot.symbol_table.symbols {
-                if (symbol.name == symbol_name || symbol.fully_qualified_name == symbol_name)
-                    && let Type::Class {
-                        symbol_name: class_target,
-                        ..
-                    } = &symbol.symbol_type
-                    && (symbol.name == *class_target
-                        || symbol.fully_qualified_name == *class_target)
+                if let Some(start_symbol) =
+                    find_type_symbol(&semantic_snapshot.symbol_table, symbol_name)
                 {
-                    // Direct class members
-                    for member_id in &symbol.members {
-                        if let Some(member) = semantic_snapshot.symbol_table.get_symbol(*member_id)
-                            && !member.is_static
-                            && member.name != "constructor"
-                            && !member.name.starts_with('~')
-                        {
-                            let mut item = make_symbol_completion_item(snapshot, member);
-                            item.sort_text = Some(format!("0_{}", member.name));
-                            direct_member_names.insert(member.name.clone());
-                            items.push(item);
-                        }
-                    }
+                    let mut current_id = Some(start_symbol.id);
+                    let mut visited_classes = HashSet::new();
+                    let mut depth = 0usize;
 
-                    // Inherited superclass members
-                    let mut current_parent_id = symbol.parent_symbol;
-                    let mut visited_classes = std::collections::HashSet::new();
-                    visited_classes.insert(symbol.id);
-
-                    while let Some(parent_id) = current_parent_id {
-                        if !visited_classes.insert(parent_id) {
+                    while let Some(class_id) = current_id {
+                        if !visited_classes.insert(class_id) {
                             break;
                         }
-                        if let Some(parent_class_entry) =
-                            semantic_snapshot.symbol_table.get_symbol(parent_id)
-                        {
-                            for member_id in &parent_class_entry.members {
-                                if let Some(member) =
-                                    semantic_snapshot.symbol_table.get_symbol(*member_id)
-                                    && !member.is_static
-                                    && member.name != "constructor"
-                                    && !member.name.starts_with('~')
-                                    && !direct_member_names.contains(&member.name)
-                                {
-                                    let mut item = make_symbol_completion_item(snapshot, member);
-                                    item.sort_text = Some(format!("1_{}", member.name));
-                                    items.push(item);
-                                }
+                        let Some(class_entry) = semantic_snapshot.symbol_table.get_symbol(class_id)
+                        else {
+                            break;
+                        };
+                        let sort_prefix = if depth == 0 { "0" } else { "1" };
+                        for member_id in &class_entry.members {
+                            if let Some(member) =
+                                semantic_snapshot.symbol_table.get_symbol(*member_id)
+                                && !member.is_static
+                                && !is_internal_synthetic_symbol(&member.name)
+                                && is_member_visible_from(
+                                    &semantic_snapshot.symbol_table,
+                                    snapshot,
+                                    member,
+                                    class_entry,
+                                    cursor_offset,
+                                )
+                                && seen_member_names.insert(member.name.clone())
+                            {
+                                let mut item = make_substituted_symbol_completion_item(
+                                    workspace,
+                                    snapshot,
+                                    member,
+                                    &substitutions,
+                                );
+                                item.sort_text = Some(format!("{sort_prefix}_{}", member.name));
+                                items.push(item);
                             }
-                            current_parent_id = parent_class_entry.parent_symbol;
-                        } else {
-                            break;
                         }
+                        current_id = class_entry.parent_symbol;
+                        depth += 1;
                     }
-                    break;
+                }
+
+                if is_string_type && seen_member_names.insert("length".to_string()) {
+                    items.push(CompletionItem {
+                        label: "length".to_string(),
+                        kind: Some(CompletionItemKind::PROPERTY),
+                        detail: Some("int32 length".to_string()),
+                        sort_text: Some("0_length".to_string()),
+                        ..Default::default()
+                    });
                 }
             }
+            Type::Array { .. }
+            | Type::Tuple(_)
+            | Type::Primitive(PrimitiveKind::TuplePrimitive) => {
+                items.push(CompletionItem {
+                    label: "length".to_string(),
+                    kind: Some(CompletionItemKind::PROPERTY),
+                    detail: Some("int32 length".to_string()),
+                    sort_text: Some("0_length".to_string()),
+                    ..Default::default()
+                });
+            }
+            _ => {}
         }
     }
 
     // 3. Postfix completions
     if !receiver_expr.is_empty() {
+        let receiver_utf16_len = receiver_expr.encode_utf16().count() as u32;
         for (template_name, template_body, description) in POSTFIX_TEMPLATES {
             let replaced_template = template_body.replace("$EXPR", receiver_expr);
             let start_col = position
                 .character
-                .saturating_sub((receiver_expr.len() + 1 + partial_member_prefix.len()) as u32);
+                .saturating_sub(receiver_utf16_len + 1 + partial_utf16_len);
             let replace_range = Range {
                 start: Position {
                     line: position.line,
@@ -696,10 +1225,16 @@ fn handle_dot_completion(
         }
     }
 
-    // Filter by partial_member_prefix
+    // Filter by partial_member_prefix (preserve `.template` postfix matches)
     let lower_partial = partial_member_prefix.to_ascii_lowercase();
     if !lower_partial.is_empty() {
-        items.retain(|item| item.label.to_ascii_lowercase().starts_with(&lower_partial));
+        items.retain(|item| {
+            item.label
+                .strip_prefix('.')
+                .unwrap_or(&item.label)
+                .to_ascii_lowercase()
+                .starts_with(&lower_partial)
+        });
     }
 }
 
@@ -715,22 +1250,43 @@ fn handle_scope_resolution_completion(
         None => return,
     };
 
-    // Case 1: Class receiver
+    // Case 1: Class or Interface receiver
     for symbol in &semantic.symbol_table.symbols {
         if (symbol.name == receiver_expr || symbol.fully_qualified_name == receiver_expr)
-            && let Type::Class { symbol_name, .. } = &symbol.symbol_type
-            && (symbol.name == *symbol_name || symbol.fully_qualified_name == *symbol_name)
+            && matches!(
+                symbol.symbol_type,
+                Type::Class { .. } | Type::Interface { .. }
+            )
         {
-            for member_id in &symbol.members {
-                if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
-                    && (member.is_static || member.is_const)
-                    && member.name != "constructor"
-                    && !member.name.starts_with('~')
-                {
-                    let mut item = make_symbol_completion_item(snapshot, member);
-                    item.sort_text = Some(format!("0_{}", member.name));
-                    items.push(item);
+            let mut seen_names = HashSet::new();
+            let mut current_id = Some(symbol.id);
+            let mut visited = HashSet::new();
+            while let Some(class_id) = current_id {
+                if !visited.insert(class_id) {
+                    break;
                 }
+                let Some(owner) = semantic.symbol_table.get_symbol(class_id) else {
+                    break;
+                };
+                for member_id in &owner.members {
+                    if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
+                        && (member.is_static || member.is_const)
+                        && !is_internal_synthetic_symbol(&member.name)
+                        && is_member_visible_from(
+                            &semantic.symbol_table,
+                            snapshot,
+                            member,
+                            owner,
+                            owner.span.start as usize,
+                        )
+                        && seen_names.insert(member.name.clone())
+                    {
+                        let mut item = make_symbol_completion_item(workspace, snapshot, member);
+                        item.sort_text = Some(format!("0_{}", member.name));
+                        items.push(item);
+                    }
+                }
+                current_id = owner.parent_symbol;
             }
             let lower_partial = partial_member_prefix.to_ascii_lowercase();
             if !lower_partial.is_empty() {
@@ -812,8 +1368,12 @@ fn handle_scope_resolution_completion(
         }
         if symbol.fully_qualified_name.starts_with(&qualified_prefix) {
             let remaining = &symbol.fully_qualified_name[qualified_prefix.len()..];
-            if !remaining.contains("::") && !remaining.is_empty() {
-                let mut item = make_symbol_completion_item(snapshot, symbol);
+            if !remaining.contains("::")
+                && !remaining.is_empty()
+                && !is_internal_synthetic_symbol(remaining)
+                && !is_internal_synthetic_symbol(&symbol.name)
+            {
+                let mut item = make_symbol_completion_item(workspace, snapshot, symbol);
                 item.sort_text = Some(format!("1_{remaining}"));
                 items.push(item);
             }
@@ -832,11 +1392,35 @@ fn is_symbol_valid_in_bare_completion(
     symbol_table: &solix_compilation::phases::binder::symbols::SymbolTable,
     cursor_offset: usize,
 ) -> bool {
-    if symbol.name == "constructor"
-        || symbol.name.starts_with('~')
-        || symbol.name.starts_with("operator")
+    if is_internal_synthetic_symbol(&symbol.name) {
+        return false;
+    }
+
+    // Enum variants (e.g. Color::WHITE) must never appear in bare identifier completion.
+    if let Some(parent_id) = symbol.parent_symbol
+        && let Some(parent_symbol) = symbol_table.get_symbol(parent_id)
+        && matches!(parent_symbol.symbol_type, Type::Enum { .. })
     {
         return false;
+    }
+
+    // Classes, interfaces, and enums use `parent_symbol` for inheritance, NOT lexical scope.
+    if matches!(
+        symbol.symbol_type,
+        Type::Class { .. } | Type::Interface { .. } | Type::Enum { .. }
+    ) {
+        return symbol.source_id == snapshot.source_id || symbol.is_public();
+    }
+
+    let offset_u32 = cursor_offset as u32;
+    if let Some(local_entry) = symbol_table
+        .local_symbols
+        .iter()
+        .find(|local| local.symbol_id == symbol.id)
+    {
+        return local_entry.source_id == snapshot.source_id
+            && local_entry.scope_span.start <= offset_u32
+            && offset_u32 <= local_entry.scope_span.end;
     }
 
     if let Some(parent_id) = symbol.parent_symbol {
@@ -854,11 +1438,10 @@ fn is_symbol_valid_in_bare_completion(
             return false;
         }
 
-        if parent_symbol.span.end > parent_symbol.span.start {
-            let offset_u32 = cursor_offset as u32;
-            if offset_u32 < parent_symbol.span.start || offset_u32 > parent_symbol.span.end {
-                return false;
-            }
+        if parent_symbol.span.end > parent_symbol.span.start
+            && (offset_u32 < parent_symbol.span.start || offset_u32 > parent_symbol.span.end)
+        {
+            return false;
         }
     } else if symbol.source_id != snapshot.source_id && !symbol.is_public() {
         return false;
@@ -875,6 +1458,10 @@ fn handle_general_completion(
     items: &mut Vec<CompletionItem>,
 ) {
     let trimmed = line_prefix.trim_start();
+    let is_new_context = trimmed.ends_with("new ")
+        || trimmed
+            .rsplit_once("new ")
+            .is_some_and(|(_, after)| after.chars().all(|ch| ch.is_alphanumeric() || ch == '_'));
 
     // Contextual keywords
     if trimmed.starts_with("package ") {
@@ -921,7 +1508,16 @@ fn handle_general_completion(
                 &semantic.symbol_table,
                 cursor_offset,
             ) {
-                items.push(make_symbol_completion_item(snapshot, symbol));
+                if is_new_context && matches!(symbol.symbol_type, Type::Class { .. }) {
+                    let mut ctor_item = make_symbol_completion_item(workspace, snapshot, symbol);
+                    ctor_item.kind = Some(CompletionItemKind::CONSTRUCTOR);
+                    ctor_item.insert_text = Some(format!("{}($0)", symbol.name));
+                    ctor_item.insert_text_format = Some(InsertTextFormat::SNIPPET);
+                    ctor_item.sort_text = Some(format!("0_{}", symbol.name));
+                    items.push(ctor_item);
+                } else {
+                    items.push(make_symbol_completion_item(workspace, snapshot, symbol));
+                }
             }
         }
     }
@@ -961,6 +1557,7 @@ fn handle_general_completion(
 }
 
 fn make_symbol_completion_item(
+    workspace: &WorkspaceManager,
     snapshot: &AnalysisSnapshot,
     symbol: &SymbolEntry,
 ) -> CompletionItem {
@@ -997,6 +1594,11 @@ fn make_symbol_completion_item(
             Some(format!("class {}", symbol.name)),
             None,
         ),
+        Type::Interface { .. } => (
+            CompletionItemKind::INTERFACE,
+            Some(format!("interface {}", symbol.name)),
+            None,
+        ),
         Type::Enum { .. } => (
             CompletionItemKind::ENUM,
             Some(format!("enum {}", symbol.name)),
@@ -1013,7 +1615,7 @@ fn make_symbol_completion_item(
     };
 
     let documentation = snapshot
-        .extract_doc_comment_for_span(symbol.span)
+        .extract_doc_comment_for_symbol(workspace, symbol.source_id, symbol.span)
         .map(|doc_text| {
             Documentation::MarkupContent(MarkupContent {
                 kind: MarkupKind::Markdown,
@@ -1027,6 +1629,7 @@ fn make_symbol_completion_item(
         detail,
         label_details,
         documentation,
+        data: Some(serde_json::json!({ "uri": snapshot.uri.as_str() })),
         ..Default::default()
     }
 }
@@ -1146,11 +1749,9 @@ fn handle_import_completion(
                 && let Some(package_statement) = &ast.package
                 && let Some(first_span) = package_statement.path.first()
             {
-                let start_index = first_span.start as usize;
-                let end_index = first_span.end as usize;
-                if end_index <= workspace_snapshot.source_text.len() {
-                    package_candidates
-                        .push(workspace_snapshot.source_text[start_index..end_index].to_string());
+                let text = get_span_text(&workspace_snapshot.source_text, *first_span);
+                if !text.is_empty() {
+                    package_candidates.push(text.to_string());
                 }
             }
         }

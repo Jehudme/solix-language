@@ -57,7 +57,9 @@ pub fn position_to_byte_offset(source_text: &str, position: Position) -> usize {
             if character == '\n' {
                 return byte_index;
             }
-            current_character_utf16 += character.len_utf16() as u32;
+            if character != '\r' {
+                current_character_utf16 += character.len_utf16() as u32;
+            }
         } else if character == '\n' {
             current_line += 1;
             if current_line == position.line && position.character == 0 {
@@ -469,6 +471,10 @@ pub fn collect_unused_symbols_diagnostics(
             && symbol_entry.is_private()
             && !used_ids.contains(&symbol_entry.id)
             && symbol_entry.name != "main"
+            && !symbol_entry.name.starts_with('@')
+            && symbol_entry.name != "constructor"
+            && !symbol_entry.name.starts_with('~')
+            && !symbol_entry.name.starts_with("operator")
         {
             let range = span_to_range(source_text, symbol_entry.span);
             diagnostics.push(Diagnostic {

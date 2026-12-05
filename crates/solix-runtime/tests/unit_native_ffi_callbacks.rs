@@ -388,7 +388,9 @@ fn test_ffi_allocators_checked_arithmetic_overflow_guards() {
     let options = RuntimeOptions::new().with_binary(BinaryProgram::new());
     let context = RuntimeContext::new(options).expect("construct runtime context");
     let mut virtual_machine = VirtualMachine::new(context);
-    let vm_pointer = &mut virtual_machine as *mut VirtualMachine as *mut c_void;
+    let raw_vm_pointer = &mut virtual_machine as *mut VirtualMachine as *mut c_void;
+    let mut ctx_wrapper = make_test_context(raw_vm_pointer);
+    let vm_pointer = &mut ctx_wrapper as *mut SolixVmContext as *mut c_void;
 
     let sample_bytes = [65u8, 66u8, 67u8];
     // Positive checks
@@ -647,4 +649,79 @@ fn test_issue_391_native_vtable_lookup_prefers_active_call_frame_binary() {
         .invoke_entry("beta_pkg::run_probe", &[])
         .expect("invoke beta_pkg::run_probe");
     assert_eq!(beta_observed, Value::I32(beta_expected_vtable as i32));
+}
+
+#[test]
+fn test_issue_446_ffi_cvalue_error_release_signed_array_and_arc_safety() {
+    use solix_common::bytecode::CompiledClass;
+    use solix_runtime::native::ffi::{SolixCValue, invoke_c_native};
+    use solix_runtime::value::Value;
+
+    // 1. SolixCValue(TAG_REF=5, 0) maps to Value::Null
+    let null_ref_cval = SolixCValue {
+        tag: 5,
+        flags: 0,
+        payload: 0,
+    };
+    assert_eq!(null_ref_cval.to_value(), Value::Null);
+
+    // 2. invoke_c_native releases out_error guest string (zero leak)
+    unsafe extern "C-unwind" fn c_error_callback(
+        vm_ctx: *mut c_void,
+        _args: *const SolixCValue,
+        _arg_count: u32,
+        out_error: *mut SolixCValue,
+    ) -> SolixCValue {
+        let ctx = unsafe { &*(vm_ctx as *const SolixVmContext) };
+        let msg = b"boom from C";
+        let err_addr = unsafe { (ctx.alloc_string)(ctx.vm_ptr, msg.as_ptr(), msg.len() as u32) };
+        unsafe {
+            *out_error = SolixCValue::ref_val(err_addr);
+        }
+        SolixCValue::null()
+    }
+
+    let mut binary = BinaryProgram::new();
+    let mut cls = CompiledClass::new("Box", 1, None, 16);
+    cls.reference_field_offsets.push(8);
+    cls.field_names
+        .push((8, "inner".to_string(), "string".to_string()));
+    binary.classes.push(cls);
+
+    let ctx =
+        RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).expect("construct context");
+    let mut vm = VirtualMachine::new(ctx);
+
+    let err = invoke_c_native(c_error_callback, &mut vm, &[]).unwrap_err();
+    assert!(matches!(
+        err,
+        solix_runtime::exceptions::RuntimeError::NativeFunctionError { .. }
+    ));
+    vm.verify_clean_memory()
+        .expect("out_error guest string must be released without leaking");
+
+    // 3. solix_vm_array_get_u64 sign-extends int8[] and int16[]
+    let raw_vm_ptr = &mut vm as *mut VirtualMachine as *mut c_void;
+    let mut ctx_wrapper = make_test_context(raw_vm_ptr);
+    let ctx_ptr = &mut ctx_wrapper as *mut SolixVmContext as *mut c_void;
+
+    let i8_arr = unsafe { solix_vm_alloc_array(ctx_ptr, 1, 1) };
+    unsafe { solix_vm_array_set_u64(ctx_ptr, i8_arr, 0, (-7_i64) as u64) };
+    let got_i8 = unsafe { solix_vm_array_get_u64(ctx_ptr, i8_arr, 0) } as i64;
+    assert_eq!(got_i8, -7);
+    vm.release_reference(i8_arr).expect("release i8_arr");
+
+    // 4. solix_vm_array_set_u64 and solix_vm_write_field_u64 manage ARC cleanly
+    let obj_addr = unsafe { solix_vm_alloc_object(ctx_ptr, 1, 2) };
+    let s1 = unsafe { solix_vm_alloc_string(ctx_ptr, b"one".as_ptr(), 3) };
+    let s2 = unsafe { solix_vm_alloc_string(ctx_ptr, b"two".as_ptr(), 3) };
+    unsafe { solix_vm_write_field_u64_by_offset(ctx_ptr, obj_addr, 8, u64::from(s1)) };
+    unsafe { solix_vm_write_field_u64_by_offset(ctx_ptr, obj_addr, 8, u64::from(s2)) };
+    // Release local refs to s1, s2, and obj_addr; obj_addr's field holds s2 cleanly
+    vm.release_reference(s1).expect("release s1 local");
+    vm.release_reference(s2).expect("release s2 local");
+    vm.release_reference(obj_addr).expect("release obj");
+
+    vm.verify_clean_memory()
+        .expect("FFI field overwrite must release old ref and inc_ref new ref");
 }

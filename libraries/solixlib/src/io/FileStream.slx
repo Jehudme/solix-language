@@ -50,7 +50,7 @@ public class FileStream implements IStream {
         if (buffer == null) {
             throw new ArgumentNullException("buffer");
         }
-        if (offset < 0 || count < 0 || offset + count > buffer.length) {
+        if (offset < 0 || count < 0 || offset > buffer.length || count > buffer.length - offset) {
             throw new ArgumentOutOfRangeException("offset or count out of bounds");
         }
         return (int32)FileStream::native_read(this.os_handle, buffer, offset, count);
@@ -63,7 +63,7 @@ public class FileStream implements IStream {
         if (buffer == null) {
             throw new ArgumentNullException("buffer");
         }
-        if (offset < 0 || count < 0 || offset + count > buffer.length) {
+        if (offset < 0 || count < 0 || offset > buffer.length || count > buffer.length - offset) {
             throw new ArgumentOutOfRangeException("offset or count out of bounds");
         }
         FileStream::native_write(this.os_handle, buffer, offset, count);

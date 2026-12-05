@@ -251,10 +251,28 @@ class VirtualContentProvider implements vscode.TextDocumentContentProvider {
 
     constructor(
         private readonly commandFlag: string,
-        private readonly solixBinaryPath: string
+        private readonly solixBinaryPath: string,
+        private readonly languageClient?: LanguageClient
     ) {}
 
     public async provideTextDocumentContent(documentUri: vscode.Uri): Promise<string> {
+        if (
+            documentUri.scheme === 'solix-api' &&
+            this.languageClient &&
+            !documentUri.path.endsWith('.api.slx')
+        ) {
+            try {
+                const virtualText = await this.languageClient.sendRequest<string | null>(
+                    'solix/virtualContent',
+                    { uri: documentUri.toString() }
+                );
+                if (typeof virtualText === 'string') {
+                    return virtualText;
+                }
+            } catch {
+                // Fall back to CLI inspection below
+            }
+        }
         let sourceFilePath = documentUri.fsPath;
         if (sourceFilePath.endsWith('.slxdasm')) {
             sourceFilePath = sourceFilePath.slice(0, -'.slxdasm'.length);
@@ -447,32 +465,27 @@ export function registerSolixCommands(
             terminal.show();
 
             const shellKind = detectTerminalShellKind();
+            const testProfile = 'test';
             if (targetUri && targetUri.fsPath) {
                 const targetFilePath = targetUri.fsPath;
                 const projectRoot = findProjectRoot(targetFilePath);
                 if (projectRoot) {
-                    const packageName = readPackageName(projectRoot);
-                    const artifactPath = resolveArtifactPath(projectRoot, activeBuildProfile, packageName);
-                    const buildArgs = buildProfileCommandArgs('build', activeBuildProfile).join(' ');
-                    const testArgs = buildProfileCommandArgs('test', activeBuildProfile, `"${artifactPath}"`).join(' ');
+                    const testArgs = buildProfileCommandArgs('test', testProfile).join(' ');
                     terminal.sendText(
                         formatShellChainedCommands(
-                            [
-                                { executable: solixBinaryPath, args: buildArgs },
-                                { executable: solixBinaryPath, args: testArgs },
-                            ],
+                            [{ executable: solixBinaryPath, args: testArgs }],
                             shellKind,
                             projectRoot
                         )
                     );
                 } else {
-                    const testArgs = buildProfileCommandArgs('test', activeBuildProfile, `"${targetFilePath}"`).join(' ');
+                    const testArgs = buildProfileCommandArgs('test', testProfile, `"${targetFilePath}"`).join(' ');
                     terminal.sendText(
                         formatShellChainedCommands([{ executable: solixBinaryPath, args: testArgs }], shellKind)
                     );
                 }
             } else {
-                const testArgs = buildProfileCommandArgs('test', activeBuildProfile).join(' ');
+                const testArgs = buildProfileCommandArgs('test', testProfile).join(' ');
                 terminal.sendText(
                     formatShellChainedCommands([{ executable: solixBinaryPath, args: testArgs }], shellKind)
                 );
@@ -491,7 +504,7 @@ export function registerSolixCommands(
                 name: 'Debug Solix Test',
                 request: 'launch',
                 program: targetPath,
-                profile: activeBuildProfile,
+                profile: 'test',
                 stopOnEntry: false,
                 testMode: true
             });
@@ -640,7 +653,7 @@ export function registerSolixCommands(
     );
 
     // 7. Virtual Provider: Synthesized API Header (solix-api://)
-    const apiProvider = new VirtualContentProvider('--api', solixBinaryPath);
+    const apiProvider = new VirtualContentProvider('--api', solixBinaryPath, languageClient);
     extensionContext.subscriptions.push(
         vscode.workspace.registerTextDocumentContentProvider('solix-api', apiProvider)
     );

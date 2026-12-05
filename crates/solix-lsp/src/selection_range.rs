@@ -85,16 +85,64 @@ fn collect_selection_spans_in_ast(ast: &ProgramAst, target_offset: u32, spans: &
                         spans.push(class_decl.name_span);
                     }
                     for member in &class_decl.members {
-                        if let ClassMember::Method(method_decl) = member
-                            && method_decl.span.start <= target_offset
-                            && target_offset <= method_decl.span.end
-                        {
-                            spans.push(method_decl.span);
-                            if method_decl.name_span.start <= target_offset
-                                && target_offset <= method_decl.name_span.end
+                        match member {
+                            ClassMember::Method(method_decl)
+                                if method_decl.span.start <= target_offset
+                                    && target_offset <= method_decl.span.end =>
                             {
-                                spans.push(method_decl.name_span);
+                                spans.push(method_decl.span);
+                                if method_decl.name_span.start <= target_offset
+                                    && target_offset <= method_decl.name_span.end
+                                {
+                                    spans.push(method_decl.name_span);
+                                }
+                                if let Some(body) = &method_decl.body
+                                    && body.span.start <= target_offset
+                                    && target_offset <= body.span.end
+                                {
+                                    spans.push(body.span);
+                                }
                             }
+                            ClassMember::Constructor(ctor_decl)
+                                if ctor_decl.span.start <= target_offset
+                                    && target_offset <= ctor_decl.span.end =>
+                            {
+                                spans.push(ctor_decl.span);
+                                if ctor_decl.body.span.start <= target_offset
+                                    && target_offset <= ctor_decl.body.span.end
+                                {
+                                    spans.push(ctor_decl.body.span);
+                                }
+                            }
+                            ClassMember::Destructor(dtor_decl)
+                                if dtor_decl.span.start <= target_offset
+                                    && target_offset <= dtor_decl.span.end =>
+                            {
+                                spans.push(dtor_decl.span);
+                                if dtor_decl.body.span.start <= target_offset
+                                    && target_offset <= dtor_decl.body.span.end
+                                {
+                                    spans.push(dtor_decl.body.span);
+                                }
+                            }
+                            ClassMember::Operator(op_decl)
+                                if op_decl.span.start <= target_offset
+                                    && target_offset <= op_decl.span.end =>
+                            {
+                                spans.push(op_decl.span);
+                                if op_decl.body.span.start <= target_offset
+                                    && target_offset <= op_decl.body.span.end
+                                {
+                                    spans.push(op_decl.body.span);
+                                }
+                            }
+                            ClassMember::Field(field_decl)
+                                if field_decl.span.start <= target_offset
+                                    && target_offset <= field_decl.span.end =>
+                            {
+                                spans.push(field_decl.span);
+                            }
+                            _ => {}
                         }
                     }
                 }

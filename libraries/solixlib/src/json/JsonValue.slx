@@ -3,6 +3,7 @@ package solix.json;
 import solix.core.String;
 import solix.core.StringBuilder;
 import solix.core.Exception;
+import solix.core.Primitives;
 import solix.collections.HashMap;
 import solix.collections.List;
 
@@ -326,6 +327,9 @@ public class JsonObject {
     }
 
     public JsonObject set(string key, float64 value) {
+        if (value != value || value == Primitives::POSITIVE_INFINITY || value == Primitives::NEGATIVE_INFINITY) {
+            return this.set_null(key);
+        }
         return this.set(key, new JsonValue(new String(value)));
     }
 
@@ -423,6 +427,9 @@ public class JsonArray {
     }
 
     public JsonArray add(float64 value) {
+        if (value != value || value == Primitives::POSITIVE_INFINITY || value == Primitives::NEGATIVE_INFINITY) {
+            return this.add_null();
+        }
         return this.add(new JsonValue(new String(value)));
     }
 

@@ -172,7 +172,7 @@ public class Deque<T> implements IDeque<T>, ICollection<T>, IIterable<T>, IStrin
     public bool contains(T item) {
         int32 scan_index = 0;
         while (scan_index < this.count) {
-            if (this.get(scan_index) == item) {
+            if (Collections::are_equal<T>(this.get(scan_index), item)) {
                 return true;
             }
             scan_index = scan_index + 1;
@@ -183,7 +183,7 @@ public class Deque<T> implements IDeque<T>, ICollection<T>, IIterable<T>, IStrin
     public bool remove(T item) {
         int32 scan_index = 0;
         while (scan_index < this.count) {
-            if (this.get(scan_index) == item) {
+            if (Collections::are_equal<T>(this.get(scan_index), item)) {
                 int32 shift_index = scan_index;
                 while (shift_index < this.count - 1) {
                     int32 current_slot = (this.head_index + shift_index) % this.buffer.length;

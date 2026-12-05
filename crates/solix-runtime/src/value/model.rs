@@ -84,12 +84,8 @@ impl Value {
             }
             (Self::I32(first_int), Self::I32(second_int)) => first_int == second_int,
             (Self::I64(first_long), Self::I64(second_long)) => first_long == second_long,
-            (Self::I32(first_int), Self::I64(second_long)) => {
-                (*first_int as i64) == *second_long || (*first_int as u32 as i64) == *second_long
-            }
-            (Self::I64(first_long), Self::I32(second_int)) => {
-                *first_long == (*second_int as i64) || *first_long == (*second_int as u32 as i64)
-            }
+            (Self::I32(first_int), Self::I64(second_long)) => (*first_int as i64) == *second_long,
+            (Self::I64(first_long), Self::I32(second_int)) => *first_long == (*second_int as i64),
             (Self::Bool(first_bool), Self::Bool(second_bool)) => first_bool == second_bool,
             (Self::F64(first_float), Self::F64(second_float)) => first_float == second_float,
             (Self::FnPtr(first_fn), Self::FnPtr(second_fn)) => first_fn == second_fn,
@@ -217,7 +213,9 @@ impl Value {
     pub const TAG_BOOL: u64 = 0x7FFD_0000_0000_0000;
     pub const TAG_I32: u64 = 0x7FFE_0000_0000_0000;
     pub const TAG_REF: u64 = 0x7FFF_0000_0000_0000;
+    pub const TAG_F64_ZERO: u64 = 0x7FFA_0000_0000_0000;
     pub const TAG_FNPTR: u64 = 0x7FFB_0000_0000_0000;
+    pub const TAG_I64: u64 = 0xFFF9_0000_0000_0000;
     pub const TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
     pub const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
 
@@ -297,14 +295,25 @@ impl Value {
                 if float_val.is_nan() {
                     Self::CANONICAL_NAN
                 } else {
-                    float_val.to_bits()
+                    let bits = float_val.to_bits();
+                    if bits == 0 { Self::TAG_F64_ZERO } else { bits }
                 }
             }
             Self::I64(int_val) => {
+                const I48_MIN: i64 = -(1_i64 << 47);
+                const I48_MAX: i64 = (1_i64 << 47) - 1;
                 if *int_val >= i32::MIN as i64 && *int_val <= i32::MAX as i64 {
                     Self::TAG_I32 | (*int_val as i32 as u32 as u64)
+                } else if *int_val >= I48_MIN && *int_val <= I48_MAX {
+                    Self::TAG_I64 | ((*int_val as u64) & 0x0000_FFFF_FFFF_FFFF)
                 } else {
-                    *int_val as u64
+                    let raw = *int_val as u64;
+                    if (raw & 0x7FF8_0000_0000_0000) == 0x7FF8_0000_0000_0000 {
+                        // Never allow an out-of-range I64 to forge TAG_REF/TAG_NULL/etc.
+                        Self::TAG_I64 | (raw & 0x0000_FFFF_FFFF_FFFF)
+                    } else {
+                        raw
+                    }
                 }
             }
         }
@@ -316,10 +325,15 @@ impl Value {
     pub fn from_raw_u64(raw: u64) -> Self {
         if raw == 0 || raw == Self::TAG_NULL {
             Self::Null
+        } else if raw == Self::TAG_F64_ZERO {
+            Self::F64(0.0)
         } else if (raw & Self::TAG_MASK) == Self::TAG_BOOL {
             Self::Bool((raw & 1) != 0)
         } else if (raw & Self::TAG_MASK) == Self::TAG_I32 {
             Self::I32(raw as i32)
+        } else if (raw & Self::TAG_MASK) == Self::TAG_I64 {
+            let signed = (((raw & 0x0000_FFFF_FFFF_FFFF) as i64) << 16) >> 16;
+            Self::I64(signed)
         } else if (raw & Self::TAG_MASK) == Self::TAG_REF {
             let addr = raw as u32;
             if addr == 0 {

@@ -282,7 +282,16 @@ fn extract_header_package_segments(source_code: &str) -> Option<Vec<&str>> {
             && let Some(semi_idx) = rest.find(';')
         {
             let package_text = rest[..semi_idx].trim();
-            let segments: Vec<&str> = package_text.split('.').map(str::trim).collect();
+            let normalized_pkg = package_text.replace("::", ".");
+            let segments: Vec<&str> = package_text
+                .split(if package_text.contains("::") {
+                    "::"
+                } else {
+                    "."
+                })
+                .map(str::trim)
+                .collect();
+            let _ = normalized_pkg;
             if !segments.is_empty()
                 && segments.iter().all(|segment| {
                     !segment.is_empty()

@@ -289,6 +289,18 @@ impl Type {
         }
     }
 
+    /// Extracts the underlying simple class/type name while preserving generic arguments
+    /// (e.g., `"solixlib::List<game::Entity>"` -> `"List<game::Entity>"`).
+    #[must_use]
+    pub fn simple_name_preserving_generics(name: &str) -> &str {
+        let base_end = name.find('<').unwrap_or(name.len());
+        let prefix = &name[..base_end];
+        match prefix.rfind(['.', ':']) {
+            Some(pos) => &name[pos + 1..],
+            None => name,
+        }
+    }
+
     /// Recursively inspects the type to locate the first unresolved nominal type reference, if any.
     #[must_use]
     pub fn first_unresolved_name(&self) -> Option<&str> {
@@ -433,9 +445,6 @@ impl Type {
                     type_arguments: target_args,
                 },
             ) if source_name.replace('.', "::") == target_name.replace('.', "::") => {
-                if source_args.is_empty() || target_args.is_empty() {
-                    return true;
-                }
                 return source_args == target_args;
             }
             (
@@ -501,7 +510,7 @@ impl Type {
                 },
             ) => {
                 if is_subtype(source_name, target_name) {
-                    if source_args.is_empty() || target_args.is_empty() {
+                    if target_args.is_empty() {
                         true
                     } else {
                         // Invariant generic parameters: arguments must match exactly
@@ -522,7 +531,16 @@ impl Type {
                 },
             ) => {
                 if source_depth == target_depth {
-                    // Array covariance for reference element types
+                    let unwrapped_source = source_elem.unwrap_alias();
+                    let unwrapped_target = target_elem.unwrap_alias();
+                    if unwrapped_source.is_primitive()
+                        || unwrapped_target.is_primitive()
+                        || matches!(unwrapped_source, Self::Enum { .. })
+                        || matches!(unwrapped_target, Self::Enum { .. })
+                    {
+                        return unwrapped_source == unwrapped_target;
+                    }
+                    // Array covariance applies only to reference element types
                     source_elem.is_assignable_to(target_elem, is_subtype)
                 } else {
                     false

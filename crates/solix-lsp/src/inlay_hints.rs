@@ -143,7 +143,7 @@ fn block_owns_raii_locals(
                 && let solix_common::types::Type::Class { symbol_name, .. } = &sym.symbol_type
             {
                 let has_dtor = semantic.symbol_table.symbols.iter().any(|candidate| {
-                    candidate.name.starts_with('~')
+                    (candidate.name == "@dtor" || candidate.name.starts_with('~'))
                         && candidate.parent_symbol.is_some_and(|parent_id| {
                             semantic
                                 .symbol_table
@@ -484,7 +484,7 @@ fn collect_inlay_hints_in_expression(
                             .iter()
                             .filter(|symbol| {
                                 symbol.parent_symbol == Some(class_sym.id)
-                                    && symbol.name == "constructor"
+                                    && (symbol.name == "@ctor" || symbol.name == "constructor")
                             })
                             .find(|symbol| {
                                 if let Type::FunctionPointer {
@@ -499,7 +499,7 @@ fn collect_inlay_hints_in_expression(
                             .or_else(|| {
                                 semantic.symbol_table.symbols.iter().find(|symbol| {
                                     symbol.parent_symbol == Some(class_sym.id)
-                                        && symbol.name == "constructor"
+                                        && (symbol.name == "@ctor" || symbol.name == "constructor")
                                 })
                             });
 

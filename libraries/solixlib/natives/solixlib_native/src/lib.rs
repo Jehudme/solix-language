@@ -202,7 +202,7 @@ pub(crate) unsafe fn set_native_error(
     }
 }
 
-pub type NativeCFunctionPtr = unsafe extern "C" fn(
+pub type NativeCFunctionPtr = unsafe extern "C-unwind" fn(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -225,12 +225,18 @@ pub unsafe fn read_solix_chars(vm_context: *mut c_void, mut address: u32) -> Str
     }
     let mut length = unsafe { (context_ref.array_len)(context_ref.vm_ptr, address) };
     if length == 0 {
-        let inner_data_addr =
-            unsafe { (context_ref.read_field_u64_by_index)(context_ref.vm_ptr, address, 0) as u32 };
-        if inner_data_addr != 0 {
-            length = unsafe { (context_ref.array_len)(context_ref.vm_ptr, inner_data_addr) };
-            if length > 0 {
-                address = inner_data_addr;
+        let header_word = unsafe {
+            (context_ref.read_field_u64_by_offset)(context_ref.vm_ptr, address, 0) as u32
+        };
+        if header_word != 0 {
+            let inner_data_addr = unsafe {
+                (context_ref.read_field_u64_by_index)(context_ref.vm_ptr, address, 0) as u32
+            };
+            if inner_data_addr != 0 {
+                length = unsafe { (context_ref.array_len)(context_ref.vm_ptr, inner_data_addr) };
+                if length > 0 {
+                    address = inner_data_addr;
+                }
             }
         }
     }

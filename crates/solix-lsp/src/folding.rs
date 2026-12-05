@@ -48,9 +48,13 @@ pub fn folding_ranges(snapshot: &AnalysisSnapshot) -> Vec<FoldingRange> {
                     for member in &class_decl.members {
                         match member {
                             ClassMember::Method(method_decl) => {
+                                let fold_span = method_decl
+                                    .body
+                                    .as_ref()
+                                    .map_or(method_decl.span, |body| body.span);
                                 add_folding_range_from_span(
                                     &snapshot.source_text,
-                                    method_decl.span,
+                                    fold_span,
                                     Some(FoldingRangeKind::Region),
                                     &mut ranges,
                                 );
@@ -58,7 +62,7 @@ pub fn folding_ranges(snapshot: &AnalysisSnapshot) -> Vec<FoldingRange> {
                             ClassMember::Constructor(ctor_decl) => {
                                 add_folding_range_from_span(
                                     &snapshot.source_text,
-                                    ctor_decl.span,
+                                    ctor_decl.body.span,
                                     Some(FoldingRangeKind::Region),
                                     &mut ranges,
                                 );
@@ -66,7 +70,15 @@ pub fn folding_ranges(snapshot: &AnalysisSnapshot) -> Vec<FoldingRange> {
                             ClassMember::Destructor(dtor_decl) => {
                                 add_folding_range_from_span(
                                     &snapshot.source_text,
-                                    dtor_decl.span,
+                                    dtor_decl.body.span,
+                                    Some(FoldingRangeKind::Region),
+                                    &mut ranges,
+                                );
+                            }
+                            ClassMember::Operator(op_decl) => {
+                                add_folding_range_from_span(
+                                    &snapshot.source_text,
+                                    op_decl.body.span,
                                     Some(FoldingRangeKind::Region),
                                     &mut ranges,
                                 );
@@ -92,9 +104,13 @@ pub fn folding_ranges(snapshot: &AnalysisSnapshot) -> Vec<FoldingRange> {
                     );
                 }
                 Declaration::Method(method_decl) => {
+                    let fold_span = method_decl
+                        .body
+                        .as_ref()
+                        .map_or(method_decl.span, |body| body.span);
                     add_folding_range_from_span(
                         &snapshot.source_text,
-                        method_decl.span,
+                        fold_span,
                         Some(FoldingRangeKind::Region),
                         &mut ranges,
                     );

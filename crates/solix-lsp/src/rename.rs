@@ -18,15 +18,26 @@ pub fn prepare_rename(
     let offset = position_to_byte_offset(&snapshot.source_text, position);
     let symbol = snapshot.symbol_at_offset(offset)?;
 
-    // Prohibit renaming built-in main entry point or external/read-only dependency symbols
+    // Prohibit renaming built-in main, internal synthetic symbols, or virtual/read-only dependency symbols
+    let is_virtual = snapshot
+        .source_map
+        .get(&symbol.source_id)
+        .is_some_and(|origin| origin.is_virtual);
     if symbol.name == "main"
-        || symbol.source_id != snapshot.source_id
+        || crate::completion::is_internal_synthetic_symbol(&symbol.name)
+        || is_virtual
         || symbol.span == solix_common::Span::default()
     {
         return None;
     }
 
-    let range = span_to_range(&snapshot.source_text, symbol.span);
+    let target_offset = offset as u32;
+    let range = snapshot
+        .tokens
+        .iter()
+        .find(|tok| tok.span.start <= target_offset && target_offset <= tok.span.end)
+        .map(|tok| span_to_range(&snapshot.source_text, tok.span))
+        .unwrap_or_else(|| span_to_range(&snapshot.source_text, symbol.span));
     Some(PrepareRenameResponse::Range(range))
 }
 
@@ -55,9 +66,14 @@ pub fn rename_symbol_checked(
     if target_symbol.name == "main" {
         return Err("Cannot rename the 'main' entry point".to_string());
     }
-    if target_symbol.source_id != snapshot.source_id
-        || target_symbol.span == solix_common::Span::default()
-    {
+    if crate::completion::is_internal_synthetic_symbol(&target_symbol.name) {
+        return Err("Cannot rename internal compiler symbol".to_string());
+    }
+    let is_virtual = snapshot
+        .source_map
+        .get(&target_symbol.source_id)
+        .is_some_and(|origin| origin.is_virtual);
+    if is_virtual || target_symbol.span == solix_common::Span::default() {
         return Err("Cannot rename external or read-only library symbol".to_string());
     }
 
@@ -79,12 +95,21 @@ pub fn rename_symbol_checked(
         .ok_or_else(|| "Could not resolve references for symbol".to_string())?;
 
     let mut changes_map: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+    let mut seen_edits = std::collections::HashSet::new();
 
     for location in references {
-        changes_map.entry(location.uri).or_default().push(TextEdit {
-            range: location.range,
-            new_text: new_name.clone(),
-        });
+        if seen_edits.insert((
+            location.uri.clone(),
+            location.range.start.line,
+            location.range.start.character,
+            location.range.end.line,
+            location.range.end.character,
+        )) {
+            changes_map.entry(location.uri).or_default().push(TextEdit {
+                range: location.range,
+                new_text: new_name.clone(),
+            });
+        }
     }
 
     Ok(WorkspaceEdit {

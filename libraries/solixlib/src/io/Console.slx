@@ -133,8 +133,16 @@ public class Console {
 
     // Variadic printf
     public static void printf<args...>(string format_template, args...) {
-        String wrapped_template = (format_template != null) ? new String(format_template) : new String("");
-        Console::printf(wrapped_template, args);
+        if (format_template == null) {
+            return;
+        }
+        String wrapped_template = new String(format_template);
+        String[] arguments_array = new String[args.length];
+        for (int32 argument_index = 0; argument_index < args.length; argument_index = argument_index + 1) {
+            arguments_array[argument_index] = String::from_any(args[argument_index]);
+        }
+        String formatted_message = String::format_array(wrapped_template, arguments_array);
+        Console::print(formatted_message);
     }
 
     public static void printf<args...>(String format_template, args...) {

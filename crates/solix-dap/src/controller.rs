@@ -129,7 +129,8 @@ impl VmDebugHook for DapController {
 
         let is_at_last_hit =
             self.last_hit_breakpoint_location == Some((function_id, instruction_pc));
-        if !is_at_last_hit {
+        if is_at_last_hit {
+            // Clear after skipping the single resume step so loop iterations re-trigger.
             self.last_hit_breakpoint_location = None;
         }
 
@@ -146,8 +147,8 @@ impl VmDebugHook for DapController {
                 let normalized_current = current_file_path.replace('\\', "/");
                 let normalized_breakpoint = line_breakpoint.source_path.replace('\\', "/");
                 let matches_file = normalized_current == normalized_breakpoint
-                    || normalized_current.ends_with(&normalized_breakpoint)
-                    || normalized_breakpoint.ends_with(&normalized_current);
+                    || normalized_current.ends_with(&format!("/{normalized_breakpoint}"))
+                    || normalized_breakpoint.ends_with(&format!("/{normalized_current}"));
 
                 let matches_line = instruction_pc == line_breakpoint.instruction_pc;
 

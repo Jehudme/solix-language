@@ -33,21 +33,12 @@ public class Gzip {
         if (text == null || text.data == null) {
             return new int8[0];
         }
-        char[] chars = text.to_chars();
-        int8[] bytes = new int8[chars.length];
-        for (int32 index = 0; index < chars.length; index = index + 1) {
-            bytes[index] = (int8)chars[index];
-        }
-        return Gzip::compress(bytes);
+        return Gzip::compress(text.to_utf8_bytes());
     }
 
     public static String decompress_to_string(int8[] compressed_data) {
         int8[] decompressed_bytes = Gzip::decompress(compressed_data);
-        char[] chars = new char[decompressed_bytes.length];
-        for (int32 index = 0; index < decompressed_bytes.length; index = index + 1) {
-            chars[index] = (char)decompressed_bytes[index];
-        }
-        return new String(chars);
+        return String::from_utf8_bytes(decompressed_bytes);
     }
 
     private static native int8[] native_compress(int8[] data);

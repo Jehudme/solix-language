@@ -10,7 +10,7 @@ use flate2::Compression;
 use std::ffi::c_void;
 use std::io::{Read, Write};
 
-pub unsafe extern "C" fn gzip_native_compress(
+pub unsafe extern "C-unwind" fn gzip_native_compress(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -35,7 +35,7 @@ pub unsafe extern "C" fn gzip_native_compress(
     }
 }
 
-pub unsafe extern "C" fn gzip_native_decompress(
+pub unsafe extern "C-unwind" fn gzip_native_decompress(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -65,7 +65,7 @@ pub unsafe extern "C" fn gzip_native_decompress(
     }
 }
 
-pub unsafe extern "C" fn zlib_native_compress(
+pub unsafe extern "C-unwind" fn zlib_native_compress(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -90,7 +90,7 @@ pub unsafe extern "C" fn zlib_native_compress(
     }
 }
 
-pub unsafe extern "C" fn zlib_native_decompress(
+pub unsafe extern "C-unwind" fn zlib_native_decompress(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -120,7 +120,7 @@ pub unsafe extern "C" fn zlib_native_decompress(
     }
 }
 
-pub unsafe extern "C" fn deflate_native_compress(
+pub unsafe extern "C-unwind" fn deflate_native_compress(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -145,7 +145,7 @@ pub unsafe extern "C" fn deflate_native_compress(
     }
 }
 
-pub unsafe extern "C" fn deflate_native_decompress(
+pub unsafe extern "C-unwind" fn deflate_native_decompress(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,

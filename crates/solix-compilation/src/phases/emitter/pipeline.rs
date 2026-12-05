@@ -49,6 +49,7 @@ struct PipelineEmitEnv<'ctx> {
     enum_variants: &'ctx HashMap<String, u32>,
     static_layout: &'ctx StaticLayout,
     node_types: &'ctx HashMap<Span, Type>,
+    monomorphized_node_types: &'ctx HashMap<(String, Span), Type>,
     external_mangler: &'ctx ExternalSymbolMangler,
     import_aliases_by_source: &'ctx HashMap<u16, HashMap<String, String>>,
 }
@@ -76,6 +77,7 @@ impl<'ctx> PipelineEmitEnv<'ctx> {
             .with_enum_variants(self.enum_variants)
             .with_static_layout(self.static_layout)
             .with_node_types(self.node_types)
+            .with_monomorphized_node_types(self.monomorphized_node_types)
             .with_synthesized_functions(synthesized_lambdas)
             .with_external_mangler(self.external_mangler);
         if let Some(aliases) = self.import_aliases_by_source.get(&function_source_id) {
@@ -370,6 +372,11 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .as_ref()
         .map(|artifacts| artifacts.node_types.clone())
         .unwrap_or_default();
+    let monomorphized_node_types = context
+        .binding_artifacts
+        .as_ref()
+        .map(|artifacts| artifacts.monomorphized_node_types.clone())
+        .unwrap_or_default();
 
     // 2. Collect class layouts and function symbols to allocate IDs
     let class_layouts: HashMap<String, ClassLayout> = context
@@ -436,6 +443,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 &context.sources,
                 &mut function_ids,
                 &mut next_func_id,
+                &generic_invocations,
             );
         }
     }
@@ -615,6 +623,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         enum_variants: &enum_variants,
         static_layout: &static_layout,
         node_types: &node_types,
+        monomorphized_node_types: &monomorphized_node_types,
         external_mangler: &external_mangler,
         import_aliases_by_source: &import_aliases_by_source,
     };
@@ -647,6 +656,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 &mut pool,
                 &mut monomorphized_functions,
                 &mut synthesized_lambdas,
+                &generic_invocations,
             )?;
         }
     }
@@ -881,6 +891,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                 ExportedParameter {
                                                     name: param_name,
                                                     param_type,
+                                                    default_value: param
+                                                        .default_value
+                                                        .as_ref()
+                                                        .map(|expr| {
+                                                            get_span_text(expr.span(), code)
+                                                                .to_string()
+                                                        }),
                                                 }
                                             })
                                             .collect();
@@ -920,6 +937,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                 ExportedParameter {
                                                     name: p_name,
                                                     param_type: p_type,
+                                                    default_value: param
+                                                        .default_value
+                                                        .as_ref()
+                                                        .map(|expr| {
+                                                            get_span_text(expr.span(), code)
+                                                                .to_string()
+                                                        }),
                                                 }
                                             })
                                             .collect();
@@ -975,6 +999,13 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                 ExportedParameter {
                                                     name: param_name,
                                                     param_type,
+                                                    default_value: param
+                                                        .default_value
+                                                        .as_ref()
+                                                        .map(|expr| {
+                                                            get_span_text(expr.span(), code)
+                                                                .to_string()
+                                                        }),
                                                 }
                                             })
                                             .collect();
@@ -1063,6 +1094,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                 ExportedParameter {
                                     name: param_name,
                                     param_type,
+                                    default_value: param_node
+                                        .default_value
+                                        .as_ref()
+                                        .map(|expr| get_span_text(expr.span(), code).to_string()),
                                 }
                             })
                             .collect();
@@ -1175,6 +1210,9 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                     ExportedParameter {
                                         name: param_name,
                                         param_type,
+                                        default_value: param.default_value.as_ref().map(|expr| {
+                                            get_span_text(expr.span(), code).to_string()
+                                        }),
                                     }
                                 })
                                 .collect();
@@ -1984,11 +2022,7 @@ fn index_function_symbols(
                         .map(|parameter| get_span_text(parameter.param_type.span(), source_code))
                         .collect::<Vec<_>>()
                         .join(",");
-                    let full_sym = if param_sig.is_empty() {
-                        format!("{class_name}::{op_name}")
-                    } else {
-                        format!("{class_name}::{op_name}({param_sig})")
-                    };
+                    let full_sym = format!("{class_name}::{op_name}({param_sig})");
                     let unsuffixed_sym = format!("{class_name}::{op_name}");
                     let func_id = *next_func_id;
                     *next_func_id += 1;
@@ -1996,20 +2030,12 @@ fn index_function_symbols(
                     function_ids.entry(unsuffixed_sym).or_insert(func_id);
                     if !effective_package.is_empty() {
                         let qualified_sym = format!("{qualified_class_name}::{op_name}");
-                        let qualified_sym_mangled = if param_sig.is_empty() {
-                            qualified_sym.clone()
-                        } else {
-                            format!("{qualified_sym}({param_sig})")
-                        };
+                        let qualified_sym_mangled = format!("{qualified_sym}({param_sig})");
                         function_ids.insert(qualified_sym_mangled, func_id);
                         function_ids.entry(qualified_sym).or_insert(func_id);
 
                         let dot_sym = format!("{dot_class_name}::{op_name}");
-                        let dot_sym_mangled = if param_sig.is_empty() {
-                            dot_sym.clone()
-                        } else {
-                            format!("{dot_sym}({param_sig})")
-                        };
+                        let dot_sym_mangled = format!("{dot_sym}({param_sig})");
                         function_ids.insert(dot_sym_mangled, func_id);
                         function_ids.entry(dot_sym).or_insert(func_id);
                     }
@@ -2204,7 +2230,26 @@ fn compile_source_functions(
                 }
                 ClassMember::Operator(op) => {
                     let op_name = op_member_name(op.operator_token.as_static_str());
-                    let full_sym = format!("{qualified_cls_name}::{op_name}");
+                    let param_sig = op
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            let param_type = if let Some(semantic_type) =
+                                env.node_types.get(&parameter.name_span)
+                            {
+                                semantic_type.clone()
+                            } else {
+                                resolve_annotation_type(
+                                    &parameter.param_type,
+                                    env.node_types,
+                                    env.sources,
+                                )
+                            };
+                            param_type.to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let full_sym = format!("{qualified_cls_name}::{op_name}({param_sig})");
                     let func = compile_operator(
                         &full_sym,
                         ast.source_id,
@@ -2572,13 +2617,14 @@ fn compile_constructor(
             {
                 let base_name = &base_cls.class_name;
                 let simple_base = extract_simple_class_name(base_name);
-                if let Some(super_func_id) = emitter.resolve_typed_function_id(
+                let super_func_id = emitter.resolve_typed_function_id(
                     &[base_name.as_str(), simple_base.as_str()],
                     CTOR_SYMBOL,
                     super_args,
                     ctor.span,
                     true,
-                ) {
+                );
+                if super_func_id.is_some() || base_cls.is_extern {
                     let window_size = 1 + super_args.len();
                     let arg_base = emitter.allocator.alloc_window(window_size)?;
                     emitter.emit_instruction(
@@ -2589,16 +2635,32 @@ fn compile_constructor(
                         emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
                     }
                     let dummy = emitter.allocator.alloc_temp()?;
-                    emitter.emit_instruction(
-                        Instruction::format_call(
-                            OpCode::CallDirect,
-                            dummy,
-                            super_func_id as u16,
-                            arg_base,
-                            window_size as u8,
-                        ),
-                        Some(ctor.span),
-                    );
+                    if let Some(local_id) = super_func_id {
+                        emitter.emit_instruction(
+                            Instruction::format_call(
+                                OpCode::CallDirect,
+                                dummy,
+                                local_id as u16,
+                                arg_base,
+                                window_size as u8,
+                            ),
+                            Some(ctor.span),
+                        );
+                    } else {
+                        let extern_sym =
+                            emitter.mangle_extern_constructor_call(base_name, super_args);
+                        let sym_idx = emitter.pool.add_string(&extern_sym)?;
+                        emitter.emit_instruction(
+                            Instruction::format_call(
+                                OpCode::CallExtern,
+                                dummy,
+                                sym_idx,
+                                arg_base,
+                                window_size as u8,
+                            ),
+                            Some(ctor.span),
+                        );
+                    }
                     emitter.allocator.free_temp(dummy);
                     emitter.allocator.free_window(arg_base, window_size);
                 }
@@ -2694,6 +2756,21 @@ fn compile_default_constructor(
                         arg_base,
                         1,
                     ),
+                    Some(cls.span),
+                );
+                emitter.allocator.free_temp(dummy);
+                emitter.allocator.free_window(arg_base, 1);
+            } else if base_cls.is_extern {
+                let arg_base = emitter.allocator.alloc_window(1)?;
+                emitter.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
+                    Some(cls.span),
+                );
+                let dummy = emitter.allocator.alloc_temp()?;
+                let extern_sym = emitter.mangle_extern_constructor_call(base_name, &[]);
+                let sym_idx = emitter.pool.add_string(&extern_sym)?;
+                emitter.emit_instruction(
+                    Instruction::format_call(OpCode::CallExtern, dummy, sym_idx, arg_base, 1),
                     Some(cls.span),
                 );
                 emitter.allocator.free_temp(dummy);
@@ -2956,6 +3033,7 @@ fn index_monomorphized_class_symbols(
     sources: &[String],
     function_ids: &mut HashMap<String, u32>,
     next_func_id: &mut u32,
+    generic_invocations: &HashMap<(String, String), Vec<String>>,
 ) {
     let cls_id = mono_cls.resolved_symbol_id.map(SymbolId);
     let mangled_name = cls_id
@@ -2970,6 +3048,7 @@ fn index_monomorphized_class_symbols(
             }
         });
     let simple_name = extract_simple_class_name(&mangled_name);
+    let simple_base_name = simple_name.split('<').next().unwrap_or(&simple_name);
 
     let source_id = mono_cls.name_span.id;
     let code = sources
@@ -2982,12 +3061,34 @@ fn index_monomorphized_class_symbols(
             ClassMember::Method(method_decl) => {
                 let method_name = get_span_text(method_decl.name_span, code);
                 let arity = method_decl.parameters.len();
-                let param_sig = method_decl
-                    .parameters
-                    .iter()
-                    .map(|param| get_span_text(param.param_type.span(), code))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let resolved_param_sig = method_decl
+                    .resolved_symbol_id
+                    .and_then(|id| symbol_table.get_symbol(SymbolId(id)))
+                    .and_then(|symbol| {
+                        if let Type::FunctionPointer {
+                            ref parameter_types,
+                            ..
+                        } = symbol.symbol_type
+                        {
+                            Some(
+                                parameter_types
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                            )
+                        } else {
+                            None
+                        }
+                    });
+                let param_sig = resolved_param_sig.unwrap_or_else(|| {
+                    method_decl
+                        .parameters
+                        .iter()
+                        .map(|param| get_span_text(param.param_type.span(), code))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
                 let func_id = *next_func_id;
                 *next_func_id += 1;
                 insert_member_function_keys(
@@ -3013,6 +3114,35 @@ fn index_monomorphized_class_symbols(
                         format!("{generic_base}::{method_name}{generic_suffix}/{arity}");
                     function_ids.insert(generic_sym, func_id);
                     function_ids.insert(generic_arity, func_id);
+                }
+                if !method_decl.generic_params.is_empty()
+                    && let Some(specialization_args) = generic_invocations
+                        .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations.get(&(String::new(), method_name.to_string()))
+                        })
+                {
+                    for args_str in specialization_args {
+                        let spec_func_id = *next_func_id;
+                        *next_func_id += 1;
+                        let spec_name = format!("{method_name}<{args_str}>");
+                        insert_member_function_keys(
+                            function_ids,
+                            &mangled_name,
+                            &spec_name,
+                            &param_sig,
+                            arity,
+                            spec_func_id,
+                        );
+                        insert_member_function_keys(
+                            function_ids,
+                            &simple_name,
+                            &spec_name,
+                            &param_sig,
+                            arity,
+                            spec_func_id,
+                        );
+                    }
                 }
             }
             ClassMember::Constructor(ctor) => {
@@ -3056,22 +3186,40 @@ fn index_monomorphized_class_symbols(
             }
             ClassMember::Operator(op) => {
                 let op_name = op_member_name(op.operator_token.as_static_str());
-                let param_sig = op
-                    .parameters
-                    .iter()
-                    .map(|parameter| get_span_text(parameter.param_type.span(), code))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let full_sym = if param_sig.is_empty() {
-                    format!("{mangled_name}::{op_name}")
-                } else {
-                    format!("{mangled_name}::{op_name}({param_sig})")
-                };
-                let simple_sym = if param_sig.is_empty() {
-                    format!("{simple_name}::{op_name}")
-                } else {
-                    format!("{simple_name}::{op_name}({param_sig})")
-                };
+                let resolved_param_sig = symbol_table
+                    .resolve_symbol(source_id, &mangled_name)
+                    .and_then(|class_id| symbol_table.get_symbol(class_id))
+                    .and_then(|class_entry| {
+                        class_entry.members.iter().find_map(|&member_id| {
+                            let member_entry = symbol_table.get_symbol(member_id)?;
+                            if member_entry.name == op_name
+                                && member_entry.span == op.span
+                                && let Type::FunctionPointer {
+                                    ref parameter_types,
+                                    ..
+                                } = member_entry.symbol_type
+                            {
+                                Some(
+                                    parameter_types
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(","),
+                                )
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                let param_sig = resolved_param_sig.unwrap_or_else(|| {
+                    op.parameters
+                        .iter()
+                        .map(|parameter| get_span_text(parameter.param_type.span(), code))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+                let full_sym = format!("{mangled_name}::{op_name}({param_sig})");
+                let simple_sym = format!("{simple_name}::{op_name}({param_sig})");
                 let func_id = *next_func_id;
                 *next_func_id += 1;
                 function_ids.insert(full_sym, func_id);
@@ -3095,6 +3243,7 @@ fn compile_monomorphized_class_functions(
     pool: &mut ConstantPoolBuilder,
     output: &mut Vec<CompiledFunction>,
     synthesized_lambdas: &mut Vec<CompiledFunction>,
+    generic_invocations: &HashMap<(String, String), Vec<String>>,
 ) -> Result<(), EmissionError> {
     let sources = env.sources;
     let cls_id = mono_cls.resolved_symbol_id.map(SymbolId);
@@ -3109,6 +3258,8 @@ fn compile_monomorphized_class_functions(
                 "GenericClass".to_string()
             }
         });
+    let simple_name = extract_simple_class_name(&mangled_name);
+    let simple_base_name = simple_name.split('<').next().unwrap_or(&simple_name);
 
     let source_id = mono_cls.name_span.id;
     let code = sources
@@ -3147,9 +3298,41 @@ fn compile_monomorphized_class_functions(
                     synthesized_lambdas,
                 )?;
                 output.push(func);
+                if !method_decl.generic_params.is_empty()
+                    && let Some(specialization_args) = generic_invocations
+                        .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations.get(&(String::new(), method_name.to_string()))
+                        })
+                {
+                    for args_str in specialization_args {
+                        let specialized_sym = format!("{mangled_name}::{method_name}<{args_str}>");
+                        let spec_func = compile_single_method(
+                            &specialized_sym,
+                            source_id,
+                            method_decl,
+                            is_instance,
+                            pkg_override,
+                            env,
+                            pool,
+                            synthesized_lambdas,
+                        )?;
+                        output.push(spec_func);
+                    }
+                }
             }
             ClassMember::Constructor(ctor) => {
-                let full_sym = format!("{mangled_name}::{CTOR_SYMBOL}");
+                let param_sig = ctor
+                    .parameters
+                    .iter()
+                    .map(|parameter| get_span_text(parameter.param_type.span(), code))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let full_sym = if param_sig.is_empty() {
+                    format!("{mangled_name}::{CTOR_SYMBOL}")
+                } else {
+                    format!("{mangled_name}::{CTOR_SYMBOL}({param_sig})")
+                };
                 let func = compile_constructor(
                     &full_sym,
                     source_id,
@@ -3176,7 +3359,25 @@ fn compile_monomorphized_class_functions(
             }
             ClassMember::Operator(op) => {
                 let op_name = op_member_name(op.operator_token.as_static_str());
-                let full_sym = format!("{mangled_name}::{op_name}");
+                let param_sig = op
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        let param_type =
+                            if let Some(semantic_type) = env.node_types.get(&parameter.name_span) {
+                                semantic_type.clone()
+                            } else {
+                                resolve_annotation_type(
+                                    &parameter.param_type,
+                                    env.node_types,
+                                    env.sources,
+                                )
+                            };
+                        param_type.to_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let full_sym = format!("{mangled_name}::{op_name}({param_sig})");
                 let func = compile_operator(
                     &full_sym,
                     source_id,

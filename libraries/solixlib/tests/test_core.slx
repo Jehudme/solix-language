@@ -47,6 +47,15 @@ public class TestCore {
         if (combined_str.length() != 11) {
             return false;
         }
+        if (!String::format("Hi {}!", 42).equals(new String("Hi 42!"))) {
+            return false;
+        }
+        if (hw.index_of('e', -1) != 1) {
+            return false;
+        }
+        if (!(new String("café")).reverse().equals(new String("éfac"))) {
+            return false;
+        }
         return true;
     }
 
@@ -133,6 +142,12 @@ public class TestCore {
         }
         int32 ctz_val = Primitives::count_trailing_zeros32(0x00000008);
         if (ctz_val != 3) {
+            return false;
+        }
+        if (Primitives::hash_any<string>("abc") != Primitives::hash_any<string>("abc")) {
+            return false;
+        }
+        if ((new Optional<String>(null)).is_present()) {
             return false;
         }
         return true;

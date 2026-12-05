@@ -112,6 +112,14 @@ fn compute_semantic_tokens(
                     && symbol.name == identifier_text
                 {
                     resolved = true;
+                    if symbol.source_id == snapshot.source_id
+                        && (token.span.start == symbol.span.start
+                            || sem.symbol_table.local_symbols.iter().any(|loc| {
+                                loc.symbol_id == symbol.id && loc.decl_span == token.span
+                            }))
+                    {
+                        modifier_mask |= 1 << 0; // declaration
+                    }
                     if symbol.is_static {
                         modifier_mask |= 1 << 1; // static
                     }
@@ -226,14 +234,23 @@ fn compute_semantic_tokens(
                     token_type_index = Some(1); // type
                 } else if token.kind.is_keyword() {
                     let text = get_span_text(&snapshot.source_text, token.span);
-                    if text == "class" || text == "interface" || text == "enum" {
-                        token_type_index = Some(11); // keyword
-                    } else if text == "public"
-                        || text == "private"
-                        || text == "static"
-                        || text == "virtual"
-                        || text == "override"
-                    {
+                    if matches!(
+                        text,
+                        "public"
+                            | "private"
+                            | "protected"
+                            | "internal"
+                            | "static"
+                            | "inline"
+                            | "native"
+                            | "const"
+                            | "final"
+                            | "virtual"
+                            | "override"
+                            | "weak"
+                            | "abstract"
+                            | "extern"
+                    ) {
                         token_type_index = Some(12); // modifier
                     } else {
                         token_type_index = Some(11); // keyword

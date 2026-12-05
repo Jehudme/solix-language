@@ -184,8 +184,9 @@ fn test_runtime_tuple_out_of_bounds_slot_traps_cleanly() {
 fn test_filestream_and_memorystream_sources_contain_bounds_checks() {
     let filestream_source = include_str!("../../../../../libraries/solixlib/src/io/FileStream.slx");
     assert!(
-        filestream_source
-            .contains("if (offset < 0 || count < 0 || offset + count > buffer.length)"),
+        filestream_source.contains(
+            "if (offset < 0 || count < 0 || offset > buffer.length || count > buffer.length - offset)"
+        ),
         "FileStream must validate that offset and count are within buffer bounds"
     );
     assert!(
@@ -196,7 +197,7 @@ fn test_filestream_and_memorystream_sources_contain_bounds_checks() {
     let memorystream_source =
         include_str!("../../../../../libraries/solixlib/src/io/MemoryStream.slx");
     assert!(
-        memorystream_source.contains("if (target_offset < 0 || bytes_to_read < 0 || target_offset + bytes_to_read > destination_buffer.length)"),
+        memorystream_source.contains("if (target_offset < 0 || bytes_to_read < 0 || target_offset > destination_buffer.length || bytes_to_read > destination_buffer.length - target_offset)"),
         "MemoryStream.read must validate that offset and count are within buffer bounds"
     );
     assert!(
@@ -264,8 +265,11 @@ fn test_duration_and_treemap_sources_contain_safety_guards() {
 
     let treemap_source =
         include_str!("../../../../../libraries/solixlib/src/collections/TreeMap.slx");
+    let collections_source =
+        include_str!("../../../../../libraries/solixlib/src/collections/Collections.slx");
     assert!(
-        treemap_source.contains("if (first_key == null && second_key == null)"),
+        treemap_source.contains("Collections::compare_values<K>(first_key, second_key)")
+            && collections_source.contains("if (first_item == null)"),
         "TreeMap::compare_keys must check for null keys before comparison"
     );
 }

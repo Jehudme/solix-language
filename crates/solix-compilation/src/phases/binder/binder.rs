@@ -39,6 +39,8 @@ pub struct BindingArtifacts {
     pub layouts: HashMap<SymbolId, ClassLayout>,
     /// Evaluated semantic types of all expressions mapped by [`Span`] (powers LSP hover).
     pub node_types: HashMap<Span, Type>,
+    /// Per-monomorphized-class expression types keyed by `(class_fqn, Span)`.
+    pub monomorphized_node_types: HashMap<(String, Span), Type>,
     /// Resolved symbol definitions mapped by usage [`Span`] (powers LSP go-to-definition).
     pub resolved_symbols: HashMap<Span, SymbolId>,
     /// ASTs of generic classes monomorphized on the fly at compile time.
@@ -156,11 +158,92 @@ pub fn bind_context(
                 tracked_locals: std::collections::HashSet::new(),
                 initialized_locals: std::collections::HashSet::new(),
                 suppress_uninit_ident_check: None,
+                current_scope_span: None,
+                type_substitutions: std::collections::HashMap::new(),
             };
 
             visitor.visit_program(program_ast);
             for error in pass3_errors {
                 accumulated_errors.push((source_id, error));
+            }
+        }
+    }
+
+    let mut monomorphized_node_types: HashMap<(String, Span), Type> = HashMap::new();
+    // Pass 3b: Type-check monomorphized generic class ASTs (including external .slxp templates)
+    // in a fixpoint loop so `node_types` and `resolved_symbols` are populated for all specialized bodies.
+    let mut checked_mono_count = 0usize;
+    let mut mono_fixpoint_round = 0usize;
+    while checked_mono_count < blueprint_registry.monomorphized_asts.len()
+        && mono_fixpoint_round < 16
+        && !accumulated_errors
+            .iter()
+            .any(|(_, err)| matches!(err, BindingError::GenericInstantiationDepthExceeded { .. }))
+    {
+        mono_fixpoint_round += 1;
+        let batch_end = blueprint_registry.monomorphized_asts.len();
+        let batch: Vec<_> =
+            blueprint_registry.monomorphized_asts[checked_mono_count..batch_end].to_vec();
+        checked_mono_count = batch_end;
+        for mono_cls in batch {
+            let mono_source_id = mono_cls.name_span.id;
+            let source_text = context
+                .sources
+                .get(mono_source_id as usize)
+                .map(|text| text.as_str())
+                .unwrap_or("");
+            let type_substitutions = mono_cls
+                .resolved_symbol_id
+                .and_then(|id| {
+                    blueprint_registry
+                        .monomorphized_substitutions
+                        .get(&crate::phases::binder::symbols::SymbolId(id))
+                })
+                .cloned()
+                .unwrap_or_default();
+            let mono_fqn = mono_cls
+                .resolved_symbol_id
+                .and_then(|id| {
+                    symbol_table.get_symbol(crate::phases::binder::symbols::SymbolId(id))
+                })
+                .map(|sym| sym.fully_qualified_name.clone())
+                .unwrap_or_default();
+            let mut mono_errors = Vec::new();
+            let mut mono_node_types = HashMap::new();
+            let mut mono_resolved_symbols = resolved_symbols.clone();
+            let mut visitor = TypeCheckingVisitor {
+                source_id: mono_source_id,
+                source_text,
+                symbol_table: &mut symbol_table,
+                blueprint_registry: &mut blueprint_registry,
+                layouts: &mut layouts,
+                node_types: &mut mono_node_types,
+                resolved_symbols: &mut mono_resolved_symbols,
+                errors: &mut mono_errors,
+                current_class: None,
+                current_class_generic_names: std::collections::HashSet::new(),
+                current_method_generic_names: std::collections::HashSet::new(),
+                current_method_return_type: None,
+                is_static_method: false,
+                is_inside_destructor: false,
+                loop_depth: 0,
+                switch_depth: 0,
+                lambda_stack: Vec::new(),
+                next_vtable_id: &mut next_vtable_id,
+                source_texts: &context.sources,
+                tracked_locals: std::collections::HashSet::new(),
+                initialized_locals: std::collections::HashSet::new(),
+                suppress_uninit_ident_check: None,
+                current_scope_span: None,
+                type_substitutions,
+            };
+            visitor.visit_class_declaration(&mono_cls);
+            for (mono_span, mono_ty) in mono_node_types {
+                monomorphized_node_types.insert((mono_fqn.clone(), mono_span), mono_ty.clone());
+                node_types.insert(mono_span, mono_ty);
+            }
+            for error in mono_errors {
+                accumulated_errors.push((mono_source_id, error));
             }
         }
     }
@@ -355,6 +438,7 @@ pub fn bind_context(
         symbol_table,
         layouts,
         node_types,
+        monomorphized_node_types,
         resolved_symbols,
         monomorphized_classes: blueprint_registry.monomorphized_asts,
     };

@@ -42,6 +42,8 @@ pub struct GenericBlueprintRegistry {
     pub instantiated_classes: HashMap<String, SymbolId>,
     /// Instantiated monomorphized class ASTs synthesized at compile time.
     pub monomorphized_asts: Vec<ClassDeclaration>,
+    /// Concrete generic parameter substitutions keyed by monomorphized class symbol ID.
+    pub monomorphized_substitutions: HashMap<SymbolId, HashMap<String, Type>>,
     /// Current instantiation recursion depth to prevent compiler stack overflow.
     pub current_instantiation_depth: usize,
 }
@@ -282,9 +284,55 @@ impl GenericBlueprintRegistry {
                         .modifiers
                         .retain(|modifier| *modifier != Modifier::Extern);
                 }
+                ClassMember::Operator(operator_decl) => {
+                    operator_decl
+                        .modifiers
+                        .retain(|modifier| *modifier != Modifier::Extern);
+                }
                 _ => {}
             }
         }
+
+        let resolved_parent_symbol =
+            blueprint
+                .class_ast
+                .super_class
+                .as_ref()
+                .and_then(|super_annot| {
+                    let source_text = source_texts
+                        .get(blueprint.source_id as usize)
+                        .map(|text| text.as_str())
+                        .unwrap_or("");
+                    let super_type = resolve_type_annotation_with_subs(
+                        blueprint.source_id,
+                        source_text,
+                        super_annot,
+                        symbol_table,
+                        &substitutions,
+                    );
+                    if let Type::Class {
+                        ref symbol_name,
+                        ref type_arguments,
+                    } = super_type
+                    {
+                        if type_arguments.is_empty() {
+                            symbol_table.resolve_symbol(blueprint.source_id, symbol_name)
+                        } else {
+                            let super_mangled = Self::mangle_name(symbol_name, type_arguments);
+                            self.instantiated_classes
+                                .get(&super_mangled)
+                                .copied()
+                                .or_else(|| {
+                                    symbol_table.resolve_symbol(blueprint.source_id, &super_mangled)
+                                })
+                                .or_else(|| {
+                                    symbol_table.resolve_symbol(blueprint.source_id, symbol_name)
+                                })
+                        }
+                    } else {
+                        None
+                    }
+                });
 
         // Register class symbol
         let class_symbol_entry = SymbolEntry {
@@ -295,10 +343,10 @@ impl GenericBlueprintRegistry {
             span: monomorphized_ast.span,
             modifiers: monomorphized_ast.modifiers.clone(),
             symbol_type: Type::Class {
-                symbol_name: mangled_name.clone(),
+                symbol_name: blueprint.fully_qualified_name.replace('.', "::"),
                 type_arguments: type_arguments.to_vec(),
             },
-            parent_symbol: None,
+            parent_symbol: resolved_parent_symbol,
             members: Vec::new(),
             is_static: false,
             is_const: false,
@@ -510,6 +558,24 @@ impl GenericBlueprintRegistry {
                     }
                 }
                 ClassMember::Constructor(constructor_decl) => {
+                    let parameter_types: Vec<Type> = constructor_decl
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            resolve_type_annotation_with_subs(
+                                blueprint.source_id,
+                                source_text,
+                                &parameter.param_type,
+                                symbol_table,
+                                &substitutions,
+                            )
+                        })
+                        .collect();
+                    let param_sig = parameter_types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
                     let parameter_names: Vec<String> = constructor_decl
                         .parameters
                         .iter()
@@ -522,17 +588,22 @@ impl GenericBlueprintRegistry {
                             }
                         })
                         .collect();
+                    let fully_qualified_ctor = if param_sig.is_empty() {
+                        format!("{mangled_name}::{}", solix_common::CTOR_SYMBOL)
+                    } else {
+                        format!("{mangled_name}::{}({param_sig})", solix_common::CTOR_SYMBOL)
+                    };
                     let constructor_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: solix_common::CTOR_SYMBOL.to_string(),
-                        fully_qualified_name: format!(
-                            "{mangled_name}::{}",
-                            solix_common::CTOR_SYMBOL
-                        ),
+                        fully_qualified_name: fully_qualified_ctor,
                         source_id: blueprint.source_id,
                         span: constructor_decl.span,
                         modifiers: constructor_decl.modifiers.clone(),
-                        symbol_type: Type::Primitive(PrimitiveKind::Void),
+                        symbol_type: Type::FunctionPointer {
+                            parameter_types,
+                            return_type: Box::new(Type::Primitive(PrimitiveKind::Void)),
+                        },
                         parent_symbol: Some(class_symbol_id),
                         members: Vec::new(),
                         is_static: false,
@@ -566,6 +637,31 @@ impl GenericBlueprintRegistry {
                     child_symbol_ids.push(destructor_id);
                 }
                 ClassMember::Operator(operator_decl) => {
+                    let return_type = resolve_type_annotation_with_subs(
+                        blueprint.source_id,
+                        source_text,
+                        &operator_decl.return_type,
+                        symbol_table,
+                        &substitutions,
+                    );
+                    let parameter_types: Vec<Type> = operator_decl
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            resolve_type_annotation_with_subs(
+                                blueprint.source_id,
+                                source_text,
+                                &parameter.param_type,
+                                symbol_table,
+                                &substitutions,
+                            )
+                        })
+                        .collect();
+                    let param_sig = parameter_types
+                        .iter()
+                        .map(|param_type| param_type.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
                     let parameter_names: Vec<String> = operator_decl
                         .parameters
                         .iter()
@@ -583,11 +679,14 @@ impl GenericBlueprintRegistry {
                     let operator_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: op_name.clone(),
-                        fully_qualified_name: format!("{mangled_name}::{op_name}"),
+                        fully_qualified_name: format!("{mangled_name}::{op_name}({param_sig})"),
                         source_id: blueprint.source_id,
                         span: operator_decl.span,
                         modifiers: operator_decl.modifiers.clone(),
-                        symbol_type: Type::Primitive(PrimitiveKind::Void),
+                        symbol_type: Type::FunctionPointer {
+                            return_type: Box::new(return_type),
+                            parameter_types: parameter_types.clone(),
+                        },
                         parent_symbol: Some(class_symbol_id),
                         members: Vec::new(),
                         is_static: false,
@@ -597,6 +696,16 @@ impl GenericBlueprintRegistry {
                     };
                     let operator_id = symbol_table.insert_symbol(operator_symbol);
                     child_symbol_ids.push(operator_id);
+
+                    let slot_idx = class_layout.vtable_methods.len();
+                    class_layout.vtable_methods.push(operator_id);
+                    class_layout
+                        .method_slots
+                        .insert(format!("{op_name}({param_sig})"), slot_idx);
+                    class_layout
+                        .method_slots
+                        .insert(format!("{op_name}/{}", parameter_types.len()), slot_idx);
+                    class_layout.method_slots.insert(op_name, slot_idx);
                 }
                 ClassMember::Enum(_) | ClassMember::Class(_) | ClassMember::Interface(_) => {}
             }
@@ -636,6 +745,8 @@ impl GenericBlueprintRegistry {
         }
 
         monomorphized_ast.resolved_symbol_id = Some(class_symbol_id.0);
+        self.monomorphized_substitutions
+            .insert(class_symbol_id, substitutions.clone());
         self.monomorphized_asts.push(monomorphized_ast);
 
         let mut collected_annotations = Vec::new();
@@ -713,9 +824,18 @@ pub fn resolve_type_annotation_with_subs(
             Type::Array {
                 element_type,
                 depth,
-            } => Type::Array {
-                element_type: Box::new(substitute(*element_type, substitutions)),
-                depth,
+            } => match substitute(*element_type, substitutions) {
+                Type::Array {
+                    element_type: inner_element,
+                    depth: inner_depth,
+                } => Type::Array {
+                    element_type: inner_element,
+                    depth: depth + inner_depth,
+                },
+                substituted_element => Type::Array {
+                    element_type: Box::new(substituted_element),
+                    depth,
+                },
             },
             Type::Tuple(elements) => Type::Tuple(
                 elements

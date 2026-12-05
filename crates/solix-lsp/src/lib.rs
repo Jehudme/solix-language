@@ -40,7 +40,9 @@ pub fn build_lsp_service(
     solver: Option<Arc<dyn ModuleSolver>>,
 ) -> (LspService<SolixLanguageServer>, ClientSocket) {
     let workspace = Arc::new(WorkspaceManager::new(workspace_root, solver));
-    LspService::new(|client| SolixLanguageServer::new(client, workspace))
+    LspService::build(|client| SolixLanguageServer::new(client, workspace))
+        .custom_method("solix/virtualContent", SolixLanguageServer::virtual_content)
+        .finish()
 }
 
 /// Runs the language server over standard input and output streams.
