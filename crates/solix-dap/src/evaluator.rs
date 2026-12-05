@@ -48,12 +48,12 @@ fn find_operator_at_zero_depth(
 
     while idx < bytes.len() {
         let ch = bytes[idx];
-        if let Some(q) = quote {
+        if let Some(quote_char) = quote {
             if ch == b'\\' {
                 idx += 2;
                 continue;
             }
-            if ch == q {
+            if ch == quote_char {
                 quote = None;
             }
             idx += 1;
@@ -97,12 +97,12 @@ fn find_rightmost_group_operator<'a>(
 
     while idx < bytes.len() {
         let ch = bytes[idx];
-        if let Some(q) = quote {
+        if let Some(quote_char) = quote {
             if ch == b'\\' {
                 idx += 2;
                 continue;
             }
-            if ch == q {
+            if ch == quote_char {
                 quote = None;
             }
             idx += 1;
@@ -366,7 +366,7 @@ pub fn evaluate_expression_in_frame(
     };
 
     let prefer_bracket = match (dot_pos_opt, bracket_pos_opt) {
-        (Some(d), Some(b)) => b > d,
+        (Some(dot_pos), Some(bracket_pos)) => bracket_pos > dot_pos,
         (None, Some(_)) => true,
         _ => false,
     };
@@ -759,10 +759,10 @@ pub fn interpolate_log_template(
                     Ok(evaluated_value) => {
                         let formatted = match evaluated_value {
                             Value::Null => "null".to_string(),
-                            Value::Bool(b) => b.to_string(),
-                            Value::I32(v) => v.to_string(),
-                            Value::I64(v) => v.to_string(),
-                            Value::F64(v) => v.to_string(),
+                            Value::Bool(flag) => flag.to_string(),
+                            Value::I32(val) => val.to_string(),
+                            Value::I64(val) => val.to_string(),
+                            Value::F64(val) => val.to_string(),
                             Value::Ref(addr) => virtual_machine
                                 .heap
                                 .read_string(addr)

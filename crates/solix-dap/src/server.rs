@@ -888,63 +888,72 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                                                         match (field_type.as_str(), parsed_value) {
                                                             (
                                                                 "bool" | "int8" | "uint8" | "char",
-                                                                Value::Bool(b),
-                                                            ) => vm_ref
-                                                                .heap
-                                                                .write_u8(field_addr, u8::from(b)),
+                                                                Value::Bool(flag),
+                                                            ) => vm_ref.heap.write_u8(
+                                                                field_addr,
+                                                                u8::from(flag),
+                                                            ),
                                                             (
                                                                 "bool" | "int8" | "uint8" | "char",
-                                                                Value::I32(v),
+                                                                Value::I32(val),
                                                             ) => vm_ref
                                                                 .heap
-                                                                .write_u8(field_addr, v as u8),
-                                                            ("int16" | "uint16", Value::I32(v)) => {
-                                                                vm_ref
-                                                                    .heap
-                                                                    .write_u16(field_addr, v as u16)
-                                                            }
-                                                            ("int32" | "uint32", Value::I32(v)) => {
-                                                                vm_ref
-                                                                    .heap
-                                                                    .write_u32(field_addr, v as u32)
-                                                            }
-                                                            ("float32", Value::F64(v)) => {
-                                                                vm_ref.heap.write_u32(
-                                                                    field_addr,
-                                                                    (v as f32).to_bits(),
-                                                                )
-                                                            }
-                                                            ("float32", Value::I32(v)) => {
-                                                                vm_ref.heap.write_u32(
-                                                                    field_addr,
-                                                                    (v as f32).to_bits(),
-                                                                )
-                                                            }
-                                                            ("float64", Value::F64(v)) => vm_ref
+                                                                .write_u8(field_addr, val as u8),
+                                                            (
+                                                                "int16" | "uint16",
+                                                                Value::I32(val),
+                                                            ) => vm_ref
                                                                 .heap
-                                                                .write_u64(field_addr, v.to_bits()),
-                                                            ("float64", Value::I32(v)) => {
+                                                                .write_u16(field_addr, val as u16),
+                                                            (
+                                                                "int32" | "uint32",
+                                                                Value::I32(val),
+                                                            ) => vm_ref
+                                                                .heap
+                                                                .write_u32(field_addr, val as u32),
+                                                            ("float32", Value::F64(val)) => {
+                                                                vm_ref.heap.write_u32(
+                                                                    field_addr,
+                                                                    (val as f32).to_bits(),
+                                                                )
+                                                            }
+                                                            ("float32", Value::I32(val)) => {
+                                                                vm_ref.heap.write_u32(
+                                                                    field_addr,
+                                                                    (val as f32).to_bits(),
+                                                                )
+                                                            }
+                                                            ("float64", Value::F64(val)) => {
                                                                 vm_ref.heap.write_u64(
                                                                     field_addr,
-                                                                    f64::from(v).to_bits(),
+                                                                    val.to_bits(),
                                                                 )
                                                             }
-                                                            (_, Value::I64(v)) => vm_ref
+                                                            ("float64", Value::I32(val)) => {
+                                                                vm_ref.heap.write_u64(
+                                                                    field_addr,
+                                                                    f64::from(val).to_bits(),
+                                                                )
+                                                            }
+                                                            (_, Value::I64(val)) => vm_ref
                                                                 .heap
-                                                                .write_u64(field_addr, v as u64),
-                                                            (_, Value::I32(v)) => vm_ref
+                                                                .write_u64(field_addr, val as u64),
+                                                            (_, Value::I32(val)) => vm_ref
                                                                 .heap
-                                                                .write_u32(field_addr, v as u32),
-                                                            (_, Value::Bool(b)) => vm_ref
-                                                                .heap
-                                                                .write_u8(field_addr, u8::from(b)),
+                                                                .write_u32(field_addr, val as u32),
+                                                            (_, Value::Bool(flag)) => {
+                                                                vm_ref.heap.write_u8(
+                                                                    field_addr,
+                                                                    u8::from(flag),
+                                                                )
+                                                            }
                                                             (_, Value::Null) => {
                                                                 vm_ref.heap.write_u64(field_addr, 0)
                                                             }
-                                                            (_, Value::Ref(r)) => {
+                                                            (_, Value::Ref(heap_addr)) => {
                                                                 vm_ref.heap.write_u64(
                                                                     field_addr,
-                                                                    u64::from(r),
+                                                                    u64::from(heap_addr),
                                                                 )
                                                             }
                                                             _ => Ok(()),
@@ -1536,12 +1545,13 @@ pub fn setup_runtime_for_target_with_profile(
             }
             if let Some(ref prof) = resolved_profile_opt {
                 for src_entry in &prof.sources {
-                    let p = Path::new(src_entry);
-                    let dir = if p.extension().is_some() || src_entry.contains('*') {
-                        p.parent()
+                    let src_path = Path::new(src_entry);
+                    let dir = if src_path.extension().is_some() || src_entry.contains('*') {
+                        src_path
+                            .parent()
                             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
                     } else {
-                        p.to_path_buf()
+                        src_path.to_path_buf()
                     };
                     extra_dirs.push(if dir.is_absolute() {
                         dir

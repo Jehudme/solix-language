@@ -98,7 +98,10 @@ impl LanguageServer for SolixLanguageServer {
             && let Ok(root_path) = root_uri.to_file_path()
         {
             self.workspace.set_workspace_root(root_path);
-        } else if let Some(first_folder) = params.workspace_folders.as_ref().and_then(|f| f.first())
+        } else if let Some(first_folder) = params
+            .workspace_folders
+            .as_ref()
+            .and_then(|folders| folders.first())
             && let Ok(folder_path) = first_folder.uri.to_file_path()
         {
             self.workspace.set_workspace_root(folder_path);

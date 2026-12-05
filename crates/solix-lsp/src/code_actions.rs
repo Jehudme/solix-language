@@ -416,12 +416,14 @@ fn add_missing_method_stub_action(
                 let matches_origin = origin_name.is_some_and(|orig| {
                     sym.parent_symbol
                         .and_then(|pid| semantic.symbol_table.get_symbol(pid))
-                        .is_some_and(|p| p.name == orig || p.fully_qualified_name == orig)
+                        .is_some_and(|parent| {
+                            parent.name == orig || parent.fully_qualified_name == orig
+                        })
                 });
                 let not_self_class = sym
                     .parent_symbol
                     .and_then(|pid| semantic.symbol_table.get_symbol(pid))
-                    .is_none_or(|p| p.name != class_name);
+                    .is_none_or(|parent| parent.name != class_name);
                 if matches_origin {
                     matched_method = Some(sym);
                     break;
@@ -465,8 +467,8 @@ fn add_missing_method_stub_action(
             let inside = &raw_method_sig[open_p + 1..raw_method_sig.len() - 1];
             params_str = inside
                 .split(',')
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
+                .map(|param| param.trim())
+                .filter(|param| !param.is_empty())
                 .enumerate()
                 .map(|(idx, p_ty)| {
                     if p_ty.contains(' ') {

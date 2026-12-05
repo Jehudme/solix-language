@@ -386,8 +386,9 @@ fn collect_callees_in_expression(
         if !callee_name.is_empty() {
             let mut target_span = *span;
             if let Some(semantic) = &snapshot.last_good_semantic
-                && let Some(sym) = semantic.symbol_table.symbols.iter().find(|s| {
-                    s.name == callee_name && matches!(s.symbol_type, Type::FunctionPointer { .. })
+                && let Some(sym) = semantic.symbol_table.symbols.iter().find(|sym_entry| {
+                    sym_entry.name == callee_name
+                        && matches!(sym_entry.symbol_type, Type::FunctionPointer { .. })
                 })
             {
                 target_span = sym.span;

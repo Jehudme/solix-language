@@ -960,7 +960,7 @@ impl WorkspaceManager {
                         let path = Path::new(src_path);
                         if path.extension().is_some() || src_path.contains('*') {
                             path.parent()
-                                .filter(|p| !p.as_os_str().is_empty())
+                                .filter(|parent| !parent.as_os_str().is_empty())
                                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
                         } else {
                             path.to_path_buf()
