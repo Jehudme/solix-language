@@ -20,6 +20,24 @@ pub struct PackageVersion {
     pub minor: u32,
 }
 
+/// Version matching operator parsed from a dependency version constraint string.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+pub enum VersionConstraintKind {
+    /// Wildcard `*` matching any version.
+    Any,
+    /// Caret `^` or bare version (`major` must match, `>=` required).
+    #[default]
+    Caret,
+    /// Tilde `~` (`major` and `medium` must match, `minor >= required.minor`).
+    Tilde,
+    /// Exact `=` (`self == required`).
+    Exact,
+    /// Lower bound `>=` (`self >= required`).
+    GreaterOrEqual,
+}
+
 impl PackageVersion {
     /// Creates a new explicit version triple.
     #[must_use]
@@ -92,7 +110,14 @@ impl PackageVersion {
     /// # Errors
     /// Returns a [`SolverError::InvalidVersionString`] if the constraint uses an unsupported
     /// operator or fails semantic version parsing.
-    pub fn parse_constraint(constraint: &str) -> Result<Self, SolverError> {
+    /// Parses a version constraint string and returns `(version, constraint_kind)`.
+    ///
+    /// # Errors
+    /// Returns a [`SolverError::InvalidVersionString`] if the constraint uses an unsupported
+    /// operator or fails semantic version parsing.
+    pub fn parse_constraint_spec(
+        constraint: &str,
+    ) -> Result<(Self, VersionConstraintKind), SolverError> {
         let trimmed = constraint.trim();
         if trimmed.is_empty() {
             return Err(SolverError::InvalidVersionString {
@@ -101,7 +126,7 @@ impl PackageVersion {
             });
         }
         if trimmed == "*" {
-            return Ok(Self::new(0, 0, 0));
+            return Ok((Self::new(0, 0, 0), VersionConstraintKind::Any));
         }
 
         for invalid_op in ["=<", "<>", "<=", "!=", "==", ">", "<"] {
@@ -118,15 +143,60 @@ impl PackageVersion {
             }
         }
 
-        let version_body = trimmed
-            .strip_prefix(">=")
-            .or_else(|| trimmed.strip_prefix('^'))
-            .or_else(|| trimmed.strip_prefix('~'))
-            .or_else(|| trimmed.strip_prefix('='))
-            .unwrap_or(trimmed)
-            .trim();
+        let (kind, version_body) = if let Some(rest) = trimmed.strip_prefix(">=") {
+            (VersionConstraintKind::GreaterOrEqual, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('^') {
+            (VersionConstraintKind::Caret, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('~') {
+            (VersionConstraintKind::Tilde, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('=') {
+            (VersionConstraintKind::Exact, rest.trim())
+        } else {
+            (VersionConstraintKind::Caret, trimmed)
+        };
 
-        Self::parse(version_body)
+        Ok((Self::parse(version_body)?, kind))
+    }
+
+    /// Parses a version constraint string.
+    ///
+    /// Accepts exact semver (`"6.0.1"`, `"v6.0.1"`), supported constraint prefixes
+    /// (`">=6.0.1"`, `"^6.0.1"`, `"~6.0.1"`, `"=6.0.1"`), or wildcard (`"*"`).
+    /// Explicitly rejects invalid or unsupported operators (such as `"=<"`, `"<>"`, `"<="`, `">"`, `"<"`).
+    ///
+    /// # Errors
+    /// Returns a [`SolverError::InvalidVersionString`] if the constraint uses an unsupported
+    /// operator or fails semantic version parsing.
+    pub fn parse_constraint(constraint: &str) -> Result<Self, SolverError> {
+        Self::parse_constraint_spec(constraint).map(|(version, _)| version)
+    }
+
+    /// Evaluates whether this candidate version satisfies `required` under `kind`.
+    #[must_use]
+    pub const fn satisfies_constraint(&self, required: &Self, kind: VersionConstraintKind) -> bool {
+        match kind {
+            VersionConstraintKind::Any => true,
+            VersionConstraintKind::Exact => {
+                self.major == required.major
+                    && self.medium == required.medium
+                    && self.minor == required.minor
+            }
+            VersionConstraintKind::Tilde => {
+                self.major == required.major
+                    && self.medium == required.medium
+                    && self.minor >= required.minor
+            }
+            VersionConstraintKind::GreaterOrEqual => {
+                if self.major != required.major {
+                    self.major > required.major
+                } else if self.medium != required.medium {
+                    self.medium > required.medium
+                } else {
+                    self.minor >= required.minor
+                }
+            }
+            VersionConstraintKind::Caret => self.is_compatible_with(required),
+        }
     }
 
     /// Evaluates whether this candidate version is backward-compatible with a required minimum version.
@@ -223,6 +293,9 @@ pub struct DependencyRequirement {
     /// Dependency re-export visibility (`private` by default, skipped from serialization when `private`).
     #[serde(default, skip_serializing_if = "DependencyVisibility::is_private")]
     pub visibility: DependencyVisibility,
+    /// SemVer constraint operator (`^`, `~`, `=`, `>=`, or `*`).
+    #[serde(default)]
+    pub constraint_kind: VersionConstraintKind,
 }
 
 fn split_trailing_visibility_token(raw: &str) -> (&str, Option<DependencyVisibility>) {
@@ -247,6 +320,7 @@ impl DependencyRequirement {
             version,
             sha256: String::new(),
             visibility: DependencyVisibility::Private,
+            constraint_kind: VersionConstraintKind::Caret,
         }
     }
 
@@ -300,6 +374,7 @@ impl DependencyRequirement {
         }
 
         // Check if colon (':') separates profile, or fallback to -debug, -release, -test profile suffix
+        let has_explicit_hash_profile = parts[1].contains('#');
         let (package_name, name_profile) = if let Some((base_name, colon_profile)) =
             raw_name.split_once(':')
         {
@@ -311,12 +386,16 @@ impl DependencyRequirement {
                 });
             }
             (base_name.trim(), Some(profile_trimmed.to_string()))
-        } else if let Some(stripped_name) = raw_name.strip_suffix("-debug") {
-            (stripped_name, Some("debug".to_string()))
-        } else if let Some(stripped_name) = raw_name.strip_suffix("-release") {
-            (stripped_name, Some("release".to_string()))
-        } else if let Some(stripped_name) = raw_name.strip_suffix("-test") {
-            (stripped_name, Some("test".to_string()))
+        } else if !has_explicit_hash_profile {
+            if let Some(stripped_name) = raw_name.strip_suffix("-debug") {
+                (stripped_name, Some("debug".to_string()))
+            } else if let Some(stripped_name) = raw_name.strip_suffix("-release") {
+                (stripped_name, Some("release".to_string()))
+            } else if let Some(stripped_name) = raw_name.strip_suffix("-test") {
+                (stripped_name, Some("test".to_string()))
+            } else {
+                (raw_name, None)
+            }
         } else {
             (raw_name, None)
         };
@@ -388,7 +467,8 @@ impl DependencyRequirement {
         // Explicit `#profile` / `:profile` takes precedence over `-debug`/`-release`/`-test` suffix
         // on the package name (which may be part of a package's actual name like `my-test`).
         let effective_profile = hash_profile.or(colon_version_profile).or(name_profile);
-        let parsed_version = PackageVersion::parse_constraint(version_clean)?;
+        let (parsed_version, constraint_kind) =
+            PackageVersion::parse_constraint_spec(version_clean)?;
 
         Ok(Self {
             name: package_name.to_string(),
@@ -396,6 +476,7 @@ impl DependencyRequirement {
             version: parsed_version,
             sha256: sha256_str,
             visibility,
+            constraint_kind,
         })
     }
 }

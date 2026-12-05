@@ -502,6 +502,13 @@ impl BinaryProgram {
                 buffer.extend_from_slice(&var_entry.register.to_le_bytes());
                 write_checked_string(&mut buffer, &var_entry.name, "Functions")?;
                 write_checked_string(&mut buffer, &var_entry.type_name, "Functions")?;
+                let var_type_json = serde_json::to_string(&var_entry.var_type).map_err(|err| {
+                    EmissionError::CorruptBinaryContainer {
+                        section: "Functions".to_string(),
+                        details: format!("Failed to serialize local var type: {err}"),
+                    }
+                })?;
+                write_checked_string(&mut buffer, &var_type_json, "Functions")?;
                 buffer.extend_from_slice(&var_entry.start_pc.to_le_bytes());
                 buffer.extend_from_slice(&var_entry.end_pc.to_le_bytes());
                 buffer.push(if var_entry.is_parameter { 1 } else { 0 });
@@ -828,6 +835,13 @@ impl BinaryProgram {
                 let register = reader.read_u16("Functions")?;
                 let name = reader.read_string("Functions")?;
                 let type_name = reader.read_string("Functions")?;
+                let var_type_str = reader.read_string("Functions")?;
+                let var_type = serde_json::from_str(&var_type_str).map_err(|err| {
+                    EmissionError::CorruptBinaryContainer {
+                        section: "Functions".to_string(),
+                        details: format!("Failed to deserialize local var type: {err}"),
+                    }
+                })?;
                 let start_pc = reader.read_u32("Functions")?;
                 let end_pc = reader.read_u32("Functions")?;
                 let is_parameter = reader.read_flag_bool("Functions")?;
@@ -835,7 +849,7 @@ impl BinaryProgram {
                     register,
                     name,
                     type_name,
-                    var_type: crate::types::Type::Primitive(crate::types::PrimitiveKind::Void),
+                    var_type,
                     start_pc,
                     end_pc,
                     is_parameter,

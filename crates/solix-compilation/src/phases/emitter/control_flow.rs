@@ -470,6 +470,7 @@ impl<'ctx> Emitter<'ctx> {
             self.patch_jump_offset(break_pc, offset);
         }
 
+        self.emit_block_exit_arc_cleanup();
         self.allocator.exit_scope();
         Ok(())
     }
@@ -541,17 +542,25 @@ impl<'ctx> Emitter<'ctx> {
                         }
                     } else {
                         let type_name = self.get_lexeme(target_type.span()).to_string();
+                        let resolved_type_name = self.resolve_import_alias(&type_name);
                         let simple_type_name =
-                            type_name.rsplit(['.', ':']).next().unwrap_or(&type_name);
+                            Type::simple_name_preserving_generics(&resolved_type_name);
                         let vtable_id = self
-                            .class_layouts
-                            .and_then(|layouts| {
-                                layouts
-                                    .get(&type_name)
-                                    .or_else(|| layouts.get(simple_type_name))
-                            })
-                            .map(|layout| layout.vtable_id)
-                            .unwrap_or(0);
+                            .node_types
+                            .and_then(|types| types.get(&target_type.span()))
+                            .map(|resolved| self.resolve_vtable_id(&resolved.to_string()))
+                            .filter(|id| *id > 0)
+                            .unwrap_or_else(|| {
+                                self.class_layouts
+                                    .and_then(|layouts| {
+                                        layouts
+                                            .get(&resolved_type_name)
+                                            .or_else(|| layouts.get(simple_type_name))
+                                            .or_else(|| layouts.get(&type_name))
+                                    })
+                                    .map(|layout| layout.vtable_id)
+                                    .unwrap_or(0)
+                            });
 
                         let reg_match = self.allocator.alloc_temp()?;
                         self.emit_instruction(
@@ -1006,31 +1015,38 @@ impl<'ctx> Emitter<'ctx> {
                 end_pc: u32::MAX,
                 is_parameter: false,
             });
-        let is_ref = var_type.is_reference_type()
-            || matches!(
+        let has_bound_type = self.node_types.is_some_and(|types| {
+            types.contains_key(&var_decl.name_span) || types.contains_key(&var_decl.var_type.span())
+        });
+        let is_ref = if !has_bound_type
+            || var_type == Type::Error
+            || matches!(var_type, Type::Unresolved(_))
+        {
+            matches!(
                 var_decl.var_type,
                 crate::phases::parser::statements::types::TypeAnnotation::Named { .. }
                     | crate::phases::parser::statements::types::TypeAnnotation::Array { .. }
                     | crate::phases::parser::statements::types::TypeAnnotation::Tuple { .. }
                     | crate::phases::parser::statements::types::TypeAnnotation::FunctionPointer { .. }
+            ) && !matches!(
+                type_name_string.as_str(),
+                "int8"
+                    | "int16"
+                    | "int32"
+                    | "int64"
+                    | "uint8"
+                    | "uint16"
+                    | "uint32"
+                    | "uint64"
+                    | "float32"
+                    | "float64"
+                    | "bool"
+                    | "char"
+                    | "void"
             )
-            || (!type_name_string.is_empty()
-                && !matches!(
-                    type_name_string.as_str(),
-                    "int8"
-                        | "int16"
-                        | "int32"
-                        | "int64"
-                        | "uint8"
-                        | "uint16"
-                        | "uint32"
-                        | "uint64"
-                        | "float32"
-                        | "float64"
-                        | "bool"
-                        | "char"
-                        | "void"
-                ));
+        } else {
+            var_type.is_reference_type()
+        };
 
         if is_ref {
             self.track_reference_register(local_reg);

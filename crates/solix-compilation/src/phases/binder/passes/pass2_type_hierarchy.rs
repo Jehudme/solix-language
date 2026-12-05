@@ -150,12 +150,90 @@ fn evaluate_integer_constant(expression: &Expression) -> Option<i64> {
     }
 }
 
+fn substitute_generic_params(target: &Type, subs: &HashMap<String, Type>) -> Type {
+    if subs.is_empty() {
+        return target.clone();
+    }
+    match target {
+        Type::Unresolved(name) => subs.get(name).cloned().unwrap_or_else(|| target.clone()),
+        Type::Array {
+            element_type,
+            depth,
+        } => Type::Array {
+            element_type: Box::new(substitute_generic_params(element_type, subs)),
+            depth: *depth,
+        },
+        Type::Tuple(elements) => Type::Tuple(
+            elements
+                .iter()
+                .map(|elem| substitute_generic_params(elem, subs))
+                .collect(),
+        ),
+        Type::FunctionPointer {
+            return_type,
+            parameter_types,
+        } => Type::FunctionPointer {
+            return_type: Box::new(substitute_generic_params(return_type, subs)),
+            parameter_types: parameter_types
+                .iter()
+                .map(|param| substitute_generic_params(param, subs))
+                .collect(),
+        },
+        Type::Class {
+            symbol_name,
+            type_arguments,
+        } => Type::Class {
+            symbol_name: symbol_name.clone(),
+            type_arguments: type_arguments
+                .iter()
+                .map(|arg| substitute_generic_params(arg, subs))
+                .collect(),
+        },
+        Type::Interface {
+            symbol_name,
+            type_arguments,
+        } => Type::Interface {
+            symbol_name: symbol_name.clone(),
+            type_arguments: type_arguments
+                .iter()
+                .map(|arg| substitute_generic_params(arg, subs))
+                .collect(),
+        },
+        _ => target.clone(),
+    }
+}
+
+fn types_match_unwrapping_aliases(left: &Type, right: &Type) -> bool {
+    match (left.unwrap_alias(), right.unwrap_alias()) {
+        (
+            Type::FunctionPointer {
+                return_type: left_ret,
+                parameter_types: left_params,
+            },
+            Type::FunctionPointer {
+                return_type: right_ret,
+                parameter_types: right_params,
+            },
+        ) => {
+            left_params.len() == right_params.len()
+                && types_match_unwrapping_aliases(left_ret, right_ret)
+                && left_params
+                    .iter()
+                    .zip(right_params.iter())
+                    .all(|(lp, rp)| types_match_unwrapping_aliases(lp, rp))
+        }
+        (unwrapped_left, unwrapped_right) => unwrapped_left == unwrapped_right,
+    }
+}
+
 fn find_base_method(
     symbol_table: &SymbolTable,
     class_inheritance_edges: &HashMap<SymbolId, SymbolId>,
     class_symbol_id: SymbolId,
     method_name: &str,
+    parameter_types: &[Type],
 ) -> Option<SymbolEntry> {
+    let mut name_fallback: Option<SymbolEntry> = None;
     let mut current_class_id = class_inheritance_edges.get(&class_symbol_id).copied();
     while let Some(base_id) = current_class_id {
         if let Some(base_entry) = symbol_table.get_symbol(base_id) {
@@ -163,13 +241,27 @@ fn find_base_method(
                 if let Some(member_entry) = symbol_table.get_symbol(member_id)
                     && member_entry.name == method_name
                 {
-                    return Some(member_entry.clone());
+                    if let Type::FunctionPointer {
+                        parameter_types: ref base_params,
+                        ..
+                    } = member_entry.symbol_type
+                        && base_params.len() == parameter_types.len()
+                        && base_params
+                            .iter()
+                            .zip(parameter_types.iter())
+                            .all(|(bp, mp)| types_match_unwrapping_aliases(bp, mp))
+                    {
+                        return Some(member_entry.clone());
+                    }
+                    if name_fallback.is_none() {
+                        name_fallback = Some(member_entry.clone());
+                    }
                 }
             }
         }
         current_class_id = class_inheritance_edges.get(&base_id).copied();
     }
-    None
+    name_fallback
 }
 
 /// Executes Pass 2 of semantic binding across all source programs in the compilation context.
@@ -1569,6 +1661,7 @@ pub fn execute_pass2_type_hierarchy(
                             &class_inheritance_edges,
                             class_symbol_id,
                             method_name,
+                            &parameter_types,
                         ) {
                             None => {
                                 accumulated_errors.push(BindingError::OverrideWithoutBaseMethod {
@@ -1579,7 +1672,8 @@ pub fn execute_pass2_type_hierarchy(
                             Some(base_entry) => {
                                 let mut is_virtual_or_abstract =
                                     base_entry.modifiers.contains(&Modifier::Virtual)
-                                        || base_entry.modifiers.contains(&Modifier::Abstract);
+                                        || base_entry.modifiers.contains(&Modifier::Abstract)
+                                        || base_entry.modifiers.contains(&Modifier::Override);
                                 if !is_virtual_or_abstract
                                     && let Some(base_class_id) = base_entry.parent_symbol
                                     && let Some(&(base_src_id, base_class_decl)) =
@@ -1681,6 +1775,7 @@ pub fn execute_pass2_type_hierarchy(
                             &class_inheritance_edges,
                             class_symbol_id,
                             method_name,
+                            &parameter_types,
                         )
                     {
                         if base_entry.modifiers.contains(&Modifier::Final) {
@@ -1765,7 +1860,10 @@ pub fn execute_pass2_type_hierarchy(
                         for (slot_idx, slot) in class_layout.vtable_methods.iter_mut().enumerate() {
                             if let Some(existing_entry) = symbol_table.get_symbol(*slot)
                                 && existing_entry.name == method_name
-                                && existing_entry.symbol_type == method_symbol.symbol_type
+                                && types_match_unwrapping_aliases(
+                                    &existing_entry.symbol_type,
+                                    &method_symbol.symbol_type,
+                                )
                             {
                                 let old_id = *slot;
                                 *slot = method_id;
@@ -2224,7 +2322,8 @@ pub fn execute_pass2_type_hierarchy(
                 resolve_type_annotation(source_id, source_text, iface_annotation, symbol_table);
             match resolved_iface {
                 Type::Interface {
-                    ref symbol_name, ..
+                    ref symbol_name,
+                    ref type_arguments,
                 } => {
                     let simple = symbol_name
                         .rsplit(['.', ':'])
@@ -2232,21 +2331,56 @@ pub fn execute_pass2_type_hierarchy(
                         .unwrap_or(symbol_name)
                         .to_string();
 
-                    let mut required_methods: Vec<String> = Vec::new();
-                    let mut iface_queue = vec![symbol_name.clone(), simple.clone()];
-                    let mut visited_ifaces = HashSet::new();
+                    struct RequiredInterfaceMethod {
+                        name: String,
+                        param_sig: String,
+                        expected_fn: Type,
+                        display_sig: String,
+                    }
 
-                    while let Some(current_iface_name) = iface_queue.pop() {
+                    let mut required_methods: Vec<RequiredInterfaceMethod> = Vec::new();
+                    let mut iface_queue = vec![(symbol_name.clone(), type_arguments.clone())];
+                    if !interface_by_name.contains_key(symbol_name) {
+                        iface_queue.push((simple.clone(), type_arguments.clone()));
+                    }
+                    let mut visited_ifaces = HashSet::new();
+                    let mut visited_iface_spans = HashSet::new();
+
+                    while let Some((current_iface_name, current_type_args)) = iface_queue.pop() {
                         if !visited_ifaces.insert(current_iface_name.clone()) {
                             continue;
                         }
                         if let Some(&(iface_src_id, iface_decl)) =
                             interface_by_name.get(&current_iface_name)
                         {
+                            if !visited_iface_spans.insert(iface_decl.span) {
+                                continue;
+                            }
                             let iface_src_text = source_texts
                                 .get(iface_src_id as usize)
                                 .map(|text| text.as_str())
                                 .unwrap_or("");
+                            let mut iface_subs: HashMap<String, Type> = HashMap::new();
+                            if !current_type_args.is_empty()
+                                && iface_decl.generic_params.len() == current_type_args.len()
+                            {
+                                for (g_param, c_arg) in iface_decl
+                                    .generic_params
+                                    .iter()
+                                    .zip(current_type_args.iter())
+                                {
+                                    let g_name =
+                                        if g_param.name_span.end as usize <= iface_src_text.len() {
+                                            &iface_src_text[g_param.name_span.start as usize
+                                                ..g_param.name_span.end as usize]
+                                        } else {
+                                            ""
+                                        };
+                                    if !g_name.is_empty() {
+                                        iface_subs.insert(g_name.to_string(), c_arg.clone());
+                                    }
+                                }
+                            }
                             for method in &iface_decl.methods {
                                 let method_name =
                                     if method.name_span.end as usize <= iface_src_text.len() {
@@ -2255,7 +2389,52 @@ pub fn execute_pass2_type_hierarchy(
                                     } else {
                                         ""
                                     };
-                                required_methods.push(method_name.to_string());
+                                let raw_ret = resolve_type_annotation(
+                                    iface_src_id,
+                                    iface_src_text,
+                                    &method.return_type,
+                                    symbol_table,
+                                );
+                                let req_ret = substitute_generic_params(&raw_ret, &iface_subs);
+                                let req_params: Vec<Type> = method
+                                    .parameters
+                                    .iter()
+                                    .map(|param| {
+                                        if param.is_variadic {
+                                            Type::Primitive(PrimitiveKind::TuplePrimitive)
+                                        } else {
+                                            let raw_p = resolve_type_annotation(
+                                                iface_src_id,
+                                                iface_src_text,
+                                                &param.param_type,
+                                                symbol_table,
+                                            );
+                                            substitute_generic_params(&raw_p, &iface_subs)
+                                        }
+                                    })
+                                    .collect();
+                                let param_sig = req_params
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                let display_sig = format!(
+                                    "{req_ret} {method_name}({})",
+                                    req_params
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                );
+                                required_methods.push(RequiredInterfaceMethod {
+                                    name: method_name.to_string(),
+                                    param_sig,
+                                    expected_fn: Type::FunctionPointer {
+                                        return_type: Box::new(req_ret),
+                                        parameter_types: req_params,
+                                    },
+                                    display_sig,
+                                });
                             }
                             for super_annot in &iface_decl.super_interfaces {
                                 let super_res = resolve_type_annotation(
@@ -2266,26 +2445,48 @@ pub fn execute_pass2_type_hierarchy(
                                 );
                                 if let Type::Interface {
                                     symbol_name: ref super_sym_name,
-                                    ..
+                                    type_arguments: ref super_type_args,
                                 } = super_res
                                 {
-                                    iface_queue.push(super_sym_name.clone());
+                                    let sub_args: Vec<Type> = super_type_args
+                                        .iter()
+                                        .map(|arg| substitute_generic_params(arg, &iface_subs))
+                                        .collect();
+                                    iface_queue.push((super_sym_name.clone(), sub_args));
                                 }
                             }
                         }
                     }
 
                     let mut iface_methods = Vec::new();
-                    for required_method_name in &required_methods {
-                        if let Some(&cls_slot) = class_layout.method_slots.get(required_method_name)
+                    for req_method in &required_methods {
+                        let sig_key = format!("{}({})", req_method.name, req_method.param_sig);
+                        let matched_slot = class_layout
+                            .method_slots
+                            .get(&sig_key)
+                            .or_else(|| class_layout.method_slots.get(&req_method.name))
+                            .copied();
+                        let is_implemented = if let Some(cls_slot) = matched_slot
                             && cls_slot < class_layout.vtable_methods.len()
-                        {
+                            && let Some(impl_entry) =
+                                symbol_table.get_symbol(class_layout.vtable_methods[cls_slot])
+                            && !impl_entry.modifiers.contains(&Modifier::Abstract)
+                            && types_match_unwrapping_aliases(
+                                &impl_entry.symbol_type,
+                                &req_method.expected_fn,
+                            ) {
                             iface_methods.push(class_layout.vtable_methods[cls_slot]);
-                        } else if !class_declaration.modifiers.contains(&Modifier::Abstract) {
+                            true
+                        } else {
+                            false
+                        };
+                        if !is_implemented
+                            && !class_declaration.modifiers.contains(&Modifier::Abstract)
+                        {
                             accumulated_errors.push(BindingError::UnimplementedInterfaceMethod {
                                 class_name: class_name.to_string(),
                                 interface_name: symbol_name.clone(),
-                                method_signature: required_method_name.clone(),
+                                method_signature: req_method.display_sig.clone(),
                                 span: class_declaration.span.to_source_span(),
                             });
                         }
@@ -2297,58 +2498,47 @@ pub fn execute_pass2_type_hierarchy(
 
                     for visited_name in &visited_ifaces {
                         if let Some(&(vis_src_id, vis_decl)) = interface_by_name.get(visited_name) {
-                            let vis_text = source_texts
-                                .get(vis_src_id as usize)
-                                .map(|text| text.as_str())
-                                .unwrap_or("");
                             let mut vis_methods = Vec::new();
-                            for vis_method in &vis_decl.methods {
-                                let m_name = if vis_method.name_span.end as usize <= vis_text.len()
-                                {
-                                    &vis_text[vis_method.name_span.start as usize
-                                        ..vis_method.name_span.end as usize]
-                                } else {
-                                    ""
-                                };
-                                if let Some(&cls_slot) = class_layout.method_slots.get(m_name)
-                                    && cls_slot < class_layout.vtable_methods.len()
-                                {
-                                    vis_methods.push(class_layout.vtable_methods[cls_slot]);
+                            let mut super_bfs = vec![(vis_src_id, vis_decl)];
+                            let mut seen_super_spans = HashSet::new();
+                            while let Some((cur_src_id, cur_decl)) = super_bfs.pop() {
+                                if !seen_super_spans.insert(cur_decl.span) {
+                                    continue;
                                 }
-                            }
-                            // Also include inherited methods from super interfaces of this interface
-                            for super_annot in &vis_decl.super_interfaces {
-                                let super_res = resolve_type_annotation(
-                                    vis_src_id,
-                                    vis_text,
-                                    super_annot,
-                                    symbol_table,
-                                );
-                                if let Type::Interface {
-                                    ref symbol_name, ..
-                                } = super_res
-                                    && let Some(&(s_src, s_decl)) =
-                                        interface_by_name.get(symbol_name)
-                                {
-                                    let s_text = source_texts
-                                        .get(s_src as usize)
-                                        .map(|text| text.as_str())
-                                        .unwrap_or("");
-                                    for sm in &s_decl.methods {
-                                        let sm_name = if sm.name_span.end as usize <= s_text.len() {
-                                            &s_text[sm.name_span.start as usize
-                                                ..sm.name_span.end as usize]
+                                let cur_text = source_texts
+                                    .get(cur_src_id as usize)
+                                    .map(|text| text.as_str())
+                                    .unwrap_or("");
+                                for cur_method in &cur_decl.methods {
+                                    let m_name =
+                                        if cur_method.name_span.end as usize <= cur_text.len() {
+                                            &cur_text[cur_method.name_span.start as usize
+                                                ..cur_method.name_span.end as usize]
                                         } else {
                                             ""
                                         };
-                                        if let Some(&cls_slot) =
-                                            class_layout.method_slots.get(sm_name)
-                                            && cls_slot < class_layout.vtable_methods.len()
-                                            && !vis_methods
-                                                .contains(&class_layout.vtable_methods[cls_slot])
-                                        {
-                                            vis_methods.push(class_layout.vtable_methods[cls_slot]);
-                                        }
+                                    if let Some(&cls_slot) = class_layout.method_slots.get(m_name)
+                                        && cls_slot < class_layout.vtable_methods.len()
+                                        && !vis_methods
+                                            .contains(&class_layout.vtable_methods[cls_slot])
+                                    {
+                                        vis_methods.push(class_layout.vtable_methods[cls_slot]);
+                                    }
+                                }
+                                for super_annot in &cur_decl.super_interfaces {
+                                    let super_res = resolve_type_annotation(
+                                        cur_src_id,
+                                        cur_text,
+                                        super_annot,
+                                        symbol_table,
+                                    );
+                                    if let Type::Interface {
+                                        ref symbol_name, ..
+                                    } = super_res
+                                        && let Some(&(s_src, s_decl)) =
+                                            interface_by_name.get(symbol_name)
+                                    {
+                                        super_bfs.push((s_src, s_decl));
                                     }
                                 }
                             }
@@ -2396,14 +2586,23 @@ pub fn execute_pass2_type_hierarchy(
                 if let Some(method_entry) = symbol_table.get_symbol(method_id)
                     && method_entry.modifiers.contains(&Modifier::Abstract)
                 {
-                    accumulated_errors.push(BindingError::UnimplementedInterfaceMethod {
+                    let method_sig = if let Type::FunctionPointer {
+                        ref return_type,
+                        ref parameter_types,
+                    } = method_entry.symbol_type
+                    {
+                        let params = parameter_types
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("{return_type} {}({params})", method_entry.name)
+                    } else {
+                        method_entry.name.clone()
+                    };
+                    accumulated_errors.push(BindingError::NonAbstractClassMissingAbstractImpl {
                         class_name: class_name.to_string(),
-                        interface_name: method_entry
-                            .parent_symbol
-                            .and_then(|parent_id| symbol_table.get_symbol(parent_id))
-                            .map(|parent_sym| parent_sym.name.clone())
-                            .unwrap_or_else(|| "Base".to_string()),
-                        method_signature: method_entry.name.clone(),
+                        missing_method: method_sig,
                         span: class_declaration.span.to_source_span(),
                     });
                 }

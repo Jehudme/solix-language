@@ -913,3 +913,98 @@ int32 main() {
         "Raw generic initializer deduction, arbitrary param names, and untyped/typed lambdas must compile: {ok_res:?}"
     );
 }
+
+#[test]
+fn test_issue_443_soundness_and_codegen_fixes() {
+    let valid_code = r#"
+alias Row = int32[];
+
+public class Base {
+    public virtual int32 compute(int32 x) { return x; }
+}
+
+public class Mid extends Base {
+    public override int32 compute(int32 x) { return x + 1; }
+}
+
+public class Leaf extends Mid {
+    public override int32 compute(int32 x) { return x + 2; }
+}
+
+int32 id_fn(int32 v) { return v; }
+
+void take_cb<T>(T cb) {}
+
+int32 main() {
+    int32 val = 10;
+    int32 sub = (val) - 1;
+    int32 pos = +id_fn(sub);
+    Row[] matrix = new Row[2];
+    matrix[0] = new int32[3];
+    float64 rem = 5.5 % 2.0;
+    Leaf leaf = new Leaf();
+    take_cb<void(*)(int32)>((int32 x) => {});
+    return leaf.compute(pos) + (int32)rem;
+}
+"#;
+    let mut ok_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("issue_443_ok.slx", valid_code),
+    );
+    let mut pipeline = CompilationPipeline::standard();
+    let ok_res = pipeline.execute(&mut ok_ctx);
+    assert!(
+        ok_res.is_ok(),
+        "3-level transitive override, (val)-1, Row[] alias array, float %, unary +, and generic fn-ptr call must compile: {ok_res:?}"
+    );
+
+    // Negative: primitive array covariance (int32[] -> int64[]) must be rejected
+    let bad_array_cov = r#"
+void main() {
+    int32[] a = new int32[2];
+    int64[] b = a;
+}
+"#;
+    let mut arr_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("bad_arr_cov.slx", bad_array_cov),
+    );
+    arr_ctx.lex_source(0).expect("lex");
+    arr_ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut arr_ctx).is_err(),
+        "Primitive array covariance int32[] -> int64[] must be rejected"
+    );
+
+    // Negative: string++ must be rejected
+    let bad_inc = r#"
+void main() {
+    string s = "abc";
+    s++;
+}
+"#;
+    let mut inc_ctx =
+        CompilationContext::new(CompilationOptions::new().with_source("bad_inc.slx", bad_inc));
+    inc_ctx.lex_source(0).expect("lex");
+    inc_ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut inc_ctx).is_err(),
+        "Incrementing a non-numeric string must be rejected"
+    );
+
+    // Negative: interface signature mismatch must be rejected
+    let bad_iface = r#"
+interface IWorker {
+    void work(int32 count);
+}
+class Worker implements IWorker {
+    public void work(string count) {}
+}
+"#;
+    let mut iface_ctx =
+        CompilationContext::new(CompilationOptions::new().with_source("bad_iface.slx", bad_iface));
+    iface_ctx.lex_source(0).expect("lex");
+    iface_ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut iface_ctx).is_err(),
+        "Interface method with mismatched parameter type must be rejected"
+    );
+}

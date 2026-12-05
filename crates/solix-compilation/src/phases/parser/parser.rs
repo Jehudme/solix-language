@@ -3326,12 +3326,24 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         return false;
                     }
                 }
+                TokenKind::OperatorShiftRight => {
+                    if nesting_depth <= 2 {
+                        if let Some(next_token) = self.cursor.peek_nth(token_offset + 1) {
+                            return next_token.kind == TokenKind::PunctuationOpenParen;
+                        }
+                        return false;
+                    }
+                    nesting_depth -= 2;
+                }
                 TokenKind::Identifier
                 | TokenKind::PunctuationComma
                 | TokenKind::PunctuationDot
                 | TokenKind::PunctuationDoubleColon
                 | TokenKind::PunctuationOpenBracket
                 | TokenKind::PunctuationCloseBracket
+                | TokenKind::PunctuationOpenParen
+                | TokenKind::PunctuationCloseParen
+                | TokenKind::OperatorMultiply
                 | TokenKind::OperatorQuestion
                 | TokenKind::PrimitiveVoid
                 | TokenKind::PrimitiveBool
@@ -3752,7 +3764,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         {
                             break;
                         }
-                        if self.cursor.check(TokenKind::PunctuationCloseParen) {
+                        if self.cursor.check(TokenKind::PunctuationCloseBracket) {
                             break;
                         }
                     }
@@ -3776,7 +3788,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         {
                             break;
                         }
-                        if self.cursor.check(TokenKind::PunctuationCloseParen) {
+                        if self.cursor.check(TokenKind::PunctuationCloseBrace) {
                             break;
                         }
                     }
@@ -3933,21 +3945,30 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 // Check for C-style cast: (Type)expr
                 if self.is_type_start(self.cursor.peek_kind()) {
                     let saved_pos = self.cursor.position;
+                    let saved_pending = self.cursor.pending_greater_thans;
                     let saved_errors = self.errors.len();
                     let cast_attempt =
                         (|| -> Result<(TypeAnnotation, Expression), ParsingError> {
                             let target_type = self.parse_type_annotation()?;
                             self.consume_close_paren()?;
                             let peek = self.cursor.peek_kind();
-                            if !matches!(
-                                peek,
-                                TokenKind::PunctuationSemicolon
-                                    | TokenKind::PunctuationCloseParen
-                                    | TokenKind::PunctuationCloseBracket
-                                    | TokenKind::PunctuationCloseBrace
-                                    | TokenKind::PunctuationComma
-                                    | TokenKind::OperatorFatArrow
-                            ) && self.is_expression_start(peek)
+                            let is_ambiguous_binary_sign =
+                                matches!(peek, TokenKind::OperatorPlus | TokenKind::OperatorMinus)
+                                    && matches!(
+                                        &target_type,
+                                        TypeAnnotation::Named { path, .. } if path.len() == 1
+                                    );
+                            if !is_ambiguous_binary_sign
+                                && !matches!(
+                                    peek,
+                                    TokenKind::PunctuationSemicolon
+                                        | TokenKind::PunctuationCloseParen
+                                        | TokenKind::PunctuationCloseBracket
+                                        | TokenKind::PunctuationCloseBrace
+                                        | TokenKind::PunctuationComma
+                                        | TokenKind::OperatorFatArrow
+                                )
+                                && self.is_expression_start(peek)
                             {
                                 let expr = self.parse_unary()?;
                                 Ok((target_type, expr))
@@ -3965,6 +3986,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         });
                     }
                     self.cursor.position = saved_pos;
+                    self.cursor.pending_greater_thans = saved_pending;
                     self.errors.truncate(saved_errors);
                 }
 
@@ -4147,7 +4169,21 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         }
 
         if depth == 0 && idx < self.cursor.tokens.len() {
-            self.cursor.tokens[idx].kind == TokenKind::OperatorFatArrow
+            if self.cursor.tokens[idx].kind == TokenKind::PunctuationColon {
+                idx += 1;
+                while idx < self.cursor.tokens.len() {
+                    match self.cursor.tokens[idx].kind {
+                        TokenKind::OperatorFatArrow | TokenKind::PunctuationOpenBrace => {
+                            return true;
+                        }
+                        TokenKind::PunctuationSemicolon => return false,
+                        _ => idx += 1,
+                    }
+                }
+                false
+            } else {
+                self.cursor.tokens[idx].kind == TokenKind::OperatorFatArrow
+            }
         } else {
             false
         }
@@ -4160,6 +4196,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             loop {
                 let start_span = self.cursor.current_span();
                 let saved_pos = self.cursor.position;
+                let saved_pending = self.cursor.pending_greater_thans;
                 let (param_type, name_span) = if let Ok(parsed_type) = self.parse_type_annotation()
                     && let Ok(parsed_name) = self.consume_identifier()
                     && (self.cursor.check(TokenKind::PunctuationComma)
@@ -4168,6 +4205,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                     (parsed_type, parsed_name)
                 } else {
                     self.cursor.position = saved_pos;
+                    self.cursor.pending_greater_thans = saved_pending;
                     let parsed_name = self.consume_identifier()?;
                     (
                         TypeAnnotation::Named {
@@ -4293,7 +4331,9 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         {
                             break;
                         }
-                        if self.cursor.check(TokenKind::PunctuationCloseParen) {
+                        if self.cursor.check(TokenKind::OperatorGreaterThan)
+                            || self.cursor.check(TokenKind::OperatorShiftRight)
+                        {
                             break;
                         }
                     }
@@ -4364,7 +4404,9 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         {
                             break;
                         }
-                        if self.cursor.check(TokenKind::PunctuationCloseParen) {
+                        if self.cursor.check(TokenKind::OperatorGreaterThan)
+                            || self.cursor.check(TokenKind::OperatorShiftRight)
+                        {
                             break;
                         }
                     }
@@ -4990,12 +5032,14 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         let peek = self.cursor.peek_kind();
         if peek == TokenKind::PunctuationOpenParen {
             let saved_pos = self.cursor.position;
+            let saved_pending = self.cursor.pending_greater_thans;
             let saved_errors = self.errors.len();
             let is_decl = match self.parse_type_annotation() {
                 Ok(_) => self.cursor.check(TokenKind::Identifier),
                 Err(_) => false,
             };
             self.cursor.position = saved_pos;
+            self.cursor.pending_greater_thans = saved_pending;
             self.errors.truncate(saved_errors);
             if is_decl {
                 return true;
@@ -5012,6 +5056,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         }
         if peek == TokenKind::Identifier {
             let saved_pos = self.cursor.position;
+            let saved_pending = self.cursor.pending_greater_thans;
             let saved_errors = self.errors.len();
 
             let mut had_dot_type_error = false;
@@ -5055,6 +5100,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             };
 
             self.cursor.position = saved_pos;
+            self.cursor.pending_greater_thans = saved_pending;
             self.errors.truncate(saved_errors);
             if had_dot_type_error {
                 return true;

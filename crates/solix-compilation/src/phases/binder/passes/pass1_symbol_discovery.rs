@@ -649,7 +649,7 @@ pub fn execute_pass1_symbol_discovery(
                         span: interface_declaration.span,
                         modifiers: interface_declaration.modifiers.clone(),
                         symbol_type: Type::Interface {
-                            symbol_name: interface_name.to_string(),
+                            symbol_name: fully_qualified_name.clone(),
                             type_arguments: Vec::new(),
                         },
                         parent_symbol: None,
@@ -718,7 +718,7 @@ pub fn execute_pass1_symbol_discovery(
                         span: enum_declaration.span,
                         modifiers: enum_declaration.modifiers.clone(),
                         symbol_type: Type::Enum {
-                            symbol_name: enum_name.to_string(),
+                            symbol_name: fully_qualified_name.clone(),
                         },
                         parent_symbol: None,
                         members: Vec::new(),
@@ -758,7 +758,7 @@ pub fn execute_pass1_symbol_discovery(
                             span: variant.span,
                             modifiers: enum_declaration.modifiers.clone(),
                             symbol_type: Type::Enum {
-                                symbol_name: enum_name.to_string(),
+                                symbol_name: fully_qualified_name.clone(),
                             },
                             parent_symbol: Some(enum_id),
                             members: Vec::new(),

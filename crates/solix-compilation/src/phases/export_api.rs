@@ -634,7 +634,16 @@ fn emit_class_header(
                     emit_enum_header(output_buffer, enum_declaration, "", source_code);
                 }
             }
-            ClassMember::Class(_) | ClassMember::Interface(_) => {}
+            ClassMember::Class(nested_class) => {
+                if nested_class.modifiers.contains(&Modifier::Public) {
+                    emit_class_header(output_buffer, nested_class, "", export_ctx);
+                }
+            }
+            ClassMember::Interface(nested_interface) => {
+                if nested_interface.modifiers.contains(&Modifier::Public) {
+                    emit_interface_header(output_buffer, nested_interface, "", export_ctx);
+                }
+            }
         }
     }
 

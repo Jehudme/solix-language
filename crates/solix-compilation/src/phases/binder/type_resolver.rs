@@ -143,18 +143,24 @@ pub fn resolve_type_annotation(
             depth,
             ..
         } => {
-            let mut resolved_element =
+            let resolved_element =
                 resolve_type_annotation(source_id, source_text, element_type, symbol_table);
+            let is_aliased_array = matches!(&resolved_element, Type::Alias { .. });
+            let mut total_depth = *depth;
+            let mut base_element = resolved_element;
             while let Type::Array {
                 element_type: inner_element,
-                ..
-            } = resolved_element
+                depth: inner_depth,
+            } = base_element.unwrap_alias().clone()
             {
-                resolved_element = *inner_element;
+                if is_aliased_array {
+                    total_depth += inner_depth;
+                }
+                base_element = *inner_element;
             }
             Type::Array {
-                element_type: Box::new(resolved_element),
-                depth: *depth,
+                element_type: Box::new(base_element),
+                depth: total_depth,
             }
         }
         TypeAnnotation::Tuple { elements, .. } => {

@@ -105,10 +105,13 @@ pub fn evaluate_instruction_escape(
         return Some(EscapeCategory::GlobalEscape);
     }
 
-    // 6. Dynamic dispatch calls: CallVirtual, CallInterface, CallVirtualDirect -> GlobalEscape
+    // 6. Dynamic & indirect calls: CallVirtual, CallInterface, CallVirtualDirect, CallCallable, CallSymbol, TailCallDirect -> GlobalEscape
     if raw_opcode == OpCode::CallVirtual as u8
         || raw_opcode == OpCode::CallInterface as u8
         || raw_opcode == OpCode::CallVirtualDirect as u8
+        || raw_opcode == OpCode::CallCallable as u8
+        || raw_opcode == OpCode::CallSymbol as u8
+        || raw_opcode == OpCode::TailCallDirect as u8
     {
         let argument_base = instruction.arg_base();
         let argument_count = instruction.arg_count() as u16;
@@ -141,12 +144,18 @@ pub fn evaluate_instruction_escape(
         }
     }
 
-    // 9. Polymorphic type checking: Instanceof, CastCheck -> GlobalEscape
+    // 9. Polymorphic type checking & reference identity comparison: Instanceof, CastCheck, EqRef, NeqRef -> GlobalEscape
     if (raw_opcode == OpCode::Instanceof as u8
         || raw_opcode == OpCode::CastCheck as u8
         || raw_opcode == OpCode::TupleInstanceof as u8)
         && (target_registers.contains(&instruction.dst())
             || target_registers.contains(&instruction.src1()))
+    {
+        return Some(EscapeCategory::GlobalEscape);
+    }
+    if (raw_opcode == OpCode::EqRef as u8 || raw_opcode == OpCode::NeqRef as u8)
+        && (target_registers.contains(&instruction.src1())
+            || target_registers.contains(&instruction.src2()))
     {
         return Some(EscapeCategory::GlobalEscape);
     }
@@ -167,8 +176,16 @@ fn analyze_forwarding_constructor(
         if raw_opcode == OpCode::Nop as u8
             || raw_opcode == OpCode::Return as u8
             || raw_opcode == OpCode::ReturnValue as u8
-            || raw_opcode == OpCode::Mov as u8
         {
+            continue;
+        }
+        if raw_opcode == OpCode::Mov as u8 {
+            if instruction.dst() == 0 {
+                return None;
+            }
+            if instruction.dst() != instruction.src1() {
+                return None;
+            }
             continue;
         }
         if raw_opcode == OpCode::SetField as u8 && instruction.src1() == 0 {

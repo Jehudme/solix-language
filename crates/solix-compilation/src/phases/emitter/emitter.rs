@@ -934,7 +934,9 @@ impl<'ctx> Emitter<'ctx> {
                 if self.query_type(object.span()).is_reference_type()
                     && matches!(
                         object.as_ref(),
-                        Expression::MethodCall { .. } | Expression::NewInstance { .. }
+                        Expression::MethodCall { .. }
+                            | Expression::NewInstance { .. }
+                            | Expression::Block { .. }
                     )
                 {
                     self.emit_instruction(
@@ -1180,8 +1182,26 @@ impl<'ctx> Emitter<'ctx> {
                 for stmt in statements {
                     self.emit_statement(stmt, &mut inner_loop_stack)?;
                 }
+                let block_type = self.query_type(*span);
                 let dst = if let Some(res) = result {
-                    let val_reg = self.emit_expression(res, None)?;
+                    let mut val_reg = self.emit_expression(res, None)?;
+                    let res_type = self.query_type(res.span());
+                    if block_type.is_floating_point()
+                        && (res_type.is_signed_integer() || res_type.is_unsigned_integer())
+                    {
+                        let conv_reg = self.allocator.alloc_temp()?;
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::ConvIToF, 0, conv_reg, val_reg, 0),
+                            Some(*span),
+                        );
+                        self.allocator.free_temp(val_reg);
+                        val_reg = conv_reg;
+                    } else if block_type.is_reference_type() && self.is_borrowed_reference(res) {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::IncRef, 0, val_reg, 0, 0),
+                            Some(*span),
+                        );
+                    }
                     self.emit_block_exit_arc_cleanup_except(Some(val_reg));
                     if let Some(target) = target_reg {
                         if target != val_reg {
@@ -2466,6 +2486,17 @@ impl<'ctx> Emitter<'ctx> {
         let right_type = self.query_type(right.span());
         let operand_type = if left_type.is_floating_point() || right_type.is_floating_point() {
             Type::Primitive(solix_common::types::PrimitiveKind::Float64)
+        } else if matches!(
+            (&left_type, &right_type),
+            (Type::Primitive(PrimitiveKind::UInt64), _)
+                | (_, Type::Primitive(PrimitiveKind::UInt64))
+        ) {
+            Type::Primitive(PrimitiveKind::UInt64)
+        } else if matches!(
+            (&left_type, &right_type),
+            (Type::Primitive(PrimitiveKind::Int64), _) | (_, Type::Primitive(PrimitiveKind::Int64))
+        ) {
+            Type::Primitive(PrimitiveKind::Int64)
         } else if left_type == Type::Null {
             right_type.clone()
         } else {
@@ -2490,20 +2521,51 @@ impl<'ctx> Emitter<'ctx> {
             self.allocator.free_temp(register_right);
             register_right = converted_reg;
         }
-        let opcode = if is_null_comparison {
-            match operator {
-                TokenKind::OperatorEqual => OpCode::EqRef,
-                TokenKind::OperatorNotEqual => OpCode::NeqRef,
-                _ => self.select_binary_opcode(operator, &operand_type),
-            }
+        if operand_type.is_floating_point() && matches!(operator, TokenKind::OperatorModulo) {
+            let quotient = self.allocator.alloc_temp()?;
+            let trunc_int = self.allocator.alloc_temp()?;
+            let trunc_float = self.allocator.alloc_temp()?;
+            let product = self.allocator.alloc_temp()?;
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DivF64, 0, quotient, register_left, register_right),
+                Some(span),
+            );
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvFToI, 0, trunc_int, quotient, 0),
+                Some(span),
+            );
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvIToF, 0, trunc_float, trunc_int, 0),
+                Some(span),
+            );
+            self.emit_instruction(
+                Instruction::format_a(OpCode::MulF64, 0, product, trunc_float, register_right),
+                Some(span),
+            );
+            self.emit_instruction(
+                Instruction::format_a(OpCode::SubF64, 0, dst, register_left, product),
+                Some(span),
+            );
+            self.allocator.free_temp(product);
+            self.allocator.free_temp(trunc_float);
+            self.allocator.free_temp(trunc_int);
+            self.allocator.free_temp(quotient);
         } else {
-            self.select_binary_opcode(operator, &operand_type)
-        };
+            let opcode = if is_null_comparison {
+                match operator {
+                    TokenKind::OperatorEqual => OpCode::EqRef,
+                    TokenKind::OperatorNotEqual => OpCode::NeqRef,
+                    _ => self.select_binary_opcode(operator, &operand_type),
+                }
+            } else {
+                self.select_binary_opcode(operator, &operand_type)
+            };
 
-        self.emit_instruction(
-            Instruction::format_a(opcode, 0, dst, register_left, register_right),
-            Some(span),
-        );
+            self.emit_instruction(
+                Instruction::format_a(opcode, 0, dst, register_left, register_right),
+                Some(span),
+            );
+        }
 
         if self.query_type(left.span()).is_reference_type() && !self.is_borrowed_reference(left) {
             self.emit_instruction(
@@ -2525,15 +2587,17 @@ impl<'ctx> Emitter<'ctx> {
 
     fn select_compound_opcode(&self, operator: TokenKind, operand_type: &Type) -> OpCode {
         let is_floating = operand_type.is_floating_point();
-        let is_i64 = matches!(
+        let is_i64 = matches!(operand_type, Type::Primitive(PrimitiveKind::Int64));
+        let is_u64 = matches!(operand_type, Type::Primitive(PrimitiveKind::UInt64));
+        let is_u32 = matches!(
             operand_type,
-            Type::Primitive(PrimitiveKind::Int64 | PrimitiveKind::UInt64)
+            Type::Primitive(PrimitiveKind::UInt8 | PrimitiveKind::UInt16 | PrimitiveKind::UInt32)
         );
         match operator {
             TokenKind::OperatorPlusAssign => {
                 if is_floating {
                     OpCode::AddF64
-                } else if is_i64 {
+                } else if is_i64 || is_u64 {
                     OpCode::AddI64
                 } else {
                     OpCode::AddI32
@@ -2542,7 +2606,7 @@ impl<'ctx> Emitter<'ctx> {
             TokenKind::OperatorMinusAssign => {
                 if is_floating {
                     OpCode::SubF64
-                } else if is_i64 {
+                } else if is_i64 || is_u64 {
                     OpCode::SubI64
                 } else {
                     OpCode::SubI32
@@ -2551,7 +2615,7 @@ impl<'ctx> Emitter<'ctx> {
             TokenKind::OperatorMultiplyAssign => {
                 if is_floating {
                     OpCode::MulF64
-                } else if is_i64 {
+                } else if is_i64 || is_u64 {
                     OpCode::MulI64
                 } else {
                     OpCode::MulI32
@@ -2560,15 +2624,23 @@ impl<'ctx> Emitter<'ctx> {
             TokenKind::OperatorDivideAssign => {
                 if is_floating {
                     OpCode::DivF64
+                } else if is_u64 {
+                    OpCode::DivU64
                 } else if is_i64 {
                     OpCode::DivI64
+                } else if is_u32 {
+                    OpCode::DivU32
                 } else {
                     OpCode::DivI32
                 }
             }
             TokenKind::OperatorModuloAssign => {
-                if is_i64 {
+                if is_u64 {
+                    OpCode::ModU64
+                } else if is_i64 {
                     OpCode::ModI64
+                } else if is_u32 {
+                    OpCode::ModU32
                 } else {
                     OpCode::ModI32
                 }
@@ -3205,6 +3277,9 @@ impl<'ctx> Emitter<'ctx> {
                     self.allocator.free_temp(r_arr);
                 }
             }
+            TokenKind::OperatorPlus => {
+                self.emit_expression(operand, Some(dst))?;
+            }
             _ => {}
         }
         Ok(())
@@ -3799,9 +3874,19 @@ impl<'ctx> Emitter<'ctx> {
         );
         self.allocator.free_temp(condition_register);
 
-        let is_reference_result = self.query_type(span).is_reference_type();
+        let result_type = self.query_type(span);
+        let is_reference_result = result_type.is_reference_type();
+        let needs_float_result = result_type.is_floating_point();
 
         self.emit_expression(then_branch, Some(dst))?;
+        let then_type = self.query_type(then_branch.span());
+        if needs_float_result && (then_type.is_signed_integer() || then_type.is_unsigned_integer())
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvIToF, 0, dst, dst, 0),
+                Some(then_branch.span()),
+            );
+        }
         if is_reference_result && self.is_borrowed_reference(then_branch) {
             self.emit_instruction(
                 Instruction::format_a(OpCode::IncRef, 0, dst, 0, 0),
@@ -3817,6 +3902,14 @@ impl<'ctx> Emitter<'ctx> {
             Instruction::format_c(OpCode::JumpIfFalse, 0, condition_register, false_offset);
 
         self.emit_expression(else_branch, Some(dst))?;
+        let else_type = self.query_type(else_branch.span());
+        if needs_float_result && (else_type.is_signed_integer() || else_type.is_unsigned_integer())
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvIToF, 0, dst, dst, 0),
+                Some(else_branch.span()),
+            );
+        }
         if is_reference_result && self.is_borrowed_reference(else_branch) {
             self.emit_instruction(
                 Instruction::format_a(OpCode::IncRef, 0, dst, 0, 0),

@@ -847,7 +847,22 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                             operand_type
                         }
                     }
-                    TokenKind::OperatorIncrement | TokenKind::OperatorDecrement => operand_type,
+                    TokenKind::OperatorIncrement | TokenKind::OperatorDecrement => {
+                        if !operand_type.is_numeric() && operand_type != Type::Error {
+                            self.errors.push(BindingError::TypeMismatch {
+                                expected: "numeric type".to_string(),
+                                found: format!(
+                                    "Cannot apply unary operator '{}' to type '{}'",
+                                    operator.as_static_str(),
+                                    operand_type
+                                ),
+                                span: span.to_source_span(),
+                            });
+                            Type::Error
+                        } else {
+                            operand_type
+                        }
+                    }
                     _ => operand_type,
                 }
             }
@@ -1924,7 +1939,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         span: size.span().to_source_span(),
                     });
                 }
-                match resolved_element {
+                match resolved_element.unwrap_alias().clone() {
                     Type::Array {
                         element_type: inner_element,
                         depth,
@@ -1932,8 +1947,8 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         element_type: inner_element,
                         depth: depth + 1,
                     },
-                    other => Type::Array {
-                        element_type: Box::new(other),
+                    _ => Type::Array {
+                        element_type: Box::new(resolved_element),
                         depth: 1,
                     },
                 }
@@ -4874,13 +4889,50 @@ fn is_literal_compatible_with_type(expression: &Expression, target_type: &Type) 
     }
 }
 
-fn block_definitely_returns(body: &BlockStatement) -> bool {
-    for statement in &body.statements {
+fn statement_may_break(statement: &Statement) -> bool {
+    match statement {
+        Statement::Break(_) => true,
+        Statement::Block(block) => block.statements.iter().any(statement_may_break),
+        Statement::If(if_stmt) => {
+            statement_may_break(&if_stmt.then_branch)
+                || if_stmt
+                    .else_branch
+                    .as_deref()
+                    .is_some_and(statement_may_break)
+        }
+        Statement::Try(try_stmt) => {
+            try_stmt
+                .try_block
+                .statements
+                .iter()
+                .any(statement_may_break)
+                || try_stmt
+                    .catch_clauses
+                    .iter()
+                    .any(|clause| clause.block.statements.iter().any(statement_may_break))
+                || try_stmt
+                    .finally_block
+                    .as_ref()
+                    .is_some_and(|blk| blk.statements.iter().any(statement_may_break))
+        }
+        _ => false,
+    }
+}
+
+fn statements_definitely_return(statements: &[Statement]) -> bool {
+    for statement in statements {
         if statement_definitely_returns(statement) {
             return true;
         }
+        if statement_may_break(statement) {
+            return false;
+        }
     }
     false
+}
+
+fn block_definitely_returns(body: &BlockStatement) -> bool {
+    statements_definitely_return(&body.statements)
 }
 
 fn statement_definitely_returns(statement: &Statement) -> bool {
@@ -4916,13 +4968,13 @@ fn statement_definitely_returns(statement: &Statement) -> bool {
         }
         Statement::Switch(switch_stmt) => {
             if let Some(default_stmts) = &switch_stmt.default_case {
-                let default_returns = default_stmts.iter().any(statement_definitely_returns);
+                let default_returns = statements_definitely_return(default_stmts);
                 let mut next_target_returns = default_returns;
                 for clause in switch_stmt.cases.iter().rev() {
                     let clause_returns = if clause.statements.is_empty() {
                         next_target_returns
                     } else {
-                        clause.statements.iter().any(statement_definitely_returns)
+                        statements_definitely_return(&clause.statements)
                     };
                     if !clause_returns {
                         return false;

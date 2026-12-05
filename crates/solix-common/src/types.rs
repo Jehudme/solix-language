@@ -531,7 +531,16 @@ impl Type {
                 },
             ) => {
                 if source_depth == target_depth {
-                    // Array covariance for reference element types
+                    let unwrapped_source = source_elem.unwrap_alias();
+                    let unwrapped_target = target_elem.unwrap_alias();
+                    if unwrapped_source.is_primitive()
+                        || unwrapped_target.is_primitive()
+                        || matches!(unwrapped_source, Self::Enum { .. })
+                        || matches!(unwrapped_target, Self::Enum { .. })
+                    {
+                        return unwrapped_source == unwrapped_target;
+                    }
+                    // Array covariance applies only to reference element types
                     source_elem.is_assignable_to(target_elem, is_subtype)
                 } else {
                     false
