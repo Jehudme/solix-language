@@ -67,6 +67,8 @@ pub struct VirtualHeap {
     pub quick_lists: [u32; 32],
     /// Lazily allocated weak-reference generation tracker; stays `None` until first weak write.
     weak_tracker: Option<Box<WeakTracker>>,
+    /// Tracks exact allocated block sizes for free-list blocks with unsplit trailing slack.
+    unsplit_block_sizes: std::collections::HashMap<u32, usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +106,7 @@ impl VirtualHeap {
             high_water_zeroed: 0,
             quick_lists: [0u32; 32],
             weak_tracker: None,
+            unsplit_block_sizes: std::collections::HashMap::new(),
         }
     }
 
@@ -249,7 +252,13 @@ impl VirtualHeap {
     /// Returns `RuntimeError::OutOfMemory` if insufficient free heap space exists.
     pub fn allocate(&mut self, payload_size: usize, tag: BlockTag) -> Result<u32, RuntimeError> {
         let aligned_payload = align_up(payload_size).max(ALIGNMENT);
-        let required_block_size = HEADER_SIZE + aligned_payload;
+        let required_block_size =
+            HEADER_SIZE
+                .checked_add(aligned_payload)
+                .ok_or(RuntimeError::OutOfMemory {
+                    requested: usize::MAX,
+                    available: self.dynamic_capacity,
+                })?;
 
         if required_block_size > self.dynamic_capacity {
             return Err(RuntimeError::OutOfMemory {
@@ -320,7 +329,7 @@ impl VirtualHeap {
                     self.bump_cursor = self.dynamic_capacity;
                 }
                 self.flush_quick_lists_to_free_list();
-                self.allocate_from_free_list(required_block_size, tag)?
+                self.allocate_from_free_list(required_block_size, payload_size, tag)?
             };
 
         self.total_allocations_count += 1;
@@ -367,6 +376,7 @@ impl VirtualHeap {
     fn allocate_from_free_list(
         &mut self,
         required_block_size: usize,
+        payload_size: usize,
         tag: BlockTag,
     ) -> Result<(u32, usize), RuntimeError> {
         let (block_offset, allocated_block_size) = self
@@ -382,12 +392,17 @@ impl VirtualHeap {
         let block_abs_addr = self.static_size + block_offset;
         let payload_abs_addr = (block_abs_addr + HEADER_SIZE) as u32;
 
-        let header = BlockHeader::new((allocated_block_size - HEADER_SIZE) as u32, tag, 1);
+        let header = BlockHeader::new(payload_size as u32, tag, 1);
         let header_bytes = header.to_bytes();
         self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&header_bytes);
 
         let payload_end = block_abs_addr + allocated_block_size;
         self.buffer[payload_abs_addr as usize..payload_end].fill(0);
+
+        if allocated_block_size != required_block_size {
+            self.unsplit_block_sizes
+                .insert(payload_abs_addr, allocated_block_size);
+        }
 
         Ok((payload_abs_addr, allocated_block_size))
     }
@@ -406,7 +421,10 @@ impl VirtualHeap {
         }
 
         let header = self.read_header(payload_addr)?;
-        let total_block_size = HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
+        let total_block_size = self
+            .unsplit_block_sizes
+            .remove(&payload_addr)
+            .unwrap_or_else(|| HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT));
         let block_abs_addr = addr - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
 
@@ -464,7 +482,10 @@ impl VirtualHeap {
         if self.weak_tracker.is_some() {
             self.invalidate_weak_on_free_cold(payload_addr);
         }
-        let total_block_size = HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
+        let total_block_size = self
+            .unsplit_block_sizes
+            .remove(&payload_addr)
+            .unwrap_or_else(|| HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT));
         let block_abs_addr = addr - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
 
@@ -514,7 +535,10 @@ impl VirtualHeap {
             self.invalidate_weak_on_free_cold(payload_addr);
         }
 
-        let total_block_size = HEADER_SIZE + align_up(size as usize).max(ALIGNMENT);
+        let total_block_size = self
+            .unsplit_block_sizes
+            .remove(&payload_addr)
+            .unwrap_or_else(|| HEADER_SIZE + align_up(size as usize).max(ALIGNMENT));
         let block_abs_addr = addr_usize - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
 
@@ -813,10 +837,21 @@ impl VirtualHeap {
         let mut closure_count = 0;
         let mut current_offset = 0;
         while current_offset < self.bump_cursor {
+            if let Some(&free_size) = self.free_list.free_by_offset.get(&current_offset) {
+                if free_size == 0 {
+                    break;
+                }
+                current_offset += free_size;
+                continue;
+            }
             let block_abs_addr = self.static_size + current_offset;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             if let Ok(header) = self.read_header(payload_addr) {
-                let total_block_size = HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
+                let total_block_size = self
+                    .unsplit_block_sizes
+                    .get(&payload_addr)
+                    .copied()
+                    .unwrap_or_else(|| HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT));
                 if total_block_size == 0 {
                     break;
                 }
@@ -854,11 +889,23 @@ impl VirtualHeap {
 
             let mut current_offset = 0;
             while current_offset < self.bump_cursor {
+                if let Some(&free_size) = self.free_list.free_by_offset.get(&current_offset) {
+                    if free_size == 0 {
+                        break;
+                    }
+                    current_offset += free_size;
+                    continue;
+                }
                 let block_abs_addr = self.static_size + current_offset;
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
                 if let Ok(header) = self.read_header(payload_addr) {
-                    let total_block_size =
-                        HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
+                    let total_block_size = self
+                        .unsplit_block_sizes
+                        .get(&payload_addr)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT)
+                        });
                     if total_block_size == 0 {
                         break;
                     }

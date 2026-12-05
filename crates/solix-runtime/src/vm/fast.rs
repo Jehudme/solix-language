@@ -927,6 +927,17 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
             regs[idx_reg] = initial_next_idx;
             let mut steps: u64 = 0;
             let body_len = loop_end_pc.saturating_sub(start_pc);
+            let mut actually_written_mask: u32 = 1u32 << idx_reg;
+            let flush_scalar_regs = |regs: &[i32; 32], mask: u32| {
+                for (reg_idx, &val) in regs.iter().enumerate() {
+                    if (mask & (1u32 << reg_idx)) != 0 {
+                        // SAFETY: `reg_idx < 32` written inside frame register window.
+                        unsafe {
+                            *reg_base.add(reg_idx) = Value::I32(val);
+                        }
+                    }
+                }
+            };
 
             if straight_line && body_len > 0 && body_len <= 16 {
                 #[derive(Clone, Copy)]
@@ -1109,7 +1120,13 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
                                 let rem_val = if val_a >= 0 {
                                     val_a & mask
                                 } else {
-                                    rem_i32_cold(val_a, mask + 1)?
+                                    match rem_i32_cold(val_a, mask + 1) {
+                                        Ok(rem) => rem,
+                                        Err(trap) => {
+                                            flush_scalar_regs(&regs, written_mask);
+                                            return Err(trap);
+                                        }
+                                    }
                                 };
                                 regs[(dst as usize) & 31] = rem_val;
                             }
@@ -1126,13 +1143,24 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
                                         (((val_a as u64).wrapping_mul(magic)) >> shift) as i32;
                                     val_a - quotient.wrapping_mul(imm)
                                 } else {
-                                    rem_i32_cold(val_a, imm)?
+                                    match rem_i32_cold(val_a, imm) {
+                                        Ok(rem) => rem,
+                                        Err(trap) => {
+                                            flush_scalar_regs(&regs, written_mask);
+                                            return Err(trap);
+                                        }
+                                    }
                                 };
                                 regs[(dst as usize) & 31] = rem_val;
                             }
                             ScalarFastOp::ModSlow { dst, src1, imm } => {
-                                regs[(dst as usize) & 31] =
-                                    rem_i32_cold(regs[(src1 as usize) & 31], imm)?;
+                                match rem_i32_cold(regs[(src1 as usize) & 31], imm) {
+                                    Ok(rem) => regs[(dst as usize) & 31] = rem,
+                                    Err(trap) => {
+                                        flush_scalar_regs(&regs, written_mask);
+                                        return Err(trap);
+                                    }
+                                }
                             }
                             ScalarFastOp::Bxor { dst, src1, src2 } => {
                                 regs[(dst as usize) & 31] =
@@ -1169,12 +1197,28 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
                                     regs[(src1 as usize) & 31] | regs[(src2 as usize) & 31];
                             }
                             ScalarFastOp::Shl { dst, src1, src2 } => {
-                                regs[(dst as usize) & 31] = regs[(src1 as usize) & 31]
-                                    .wrapping_shl((regs[(src2 as usize) & 31] & 31) as u32);
+                                let shift = regs[(src2 as usize) & 31];
+                                if shift < 0 {
+                                    flush_scalar_regs(&regs, written_mask);
+                                    return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "shift",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }));
+                                }
+                                regs[(dst as usize) & 31] =
+                                    regs[(src1 as usize) & 31].wrapping_shl((shift & 31) as u32);
                             }
                             ScalarFastOp::Shr { dst, src1, src2 } => {
-                                regs[(dst as usize) & 31] = regs[(src1 as usize) & 31]
-                                    .wrapping_shr((regs[(src2 as usize) & 31] & 31) as u32);
+                                let shift = regs[(src2 as usize) & 31];
+                                if shift < 0 {
+                                    flush_scalar_regs(&regs, written_mask);
+                                    return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "shift",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }));
+                                }
+                                regs[(dst as usize) & 31] =
+                                    regs[(src1 as usize) & 31].wrapping_shr((shift & 31) as u32);
                             }
                             ScalarFastOp::AddImm { dst, src1, imm } => {
                                 regs[(dst as usize) & 31] =
@@ -1245,71 +1289,110 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
                                         val_a - quotient.wrapping_mul(imm_val)
                                     }
                                 } else {
-                                    rem_i32_cold(val_a, imm_val)?
+                                    match rem_i32_cold(val_a, imm_val) {
+                                        Ok(rem) => rem,
+                                        Err(trap) => {
+                                            flush_scalar_regs(&regs, actually_written_mask);
+                                            return Err(trap);
+                                        }
+                                    }
                                 };
                                 regs[inst.dst() as usize] = rem_val;
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_BXOR => {
                                 regs[inst.dst() as usize] =
                                     regs[inst.src1() as usize] ^ regs[inst.src2() as usize];
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_ADD_BAND_I32 => {
                                 regs[inst.dst() as usize] = regs[inst.flags() as usize]
                                     .wrapping_add(regs[inst.src1() as usize])
                                     & regs[inst.src2() as usize];
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_ADD_I32 => {
                                 regs[inst.dst() as usize] = regs[inst.src1() as usize]
                                     .wrapping_add(regs[inst.src2() as usize]);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_SUB_I32 => {
                                 regs[inst.dst() as usize] = regs[inst.src1() as usize]
                                     .wrapping_sub(regs[inst.src2() as usize]);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_MUL_I32 => {
                                 regs[inst.dst() as usize] = regs[inst.src1() as usize]
                                     .wrapping_mul(regs[inst.src2() as usize]);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_ADD_I32_IMM => {
                                 regs[inst.dst() as usize] = regs[inst.src1() as usize]
                                     .wrapping_add(inst.src2() as i16 as i32);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_SUB_I32_IMM => {
                                 regs[inst.dst() as usize] = regs[inst.src1() as usize]
                                     .wrapping_sub(inst.src2() as i16 as i32);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_MUL_I32_IMM => {
                                 regs[inst.dst() as usize] = regs[inst.src1() as usize]
                                     .wrapping_mul(inst.src2() as i16 as i32);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_MOV => {
                                 regs[inst.dst() as usize] = regs[inst.src1() as usize];
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_LOAD_I32 => {
                                 regs[inst.dst() as usize] = inst.imm32_signed();
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_BAND => {
                                 regs[inst.dst() as usize] =
                                     regs[inst.src1() as usize] & regs[inst.src2() as usize];
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_BOR => {
                                 regs[inst.dst() as usize] =
                                     regs[inst.src1() as usize] | regs[inst.src2() as usize];
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_SHL => {
-                                regs[inst.dst() as usize] = regs[inst.src1() as usize]
-                                    .wrapping_shl((regs[inst.src2() as usize] & 31) as u32);
+                                let shift = regs[inst.src2() as usize];
+                                if shift < 0 {
+                                    flush_scalar_regs(&regs, actually_written_mask);
+                                    return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "shift",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }));
+                                }
+                                regs[inst.dst() as usize] =
+                                    regs[inst.src1() as usize].wrapping_shl((shift & 31) as u32);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_SHR => {
-                                regs[inst.dst() as usize] = regs[inst.src1() as usize]
-                                    .wrapping_shr((regs[inst.src2() as usize] & 31) as u32);
+                                let shift = regs[inst.src2() as usize];
+                                if shift < 0 {
+                                    flush_scalar_regs(&regs, actually_written_mask);
+                                    return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "shift",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }));
+                                }
+                                regs[inst.dst() as usize] =
+                                    regs[inst.src1() as usize].wrapping_shr((shift & 31) as u32);
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_NEG_I32 => {
                                 regs[inst.dst() as usize] =
                                     regs[inst.src1() as usize].wrapping_neg();
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_BNOT => {
                                 regs[inst.dst() as usize] = !regs[inst.src1() as usize];
+                                actually_written_mask |= 1u32 << inst.dst();
                             }
                             OP_JUMP => {
                                 local_pc = ((local_pc as i32 - 1) + inst.jump_offset()) as usize;
@@ -1388,14 +1471,12 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
                 }
             }
 
-            for (reg_idx, &val) in regs.iter().enumerate() {
-                if (written_mask & (1u32 << reg_idx)) != 0 {
-                    // SAFETY: `reg_idx < 32` written inside frame register window.
-                    unsafe {
-                        *reg_base.add(reg_idx) = Value::I32(val);
-                    }
-                }
-            }
+            let flush_mask = if straight_line && body_len > 0 && body_len <= 16 {
+                written_mask
+            } else {
+                actually_written_mask
+            };
+            flush_scalar_regs(&regs, flush_mask);
             return Ok(steps);
         }
     }
@@ -2287,6 +2368,13 @@ impl VirtualMachine {
             return Ok(Value::I32(self.heap.buffer[byte_offset] as i32));
         }
 
+        if tag_nibble != BlockTag::Tuple as u8 {
+            return Err(VmTrap::from_error(RuntimeError::TypeMismatch {
+                expected: "array, string, or tuple".to_string(),
+                found: format!("heap block tag {tag_nibble}"),
+            }));
+        }
+
         let tuple_len = u32::from_le_bytes(
             self.heap.buffer[arr_offset..arr_offset + 4]
                 .try_into()
@@ -2597,6 +2685,11 @@ impl VirtualMachine {
                             array_element_class: target_vtable_id,
                         }));
                     }
+                } else {
+                    return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
+                        assigned_class: 0,
+                        array_element_class: target_vtable_id,
+                    }));
                 }
             }
         }
@@ -2730,6 +2823,13 @@ impl VirtualMachine {
         let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
 
         if let Some(native_fn) = native_candidate {
+            if self.context.options.sandboxed
+                && crate::context::is_sandbox_restricted_symbol(&sym_str)
+            {
+                return Err(VmTrap::from_error(RuntimeError::SecurityViolation {
+                    action: format!("calling host native symbol '{sym_str}'"),
+                }));
+            }
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
             let target_base = self.current_frame()?.register_base as usize;
@@ -2814,6 +2914,13 @@ impl VirtualMachine {
         let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
 
         if let Some(native_fn) = self.native_registry.resolve_symbol(&sym_str, false) {
+            if self.context.options.sandboxed
+                && crate::context::is_sandbox_restricted_symbol(&sym_str)
+            {
+                return Err(VmTrap::from_error(RuntimeError::SecurityViolation {
+                    action: format!("calling external host symbol '{sym_str}'"),
+                }));
+            }
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
             let target_base = self.current_frame()?.register_base as usize;
@@ -3043,7 +3150,11 @@ impl VirtualMachine {
             }
             _ if (tag & 0x80) != 0 => {
                 let target_vtable_id = (tag & 0x7F) as u32;
-                if let Value::Ref(target_addr) = val {
+                if let Value::Ref(target_addr) = val
+                    && self.heap.read_header(target_addr).is_ok_and(|header| {
+                        header.tag == BlockTag::Object || header.tag == BlockTag::ObjectPod
+                    })
+                {
                     let obj_vtable_id = self.heap.read_u32(target_addr).unwrap_or(0);
                     self.is_instance_of(obj_vtable_id, target_vtable_id)
                 } else {
@@ -3252,6 +3363,75 @@ impl VirtualMachine {
         }
     }
 
+    /// Scans backwards from `throw_pc` in `instructions` to determine whether temporary register `reg`
+    /// holds a freshly allocated / call-returned owned reference (`true`) rather than a borrowed load (`false`).
+    fn is_temp_reg_owned_at_throw(instructions: &[Instruction], throw_pc: usize, reg: u16) -> bool {
+        for idx in (0..throw_pc.min(instructions.len())).rev() {
+            let inst = instructions[idx];
+            let Ok(op) = inst.opcode(idx) else {
+                return false;
+            };
+            if matches!(
+                op,
+                OpCode::Jump
+                    | OpCode::JumpIfTrue
+                    | OpCode::JumpIfFalse
+                    | OpCode::Switch
+                    | OpCode::Throw
+                    | OpCode::Return
+                    | OpCode::ReturnValue
+            ) {
+                return false;
+            }
+            let dst = match op {
+                OpCode::CallDirect
+                | OpCode::TailCallDirect
+                | OpCode::CallNativeDirect
+                | OpCode::CallSymbol
+                | OpCode::CallExtern
+                | OpCode::CallCallable
+                | OpCode::CallVirtual
+                | OpCode::CallInterface
+                | OpCode::CallVirtualDirect
+                | OpCode::PackClosure => Some(inst.call_dst()),
+                OpCode::AllocObject
+                | OpCode::AllocObjectExtern
+                | OpCode::AllocArray
+                | OpCode::AllocTuple
+                | OpCode::LoadConst
+                | OpCode::Mov
+                | OpCode::GetField
+                | OpCode::GetArray
+                | OpCode::GetTuple
+                | OpCode::GetStatic
+                | OpCode::GetStaticDirect
+                | OpCode::GetStaticGlobal => Some(inst.dst()),
+                _ => None,
+            };
+            if dst == Some(reg) {
+                return matches!(
+                    op,
+                    OpCode::CallDirect
+                        | OpCode::TailCallDirect
+                        | OpCode::CallNativeDirect
+                        | OpCode::CallSymbol
+                        | OpCode::CallExtern
+                        | OpCode::CallCallable
+                        | OpCode::CallVirtual
+                        | OpCode::CallInterface
+                        | OpCode::CallVirtualDirect
+                        | OpCode::PackClosure
+                        | OpCode::AllocObject
+                        | OpCode::AllocObjectExtern
+                        | OpCode::AllocArray
+                        | OpCode::AllocTuple
+                        | OpCode::LoadConst
+                );
+            }
+        }
+        false
+    }
+
     #[cold]
     #[inline(never)]
     fn execute_throw(
@@ -3293,7 +3473,13 @@ impl VirtualMachine {
                 && let Some(throwing_func) = self.context.get_function(frame.function_id)
             {
                 let is_owned_local = throwing_func.reference_registers.contains(&reg_idx);
-                let is_owned_temp = reg_idx >= throwing_func.param_count;
+                let is_owned_temp = !is_owned_local
+                    && reg_idx >= throwing_func.param_count
+                    && Self::is_temp_reg_owned_at_throw(
+                        &throwing_func.instructions,
+                        frame.pc.saturating_sub(1) as usize,
+                        reg_idx,
+                    );
                 if is_owned_local || is_owned_temp {
                     let abs_idx = frame.register_base as usize + reg_idx as usize;
                     if let Some(slot) = self.register_stack.get_mut(abs_idx) {
@@ -3371,7 +3557,10 @@ impl VirtualMachine {
                                     } else {
                                         false
                                     }
-                                } else {
+                                } else if object_header.is_some_and(|header| {
+                                    header.tag == BlockTag::Object
+                                        || header.tag == BlockTag::ObjectPod
+                                }) {
                                     let object_vtable_id =
                                         self.heap.read_u32(object_address).unwrap_or(0);
                                     if let Some((target_vtable_id, _)) =
@@ -3398,6 +3587,8 @@ impl VirtualMachine {
                                     } else {
                                         false
                                     }
+                                } else {
+                                    false
                                 }
                             } else {
                                 false
@@ -3442,6 +3633,13 @@ impl VirtualMachine {
                     }
                 }
 
+                if let Value::Ref(old_catch_addr) =
+                    self.register_stack[curr_reg_base + handler.catch_reg as usize]
+                    && old_catch_addr > 0
+                    && old_catch_addr != exception_address
+                {
+                    let _ = self.release_reference(old_catch_addr);
+                }
                 self.register_stack[curr_reg_base + handler.catch_reg as usize] = exc_val;
                 let frame = self.current_frame_mut_fast()?;
                 frame.pc = handler.handler_pc;
@@ -3457,6 +3655,7 @@ impl VirtualMachine {
                     && addr > 0
                 {
                     let _ = self.release_reference(addr);
+                    self.register_stack[curr_reg_base + ref_reg as usize] = Value::Null;
                 }
             }
 
@@ -3522,14 +3721,7 @@ impl VirtualMachine {
         let caller_frame_end = self.call_frames.last().map_or(0, |last_frame| {
             last_frame.register_base as usize + last_frame.register_count as usize
         });
-        // Slide the register window in-place only when the argument slice sits at the top of
-        // the caller's live register frame; otherwise allocate above caller_frame_end and copy.
-        let (reg_base, needs_arg_copy) =
-            if arg_count > 0 && caller_arg_start + arg_count >= caller_frame_end {
-                (caller_arg_start, false)
-            } else {
-                (caller_frame_end, arg_count > 0)
-            };
+        let (reg_base, needs_arg_copy) = (caller_frame_end, arg_count > 0);
         let required_regs = reg_base + num_regs;
 
         if required_regs > self.register_stack.len() {
@@ -3730,6 +3922,13 @@ impl VirtualMachine {
         let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
 
         if let Some(native_fn) = native_candidate {
+            if self.context.options.sandboxed
+                && crate::context::is_sandbox_restricted_symbol(&sym_str)
+            {
+                return Err(VmTrap::from_error(RuntimeError::SecurityViolation {
+                    action: format!("calling host native symbol '{sym_str}'"),
+                }));
+            }
             let call_result = self.invoke_native_callback_fast(native_fn, arg_start, arg_count)?;
             self.last_return_value = call_result;
             return Ok(None);
@@ -4903,9 +5102,18 @@ impl VirtualMachine {
                     }
 
                     OpCode::ConvIToF => {
-                        let val_n = read_i64_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let src_val = unsafe { &*reg_base.add(inst.src1() as usize) };
+                        let float_val = if (inst.flags() & 1) != 0 {
+                            match *src_val {
+                                Value::I32(num) => (num as u32) as f64,
+                                Value::I64(num) => (num as u64) as f64,
+                                _ => (read_i64_fast(src_val)? as u64) as f64,
+                            }
+                        } else {
+                            read_i64_fast(src_val)? as f64
+                        };
                         unsafe {
-                            *reg_base.add(inst.dst() as usize) = Value::F64(val_n as f64);
+                            *reg_base.add(inst.dst() as usize) = Value::F64(float_val);
                         }
                     }
 
@@ -5443,7 +5651,9 @@ impl VirtualMachine {
                     OpCode::SetStatic => {
                         let slot_idx = current_static_base + inst.imm32();
                         let val_to_set = unsafe { *reg_base.add(inst.dst() as usize) };
+                        self.current_frame_mut_fast()?.pc = pc as u32;
                         self.set_static_trap(slot_idx, val_to_set)?;
+                        reload_frame!();
                     }
 
                     OpCode::GetStaticGlobal => {
@@ -5455,13 +5665,17 @@ impl VirtualMachine {
 
                     OpCode::SetStaticGlobal => {
                         let val_to_set = unsafe { *reg_base.add(inst.dst() as usize) };
+                        self.current_frame_mut_fast()?.pc = pc as u32;
                         self.execute_set_static_global(inst, pc, val_to_set)?;
+                        reload_frame!();
                     }
 
                     OpCode::SetStaticDirect => {
                         let slot = inst.imm32();
                         let val = unsafe { *reg_base.add(inst.dst() as usize) };
+                        self.current_frame_mut_fast()?.pc = pc as u32;
                         self.set_static_trap(slot, val)?;
+                        reload_frame!();
                     }
 
                     // =============================================================
@@ -5478,7 +5692,9 @@ impl VirtualMachine {
                         }
                         let array_len = raw_len as usize;
                         let type_tag = inst.flags();
-                        let (elem_size, vtable_id) = if type_tag >= 0x80 {
+                        let (elem_size, vtable_id) = if type_tag == 0x80 && inst.src2() == 8 {
+                            (8, 0)
+                        } else if type_tag >= 0x80 {
                             (8, inst.src2())
                         } else {
                             ((inst.src2() as usize).max(1), 0)
@@ -5737,7 +5953,12 @@ impl VirtualMachine {
                                         } else if let Value::Ref(assigned_address) = *val_ref
                                             && assigned_address > 0
                                         {
-                                            if let Ok(assigned_vtable_id) =
+                                            if self.heap.read_header(assigned_address).is_ok_and(
+                                                |header| {
+                                                    header.tag == BlockTag::Object
+                                                        || header.tag == BlockTag::ObjectPod
+                                                },
+                                            ) && let Ok(assigned_vtable_id) =
                                                 self.heap.read_u32(assigned_address)
                                             {
                                                 assigned_vtable_id == target_vtable_id
@@ -5796,14 +6017,11 @@ impl VirtualMachine {
                                 caller_frame.pc = pc as u32;
                                 reload_frame!();
                             }
-                        } else if self.execute_set_array_slow(
-                            arr_offset,
-                            index_usize,
-                            inst.src2(),
-                            inst.flags(),
-                            pc,
-                        )? {
-                            reload_frame!();
+                        } else {
+                            return Err(VmTrap::from_error(RuntimeError::TypeMismatch {
+                                expected: "mutable array or tuple".to_string(),
+                                found: format!("heap block tag {tag_nibble}"),
+                            }));
                         }
                     }
 
@@ -5921,12 +6139,14 @@ impl VirtualMachine {
                                     std::ptr::write_unaligned(word_ptr, decremented.to_le());
                                 }
                                 if self.cycle_collector_enabled {
+                                    self.current_frame_mut_fast()?.pc = pc as u32;
                                     self.maybe_push_cycle_candidate(
                                         addr,
                                         tag_and_ref,
                                         tag_nibble,
                                         decremented,
                                     )?;
+                                    reload_frame!();
                                 }
                             } else if tag_nibble == BlockTag::ObjectPod as u8 {
                                 let payload_size = unsafe {
@@ -6633,6 +6853,7 @@ impl VirtualMachine {
                 )
             {
                 jit_ok?;
+                reload_frame!();
                 if TRACK_METRICS {
                     self.peak_call_stack_depth =
                         self.peak_call_stack_depth.max(self.call_frames.len() + 1);
@@ -6641,12 +6862,7 @@ impl VirtualMachine {
             }
 
             let num_regs = (span.num_registers as usize).max(call_arg_count);
-            let (new_reg_base, needs_arg_copy) =
-                if call_arg_count > 0 && caller_arg_start + call_arg_count >= caller_frame_end {
-                    (caller_arg_start, false)
-                } else {
-                    (caller_frame_end, call_arg_count > 0)
-                };
+            let (new_reg_base, needs_arg_copy) = (caller_frame_end, call_arg_count > 0);
             let required_regs = new_reg_base + num_regs;
             let frame_len = self.call_frames.len();
 

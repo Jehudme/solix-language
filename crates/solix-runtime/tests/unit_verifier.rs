@@ -349,3 +349,166 @@ fn test_verifier_rejects_pack_closure_target_function_out_of_bounds() {
         }
     }
 }
+
+#[test]
+fn test_issue_444_verifier_rejects_load_f64_forloop_flags_window_overflow_and_call_virtual_direct()
+{
+    // 1. LoadF64 out-of-bounds constant pool index
+    {
+        let mut binary = BinaryProgram::new();
+        let mut func = CompiledFunction::new("main", 0, 0, 2);
+        func.instructions
+            .push(Instruction::format_b(OpCode::LoadF64, 0, 0, 5));
+        func.instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        binary.functions.push(func);
+        let err = RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::BinaryLoadError { .. }),
+            "Expected LoadF64 pool OOB rejection, got {err:?}"
+        );
+    }
+
+    // 2. ForLoopI32 internal 0x10 / 0x20 flags rejected
+    for bad_flag in [0x10u8, 0x20u8, 0xA0u8] {
+        let mut binary = BinaryProgram::new();
+        let mut func = CompiledFunction::new("main", 0, 0, 4);
+        func.instructions
+            .push(Instruction::format_a(OpCode::ForLoopI32, bad_flag, 0, 1, 0));
+        func.instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        binary.functions.push(func);
+        let err = RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::BinaryLoadError { .. }),
+            "Expected ForLoopI32 flag 0x{bad_flag:02X} rejection, got {err:?}"
+        );
+    }
+
+    // 3. CallDirect register-window u16::MAX overflow rejected
+    {
+        let mut binary = BinaryProgram::new();
+        let mut func = CompiledFunction::new("main", 0, 0, 4);
+        func.instructions.push(Instruction::format_call(
+            OpCode::CallDirect,
+            0,
+            0,
+            u16::MAX,
+            2,
+        ));
+        func.instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        binary.functions.push(func);
+        let err = RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::BinaryLoadError { .. }),
+            "Expected u16::MAX register-window overflow rejection, got {err:?}"
+        );
+    }
+
+    // 4. CallVirtualDirect out-of-bounds target function ID rejected
+    {
+        let mut binary = BinaryProgram::new();
+        let mut func = CompiledFunction::new("main", 0, 0, 4);
+        func.instructions.push(Instruction::format_call(
+            OpCode::CallVirtualDirect,
+            0,
+            42,
+            0,
+            1,
+        ));
+        func.instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        binary.functions.push(func);
+        let err = RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::BinaryLoadError { .. }),
+            "Expected CallVirtualDirect OOB target rejection, got {err:?}"
+        );
+    }
+
+    // 5. param_count > num_registers and reference_registers OOB rejected
+    {
+        let mut binary = BinaryProgram::new();
+        let mut func = CompiledFunction::new("main", 0, 4, 2);
+        func.instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        binary.functions.push(func);
+        let err = RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).unwrap_err();
+        assert!(matches!(err, RuntimeError::BinaryLoadError { .. }));
+    }
+    {
+        let mut binary = BinaryProgram::new();
+        let mut func = CompiledFunction::new("main", 0, 0, 2);
+        func.reference_registers.push(9);
+        func.instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        binary.functions.push(func);
+        let err = RuntimeContext::new(RuntimeOptions::new().with_binary(binary)).unwrap_err();
+        assert!(matches!(err, RuntimeError::BinaryLoadError { .. }));
+    }
+}
+
+#[test]
+fn test_issue_444_nan_boxing_heap_vtable_and_sandboxed_r0016() {
+    use solix_common::bytecode::CompiledClass;
+    use solix_runtime::memory::{BlockTag, VirtualHeap};
+    use solix_runtime::objects::vtable::resolve_interface_method;
+    use solix_runtime::value::Value;
+    use solix_runtime::vm::VirtualMachine;
+
+    // 1. Value::F64(0.0) round-trip & I64 cannot forge Ref & I32(-1) != I64(u32::MAX)
+    let raw_zero = Value::F64(0.0).to_raw_u64();
+    assert_ne!(raw_zero, 0);
+    assert_eq!(Value::from_raw_u64(raw_zero), Value::F64(0.0));
+
+    let forged_i64 = Value::I64((Value::TAG_REF | 0x1234) as i64).to_raw_u64();
+    assert!(!matches!(Value::from_raw_u64(forged_i64), Value::Ref(_)));
+
+    let big_i64 = Value::I64(1_000_000_000_000).to_raw_u64();
+    assert_eq!(Value::from_raw_u64(big_i64), Value::I64(1_000_000_000_000));
+
+    assert!(!Value::I32(-1).is_equal_to(&Value::I64(i64::from(u32::MAX))));
+
+    // 2. VirtualHeap::allocate(usize::MAX) returns OutOfMemory cleanly
+    let mut heap = VirtualHeap::new(0, 1024);
+    assert!(matches!(
+        heap.allocate(usize::MAX, BlockTag::Raw),
+        Err(RuntimeError::OutOfMemory { .. })
+    ));
+
+    // 3. resolve_interface_method returns None when iface_id != 0 is absent
+    let mut cls = CompiledClass::new("Foo", 1, None, 8);
+    cls.vtable.push(99);
+    assert_eq!(resolve_interface_method(&cls, 5, 0), None);
+    assert_eq!(resolve_interface_method(&cls, 0, 0), Some(99));
+
+    // 4. RuntimeOptions::sandboxed rejects restricted host native calls with R0016
+    let mut binary = BinaryProgram::new();
+    binary
+        .constant_pool
+        .values
+        .push(solix_common::ConstantPoolValue::String(
+            "std::fs::read_file".to_string(),
+        ));
+    let mut func = CompiledFunction::new("main", 0, 0, 4);
+    func.instructions
+        .push(Instruction::format_call(OpCode::CallSymbol, 0, 0, 1, 0));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    binary.functions.push(func);
+    binary.entry_point_id = Some(0);
+
+    let opts = RuntimeOptions::new()
+        .with_binary(binary)
+        .with_native_function("std::fs::read_file", |_vm, _args| Ok(Value::Null))
+        .with_sandboxed(true);
+    let ctx = RuntimeContext::new(opts).expect("RuntimeContext creation should succeed");
+    let mut vm = VirtualMachine::new(ctx);
+    let run_err = vm.run().unwrap_err();
+    assert!(
+        matches!(run_err, RuntimeError::SecurityViolation { .. }),
+        "Expected SecurityViolation (R0016), got {run_err:?}"
+    );
+    assert_eq!(run_err.error_code().code_str(), "R0016");
+}

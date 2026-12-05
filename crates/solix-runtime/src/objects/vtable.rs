@@ -18,6 +18,9 @@ pub fn resolve_interface_method(class: &CompiledClass, iface_id: u32, slot: usiz
             return methods.get(slot).copied();
         }
     }
-    // Fallback to virtual table index if itable is empty or identical
-    class.vtable.get(slot).copied()
+    if iface_id == 0 {
+        // Fallback to virtual table index only when interface ID is unspecified (0)
+        return class.vtable.get(slot).copied();
+    }
+    None
 }
