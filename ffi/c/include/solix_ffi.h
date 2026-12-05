@@ -678,8 +678,13 @@ static inline void solix_vm_set_error(
         }
 
 #define SOLIX_EXPORT_NATIVE(symbol_name, fn_ptr)                                      \
-        if ((symbol_name) != NULL && (fn_ptr) != NULL) {                              \
-            register_callback(collector_context, (symbol_name), (fn_ptr));            \
+        {                                                                             \
+            const char* solix_export_sym_ = (symbol_name);                            \
+            SolixNativeFunctionPtr solix_export_fn_ = (fn_ptr);                       \
+            if (solix_export_sym_ != NULL && solix_export_fn_ != NULL) {              \
+                register_callback(collector_context, solix_export_sym_,               \
+                                  solix_export_fn_);                                  \
+            }                                                                         \
         }
 
 #define SOLIX_EXPORT_NATIVES_END()                                                    \
