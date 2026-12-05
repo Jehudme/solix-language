@@ -25,7 +25,7 @@ Both classes are written in pure Solix bytecode without `__native_solixlib` FFI 
 | `List()` / `(int32)` / `(T[])` / `(ICollection<T>)` / `List::of<T, args...>(...)` | `List<T>` | `IllegalArgumentException` (negative capacity) | Constructs a dynamic array list or packs variadic arguments. |
 | `size()` / `capacity()` / `is_empty()` / `clear()` / `shrink_to_fit()` | `int32` / `bool` / `void` | — | Queries dimensions, clears slots to `default(T)`, or compacts backing array. |
 | `ensure_capacity(int32 minimum_capacity)` | `void` | `OutOfMemoryException` (beyond `2^30`) | Ensures backing capacity is at least `minimum_capacity`. |
-| `get(int32)` / `set(int32, T)` / `insert(int32, T)` / `remove_at(int32)` | `T` / `void` | `IndexOutOfBoundsException` | Indexed read, replace, insertion, or removal. |
+| `get(int32)` / `set(int32, T)` / `operator[]` / `insert(int32, T)` / `remove_at(int32)` | `T` / `void` | `IndexOutOfBoundsException` | Indexed read, replace, `[]` subscript get/set, insertion, or removal. |
 | `add(T)` / `remove(T)` / `index_of(T)` / `contains(T)` | `void` / `bool` / `int32` / `bool` | `OutOfMemoryException` (`add` overflow) | Appends element, removes first match, or searches via `Collections::are_equal`. |
 | `sub_list(int32, int32)` / `reverse()` / `sort(comparator)` | `List<T>` / `void` | `IndexOutOfBoundsException` (`sub_list`), `ArgumentNullException` (`sort`) | Slices a sub-range, reverses in place, or sorts via `Algorithms::sort`. |
 | `filter` / `map<U>` / `reduce` / `any` / `all` / `count_if` / `find` / `for_each` | varies | `ArgumentNullException`, `NoSuchElementException` (1-arg `reduce` on empty) | Higher-order functional queries and transformations. |
@@ -58,7 +58,7 @@ public static List<T> of<T, args...>(args... items);
 
 Read-only inspection methods include `int32 size()` (returns `this.count`), `int32 capacity()` (returns `this.data.length`), `bool is_empty()`, `T[] to_array()` (returns a freshly allocated dense `T[this.count]` copy), and `String to_string()` (delegates to `Collections::to_string<T>(this)`).
 
-Positional access and mutation validate indices strictly. `T get(int32 index)` and `T set(int32 index, T item)` require `0 <= index < this.count`, throwing `IndexOutOfBoundsException` otherwise; `set` returns the overwritten element. `void add(T item)` ensures capacity for `this.count + 1` and appends at the tail in amortized $O(1)$ time. `void insert(int32 index, T item)` permits `0 <= index <= this.count` (throwing `IndexOutOfBoundsException` outside that range), ensures capacity, shifts elements `[index, count)` right by one slot, and stores `item`. `T remove_at(int32 index)` requires `0 <= index < this.count`, shifts `[index + 1, count)` left by one slot, clears `this.data[this.count - 1]` to `default(T)` for ARC release, decrements `this.count`, and returns the removed element.
+Positional access and mutation validate indices strictly. `T get(int32 index)`, `T operator[](int32 index)`, `T set(int32 index, T item)`, and `void operator[](int32 index, T item)` require `0 <= index < this.count`, throwing `IndexOutOfBoundsException` otherwise; `set` returns the overwritten element. `void add(T item)` ensures capacity for `this.count + 1` and appends at the tail in amortized $O(1)$ time. `void insert(int32 index, T item)` permits `0 <= index <= this.count` (throwing `IndexOutOfBoundsException` outside that range), ensures capacity, shifts elements `[index, count)` right by one slot, and stores `item`. `T remove_at(int32 index)` requires `0 <= index < this.count`, shifts `[index + 1, count)` left by one slot, clears `this.data[this.count - 1]` to `default(T)` for ARC release, decrements `this.count`, and returns the removed element.
 
 ```solix
 public int32 size();
@@ -70,6 +70,8 @@ public void ensure_capacity(int32 minimum_capacity);
 public void shrink_to_fit();
 public T get(int32 index);
 public T set(int32 index, T item);
+public T operator[](int32 index);
+public void operator[](int32 index, T item);
 public void add(T item);
 public void insert(int32 index, T item);
 public T remove_at(int32 index);

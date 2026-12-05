@@ -947,6 +947,39 @@ impl<'ctx> Emitter<'ctx> {
             }
 
             Expression::ArrayAccess { span, array, index } => {
+                let array_type = self.query_type(array.span());
+                let index_type = self.query_type(index.span());
+                let is_builtin_string = matches!(
+                    &array_type,
+                    Type::Class { symbol_name, .. }
+                        if symbol_name == "std.string"
+                            || symbol_name == "string"
+                            || symbol_name == "std::string"
+                );
+                if !is_builtin_string
+                    && let Some((func_id, extern_sym)) = self.resolve_class_operator_dispatch(
+                        &array_type,
+                        "[]",
+                        std::slice::from_ref(&index_type),
+                        &[index.as_ref()],
+                    )
+                {
+                    let r_arr = self.emit_expression(array, None)?;
+                    let r_idx = self.emit_expression(index, None)?;
+                    let dst = self.resolve_dst(target_reg)?;
+                    self.emit_class_operator_call(
+                        dst,
+                        array,
+                        r_arr,
+                        &[(r_idx, index.as_ref())],
+                        func_id,
+                        extern_sym.as_deref(),
+                        *span,
+                    )?;
+                    self.allocator.free_temp(r_idx);
+                    self.allocator.free_temp(r_arr);
+                    return Ok(dst);
+                }
                 let r_arr = self.emit_expression(array, None)?;
                 let r_idx = self.emit_expression(index, None)?;
                 let dst = self.resolve_dst(target_reg)?;
@@ -2344,144 +2377,27 @@ impl<'ctx> Emitter<'ctx> {
             ));
 
         if !is_null_comparison
-            && let Type::Class {
-                ref symbol_name, ..
-            } = left_type
+            && let Some((func_id, extern_sym)) = self.resolve_class_operator_dispatch(
+                &left_type,
+                operator.as_static_str(),
+                std::slice::from_ref(&right_type),
+                &[right],
+            )
         {
-            let simple_class_name = symbol_name.rsplit(['.', ':']).next().unwrap_or(symbol_name);
-            let dot_class_name = symbol_name.replace("::", ".");
-            let colon_class_name = symbol_name.replace('.', "::");
-            let operator_symbol = operator.as_static_str();
-            let right_type_name = self.query_type(right.span()).to_string();
-            let right_simple_type = right_type_name
-                .rsplit([':', '.'])
-                .next()
-                .unwrap_or(&right_type_name);
-            let right_alt_type = if right_simple_type == "string" {
-                "String"
-            } else if right_simple_type == "String" {
-                "string"
-            } else {
-                right_simple_type
-            };
-
-            let operator_member = solix_common::op_member_name(operator_symbol);
-            let mut operator_candidates = Vec::new();
-            for class_prefix in [
-                &colon_class_name,
-                &dot_class_name,
-                symbol_name,
-                &simple_class_name.to_string(),
-            ] {
-                for argument_type in [
-                    &right_type_name,
-                    &right_simple_type.to_string(),
-                    &right_alt_type.to_string(),
-                ] {
-                    let candidate = format!("{class_prefix}::{operator_member}({argument_type})");
-                    if !operator_candidates.contains(&candidate) {
-                        operator_candidates.push(candidate);
-                    }
-                }
-            }
-            // Unsuffixed fallback only if no typed overload matches
-            for class_prefix in [
-                &colon_class_name,
-                &dot_class_name,
-                symbol_name,
-                &simple_class_name.to_string(),
-            ] {
-                let candidate = format!("{class_prefix}::{operator_member}");
-                if !operator_candidates.contains(&candidate) {
-                    operator_candidates.push(candidate);
-                }
-            }
-            let func_id = self
-                .function_ids
-                .and_then(|ids| {
-                    operator_candidates
-                        .iter()
-                        .find_map(|candidate| ids.get(candidate))
-                })
-                .copied();
-            let is_builtin_string_class = matches!(simple_class_name, "string" | "String")
-                && (symbol_name == "std.string"
-                    || symbol_name == "std::string"
-                    || symbol_name == "string");
-            let is_external_operator = func_id.is_none()
-                && !is_builtin_string_class
-                && (self
-                    .external_mangler
-                    .is_some_and(|mangler| mangler.is_external_class(symbol_name))
-                    || self.class_layouts.is_some_and(|layouts| {
-                        layouts
-                            .get(symbol_name)
-                            .or_else(|| layouts.get(simple_class_name))
-                            .is_some_and(|layout| layout.is_extern)
-                    }));
-            if func_id.is_some() || is_external_operator {
-                let register_left = self.emit_expression(left, None)?;
-                let register_right = self.emit_expression(right, None)?;
-                let window_size = 2; // this, rhs
-                let arg_base = self.allocator.alloc_window(window_size)?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::Mov, 0, arg_base, register_left, 0),
-                    Some(span),
-                );
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::Mov, 0, arg_base + 1, register_right, 0),
-                    Some(span),
-                );
-                if let Some(callee_id) = func_id {
-                    self.emit_instruction(
-                        Instruction::format_call(
-                            OpCode::CallDirect,
-                            dst,
-                            callee_id as u16,
-                            arg_base,
-                            window_size as u8,
-                        ),
-                        Some(span),
-                    );
-                } else {
-                    let mangled_op_sym = self.mangle_extern_function_call(
-                        &format!("{symbol_name}::{operator_member}"),
-                        std::slice::from_ref(right),
-                        1,
-                    );
-                    let sym_idx = self.pool.add_string(&mangled_op_sym)?;
-                    self.emit_instruction(
-                        Instruction::format_call(
-                            OpCode::CallExtern,
-                            dst,
-                            sym_idx as u16,
-                            arg_base,
-                            window_size as u8,
-                        ),
-                        Some(span),
-                    );
-                }
-                if self.query_type(left.span()).is_reference_type()
-                    && !self.is_borrowed_reference(left)
-                {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::DecRef, 0, register_left, 0, 0),
-                        Some(span),
-                    );
-                }
-                if self.query_type(right.span()).is_reference_type()
-                    && !self.is_borrowed_reference(right)
-                {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::DecRef, 0, register_right, 0, 0),
-                        Some(span),
-                    );
-                }
-                self.allocator.free_window(arg_base, window_size);
-                self.allocator.free_temp(register_left);
-                self.allocator.free_temp(register_right);
-                return Ok(());
-            }
+            let register_left = self.emit_expression(left, None)?;
+            let register_right = self.emit_expression(right, None)?;
+            self.emit_class_operator_call(
+                dst,
+                left,
+                register_left,
+                &[(register_right, right)],
+                func_id,
+                extern_sym.as_deref(),
+                span,
+            )?;
+            self.allocator.free_temp(register_right);
+            self.allocator.free_temp(register_left);
+            return Ok(());
         }
 
         if !is_null_comparison && matches!(operator, TokenKind::OperatorPlus) {
@@ -2789,6 +2705,28 @@ impl<'ctx> Emitter<'ctx> {
         is_prefix: bool,
         span: Span,
     ) -> Result<(), EmissionError> {
+        let operand_type = self.query_type(operand.span());
+        if matches!(operand_type, Type::Class { .. })
+            && let Some((func_id, extern_sym)) = self.resolve_class_operator_dispatch(
+                &operand_type,
+                operator.as_static_str(),
+                &[],
+                &[],
+            )
+        {
+            let r_op = self.emit_expression(operand, None)?;
+            self.emit_class_operator_call(
+                dst,
+                operand,
+                r_op,
+                &[],
+                func_id,
+                extern_sym.as_deref(),
+                span,
+            )?;
+            self.allocator.free_temp(r_op);
+            return Ok(());
+        }
         match operator {
             TokenKind::OperatorLogicalNot => {
                 let r_op = self.emit_expression(operand, None)?;
@@ -3688,6 +3626,100 @@ impl<'ctx> Emitter<'ctx> {
             index,
         } = target
         {
+            let array_type = self.query_type(array.span());
+            let index_type = self.query_type(index.span());
+            let is_builtin_string = matches!(
+                &array_type,
+                Type::Class { symbol_name, .. }
+                    if symbol_name == "std.string"
+                        || symbol_name == "string"
+                        || symbol_name == "std::string"
+            );
+            if !is_builtin_string && matches!(array_type, Type::Class { .. }) {
+                let r_arr = self.emit_expression(array, None)?;
+                let r_idx = self.emit_expression(index, None)?;
+                let mut r_val = self.emit_expression(value, None)?;
+                let value_type = self.query_type(value.span());
+                let target_type = self.query_type(target.span());
+                if target_type.is_floating_point()
+                    && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                {
+                    let converted_reg = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_val);
+                    r_val = converted_reg;
+                }
+
+                if !matches!(operator, TokenKind::OperatorAssign) {
+                    let getter_reg = self.allocator.alloc_temp()?;
+                    if let Some((getter_fid, getter_ext)) = self.resolve_class_operator_dispatch(
+                        &array_type,
+                        "[]",
+                        std::slice::from_ref(&index_type),
+                        &[index.as_ref()],
+                    ) {
+                        self.emit_class_operator_call(
+                            getter_reg,
+                            array,
+                            r_arr,
+                            &[(r_idx, index.as_ref())],
+                            getter_fid,
+                            getter_ext.as_deref(),
+                            *arr_span,
+                        )?;
+                    }
+                    let op = self.select_compound_opcode(operator, &target_type);
+                    let r_calc = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(op, 0, r_calc, getter_reg, r_val),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(getter_reg);
+                    self.allocator.free_temp(r_val);
+                    r_val = r_calc;
+                }
+
+                let setter_val_type = if target_type == Type::Error {
+                    value_type.clone()
+                } else {
+                    target_type.clone()
+                };
+                if let Some((setter_fid, setter_ext)) = self.resolve_class_operator_dispatch(
+                    &array_type,
+                    "[]",
+                    &[index_type, setter_val_type],
+                    &[index.as_ref(), value],
+                ) {
+                    let call_dst = self.allocator.alloc_temp()?;
+                    self.emit_class_operator_call(
+                        call_dst,
+                        array,
+                        r_arr,
+                        &[(r_idx, index.as_ref()), (r_val, value)],
+                        setter_fid,
+                        setter_ext.as_deref(),
+                        *arr_span,
+                    )?;
+                    self.allocator.free_temp(call_dst);
+                }
+
+                if let Some(dst_reg) = dst
+                    && dst_reg != r_val
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                        Some(span),
+                    );
+                }
+                self.allocator.free_temp(r_val);
+                self.allocator.free_temp(r_idx);
+                self.allocator.free_temp(r_arr);
+                return Ok(());
+            }
+
             let r_arr = self.emit_expression(array, None)?;
             let r_idx = self.emit_expression(index, None)?;
             let mut r_val = self.emit_expression(value, None)?;
@@ -4552,6 +4584,246 @@ impl<'ctx> Emitter<'ctx> {
                 .map(|layout| layout.vtable_id);
         }
         None
+    }
+
+    fn resolve_class_operator_dispatch(
+        &self,
+        receiver_type: &Type,
+        operator_symbol: &str,
+        arg_types: &[Type],
+        arg_exprs: &[&Expression],
+    ) -> Option<(Option<u32>, Option<String>)> {
+        let Type::Class {
+            symbol_name,
+            type_arguments,
+        } = receiver_type
+        else {
+            return None;
+        };
+
+        let effective_name = if !type_arguments.is_empty() {
+            crate::phases::binder::monomorphizer::GenericBlueprintRegistry::mangle_name(
+                symbol_name,
+                type_arguments,
+            )
+        } else {
+            symbol_name.clone()
+        };
+        let base_prefix_end = effective_name.find('<').unwrap_or(effective_name.len());
+        let simple_class_name = effective_name[..base_prefix_end]
+            .rfind(['.', ':'])
+            .map_or(effective_name.as_str(), |sep| &effective_name[sep + 1..]);
+        let is_builtin_string_class = matches!(simple_class_name, "string" | "String")
+            && (symbol_name == "std.string"
+                || symbol_name == "std::string"
+                || symbol_name == "string");
+        if is_builtin_string_class {
+            return None;
+        }
+
+        let operator_member = solix_common::op_member_name(operator_symbol);
+        let arg_sigs: Vec<Vec<String>> = if arg_types.is_empty() {
+            vec![vec![String::new()]]
+        } else {
+            arg_types
+                .iter()
+                .map(|arg_ty| {
+                    let full_ty = arg_ty.to_string();
+                    let ty_prefix_end = full_ty.find('<').unwrap_or(full_ty.len());
+                    let simple_ty = full_ty[..ty_prefix_end]
+                        .rfind(['.', ':'])
+                        .map_or(full_ty.as_str(), |sep| &full_ty[sep + 1..]);
+                    let alt_ty = if simple_ty == "string" {
+                        "String"
+                    } else if simple_ty == "String" {
+                        "string"
+                    } else {
+                        simple_ty
+                    };
+                    let mut variants = vec![full_ty.clone()];
+                    for variant in [simple_ty, alt_ty] {
+                        let owned = variant.to_string();
+                        if !variants.contains(&owned) {
+                            variants.push(owned);
+                        }
+                    }
+                    variants
+                })
+                .collect()
+        };
+
+        let mut class_chain = Vec::new();
+        let mut cur_name = Some(effective_name.clone());
+        let mut visited_vtables = HashSet::new();
+        while let Some(cname) = cur_name {
+            let cur_prefix_end = cname.find('<').unwrap_or(cname.len());
+            let cur_simple = cname[..cur_prefix_end]
+                .rfind(['.', ':'])
+                .map_or(cname.as_str(), |sep| &cname[sep + 1..]);
+            class_chain.push(cname.replace('.', "::"));
+            class_chain.push(cname.replace("::", "."));
+            class_chain.push(cname.clone());
+            class_chain.push(cur_simple.to_string());
+
+            cur_name = self.class_layouts.and_then(|layouts| {
+                let layout = layouts.get(&cname).or_else(|| layouts.get(cur_simple))?;
+                if !visited_vtables.insert(layout.vtable_id) {
+                    return None;
+                }
+                let base_vid = layout.base_vtable_id?;
+                layouts
+                    .values()
+                    .find(|parent_layout| parent_layout.vtable_id == base_vid)
+                    .map(|parent_layout| parent_layout.class_name.clone())
+            });
+        }
+        if !type_arguments.is_empty() {
+            class_chain.push(symbol_name.clone());
+        }
+
+        let mut operator_candidates = Vec::new();
+        if arg_types.is_empty() {
+            for prefix in &class_chain {
+                operator_candidates.push(format!("{prefix}::{operator_member}()"));
+                operator_candidates.push(format!("{prefix}::{operator_member}"));
+            }
+        } else if arg_types.len() == 1 {
+            for prefix in &class_chain {
+                for arg_variant in &arg_sigs[0] {
+                    let cand = format!("{prefix}::{operator_member}({arg_variant})");
+                    if !operator_candidates.contains(&cand) {
+                        operator_candidates.push(cand);
+                    }
+                }
+            }
+            for prefix in &class_chain {
+                let cand = format!("{prefix}::{operator_member}");
+                if !operator_candidates.contains(&cand) {
+                    operator_candidates.push(cand);
+                }
+            }
+        } else if arg_types.len() == 2 {
+            for prefix in &class_chain {
+                for first_var in &arg_sigs[0] {
+                    for second_var in &arg_sigs[1] {
+                        let cand = format!("{prefix}::{operator_member}({first_var},{second_var})");
+                        if !operator_candidates.contains(&cand) {
+                            operator_candidates.push(cand);
+                        }
+                    }
+                }
+            }
+            for prefix in &class_chain {
+                let cand = format!("{prefix}::{operator_member}");
+                if !operator_candidates.contains(&cand) {
+                    operator_candidates.push(cand);
+                }
+            }
+        }
+
+        if let Some(callee_id) = self
+            .function_ids
+            .and_then(|ids| operator_candidates.iter().find_map(|cand| ids.get(cand)))
+            .copied()
+        {
+            return Some((Some(callee_id), None));
+        }
+
+        // Only emit CallExtern if this external class actually declares the operator with matching arity
+        let arity_key = format!("{operator_member}/{}", arg_types.len());
+        let extern_declares_operator = self.class_layouts.is_some_and(|layouts| {
+            class_chain.iter().any(|cname| {
+                layouts.get(cname).is_some_and(|layout| {
+                    layout.is_extern
+                        && (layout.method_slots.contains_key(&arity_key)
+                            || layout
+                                .method_slots
+                                .keys()
+                                .any(|key| key.starts_with(&format!("{operator_member}("))))
+                })
+            })
+        });
+        if extern_declares_operator {
+            let owned_exprs: Vec<Expression> =
+                arg_exprs.iter().map(|expr| (*expr).clone()).collect();
+            let mangled_op_sym = self.mangle_extern_function_call(
+                &format!("{symbol_name}::{operator_member}"),
+                &owned_exprs,
+                arg_types.len(),
+            );
+            return Some((None, Some(mangled_op_sym)));
+        }
+
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_class_operator_call(
+        &mut self,
+        dst: u16,
+        receiver_expr: &Expression,
+        receiver_reg: u16,
+        arg_regs: &[(u16, &Expression)],
+        func_id: Option<u32>,
+        extern_sym: Option<&str>,
+        span: Span,
+    ) -> Result<(), EmissionError> {
+        let window_size = 1 + arg_regs.len();
+        let arg_base = self.allocator.alloc_window(window_size)?;
+        self.emit_instruction(
+            Instruction::format_a(OpCode::Mov, 0, arg_base, receiver_reg, 0),
+            Some(span),
+        );
+        for (idx, (arg_reg, _)) in arg_regs.iter().enumerate() {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::Mov, 0, arg_base + 1 + idx as u16, *arg_reg, 0),
+                Some(span),
+            );
+        }
+        if let Some(callee_id) = func_id {
+            self.emit_instruction(
+                Instruction::format_call(
+                    OpCode::CallDirect,
+                    dst,
+                    callee_id as u16,
+                    arg_base,
+                    window_size as u8,
+                ),
+                Some(span),
+            );
+        } else if let Some(mangled_op_sym) = extern_sym {
+            let sym_idx = self.pool.add_string(mangled_op_sym)?;
+            self.emit_instruction(
+                Instruction::format_call(
+                    OpCode::CallExtern,
+                    dst,
+                    sym_idx,
+                    arg_base,
+                    window_size as u8,
+                ),
+                Some(span),
+            );
+        }
+        if self.query_type(receiver_expr.span()).is_reference_type()
+            && !self.is_borrowed_reference(receiver_expr)
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DecRef, 0, receiver_reg, 0, 0),
+                Some(span),
+            );
+        }
+        for (arg_reg, arg_expr) in arg_regs {
+            if self.query_type(arg_expr.span()).is_reference_type()
+                && !self.is_borrowed_reference(arg_expr)
+            {
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::DecRef, 0, *arg_reg, 0, 0),
+                    Some(span),
+                );
+            }
+        }
+        self.allocator.free_window(arg_base, window_size);
+        Ok(())
     }
 }
 

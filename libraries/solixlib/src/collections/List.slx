@@ -188,6 +188,14 @@ public class List<T> implements IList<T>, ICollection<T>, IIterable<T>, IStringa
         return old_element;
     }
 
+    public T operator[](int32 index) {
+        return this.get(index);
+    }
+
+    public void operator[](int32 index, T item) {
+        this.set(index, item);
+    }
+
     public void add(T item) {
         this.ensure_capacity(this.count + 1);
         this.data[this.count] = item;

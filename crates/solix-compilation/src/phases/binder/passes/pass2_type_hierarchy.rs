@@ -1912,12 +1912,46 @@ pub fn execute_pass2_type_hierarchy(
                         })
                         .collect();
 
-                    if parameter_types.len() != 1 {
+                    let arity_error_reason = match operator_declaration.operator_token {
+                        TokenKind::PunctuationArrayBrackets => {
+                            if parameter_types.len() != 1 && parameter_types.len() != 2 {
+                                Some("Index operator '[]' declared in class must take 1 parameter (getter) or 2 parameters (setter)".to_string())
+                            } else {
+                                None
+                            }
+                        }
+                        TokenKind::OperatorBitwiseNot
+                        | TokenKind::OperatorLogicalNot
+                        | TokenKind::OperatorIncrement
+                        | TokenKind::OperatorDecrement => {
+                            if !parameter_types.is_empty() {
+                                Some(
+                                    "Unary operator declared in class must take 0 parameters"
+                                        .to_string(),
+                                )
+                            } else {
+                                None
+                            }
+                        }
+                        TokenKind::OperatorMinus | TokenKind::OperatorPlus => {
+                            if parameter_types.len() > 1 {
+                                Some("Operator '+' / '-' declared in class must take 0 (unary) or 1 (binary) parameter".to_string())
+                            } else {
+                                None
+                            }
+                        }
+                        _ => {
+                            if parameter_types.len() != 1 {
+                                Some("Binary operator declared in class must take exactly 1 parameter".to_string())
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(reason) = arity_error_reason {
                         accumulated_errors.push(BindingError::InvalidOperatorOverload {
                             operator_name: operator_name.clone(),
-                            reason:
-                                "Binary operator declared in class must take exactly 1 parameter"
-                                    .to_string(),
+                            reason,
                             span: operator_declaration.span.to_source_span(),
                         });
                     }
@@ -1934,10 +1968,17 @@ pub fn execute_pass2_type_hierarchy(
                             }
                         })
                         .collect();
+                    let param_sig = parameter_types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
                     let operator_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: operator_name.clone(),
-                        fully_qualified_name: format!("{effective_class_name}::{operator_name}"),
+                        fully_qualified_name: format!(
+                            "{effective_class_name}::{operator_name}({param_sig})"
+                        ),
                         source_id,
                         span: operator_declaration.span,
                         modifiers: operator_declaration.modifiers.clone(),
@@ -1957,11 +1998,6 @@ pub fn execute_pass2_type_hierarchy(
 
                     let slot_idx = class_layout.vtable_methods.len();
                     class_layout.vtable_methods.push(operator_id);
-                    let param_sig = parameter_types
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(",");
                     class_layout
                         .method_slots
                         .insert(format!("{operator_name}({param_sig})"), slot_idx);

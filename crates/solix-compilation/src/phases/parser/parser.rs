@@ -1784,9 +1784,18 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         let op_kw_span = self.cursor.current_span();
         self.cursor.advance(); // consume 'operator'
 
-        let operator_token = self.cursor.peek_kind();
-        let operator_span = self.cursor.current_span();
+        let mut operator_token = self.cursor.peek_kind();
+        let mut operator_span = self.cursor.current_span();
         self.cursor.advance();
+
+        if operator_token == TokenKind::PunctuationOpenBracket
+            && self.cursor.check(TokenKind::PunctuationCloseBracket)
+        {
+            let close_span = self.cursor.current_span();
+            self.cursor.advance();
+            operator_token = TokenKind::PunctuationArrayBrackets;
+            operator_span = operator_span.combine(close_span);
+        }
 
         self.validate_modifiers(
             &modifiers,
@@ -1809,11 +1818,15 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 | TokenKind::OperatorGreaterThan
                 | TokenKind::OperatorGreaterEqual
                 | TokenKind::PunctuationAmpersand
+                | TokenKind::OperatorBitwiseOr
+                | TokenKind::OperatorBitwiseXor
+                | TokenKind::OperatorShiftLeft
+                | TokenKind::OperatorShiftRight
                 | TokenKind::OperatorBitwiseNot
                 | TokenKind::OperatorLogicalNot
                 | TokenKind::OperatorIncrement
                 | TokenKind::OperatorDecrement
-                | TokenKind::PunctuationOpenBracket
+                | TokenKind::PunctuationArrayBrackets
         );
         if !is_overloadable {
             return Err(ParsingError::InvalidOperatorOverload {

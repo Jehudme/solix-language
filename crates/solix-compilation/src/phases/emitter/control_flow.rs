@@ -136,6 +136,8 @@ impl<'ctx> Emitter<'ctx> {
                             | Expression::TupleCreation { .. }
                             | Expression::Lambda { .. }
                             | Expression::Block { .. }
+                            | Expression::Unary { .. }
+                            | Expression::Binary { .. }
                     )
                 {
                     self.emit_instruction(

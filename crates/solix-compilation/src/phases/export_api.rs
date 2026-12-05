@@ -584,7 +584,7 @@ fn emit_class_header(
                 append_declaration_modifiers(
                     output_buffer,
                     &operator_declaration.modifiers,
-                    &[Modifier::Public, Modifier::Protected, Modifier::Static],
+                    &[Modifier::Public, Modifier::Inline],
                 );
                 let return_type_str =
                     export_ctx.format_type_annotation(&operator_declaration.return_type, false);

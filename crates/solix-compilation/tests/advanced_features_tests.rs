@@ -441,7 +441,7 @@ int32 main() {
         "Derived ctor compiled"
     );
     assert!(
-        symbols.contains(&"Derived::@op_+"),
+        symbols.iter().any(|s| s.starts_with("Derived::@op_+")),
         "Derived operator+ compiled"
     );
     assert!(symbols.contains(&"main"), "main compiled");

@@ -501,32 +501,24 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 Type::Primitive(PrimitiveKind::Int32)
                             }
                         } else if let Type::Class {
-                            ref symbol_name, ..
+                            ref symbol_name,
+                            ref type_arguments,
                         } = left_type
                         {
-                            let op_name = solix_common::op_member_name(operator.as_static_str());
-                            if let Some(class_id) = self
-                                .symbol_table
-                                .resolve_symbol(self.source_id, symbol_name)
-                                && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
-                            {
-                                for &child_id in &class_entry.members {
-                                    if let Some(child_entry) =
-                                        self.symbol_table.get_symbol(child_id)
-                                        && child_entry.name == op_name
-                                        && let Type::FunctionPointer {
-                                            ref return_type, ..
-                                        } = child_entry.symbol_type
-                                    {
-                                        return *return_type.clone();
-                                    }
-                                }
+                            let op_str = operator.as_static_str();
+                            let op_name = solix_common::op_member_name(op_str);
+                            if let Some((ret_type, _)) = self.resolve_class_operator(
+                                symbol_name,
+                                type_arguments,
+                                op_str,
+                                std::slice::from_ref(&right_type),
+                            ) {
+                                return ret_type;
                             }
                             self.errors.push(BindingError::InvalidOperatorOverload {
                                 operator_name: op_name,
                                 reason: format!(
-                                    "Class '{symbol_name}' does not implement operator '{}'",
-                                    operator.as_static_str()
+                                    "Class '{symbol_name}' does not implement operator '{op_str}' for operand type '{right_type}'"
                                 ),
                                 span: span.to_source_span(),
                             });
@@ -567,28 +559,17 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         // Check if left class implements operator == or !=
                         if !is_null_comparison
                             && let Type::Class {
-                                ref symbol_name, ..
+                                ref symbol_name,
+                                ref type_arguments,
                             } = left_type
+                            && let Some((ret_type, _)) = self.resolve_class_operator(
+                                symbol_name,
+                                type_arguments,
+                                operator.as_static_str(),
+                                std::slice::from_ref(&right_type),
+                            )
                         {
-                            let operator_name =
-                                solix_common::op_member_name(operator.as_static_str());
-                            if let Some(class_id) = self
-                                .symbol_table
-                                .resolve_symbol(self.source_id, symbol_name)
-                                && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
-                            {
-                                for &child_id in &class_entry.members {
-                                    if let Some(child_entry) =
-                                        self.symbol_table.get_symbol(child_id)
-                                        && child_entry.name == operator_name
-                                        && let Type::FunctionPointer {
-                                            ref return_type, ..
-                                        } = child_entry.symbol_type
-                                    {
-                                        return *return_type.clone();
-                                    }
-                                }
-                            }
+                            return ret_type;
                         }
 
                         // Check enum comparison compatibility
@@ -618,28 +599,17 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     | TokenKind::OperatorGreaterEqual => {
                         // Check if left class implements operator <, <=, >, or >=
                         if let Type::Class {
-                            ref symbol_name, ..
+                            ref symbol_name,
+                            ref type_arguments,
                         } = left_type
+                            && let Some((ret_type, _)) = self.resolve_class_operator(
+                                symbol_name,
+                                type_arguments,
+                                operator.as_static_str(),
+                                std::slice::from_ref(&right_type),
+                            )
                         {
-                            let operator_name =
-                                solix_common::op_member_name(operator.as_static_str());
-                            if let Some(class_id) = self
-                                .symbol_table
-                                .resolve_symbol(self.source_id, symbol_name)
-                                && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
-                            {
-                                for &child_id in &class_entry.members {
-                                    if let Some(child_entry) =
-                                        self.symbol_table.get_symbol(child_id)
-                                        && child_entry.name == operator_name
-                                        && let Type::FunctionPointer {
-                                            ref return_type, ..
-                                        } = child_entry.symbol_type
-                                    {
-                                        return *return_type.clone();
-                                    }
-                                }
-                            }
+                            return ret_type;
                         }
 
                         if left_type == Type::Error || right_type == Type::Error {
@@ -678,6 +648,19 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     | TokenKind::OperatorBitwiseXor
                     | TokenKind::OperatorShiftLeft
                     | TokenKind::OperatorShiftRight => {
+                        if let Type::Class {
+                            ref symbol_name,
+                            ref type_arguments,
+                        } = left_type
+                            && let Some((ret_type, _)) = self.resolve_class_operator(
+                                symbol_name,
+                                type_arguments,
+                                operator.as_static_str(),
+                                std::slice::from_ref(&right_type),
+                            )
+                        {
+                            return ret_type;
+                        }
                         let mut has_error = false;
                         if !left_type.is_integer() && left_type != Type::Error {
                             self.errors.push(BindingError::BitwiseOperatorOnNonInteger {
@@ -707,6 +690,19 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 ..
             } => {
                 let operand_type = self.evaluate_expression_type(operand);
+                if let Type::Class {
+                    ref symbol_name,
+                    ref type_arguments,
+                } = operand_type
+                    && let Some((ret_type, _)) = self.resolve_class_operator(
+                        symbol_name,
+                        type_arguments,
+                        operator.as_static_str(),
+                        &[],
+                    )
+                {
+                    return ret_type;
+                }
                 match operator {
                     TokenKind::OperatorLogicalNot => {
                         if operand_type != Type::Primitive(PrimitiveKind::Bool)
@@ -797,6 +793,35 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             Expression::ArrayAccess { array, index, .. } => {
                 let target_type = self.evaluate_expression_type(array);
                 let index_type = self.evaluate_expression_type(index);
+
+                let is_builtin_string = matches!(
+                    &target_type,
+                    Type::Class { symbol_name, .. }
+                        if symbol_name == "std.string"
+                            || symbol_name == "string"
+                            || symbol_name == "std::string"
+                );
+
+                if let Type::Class {
+                    ref symbol_name,
+                    ref type_arguments,
+                } = target_type
+                    && !is_builtin_string
+                {
+                    if let Some((ret_type, _)) = self.resolve_class_operator(
+                        symbol_name,
+                        type_arguments,
+                        "[]",
+                        std::slice::from_ref(&index_type),
+                    ) {
+                        return ret_type;
+                    }
+                    self.errors.push(BindingError::NonIndexableType {
+                        found: target_type.to_string(),
+                        span: span.to_source_span(),
+                    });
+                    return Type::Error;
+                }
 
                 if !(index_type.is_signed_integer() || index_type.is_unsigned_integer())
                     && index_type != Type::Error
@@ -2037,8 +2062,56 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 } else {
                     None
                 };
-                let target_type = self.evaluate_expression_type(target);
+                let mut custom_index_setter_target: Option<Type> = None;
+                let target_type = if let Expression::ArrayAccess {
+                    span: access_span,
+                    array,
+                    index,
+                } = &**target
+                {
+                    let array_type = self.evaluate_expression_type(array);
+                    let index_type = self.evaluate_expression_type(index);
+                    let is_builtin_string = matches!(
+                        &array_type,
+                        Type::Class { symbol_name, .. }
+                            if symbol_name == "std.string"
+                                || symbol_name == "string"
+                                || symbol_name == "std::string"
+                    );
+                    if let Type::Class {
+                        ref symbol_name,
+                        ref type_arguments,
+                    } = array_type
+                        && !is_builtin_string
+                    {
+                        if let Some((setter_val_type, _)) = self.resolve_class_index_setter(
+                            symbol_name,
+                            type_arguments,
+                            &index_type,
+                        ) {
+                            custom_index_setter_target = Some(setter_val_type.clone());
+                            if is_plain_assign {
+                                self.node_types
+                                    .insert(*access_span, setter_val_type.clone());
+                                setter_val_type
+                            } else {
+                                self.evaluate_expression_type(target)
+                            }
+                        } else {
+                            self.errors.push(BindingError::NonIndexableType {
+                                found: array_type.to_string(),
+                                span: access_span.to_source_span(),
+                            });
+                            Type::Error
+                        }
+                    } else {
+                        self.evaluate_expression_type(target)
+                    }
+                } else {
+                    self.evaluate_expression_type(target)
+                };
                 self.suppress_uninit_ident_check = None;
+                let _ = &custom_index_setter_target;
 
                 // Check const and L-value assignment
                 match &**target {
@@ -2820,6 +2893,142 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
         } else {
             ""
         }
+    }
+
+    fn resolve_class_symbol_id(
+        &self,
+        symbol_name: &str,
+        type_arguments: &[Type],
+    ) -> Option<SymbolId> {
+        if !type_arguments.is_empty() {
+            let mangled =
+                crate::phases::binder::monomorphizer::GenericBlueprintRegistry::mangle_name(
+                    symbol_name,
+                    type_arguments,
+                );
+            self.blueprint_registry
+                .instantiated_classes
+                .get(&mangled)
+                .copied()
+                .or_else(|| self.symbol_table.resolve_symbol(self.source_id, &mangled))
+                .or_else(|| {
+                    self.symbol_table
+                        .resolve_symbol(self.source_id, symbol_name)
+                })
+        } else {
+            self.symbol_table
+                .resolve_symbol(self.source_id, symbol_name)
+        }
+    }
+
+    fn resolve_class_operator(
+        &self,
+        class_symbol_name: &str,
+        type_arguments: &[Type],
+        operator_token_str: &str,
+        arg_types: &[Type],
+    ) -> Option<(Type, Vec<Type>)> {
+        let operator_member = solix_common::op_member_name(operator_token_str);
+        let mut current_class_id = self.resolve_class_symbol_id(class_symbol_name, type_arguments);
+        let mut visited_classes = HashSet::new();
+        let mut assignable_fallback: Option<(Type, Vec<Type>)> = None;
+
+        while let Some(class_id) = current_class_id {
+            if !visited_classes.insert(class_id) {
+                break;
+            }
+            let Some(class_entry) = self.symbol_table.get_symbol(class_id) else {
+                break;
+            };
+            for &child_id in &class_entry.members {
+                let Some(child_entry) = self.symbol_table.get_symbol(child_id) else {
+                    continue;
+                };
+                if child_entry.name != operator_member {
+                    continue;
+                }
+                if let Type::FunctionPointer {
+                    ref return_type,
+                    ref parameter_types,
+                } = child_entry.symbol_type
+                {
+                    if parameter_types.len() != arg_types.len() {
+                        continue;
+                    }
+                    let exact_match = arg_types
+                        .iter()
+                        .zip(parameter_types.iter())
+                        .all(|(arg_ty, param_ty)| arg_ty.unwrap_alias() == param_ty.unwrap_alias());
+                    if exact_match {
+                        return Some((*return_type.clone(), parameter_types.clone()));
+                    }
+                    if assignable_fallback.is_none() {
+                        let compatible_match = arg_types.iter().zip(parameter_types.iter()).all(
+                            |(arg_ty, param_ty)| {
+                                arg_ty.is_assignable_to(param_ty, &|src, tgt| {
+                                    self.check_is_subtype(src, tgt)
+                                })
+                            },
+                        );
+                        if compatible_match {
+                            assignable_fallback =
+                                Some((*return_type.clone(), parameter_types.clone()));
+                        }
+                    }
+                }
+            }
+            current_class_id = class_entry.parent_symbol;
+        }
+        assignable_fallback
+    }
+
+    fn resolve_class_index_setter(
+        &self,
+        class_symbol_name: &str,
+        type_arguments: &[Type],
+        index_type: &Type,
+    ) -> Option<(Type, Type)> {
+        let operator_member = solix_common::op_member_name("[]");
+        let mut current_class_id = self.resolve_class_symbol_id(class_symbol_name, type_arguments);
+        let mut visited_classes = HashSet::new();
+        let mut assignable_fallback: Option<(Type, Type)> = None;
+
+        while let Some(class_id) = current_class_id {
+            if !visited_classes.insert(class_id) {
+                break;
+            }
+            let Some(class_entry) = self.symbol_table.get_symbol(class_id) else {
+                break;
+            };
+            for &child_id in &class_entry.members {
+                let Some(child_entry) = self.symbol_table.get_symbol(child_id) else {
+                    continue;
+                };
+                if child_entry.name != operator_member {
+                    continue;
+                }
+                if let Type::FunctionPointer {
+                    ref return_type,
+                    ref parameter_types,
+                } = child_entry.symbol_type
+                    && parameter_types.len() == 2
+                {
+                    if index_type.unwrap_alias() == parameter_types[0].unwrap_alias() {
+                        return Some((parameter_types[1].clone(), *return_type.clone()));
+                    }
+                    if assignable_fallback.is_none()
+                        && index_type.is_assignable_to(&parameter_types[0], &|src, tgt| {
+                            self.check_is_subtype(src, tgt)
+                        })
+                    {
+                        assignable_fallback =
+                            Some((parameter_types[1].clone(), *return_type.clone()));
+                    }
+                }
+            }
+            current_class_id = class_entry.parent_symbol;
+        }
+        assignable_fallback
     }
 }
 

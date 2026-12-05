@@ -1984,11 +1984,7 @@ fn index_function_symbols(
                         .map(|parameter| get_span_text(parameter.param_type.span(), source_code))
                         .collect::<Vec<_>>()
                         .join(",");
-                    let full_sym = if param_sig.is_empty() {
-                        format!("{class_name}::{op_name}")
-                    } else {
-                        format!("{class_name}::{op_name}({param_sig})")
-                    };
+                    let full_sym = format!("{class_name}::{op_name}({param_sig})");
                     let unsuffixed_sym = format!("{class_name}::{op_name}");
                     let func_id = *next_func_id;
                     *next_func_id += 1;
@@ -1996,20 +1992,12 @@ fn index_function_symbols(
                     function_ids.entry(unsuffixed_sym).or_insert(func_id);
                     if !effective_package.is_empty() {
                         let qualified_sym = format!("{qualified_class_name}::{op_name}");
-                        let qualified_sym_mangled = if param_sig.is_empty() {
-                            qualified_sym.clone()
-                        } else {
-                            format!("{qualified_sym}({param_sig})")
-                        };
+                        let qualified_sym_mangled = format!("{qualified_sym}({param_sig})");
                         function_ids.insert(qualified_sym_mangled, func_id);
                         function_ids.entry(qualified_sym).or_insert(func_id);
 
                         let dot_sym = format!("{dot_class_name}::{op_name}");
-                        let dot_sym_mangled = if param_sig.is_empty() {
-                            dot_sym.clone()
-                        } else {
-                            format!("{dot_sym}({param_sig})")
-                        };
+                        let dot_sym_mangled = format!("{dot_sym}({param_sig})");
                         function_ids.insert(dot_sym_mangled, func_id);
                         function_ids.entry(dot_sym).or_insert(func_id);
                     }
@@ -2204,7 +2192,26 @@ fn compile_source_functions(
                 }
                 ClassMember::Operator(op) => {
                     let op_name = op_member_name(op.operator_token.as_static_str());
-                    let full_sym = format!("{qualified_cls_name}::{op_name}");
+                    let param_sig = op
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            let param_type = if let Some(semantic_type) =
+                                env.node_types.get(&parameter.name_span)
+                            {
+                                semantic_type.clone()
+                            } else {
+                                resolve_annotation_type(
+                                    &parameter.param_type,
+                                    env.node_types,
+                                    env.sources,
+                                )
+                            };
+                            param_type.to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let full_sym = format!("{qualified_cls_name}::{op_name}({param_sig})");
                     let func = compile_operator(
                         &full_sym,
                         ast.source_id,
@@ -3056,22 +3063,40 @@ fn index_monomorphized_class_symbols(
             }
             ClassMember::Operator(op) => {
                 let op_name = op_member_name(op.operator_token.as_static_str());
-                let param_sig = op
-                    .parameters
-                    .iter()
-                    .map(|parameter| get_span_text(parameter.param_type.span(), code))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let full_sym = if param_sig.is_empty() {
-                    format!("{mangled_name}::{op_name}")
-                } else {
-                    format!("{mangled_name}::{op_name}({param_sig})")
-                };
-                let simple_sym = if param_sig.is_empty() {
-                    format!("{simple_name}::{op_name}")
-                } else {
-                    format!("{simple_name}::{op_name}({param_sig})")
-                };
+                let resolved_param_sig = symbol_table
+                    .resolve_symbol(source_id, &mangled_name)
+                    .and_then(|class_id| symbol_table.get_symbol(class_id))
+                    .and_then(|class_entry| {
+                        class_entry.members.iter().find_map(|&member_id| {
+                            let member_entry = symbol_table.get_symbol(member_id)?;
+                            if member_entry.name == op_name
+                                && member_entry.span == op.span
+                                && let Type::FunctionPointer {
+                                    ref parameter_types,
+                                    ..
+                                } = member_entry.symbol_type
+                            {
+                                Some(
+                                    parameter_types
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(","),
+                                )
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                let param_sig = resolved_param_sig.unwrap_or_else(|| {
+                    op.parameters
+                        .iter()
+                        .map(|parameter| get_span_text(parameter.param_type.span(), code))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+                let full_sym = format!("{mangled_name}::{op_name}({param_sig})");
+                let simple_sym = format!("{simple_name}::{op_name}({param_sig})");
                 let func_id = *next_func_id;
                 *next_func_id += 1;
                 function_ids.insert(full_sym, func_id);
@@ -3176,7 +3201,25 @@ fn compile_monomorphized_class_functions(
             }
             ClassMember::Operator(op) => {
                 let op_name = op_member_name(op.operator_token.as_static_str());
-                let full_sym = format!("{mangled_name}::{op_name}");
+                let param_sig = op
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        let param_type =
+                            if let Some(semantic_type) = env.node_types.get(&parameter.name_span) {
+                                semantic_type.clone()
+                            } else {
+                                resolve_annotation_type(
+                                    &parameter.param_type,
+                                    env.node_types,
+                                    env.sources,
+                                )
+                            };
+                        param_type.to_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let full_sym = format!("{mangled_name}::{op_name}({param_sig})");
                 let func = compile_operator(
                     &full_sym,
                     source_id,

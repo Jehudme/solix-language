@@ -282,6 +282,11 @@ impl GenericBlueprintRegistry {
                         .modifiers
                         .retain(|modifier| *modifier != Modifier::Extern);
                 }
+                ClassMember::Operator(operator_decl) => {
+                    operator_decl
+                        .modifiers
+                        .retain(|modifier| *modifier != Modifier::Extern);
+                }
                 _ => {}
             }
         }
@@ -566,6 +571,31 @@ impl GenericBlueprintRegistry {
                     child_symbol_ids.push(destructor_id);
                 }
                 ClassMember::Operator(operator_decl) => {
+                    let return_type = resolve_type_annotation_with_subs(
+                        blueprint.source_id,
+                        source_text,
+                        &operator_decl.return_type,
+                        symbol_table,
+                        &substitutions,
+                    );
+                    let parameter_types: Vec<Type> = operator_decl
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            resolve_type_annotation_with_subs(
+                                blueprint.source_id,
+                                source_text,
+                                &parameter.param_type,
+                                symbol_table,
+                                &substitutions,
+                            )
+                        })
+                        .collect();
+                    let param_sig = parameter_types
+                        .iter()
+                        .map(|param_type| param_type.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
                     let parameter_names: Vec<String> = operator_decl
                         .parameters
                         .iter()
@@ -583,11 +613,14 @@ impl GenericBlueprintRegistry {
                     let operator_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: op_name.clone(),
-                        fully_qualified_name: format!("{mangled_name}::{op_name}"),
+                        fully_qualified_name: format!("{mangled_name}::{op_name}({param_sig})"),
                         source_id: blueprint.source_id,
                         span: operator_decl.span,
                         modifiers: operator_decl.modifiers.clone(),
-                        symbol_type: Type::Primitive(PrimitiveKind::Void),
+                        symbol_type: Type::FunctionPointer {
+                            return_type: Box::new(return_type),
+                            parameter_types: parameter_types.clone(),
+                        },
                         parent_symbol: Some(class_symbol_id),
                         members: Vec::new(),
                         is_static: false,
@@ -597,6 +630,16 @@ impl GenericBlueprintRegistry {
                     };
                     let operator_id = symbol_table.insert_symbol(operator_symbol);
                     child_symbol_ids.push(operator_id);
+
+                    let slot_idx = class_layout.vtable_methods.len();
+                    class_layout.vtable_methods.push(operator_id);
+                    class_layout
+                        .method_slots
+                        .insert(format!("{op_name}({param_sig})"), slot_idx);
+                    class_layout
+                        .method_slots
+                        .insert(format!("{op_name}/{}", parameter_types.len()), slot_idx);
+                    class_layout.method_slots.insert(op_name, slot_idx);
                 }
                 ClassMember::Enum(_) | ClassMember::Class(_) | ClassMember::Interface(_) => {}
             }
