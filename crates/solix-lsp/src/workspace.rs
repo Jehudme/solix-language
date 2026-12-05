@@ -817,6 +817,15 @@ impl WorkspaceManager {
             .collect()
     }
 
+    /// Returns all currently open document URIs in the workspace.
+    #[must_use]
+    pub fn open_document_uris(&self) -> Vec<Url> {
+        self.documents
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect()
+    }
+
     /// Re-analyzes a document given its URI.
     pub fn recompile_document(&self, uri: &Url) -> Option<AnalysisSnapshot> {
         let document = self.get_document(uri)?;
@@ -840,17 +849,40 @@ impl WorkspaceManager {
         }
     }
 
-    /// Discovers all `.slx` source files within `src/` and `tests/` of a project root.
+    /// Discovers all `.slx` source files within `src/`, `tests/`, and any configured profile `sources`.
     #[must_use]
     pub fn discover_project_sources(project_root: &Path) -> Vec<PathBuf> {
+        Self::discover_project_sources_with_dirs(project_root, &[])
+    }
+
+    /// Discovers all `.slx` source files within `src/`, `tests/`, and `extra_dirs` of a project root.
+    #[must_use]
+    pub fn discover_project_sources_with_dirs(
+        project_root: &Path,
+        extra_dirs: &[PathBuf],
+    ) -> Vec<PathBuf> {
         let mut sources = Vec::new();
-        let src_dir = project_root.join("src");
-        if src_dir.is_dir() {
-            collect_slx_files_recursive(&src_dir, &mut sources);
+        let mut seen_paths = std::collections::HashSet::new();
+        let mut candidate_dirs = vec![project_root.join("src"), project_root.join("tests")];
+        for dir in extra_dirs {
+            let full_dir = if dir.is_absolute() {
+                dir.clone()
+            } else {
+                project_root.join(dir)
+            };
+            candidate_dirs.push(full_dir);
         }
-        let tests_dir = project_root.join("tests");
-        if tests_dir.is_dir() {
-            collect_slx_files_recursive(&tests_dir, &mut sources);
+        for dir in candidate_dirs {
+            if dir.is_dir() {
+                let mut collected = Vec::new();
+                collect_slx_files_recursive(&dir, &mut collected);
+                for file_path in collected {
+                    let norm = solix_common::strip_windows_verbatim_prefix(file_path);
+                    if seen_paths.insert(norm.clone()) {
+                        sources.push(norm);
+                    }
+                }
+            }
         }
         sources
     }
@@ -871,9 +903,53 @@ impl WorkspaceManager {
                     .and_then(|root| Self::find_project_manifest(&root))
             });
 
+        let mut dependency_specs = Vec::new();
+        let mut manifest_package_name = String::new();
+        let mut manifest_target_kind = solix_common::TargetKind::default();
+        let mut extra_source_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(ref manifest_file_path) = manifest_path
+            && let Ok(project_manifest) =
+                solix_common::project::ProjectManifest::from_file(manifest_file_path)
+        {
+            manifest_package_name.clone_from(&project_manifest.configuration.name);
+            let active_profile = if project_manifest.profiles.contains_key("debug") {
+                project_manifest.resolve_profile("debug").ok()
+            } else if project_manifest.profiles.contains_key("release") {
+                project_manifest.resolve_profile("release").ok()
+            } else {
+                None
+            };
+            let profile_deps = if let Some(profile) = active_profile {
+                manifest_target_kind = profile.kind;
+                extra_source_dirs = profile
+                    .sources
+                    .iter()
+                    .map(|src_path| {
+                        let path = Path::new(src_path);
+                        if path.extension().is_some() || src_path.contains('*') {
+                            path.parent()
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                        } else {
+                            path.to_path_buf()
+                        }
+                    })
+                    .collect();
+                profile.resolved_dependencies()
+            } else {
+                project_manifest.resolved_dependencies()
+            };
+            for resolved_dependency in profile_deps {
+                if let Ok(requirement) = resolved_dependency.to_requirement() {
+                    dependency_specs.push(requirement);
+                }
+            }
+        }
+
         let (sources_map, target_source_name) = if let Some(ref manifest) = manifest_path {
             let project_root = manifest.parent().unwrap_or_else(|| Path::new("."));
-            let discovered_files = Self::discover_project_sources(project_root);
+            let discovered_files =
+                Self::discover_project_sources_with_dirs(project_root, &extra_source_dirs);
             let mut map = HashMap::new();
 
             let normalized_target_path = target_path
@@ -885,10 +961,16 @@ impl WorkspaceManager {
                 let file_url = Url::from_file_path(&normalized_file_path).ok();
                 let file_name = normalized_file_path.to_string_lossy().to_string();
 
-                let is_target = normalized_target_path
-                    .as_ref()
-                    .is_some_and(|target| target == &normalized_file_path)
-                    || file_url.as_ref() == Some(target_uri);
+                let is_target = normalized_target_path.as_ref().is_some_and(|target| {
+                    target == &normalized_file_path
+                        || (cfg!(windows)
+                            && target
+                                .to_string_lossy()
+                                .eq_ignore_ascii_case(&normalized_file_path.to_string_lossy()))
+                }) || file_url.as_ref().is_some_and(|url| {
+                    url == target_uri
+                        || (cfg!(windows) && url.as_str().eq_ignore_ascii_case(target_uri.as_str()))
+                });
 
                 let file_content = if is_target {
                     current_content.to_string()
@@ -922,31 +1004,6 @@ impl WorkspaceManager {
             map.insert(target_name.clone(), current_content.to_string());
             (map, target_name)
         };
-
-        let mut dependency_specs = Vec::new();
-        let mut manifest_package_name = String::new();
-        let mut manifest_target_kind = solix_common::TargetKind::default();
-        if let Some(ref manifest_file_path) = manifest_path
-            && let Ok(project_manifest) =
-                solix_common::project::ProjectManifest::from_file(manifest_file_path)
-        {
-            manifest_package_name.clone_from(&project_manifest.configuration.name);
-            let profile_deps = if let Ok(debug_profile) = project_manifest.resolve_profile("debug")
-            {
-                manifest_target_kind = debug_profile.kind;
-                debug_profile.resolved_dependencies()
-            } else {
-                if let Ok(release_profile) = project_manifest.resolve_profile("release") {
-                    manifest_target_kind = release_profile.kind;
-                }
-                project_manifest.resolved_dependencies()
-            };
-            for resolved_dependency in profile_deps {
-                if let Ok(requirement) = resolved_dependency.to_requirement() {
-                    dependency_specs.push(requirement);
-                }
-            }
-        }
 
         // Pre-populate dependency_binaries from in-memory cache to avoid disk reads
         let mut cached_binaries = Vec::new();
@@ -1011,17 +1068,21 @@ impl WorkspaceManager {
             }
         }
 
-        // Stage 1: Tokenize all sources
+        // Stage 1: Tokenize all non-preloaded sources (resolve target_source_id first)
         let mut accumulated_diagnostics = Vec::new();
         let sources_count = context.sources.len();
         context.tokens.resize_with(sources_count, Vec::new);
 
-        let mut target_source_id = 0u16;
+        let target_source_id = context
+            .source_names
+            .iter()
+            .position(|name| name == &target_source_name)
+            .unwrap_or(0) as u16;
+
         for (source_index, source_text) in context.sources.iter().enumerate() {
             let source_id = source_index as u16;
-            let source_name = &context.source_names[source_index];
-            if source_name == &target_source_name {
-                target_source_id = source_id;
+            if context.ast.get(source_index).is_some_and(Option::is_some) {
+                continue;
             }
 
             let (tokens, lex_errors) = tokenize_source(source_id, source_text);
@@ -1033,7 +1094,7 @@ impl WorkspaceManager {
             context.tokens[source_index] = tokens;
         }
 
-        // Stage 2: Resilient parsing per source
+        // Stage 2: Resilient parsing per non-preloaded source
         let current_sources_count = context.sources.len();
         if context.ast.len() < current_sources_count {
             context.ast.resize_with(current_sources_count, || None);
@@ -1041,6 +1102,9 @@ impl WorkspaceManager {
 
         let mut target_parse_errors = Vec::new();
         for source_index in 0..current_sources_count {
+            if context.ast[source_index].is_some() {
+                continue;
+            }
             let source_id = source_index as u16;
             let source_text = &context.sources[source_index];
             let tokens: &[Token] = context
@@ -1073,7 +1137,7 @@ impl WorkspaceManager {
         }
         for error in &target_parse_errors {
             let error_span = error.source_span();
-            if error_span.offset() < target_source_text.len() {
+            if error_span.offset() <= target_source_text.len() {
                 accumulated_diagnostics
                     .push(parsing_error_to_diagnostic(&target_source_text, error));
             }

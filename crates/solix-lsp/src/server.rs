@@ -60,6 +60,24 @@ impl SolixLanguageServer {
     pub fn workspace(&self) -> &Arc<WorkspaceManager> {
         &self.workspace
     }
+
+    async fn republish_open_dependents(&self, changed_uri: &Url) {
+        let open_uris = self.workspace.open_document_uris();
+        for open_uri in open_uris {
+            if &open_uri == changed_uri {
+                continue;
+            }
+            let workspace = self.workspace.clone();
+            let target_uri = open_uri.clone();
+            if let Ok(Some(snapshot)) =
+                tokio::task::spawn_blocking(move || workspace.recompile_document(&target_uri)).await
+            {
+                self.client
+                    .publish_diagnostics(open_uri, snapshot.diagnostics, Some(snapshot.version))
+                    .await;
+            }
+        }
+    }
 }
 
 #[tower_lsp::async_trait]
@@ -69,6 +87,10 @@ impl LanguageServer for SolixLanguageServer {
             && let Ok(root_path) = root_uri.to_file_path()
         {
             self.workspace.set_workspace_root(root_path);
+        } else if let Some(first_folder) = params.workspace_folders.as_ref().and_then(|f| f.first())
+            && let Ok(folder_path) = first_folder.uri.to_file_path()
+        {
+            self.workspace.set_workspace_root(folder_path);
         }
 
         let capabilities = ServerCapabilities {
@@ -200,6 +222,7 @@ impl LanguageServer for SolixLanguageServer {
 
             let client = self.client.clone();
             let workspace = self.workspace.clone();
+            let workspace_for_deps = self.workspace.clone();
             let target_uri = uri.clone();
             let content = change.text;
 
@@ -214,8 +237,37 @@ impl LanguageServer for SolixLanguageServer {
 
                 if let Some(snapshot) = snapshot_opt {
                     client
-                        .publish_diagnostics(target_uri, snapshot.diagnostics, Some(version))
+                        .publish_diagnostics(
+                            target_uri.clone(),
+                            snapshot.diagnostics,
+                            Some(version),
+                        )
                         .await;
+                    let open_uris = workspace_for_deps.open_document_uris();
+                    let ws_for_deps = workspace_for_deps.clone();
+                    let dep_client = client.clone();
+                    tokio::spawn(async move {
+                        for dep_uri in open_uris {
+                            if dep_uri == target_uri {
+                                continue;
+                            }
+                            let ws_inner = ws_for_deps.clone();
+                            let uri_inner = dep_uri.clone();
+                            if let Ok(Some(dep_snap)) = tokio::task::spawn_blocking(move || {
+                                ws_inner.recompile_document(&uri_inner)
+                            })
+                            .await
+                            {
+                                dep_client
+                                    .publish_diagnostics(
+                                        dep_uri,
+                                        dep_snap.diagnostics,
+                                        Some(dep_snap.version),
+                                    )
+                                    .await;
+                            }
+                        }
+                    });
                 }
             });
 
@@ -248,8 +300,9 @@ impl LanguageServer for SolixLanguageServer {
             .ok();
             if let Some(snapshot) = snapshot_opt {
                 self.client
-                    .publish_diagnostics(uri, snapshot.diagnostics, Some(doc_version))
+                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(doc_version))
                     .await;
+                self.republish_open_dependents(&uri).await;
             }
         } else {
             let snapshot_opt =
@@ -259,8 +312,9 @@ impl LanguageServer for SolixLanguageServer {
                     .flatten();
             if let Some(snapshot) = snapshot_opt {
                 self.client
-                    .publish_diagnostics(uri, snapshot.diagnostics, Some(snapshot.version))
+                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(snapshot.version))
                     .await;
+                self.republish_open_dependents(&uri).await;
             }
         }
     }
@@ -271,15 +325,23 @@ impl LanguageServer for SolixLanguageServer {
             previous_task.abort();
         }
         self.workspace.did_close(&params.text_document.uri);
+        self.client
+            .publish_diagnostics(params.text_document.uri, Vec::new(), None)
+            .await;
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         for change in params.changes {
             if let Some(snapshot) = self.workspace.recompile_document(&change.uri) {
                 self.client
-                    .publish_diagnostics(change.uri, snapshot.diagnostics, Some(snapshot.version))
+                    .publish_diagnostics(
+                        change.uri.clone(),
+                        snapshot.diagnostics,
+                        Some(snapshot.version),
+                    )
                     .await;
             }
+            self.republish_open_dependents(&change.uri).await;
         }
     }
 
@@ -595,7 +657,7 @@ impl LanguageServer for SolixLanguageServer {
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = &params.text_document.uri;
-        let snapshot = match self.workspace.get_snapshot(uri) {
+        let snapshot = match self.workspace.get_live_snapshot(uri) {
             Some(snapshot) => snapshot,
             None => return Ok(None),
         };
@@ -661,7 +723,7 @@ impl LanguageServer for SolixLanguageServer {
     ) -> Result<Option<Vec<TextEdit>>> {
         let uri = &params.text_document_position.text_document.uri;
         let cursor_position = params.text_document_position.position;
-        let snapshot = match self.workspace.get_snapshot(uri) {
+        let snapshot = match self.workspace.get_live_snapshot(uri) {
             Some(snapshot) => snapshot,
             None => return Ok(None),
         };
