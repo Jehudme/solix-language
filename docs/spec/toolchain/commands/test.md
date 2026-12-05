@@ -6,41 +6,73 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix test` command compiles a Solix project under its test build profile and executes every discovered test function in an isolated Virtual Machine instance. Rather than requiring developers to maintain a separate test harness binary manually, `solix test` builds the full project archive—including any declared native Rust, C, or C++ libraries—and inspects the primary bytecode container's function table to discover and run test entrypoints automatically.
-
-Mechanically, `execute_test` in [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs) resolves the project root directory, parses `manifest.yaml` (or `manifest.toml`), validates the requested profile (defaulting to `test`), and delegates artifact compilation to [Project Builder](../../compilation/bundling/project_builder.md). Once `build/<profile>/<name>.slxp` (or `.slxarc`) is produced, `solix test` extracts the archive into a temporary directory, bootstraps bundled standard library packages into the local [Package Store](../store/package_store.md), and scans the primary `BinaryProgram` for zero-argument functions whose short symbol name begins with `test_`.
+The `solix test` command compiles a Solix project under its `test` profile (including any declared native Rust, C, or C++ libraries), inspects the primary compiled binary's function table, and executes every discovered zero-argument `test_*` function in an isolated Virtual Machine instance.
 
 > [!NOTE]
-> Each discovered test function runs in a fresh `VirtualMachine` initialized with a `32MB` virtual heap, standard console builtins (`print`, `println`, `Console::print`, `Console::println`), and all native and secondary binaries from the built archive, ensuring test cases cannot pollute each other's heap state.
+> Each discovered test function runs in a fresh `VirtualMachine` initialized with a `32MB` virtual heap, standard console builtins (`print`, `println`, `Console::print`, `Console::println`), and all native and secondary binaries from the built archive, ensuring tests cannot pollute each other's heap state.
 
-If no `test_*` functions match, `solix test` falls back to the profile's configured `entrypoint` symbol (such as `TestRunner::test`) when present in the primary binary; if still no candidates exist, it prints `"No matching test functions found."` and exits cleanly with status `0`. When tests do run, the driver reports per-test pass/fail status with millisecond timings and exits with code `1` if any test traps or fails, or `0` when all tests pass.
-
-## Synopsis & Discovery Mechanics
+## Synopsis
 
 ```bash
-solix test [PATH] [-p, --profile <PROFILE>] [--filter <PATTERN>] [--pkg-dir <DIR>] [--no-verify] [--jit <MODE>]
+solix test [PATH] [OPTIONS]
 ```
 
-The optional `[PATH]` positional argument specifies the project root directory containing `manifest.yaml` and defaults to the current directory (`.`). If the current working directory has been deleted or is inaccessible, `resolve_project_directory` emits an explicit diagnostic instructing the user to `cd` into an existing directory or supply an explicit project path.
+## Options & Flags
 
-Test discovery operates directly over `primary_program.functions` in the compiled archive. For every function entry, `solix test` extracts the trailing segment after the last `::` namespace separator and checks two invariants: the short name must start with `test_` and `func_info.param_count` must equal `0`. Functions taking parameters are skipped during automatic discovery. Only if zero `test_*` functions are discovered (after applying any `--filter` substring check) does the runner check whether `resolved_profile.entrypoint` matches an exact function symbol or `::<entrypoint>` suffix in the primary binary.
+Positional arguments:
+- `[PATH]`: Optional project root directory containing `manifest.yaml` (default: `.`).
+
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `-p`, `--profile` | `<PROFILE>` | `test` | Target manifest profile to build and execute. |
+| `--filter` | `<PATTERN>` | `None` | Case-sensitive substring filter matched against full test symbol names (e.g., `MathTests::test_add`). |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory for dependency resolution. |
+| `--no-verify` (`--ignore-checksum`) | flag | `false` | Bypass cryptographic SHA-256 checksum verification for dependencies and native libraries. |
+| `--jit` | `<off\|tiered\|eager>` | Profile metadata | Global Cranelift JIT mode override applied to both the build and each test VM instance. |
+
+## Behavioral Workflow
+
+1. **Build & Archive Extraction:** `execute_test` resolves `[PATH]`, validates the requested profile in `manifest.yaml` (default `test`), and invokes `solix build` to produce `build/<profile>/<name>.slxp`. The archive is extracted into a temporary directory and bundled standard library packages are verified in the local store.
+2. **Test Discovery & Fallback:** The driver scans `primary_program.functions`, extracting the trailing identifier after the last `::`. Every function whose short name starts with `test_` and whose `param_count == 0` is selected (filtered by `--filter` if provided). If zero `test_*` functions match, the runner falls back to the profile's configured `entrypoint` (such as `TestRunner::test`) if present in the binary.
+3. **Isolated Execution & Exit Codes:** Each selected test executes in its own `VirtualMachine` with per-test pass/fail status and millisecond timings printed to `stdout`. If no matching tests or fallback entrypoint exist, `solix test` prints `"No matching test functions found."` and exits `0`. Otherwise it exits `0` when all tests succeed and `1` if any test traps or fails.
 
 > [!IMPORTANT]
-> Because `solix test` invokes `execute_build` prior to discovery, test-only sources or `TestRunner::test` entrypoints must be reachable under the selected profile's `sources` configuration in `manifest.yaml`.
+> Because `solix test` delegates compilation to `solix build`, test sources or `TestRunner::test` entrypoints must be included under the selected profile's `sources` in `manifest.yaml`.
 
-## Flag Reference & Runtime Behavior
+## Usage Examples
 
-The `-p, --profile <PROFILE>` flag selects which manifest profile to build and execute, defaulting to `"test"`. Passing a custom profile name resolves that profile from `manifest.yaml`, builds into `build/<profile>/`, and uses that profile's configured `entrypoint` as the fallback if no `test_*` functions are found.
+Run all discovered `test_*` functions in the current project:
 
-The `--filter <PATTERN>` flag restricts automatic test discovery to functions whose full symbol name contains `<PATTERN>` as a substring. Filtering is case-sensitive and is evaluated against `func_info.symbol` (including class or namespace qualifiers such as `MathTests::test_addition`), allowing targeted execution of a single test class or specific test case.
+```bash
+solix test
+```
 
-The `--pkg-dir <DIR>` flag overrides the local package store root directory used when bootstrapping bundled packages and instantiating `ClientModuleSolver` for dependency resolution. The `--no-verify` flag (with visible alias `--ignore-checksum`) bypasses cryptographic SHA-256 checksum verification inside each test VM's `RuntimeOptions` when loading dependencies or native libraries.
+```text
+Running 3 test(s)...
+  PASS  MathTests::test_addition (0.4 ms)
+  PASS  MathTests::test_division (0.3 ms)
+  PASS  ParserTests::test_literals (1.1 ms)
+Test result: ok. 3 passed; 0 failed.
+```
 
-The `--jit <MODE>` flag accepts `off`, `tiered`, or `eager` and applies a global Cranelift JIT mode override both to `execute_build` during compilation and to each test's `RuntimeOptions` during execution. When `--jit` is omitted, each test function executes according to the JIT mode stamped into its compiled binary metadata by the profile.
+Run only tests matching a substring filter with Cranelift JIT disabled for deterministic debugging:
+
+```bash
+solix test ./my_project --filter MathTests --jit off
+```
+
+```text
+Running 2 test(s)...
+  PASS  MathTests::test_addition (0.5 ms)
+  PASS  MathTests::test_division (0.4 ms)
+Test result: ok. 2 passed; 0 failed.
+```
+
+---
 
 ## References
 

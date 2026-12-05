@@ -6,45 +6,46 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/info.rs`](../../../../crates/solix-toolchain/src/commands/info.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix info` subcommand is the toolchain's read-only introspection utility for inspecting compiled Solix artifacts, installed packages, and project workspaces. Rather than requiring developers to extract ZIP archives manually or decode binary headers to verify build profiles, cryptographic digests, or exported interfaces, `solix info` presents a unified diagnostic view across `.slxb` bytecode containers, `.slxp` (and legacy `.slxarc`) package archives, and project root directories containing `manifest.yaml`.
-
-Mechanically, `execute_info` resolves the positional `<TARGET>` by checking the local filesystem first and falling back to the [Package Registry](../store/registry.md) inside the active store directory. When the target exists on disk as a file, `solix info` also cross-references the registry by canonicalized path so that registered build profiles and original source directories appear alongside container metadata. Depending on whether the target resolves to a directory, a package archive, or a standalone [`.slxb` Bytecode Container](../../compilation/outputs/slxb_format.md), the command dispatches to project inspection, `SlxpPackage::inspect`, or `BinaryProgram::from_bytes`, and formats the result as a human-readable summary, structured JSON (`--json`), reconstructed `.slx` API headers (`--api`), or human-readable bytecode disassembly (`--disasm`).
+The `solix info` subcommand is the toolchain's read-only introspection utility for inspecting compiled `.slxb` bytecode containers, `.slxp` (and legacy `.slxarc`) package archives, project root directories containing `manifest.yaml`, and installed local-store packages. It renders human-readable summaries, structured JSON, reconstructed public `.slx` API headers, or register-level bytecode disassembly.
 
 > [!NOTE]
-> For the binary wire layout of `.slxb` sections decoded by `solix info`, see [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md). For how `solix info` verifies cached extraction state under `~/.solix/cache/`, see [Package Cache](../store/package_cache.md).
+> For the binary wire layout decoded by `solix info`, see [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md). For cached extraction verification under `~/.solix/cache/`, see [Package Cache](../store/package_cache.md).
 
-## Synopsis & Target Resolution
+## Synopsis
 
 ```bash
-solix info <TARGET> [-o, --output <PATH>] [--json] [--api] [--disasm] [--pkg-dir <DIR>]
+solix info <TARGET> [OPTIONS]
 ```
 
-The required `<TARGET>` argument accepts a filesystem path to a `.slxb` binary, a `.slxp` or `.slxarc` package archive, a project root directory, or an installed package specifier (`<name>` or `<name>@<version>`). When `<TARGET>` does not exist on the filesystem, `solix info` loads or synchronizes `registry.json` from the store root—defaulting to `~/.solix/` or overridden via `--pkg-dir <DIR>`—and looks up the package record to locate its installed `artifact_path`. If neither a matching file nor a registered package exists, the command aborts with an error naming both the missing target and the searched store directory.
+## Options & Flags
 
-When `<TARGET>` resolves to a directory, `execute_project_dir_info` explicitly rejects `build` or `stage` directories to prevent inspecting transient intermediate outputs; callers must point `<TARGET>` at the project root containing `manifest.yaml` (or `manifest.toml`) instead. For valid project directories, `solix info` parses the manifest, resolves every declared profile (`release`, `debug`, `test`, or custom profiles) with its optimization level, inlining threshold, expanded target platforms, entrypoint, static-link flag, sources, dependencies, and native libraries, and scans `build/<profile>/` for any compiled `.slxp`, `.slxarc`, or `.slxb` artifacts.
+Positional arguments:
+- `<TARGET>`: Required path to a `.slxb` binary, `.slxp`/`.slxarc` archive, project root directory, or installed package specifier (`<name>` or `<name>@<version>`).
 
-## Inspection Modes & Output Flags
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `-o`, `--output` | `<PATH>` | `stdout` | Redirect rendered inspection output to a file (creating parent directories automatically). |
+| `--json` | flag | `false` | Emit untruncated inspection metadata as pretty-printed JSON. |
+| `--api` | flag | `false` | Reconstruct and print the public Solix API interface source (`.slx`) from embedded export metadata. |
+| `--disasm` | flag | `false` | Disassemble bytecode instructions for the `.slxb` binary or all binaries inside a `.slxp` archive. |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory queried for installed package lookups. |
 
-By default, `solix info` writes a formatted text summary to standard output. For `.slxb` binaries, `format_info_summary` prints the file size, full SHA-256 digest, `Symbol Identity` (`<package_with_colons>#<16-char-sha256-prefix>`), package name and version, target kind, build profile, static space size, native shared library SHA-256 checksums, declared classes (instance size and vtable slot count), compiled functions (parameter count, register count, instruction count), and the export manifest. For `.slxp` and `.slxarc` archives, `format_slxarc_info_summary` additionally reports bundled platforms under `bin/` and `lib/`, supported platforms from the manifest, `main` and `test` entry points, archive file entries with uncompressed and compressed sizes, and whether the archive's extracted binary in `~/.solix/cache/` matches the archive's SHA-256 digest.
+## Behavioral Workflow
 
-Passing `--json` switches any of the three target kinds (`.slxb`, `.slxp`/`.slxarc`, or project directory) to pretty-printed JSON output suitable for CI scripts and build automation. The JSON schema preserves exact byte sizes, SHA-256 digests, symbol identities, manifest structures, contained file entries, and per-binary function/class counts without truncation.
-
-Passing `--api` reconstructs the public Solix interface source (`.slx`) from each binary's embedded `export_manifest.api_header`, falling back to `extract_api_manifest` and `manifest_to_source` when a binary does not carry a pre-rendered header. This mode is useful for auditing the exact public surface exposed by a dependency without inspecting its implementation sources. See [`SLXAST01` Metadata](../../compilation/outputs/slxast_metadata.md) for how embedded export ASTs and API manifests are generated during compilation.
-
-Passing `--disasm` invokes `disassemble_program` on the decoded `.slxb` binary (or across every contained binary in a `.slxp` archive), printing register-level bytecode instructions, constant pool indices, and function headers. The exact mnemonic syntax and instruction formatting rules are specified in [`.slxasm` Disassembly](../../compilation/outputs/slxasm_disassembly.md).
-
-Passing `-o <PATH>` or `--output <PATH>` redirects the selected output (summary text, JSON, reconstructed API, or disassembly) to a file on disk instead of standard output, creating any missing parent directories automatically and printing a confirmation line (`Info written to <PATH>`).
+1. **Target Resolution:** Checks the local filesystem first; when `<TARGET>` is a file, cross-references `registry.json` by canonical path to include registered build profiles and source directories. If `<TARGET>` does not exist on disk, loads or synchronizes [Package Registry](../store/registry.md) under `--pkg-dir` (or `~/.solix/packages/`) and resolves the matching `artifact_path`.
+2. **Directory Guard & Mode Dispatch:** When `<TARGET>` is a directory, `build` and `stage` subdirectories are explicitly rejected to avoid inspecting transient intermediates; valid project roots parse `manifest.yaml`, resolve every profile, and list compiled artifacts under `build/<profile>/`. For `.slxb` containers, reports file size, full SHA-256 digest, `Symbol Identity` (`<package>::#<16-char-sha256-prefix>`), target kind, profile, static space size, native checksums, declared classes, compiled functions, and export manifest. For `.slxp`/`.slxarc` archives, additionally lists bundled platforms, entrypoints, archive entries with compressed/uncompressed sizes, and cache SHA-256 sync status.
+3. **Output Formatting & Exit Codes:** Applies `--json`, `--api` (using `export_manifest.api_header` with fallback to `extract_api_manifest`), or `--disasm` (`disassemble_program`). Writes to `-o <PATH>` (printing `Info written to <PATH>`) or `stdout`. Exits `0` on success and non-zero if the target cannot be resolved, is a disallowed transient directory, or fails container decoding.
 
 > [!TIP]
-> When auditing a newly built library package before publishing, combine `--api` and `--output` (`solix info build/release/mylib.slxp --api -o api_preview.slx`) to review the exact public declarations that downstream dependents will import.
+> Combine `--api` and `-o` (`solix info build/release/mylib.slxp --api -o api_preview.slx`) before publishing a library to audit the exact public declarations exposed to downstream importers.
 
 ## Usage Examples
 
-Inspecting a compiled `.slxb` executable prints its identity, class layouts, and function metrics directly to the terminal:
+Inspect a compiled `.slxb` executable container:
 
 ```bash
 solix info build/release/app.slxb
@@ -69,12 +70,32 @@ Static Space:     16 bytes
   • my_app::Main::main (params: 0, registers: 4, instructions: 12)
 ```
 
-To inspect an installed package from a custom store root as JSON or disassemble its bytecode, pass `--pkg-dir`, `--json`, or `--disasm`:
+Inspect an installed package from a custom store as JSON:
 
 ```bash
 solix info mylib@1.2.0 --pkg-dir /opt/solix-store --json
+```
+
+```json
+{
+  "package": "mylib",
+  "version": "1.2.0",
+  "kind": "package",
+  "sha256": "4a91e8c0..."
+}
+```
+
+Disassemble a debug binary and write `.slxasm` to disk:
+
+```bash
 solix info build/debug/app.slxb --disasm -o app.slxasm
 ```
+
+```text
+Info written to app.slxasm
+```
+
+---
 
 ## References
 

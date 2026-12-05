@@ -6,28 +6,58 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix init` subcommand initializes a declarative `manifest.yaml` inside an existing directory without creating or overwriting any `.slx` source files, test files, or `.gitignore` entries. Implemented in `execute_init` inside [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), it provides a lightweight migration path for turning an existing collection of Solix source files into a structured project compatible with `solix check`, `solix compile package`, `solix build`, and `solix add`.
-
-When invoked, `solix init` resolves the target directory (creating it via `create_dir_all` only if it does not yet exist on disk), checks whether a manifest file is already present, and writes a minimal `manifest.yaml` pre-populated with YAML anchors for `src` and the bundled `solix` standard library dependency, alongside `release` and `debug` build profiles targeting `Main::main`. Because it never touches `src/`, `tests/`, or `resources/`, developers can safely run `solix init` in directories that already contain hand-written source trees.
+The `solix init` subcommand initializes a declarative `manifest.yaml` inside an existing directory without creating or overwriting `.slx` sources, tests, or `.gitignore` files, turning an existing source directory into a structured project compatible with `solix check`, `solix build`, `solix test`, and `solix add`.
 
 > [!NOTE]
-> If you are starting a brand-new project from scratch and want starter `src/main.slx`, `tests/test_main.slx`, `.gitignore`, and optional native bridge templates, use [`solix new`](new.md) rather than `solix init`. For the full field reference of the generated file, see [Manifest Schema](../../compilation/project_config/manifest_schema.md).
+> To scaffold a brand-new project with starter `src/main.slx`, `tests/test_main.slx`, `.gitignore`, and optional native bridge templates, use [`solix new`](new.md). For the full schema of the generated manifest, see [Manifest Schema](../../compilation/project_config/manifest_schema.md).
 
-### Synopsis
+## Synopsis
 
 ```bash
-solix init [PATH] [--name <NAME>] [--force]
+solix init [PATH] [OPTIONS]
 ```
 
-## Argument & Flag Behavior
+## Options & Flags
 
-The optional positional `PATH` argument specifies the directory in which to create `manifest.yaml` and defaults to the current working directory (`.`). `execute_init` canonicalizes the path when the directory already exists, or creates the directory tree if it does not exist yet. Before writing anything, it calls `find_manifest_path` to check whether a manifest already exists in that directory; if one is found and `--force` is not set, `solix init` bails with an error instructing the user to pass `--force` to overwrite.
+Positional arguments:
+- `[PATH]`: Optional target directory to initialize (default: `.`; created if it does not yet exist).
 
-The `--name <NAME>` flag overrides the package identifier written under `configuration.name`. When `--name` is omitted, `solix init` derives the project name from the target directory's basename, falling back to `"solix_project"` if a basename cannot be extracted. Unlike `solix new`, `solix init` does not expose flags for custom descriptions, licenses, authors, or native bridges; instead, it emits fixed defaults (`version: "0.1.0"`, `description: "A Solix project"`, `license: "Apache-2.0"`, `authors: []`) together with the embedded standard library version returned by `default_bundled_solix_version()` and two profiles (`release` at `optimization_level: 3` targeting `all` platforms, and `debug` at `optimization_level: 0` targeting `host`).
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--name` | `<NAME>` | Directory basename (or `solix_project`) | Package identifier written under `configuration.name`. |
+| `--force` | flag | `false` | Overwrite an existing `manifest.yaml` (or legacy manifest) if one is already present. |
+
+## Behavioral Workflow
+
+1. **Directory & Collision Check:** Canonicalizes `[PATH]` if it exists or creates the directory tree via `create_dir_all`. Checks for an existing manifest via `find_manifest_path`; if present and `--force` is not set, aborts with a non-zero exit code instructing the user to pass `--force`.
+2. **Manifest Generation:** Derives the package name from `--name` or the directory basename (falling back to `"solix_project"`). Writes `manifest.yaml` with fixed metadata defaults (`version: "0.1.0"`, `description: "A Solix project"`, `license: "Apache-2.0"`, `authors: []`), YAML anchors for `src` and the bundled `solix` standard library dependency, and two profiles (`release` at `optimization_level: 3` targeting `all` platforms, and `debug` at `optimization_level: 0` targeting `host`, both targeting `Main::main`).
+3. **Non-Destructive Guarantee & Exit Codes:** Never creates or modifies files in `src/`, `tests/`, or `resources/`. Exits `0` once `manifest.yaml` is written, or non-zero on collision or filesystem I/O failure.
+
+## Usage Examples
+
+Initialize a manifest in the current directory using the folder name as the package identifier:
+
+```bash
+solix init
+```
+
+```text
+Initialized 'manifest.yaml' for project 'my_scripts' in '/path/to/my_scripts'
+```
+
+Initialize a directory with an explicit package name, overwriting an existing manifest:
+
+```bash
+solix init ./legacy_tool --name legacy_cli --force
+```
+
+```text
+Initialized 'manifest.yaml' for project 'legacy_cli' in '/path/to/legacy_tool'
+```
 
 ---
 

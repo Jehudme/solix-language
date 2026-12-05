@@ -6,39 +6,69 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/pkg.rs`](../../../../crates/solix-toolchain/src/commands/pkg.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix list` command inspects the local Solix package and binary store and renders a filtered, sorted inventory of all installed artifacts. Whether a developer needs a quick human-readable table of installed packages, target kinds, and SHA-256 digests, or a CI script needs machine-readable JSON metadata for downstream automation, `solix list` exposes the authoritative state of the local environment.
-
-Mechanically, `execute_list` in [`crates/solix-toolchain/src/commands/pkg.rs`](../../../../crates/solix-toolchain/src/commands/pkg.rs) resolves the target [Package Store](../store/package_store.md), ensures bundled first-party packages are bootstrapped via [Bundled Bootstrap](../store/bundled_bootstrap.md) (printing a non-fatal warning to `stderr` if auto-bootstrap fails), and loads or synchronizes [Local Registry](../store/registry.md). It normalizes container kinds (`slxb` and `binaries` to `"binaries"`, everything else to `"package"`), applies optional filter, profile, and kind predicates, sorts the resulting `PackageRecord` list, and formats the output either as a 10-column aligned table or as pretty-printed JSON.
+The `solix list` command reconciles and inspects the local Solix package and binary store, rendering a filtered, sorted inventory of installed artifacts as either a 10-column aligned table or untruncated machine-readable JSON.
 
 > [!NOTE]
-> Because `solix list` invokes `PackageRegistry::load_or_sync`, it reconciles `registry.json` with the actual contents of `~/.solix/packages/` before filtering and formatting, ensuring manually placed or removed store directories are accurately reflected.
+> `solix list` reconciles `registry.json` against the actual contents of `~/.solix/packages/` via `PackageRegistry::load_or_sync` before filtering and formatting, ensuring manually placed or deleted store directories are accurately reflected.
 
-If `-o, --output <PATH>` is provided, the formatted table or JSON document is written to disk (creating parent directories as needed); otherwise it is printed directly to `stdout`.
-
-## Synopsis & Output Formats
+## Synopsis
 
 ```bash
-solix list [-f, --filter <TEXT>] [--profile <PROFILE>] [-k, --kind <KIND>] [--sort <KEY>] [-r, --reverse] [--json] [-o, --output <PATH>] [--pkg-dir <DIR>]
+solix list [OPTIONS]
 ```
 
-In default human-readable mode, `solix list` prints a header line showing the resolved store directory path followed by a fixed-width table with ten columns: `NAME`, `VERSION`, `KIND` (`package` or `binaries`), `TARGET` (`executable` or `library`), `PROFILE`, `PLATFORMS` (comma-separated, defaulting to `universal` and truncated with `...` beyond 28 characters), `SIZE` (formatted in `B`, `KB`, or `MB`), `INSTALLED AT` (ISO-8601 timestamp), `SHA256` (first 12 hex characters followed by `...`), and `SOURCE` (origin project directory path or `-`). When no records match the active filters, it prints `  (no packages found)`.
+## Options & Flags
 
-In `--json` mode, `solix list --json` serializes the filtered and sorted `Vec<PackageRecord>` using `serde_json::to_string_pretty`. Each JSON object preserves the complete, untruncated `PackageRecord` fields—including full `sha256` digests, `size_bytes`, `installed_at_unix_secs`, `installed_at_iso8601`, `artifact_path`, `native_libraries`, `description`, `license`, `authors`, and `platforms`—making it suitable for programmatic consumption by build tools and IDE integrations.
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `-f`, `--filter` | `<TEXT>` | `None` | Case-insensitive substring filter matched against package `name` and `description`. |
+| `--profile` | `<PROFILE>` | `None` | Case-insensitive filter on `build_profile` (`debug`, `release`, `test`, or custom). |
+| `-k`, `--kind` | `<KIND>` | `None` | Filter by target kind (`executable`, `library`) or container kind (`binaries`/`slxb`, `package`). |
+| `--sort` | `<KEY>` | `name` | Sort key: `name` (then `version`), `version` (SemVer), `date` (install timestamp), `size` (bytes), or `profile`. |
+| `-r`, `--reverse` | flag | `false` | Reverse the active sort order. |
+| `--json` | flag | `false` | Serialize the filtered and sorted `Vec<PackageRecord>` as pretty-printed JSON with full SHA-256 digests and paths. |
+| `-o`, `--output` | `<PATH>` | `stdout` | Redirect table or JSON output to a file (creating parent directories automatically). |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory scanned by bootstrap and registry sync. |
 
-## Filtering, Sorting & Output Flags
+## Behavioral Workflow
 
-Three flags narrow the inventory returned by `solix list`. The `-f, --filter <TEXT>` flag performs a case-insensitive substring match against both `package.name` and `package.description`. The `--profile <PROFILE>` flag retains only records whose `build_profile` matches `<PROFILE>` case-insensitively (for example `debug`, `release`, or `test`). The `-k, --kind <KIND>` flag supports dual matching: if `<KIND>` parses as a `TargetKind` (`executable` or `library`), it filters by `package.target_kind`; otherwise it normalizes `binaries`/`slxb` to `"binaries"` and any other value to `"package"`, filtering by container `package.kind`.
-
-Ordering is controlled by `--sort <KEY>` and `-r, --reverse`. The `--sort` flag defaults to `"name"` (sorting lexicographically by `name`, then `version`) and also accepts `"version"` (semantic version comparison via `PackageVersion::parse`), `"date"` (ascending `installed_at_unix_secs`), `"size"` (ascending `size_bytes`), and `"profile"` (lexicographical `build_profile`). Passing `-r, --reverse` reverses the sorted vector regardless of which sort key was selected.
-
-The `-o, --output <PATH>` flag redirects the rendered table or JSON output to `<PATH>`, creating any missing parent directories and printing `Wrote package list to '<path>'` to `stdout`. The `--pkg-dir <DIR>` flag overrides the local package store directory scanned by `ensure_bundled_packages_installed` and `PackageRegistry::load_or_sync`.
+1. **Bootstrap & Sync:** Resolves the store directory (`--pkg-dir` or `~/.solix/packages/`), ensures bundled first-party packages are present (printing a non-fatal warning on `stderr` if auto-bootstrap fails), and loads/synchronizes `registry.json`.
+2. **Filter & Sort:** Normalizes container kinds (`slxb`/`binaries` -> `"binaries"`, others -> `"package"`), applies `--filter`, `--profile`, and `--kind` predicates, and sorts by `--sort` (inverting order if `-r`/`--reverse` is set).
+3. **Render & Exit Codes:** Formats either a 10-column table (`NAME`, `VERSION`, `KIND`, `TARGET`, `PROFILE`, `PLATFORMS`, `SIZE`, `INSTALLED AT`, `SHA256`, `SOURCE`; or `(no packages found)` when empty) or pretty JSON (`--json`). Writes to `-o <PATH>` (printing `Wrote package list to '<path>'`) or `stdout`, exiting `0` on success and non-zero on store read or output write failure.
 
 > [!TIP]
-> Combine `--json`, `--profile`, and `--output` (for example `solix list --profile release --json -o inventory.json`) to snapshot exact SHA-256 digests and artifact paths of installed release dependencies in CI pipelines.
+> Combine `--json`, `--profile`, and `--output` (`solix list --profile release --json -o inventory.json`) to snapshot exact SHA-256 digests and artifact paths of installed release dependencies in CI pipelines.
+
+## Usage Examples
+
+Display all locally installed packages sorted largest first:
+
+```bash
+solix list --sort size --reverse
+```
+
+```text
+Package Store: /home/user/.solix/packages
+NAME       VERSION  KIND     TARGET   PROFILE  PLATFORMS  SIZE     INSTALLED AT          SHA256           SOURCE
+solix      3.4.0    package  library  release  universal  412.5KB  2026-12-04T12:00:00Z  a1b2c3d4e5f6...  -
+mathkit    1.0.0    package  library  release  host       48.2KB   2026-12-04T12:05:12Z  9f8e7d6c5b4a...  /work/mathkit
+```
+
+Filter for release library packages and export untruncated JSON inventory to a file:
+
+```bash
+solix list --profile release --kind library --json -o inventory.json
+```
+
+```text
+Wrote package list to 'inventory.json'
+```
+
+---
 
 ## References
 
