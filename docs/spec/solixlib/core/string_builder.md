@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/core/StringBuilder.slx`](../../../../libraries/solixlib/src/core/StringBuilder.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,21 @@ Implemented in 100% pure Solix bytecode with zero native FFI calls, `StringBuild
 
 > [!IMPORTANT]
 > `StringBuilder` enforces a hard maximum buffer capacity of `1073741824` (`2^30`) characters. Requests to grow beyond `1073741824` are clamped to `1073741824`, and `append*` or `insert` calls whose length would exceed `1073741824 - this.count` silently return `this` without modifying the buffer.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `StringBuilder()` / `(int32)` / `(String)` / `(string)` | `StringBuilder` | — | Constructs a builder with default (`16`), custom capacity, or initial text. |
+| `ensure_capacity(int32 minimum_capacity)` | `void` | — | Grows backing `char[]` capacity (clamped to `2^30`). |
+| `length()` / `capacity()` / `clear()` | `int32` / `int32` / `void` | — | Queries character count or buffer capacity, or resets `length()` to `0`. |
+| `append(String \| string \| char[])` / `append_char` / `append_int` / `append_long` / `append_double` / `append_bool` | `StringBuilder` | — | Appends text or formatted primitives in place and returns `this`. |
+| `append_line()` / `append_line(String \| string)` | `StringBuilder` | — | Appends optional text followed by `'\n'` and returns `this`. |
+| `insert(int32 index, String \| string text)` | `StringBuilder` | — | Inserts text at `index` (clamped/no-op if out of bounds or exceeding max capacity). |
+| `delete_range(int32, int32)` / `remove(int32, int32)` | `StringBuilder` | — | Removes a character range in place and shifts remaining characters left. |
+| `replace(char old_character, char new_character)` / `reverse()` | `StringBuilder` | — | Replaces matching characters or reverses buffer contents in place. |
+| `char_at(int32 index)` / `set_char_at(int32 index, char character)` | `char` / `void` | `IndexOutOfBoundsException` | Reads or writes the character at `index`. |
+| `to_chars()` / `to_string()` | `char[]` / `String` | — | Copies the active slice into a new `char[]` or immutable `String`. |
 
 ## Constructors and Capacity Management
 

@@ -118,7 +118,7 @@ public class Main {
 
             List<String> loaded_lines = File::read_all_lines(target_path);
             int64 byte_size = File::get_size(target_path);
-            Console::printf("Read {0} lines ({1} bytes).\n", loaded_lines.count(), byte_size);
+            Console::printf("Read {0} lines ({1} bytes).\n", loaded_lines.size(), byte_size);
 
             File::delete(target_path);
         } catch (IOException io_error) {

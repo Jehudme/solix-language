@@ -7,11 +7,11 @@
 
 Generic declarations in Solix accept one or more descriptive type parameters inside angle brackets, such as `Pair<FirstType, SecondType>`. Rather than erasing type arguments to a universal base object at runtime, the Solix compiler monomorphizes every concrete instantiation (such as `Pair<string, int32>` or `List<int32>`) during compilation.
 
-Monomorphization preserves static type checking across fields, constructors, and method returns while emitting specialized bytecode without extra boxing allocations. By convention (`GL-0011`), Solix uses descriptive multi-character names like `FirstType` and `SecondType` instead of single-letter placeholders so generic signatures remain self-documenting.
+Monomorphization preserves static type checking across fields, constructors, and method returns while emitting specialized bytecode without extra boxing allocations. By convention, Solix uses descriptive multi-character names like `FirstType`, `SecondType`, and `ItemType` instead of single-letter placeholders so generic signatures remain self-documenting.
 
-## 2. Showcase: Custom Generic Class & `List<int32>`
+## 2. Showcase: Generic Class, Generic Method & `List<int32>`
 
-The example below defines a generic `Pair<FirstType, SecondType>` container and combines it with `solix.collections.List<int32>` from the standard library:
+The example below defines a generic `Pair<FirstType, SecondType>` container, a generic static method `pick_first<ItemType>(...)`, and combines both with `solix.collections.List<int32>` from the standard library:
 
 ```solix
 package guide.generics;
@@ -30,10 +30,15 @@ public class Pair<FirstType, SecondType> {
 }
 
 public class Main {
+    public static ItemType pick_first<ItemType>(ItemType primary_val, ItemType fallback_val) {
+        return primary_val;
+    }
+
     public static int32 main() {
         Pair<string, int32> score_entry = new Pair<string, int32>("Ada", 100);
+        int32 selected_score = Main::pick_first<int32>(score_entry.second, 0);
         List<int32> numbers = new List<int32>();
-        numbers.add(score_entry.second);
+        numbers.add(selected_score);
         Console::println(score_entry.first + ": " + numbers.get(0));
         return 0;
     }

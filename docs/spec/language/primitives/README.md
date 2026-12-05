@@ -6,72 +6,87 @@
 | **Architecture** | `language` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-common/src/types.rs`](../../../../crates/solix-common/src/types.rs), [`crates/solix-common/src/tokens.rs`](../../../../crates/solix-common/src/tokens.rs), [`crates/solix-compilation/src/phases/binder/type_resolver.rs`](../../../../crates/solix-compilation/src/phases/binder/type_resolver.rs), [`crates/solix-runtime/src/value/model.rs`](../../../../crates/solix-runtime/src/value/model.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The Solix primitives subsystem defines all `16` built-in value, unit, and aggregate types that form the foundation of the [Static Type System](../types.md) without requiring user-defined `class`, `interface`, or `enum` declarations. Solix partitions these built-ins along a strict value-versus-reference boundary: twelve machine-width scalar primitives—four signed two's complement integers ([`int8`](int8.md), [`int16`](int16.md), [`int32`](int32.md), [`int64`](int64.md)), four unsigned integers ([`uint8`](uint8.md), [`uint16`](uint16.md), [`uint32`](uint32.md), [`uint64`](uint64.md)), two IEEE-754 floating-point types ([`float32`](float32.md), [`float64`](float64.md)), [`bool`](bool.md), and [`char`](char.md)—live unboxed in 64-bit VM registers, copy by value, and can never hold `null`. Alongside them stand the zero-byte unit return type [`void`](void.md) and three built-in reference aggregates—[`string`](string.md), [`tuple`](tuple.md), and [`array`](array.md) (`Type[]`)—whose payloads live on the runtime `VirtualHeap`.
+The Solix primitives subsystem defines all `16` built-in value, unit, and aggregate types that form the foundation of the [Static Type System](../types.md) without requiring user-defined `class`, `interface`, or `enum` declarations. Solix partitions these built-ins along a strict value-versus-reference boundary: twelve machine-width scalar primitives—four signed two's complement integers ([`int8`](int8.md), [`int16`](int16.md), [`int32`](int32.md), [`int64`](int64.md)), four unsigned integers ([`uint8`](uint8.md), [`uint16`](uint16.md), [`uint32`](uint32.md), [`uint64`](uint64.md)), two IEEE-754 floating-point types ([`float32`](float32.md), [`float64`](float64.md)), [`bool`](bool.md), and [`char`](char.md)—are non-nullable value types copied by value with zero heap allocation or ARC overhead. Alongside them stand the zero-byte unit return type [`void`](void.md) and three built-in heap reference aggregates—[`string`](string.md), [`tuple`](tuple.md), and [`array`](array.md) (`Type[]`).
 
-Across the compiler front-end, primitive types connect [Lexical Grammar](../lexical.md) directly to semantic type checking and layout generation. The immutable `KEYWORDS` table in [`crates/solix-common/src/tokens.rs`](../../../../crates/solix-common/src/tokens.rs) reserves `14` primitive type keywords (`void`, `bool`, `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`, `float64`, `char`, `tuple`), while [`resolve_type_annotation`](../../../../crates/solix-compilation/src/phases/binder/type_resolver.rs) lowers both canonical keywords and C-family scalar aliases (`byte`, `short`, `int`, `long`, `ubyte`, `ushort`, `uint`, `ulong`, `float`, `double`), as well as `string` (`std.string`) and nested `Type[]` array annotations, into canonical [`Type`](../../../../crates/solix-common/src/types.rs) variants. During Pass 3 semantic analysis in the [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) stage, untyped literals infer default widths (`int32`, `int64`, `uint32`, `uint64`, `float64`, `char`, `bool`, `std.string`), narrow contextually when constant bounds fit the target scalar, widen strictly along lossless paths in `Type::is_widening_convertible_to`, and require explicit [`cast(expr, TargetType)`](../expressions/cast.md) conversions whenever precision or range could be lost.
+Fourteen primitive keywords (`void`, `bool`, `char`, `tuple`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`) are reserved globally in the [Lexical Grammar](../lexical.md), while `string` and C-family scalar aliases (`byte`, `short`, `int`, `long`, `ubyte`, `ushort`, `uint`, `ulong`, `float`, `double`) resolve contextually in type positions. Untyped numeric literals infer canonical default widths (`int32`, `int64`, `uint32`, `uint64`, `float64`), narrow contextually when constant bounds fit the expected scalar target, widen strictly along lossless paths documented in [Static Type System](../types.md), and require explicit [`cast(expr, TargetType)`](../expressions/cast.md) whenever precision or range could be lost.
 
 > [!IMPORTANT]
-> Scalar value primitives and `enum` types return `false` from `Type::is_reference_type()`: assigning `null` to any numeric, `bool`, or `char` binding fails statically with `E0203` (`TypeMismatch`), marking a scalar field `weak` triggers `E0229` (`InvalidWeakModifier`), and using `void` outside a callable return type triggers `E0254` (`VoidTypeNotAllowedHere`).
-
-During bytecode emission and virtual machine execution, primitive classification drives both memory compaction and [ARC Memory Management](../../runtime/memory/arc.md). Because scalar primitives carry no heap identity, the emitter omits `IncRef` and `DecRef` barriers for them, excludes them from `ClassLayout::reference_field_offsets`, and assigns each scalar an exact `field_type_tag` so `VirtualHeap` objects and typed `BlockTag::ArrayRef` arrays pack `1`-byte, `2`-byte, `4`-byte, and `8`-byte payloads compactly while sign- or zero-extending back into `Value::I32`, `Value::I64`, `Value::F64`, or `Value::Bool` registers in the [Runtime Value Model](../../runtime/execution/value_model.md). By contrast, `tuple` and `array` allocate ARC-tracked heap blocks (`BlockTag::Tuple` and `BlockTag::ArrayRef`), whereas `string` uses immutable `BlockTag::String` byte buffers managed outside GC reference-field tracing (`is_gc_managed_reference_type() == false`).
+> Scalar primitives are strictly non-nullable: assigning `null` fails with `E0203` (`TypeMismatch`), marking a scalar field `weak` fails with `E0229` (`InvalidWeakModifier`), using a scalar in `instanceof` fails with `E0270` (`InvalidTypeForInstanceOf`), and using `void` outside a callable return type fails with `E0254` (`VoidTypeNotAllowedHere`).
 
 > [!NOTE]
-> Implicit numeric widening never permits lossy integer-to-float or cross-sign narrowing transitions: `int64` and `uint64` cannot implicitly widen to `float64` (which preserves only 53 significand bits), and `int32` cannot implicitly widen to `float32` (24 significand bits). All such conversions require an explicit `cast(expr, TargetType)` expression.
+> **Compiler & Runtime Lowering:** Type-annotation resolution, contextual literal narrowing, and widening checks are detailed in [Binder Type Resolver](../../compilation/pipeline/binder/type_resolver.md) and [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md). Unboxed 64-bit register encoding, packed heap field/array storage, ARC omission for scalars, and runtime traps are specified in the [Runtime Value Model](../../runtime/execution/value_model.md), [Object Layout](../../runtime/memory/object_layout.md), [ARC Memory Management](../../runtime/memory/arc.md), and [Runtime Traps](../../runtime/errors/runtime_traps.md).
 
 ## Built-In Primitive Types
 
-| Primitive | Description | Width | Range / Form |
-| :--- | :--- | :--- | :--- |
-| [int8](int8.md) | Signed 8-bit two's complement integer | 1 byte | `-128 ..= 127` |
-| [int16](int16.md) | Signed 16-bit two's complement integer | 2 bytes | `-32_768 ..= 32_767` |
-| [int32](int32.md) | Signed 32-bit two's complement integer | 4 bytes | `-2_147_483_648 ..= 2_147_483_647` |
-| [int64](int64.md) | Signed 64-bit two's complement integer | 8 bytes | `-2^63 ..= 2^63 - 1` |
-| [uint8](uint8.md) | Unsigned 8-bit byte integer | 1 byte | `0 ..= 255` |
-| [uint16](uint16.md) | Unsigned 16-bit integer | 2 bytes | `0 ..= 65_535` |
-| [uint32](uint32.md) | Unsigned 32-bit integer | 4 bytes | `0 ..= 4_294_967_295` |
-| [uint64](uint64.md) | Unsigned 64-bit integer | 8 bytes | `0 ..= 2^64 - 1` |
-| [float32](float32.md) | Single-precision IEEE-754 float | 4 bytes | `±3.4028235e38` |
-| [float64](float64.md) | Double-precision IEEE-754 float | 8 bytes | `±1.7976931348623157e308` |
-| [bool](bool.md) | Boolean truth value | 1 byte | `true` or `false` |
-| [char](char.md) | 8-bit ASCII character scalar | 1 byte | Single-quoted literal `'A'` |
-| [string](string.md) | Immutable UTF-8 heap string | Heap reference (`BlockTag::String`) | Quoted literal `"..."` |
-| [tuple](tuple.md) | First-class heterogeneous tuple | 8-byte ARC handle (`BlockTag::Tuple`) | `(first, second)` or `tuple<...>` |
-| [void](void.md) | Unit / empty callable return type | 0 bytes | Return type only (not instantiable) |
-| [array](array.md) | Homogeneous heap-allocated array (`Type[]`) | ARC reference (`BlockTag::ArrayRef`) | `[first, second]` or `new Type[len]` |
+| Primitive | C-Alias | Kind | Width (`sizeof`) | Range / Form | `default(...)` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`int8`](int8.md) | `byte` | Signed scalar | `1` byte | `-128 ..= 127` | `0` |
+| [`int16`](int16.md) | `short` | Signed scalar | `2` bytes | `-32_768 ..= 32_767` | `0` |
+| [`int32`](int32.md) | `int` | Signed scalar | `4` bytes | `-2_147_483_648 ..= 2_147_483_647` | `0` |
+| [`int64`](int64.md) | `long` | Signed scalar | `8` bytes | `-9_223_372_036_854_775_808 ..= 9_223_372_036_854_775_807` | `0` |
+| [`uint8`](uint8.md) | `ubyte` | Unsigned scalar | `1` byte | `0 ..= 255` | `0` |
+| [`uint16`](uint16.md) | `ushort` | Unsigned scalar | `2` bytes | `0 ..= 65_535` | `0` |
+| [`uint32`](uint32.md) | `uint` | Unsigned scalar | `4` bytes | `0 ..= 4_294_967_295` | `0` |
+| [`uint64`](uint64.md) | `ulong` | Unsigned scalar | `8` bytes | `0 ..= 18_446_744_073_709_551_615` | `0` |
+| [`float32`](float32.md) | `float` | IEEE-754 scalar | `4` bytes | Single precision (`±3.4028235e38`, 24-bit significand) | `0.0` |
+| [`float64`](float64.md) | `double` | IEEE-754 scalar | `8` bytes | Double precision (`±1.7976931348623157e308`, 53-bit significand) | `0.0` |
+| [`bool`](bool.md) | — | Boolean scalar | `1` byte | `true` or `false` | `false` |
+| [`char`](char.md) | — | ASCII char scalar | `1` byte | Single-quoted `'A'` (`0x00 ..= 0xFF`) | `'\0'` |
+| [`string`](string.md) | — | Immutable UTF-8 ref | Heap ref | Double-quoted `"..."` (`std.string`) | `null` |
+| [`tuple`](tuple.md) | — | Heterogeneous ref | `8`-byte handle | `(first, second)` or `tuple<...>` | `null` |
+| [`array`](array.md) | — | Homogeneous ref | Heap ref | `Type[]`, `[a, b]`, or `new Type[len]` | `null` |
+| [`void`](void.md) | — | Unit return type | `0` bytes | Return type only (not instantiable) | *(disallowed)* |
+
+## Shared Integer Literal Grammar & Universal Scalar Rules
+
+All eight integer primitives (`int8`..`int64`, `uint8`..`uint64`) share one literal grammar and one set of lexical, modifier, and ARC contracts—avoiding repetition across the individual integer pages:
+
+```ebnf
+signed_int_lit   ::= [ "-" ] integer_literal ;
+integer_literal  ::= decimal_lit | hex_lit | binary_lit ;
+decimal_lit      ::= ( "0" | NON_ZERO_DIGIT { DIGIT | "_" } ) [ "L" | "l" ] ;
+hex_lit          ::= "0" ( "x" | "X" ) HEX_DIGIT { HEX_DIGIT | "_" } [ "L" | "l" ] ;
+binary_lit       ::= "0" ( "b" | "B" ) ( "0" | "1" ) { "0" | "1" | "_" } [ "L" | "l" ] ;
+```
+
+- **Lexical & Parsing Diagnostics:** Missing hex/binary digits emit `E0014`/`E0015`; leading-zero multi-digit decimals (e.g., `07`) emit `E0016`; leading, trailing, or consecutive `_` separators emit `E0017`; values exceeding `2^64 - 1` emit `E0150` (`IntegerLiteralOverflow`). Type-position syntax errors emit `E0105`, `E0110`, `E0157`, or `E0169`.
+- **Context & Modifiers:** Integer types are valid in variables, fields, parameters, return types, `alias` targets, generics, arrays, tuples, `switch` cases, array lengths/subscripts, `sizeof`, `default`, and `cast`. Local integer variables permit only `const` (`E0117` rejects other modifiers; `E0287` requires a constant initializer; `E0210` forbids mutation). Class fields accept one visibility modifier (`E0172`/`E0173`), `static`, `const`, and `extern` (`E0154` forbids initializers on `extern`), and reject `weak` (`E0229`). Only `int32` and `void` are valid `main()` return types (`E0243`). Reading an uninitialized local triggers `E0272`. Throwing or catching a primitive fails with `E0316`/`E0315`.
+- **Operators, Wrapping & Runtime Traps:** All integer types support `+`, `-`, `*`, `/`, `%`, unary `+`/`-`/`~`/`++`/`--`, bitwise `&`/`|`/`^`/`<<`/`>>` (`E0288` on non-integers; bitwise results preserve the left operand's type), and comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while rejecting logical `!` and non-`bool` conditions (`E0203`/`E0249`). `enum` variants assign implicitly to any integer type. Arithmetic wraps in two's complement; integer `/` or `%` by `0` traps with `R0003` (`DivideByZero`); negative shift counts trap with `R0026` (`InvalidOperand`); incompatible runtime casts trap with `R0006` (`InvalidCast`).
+- **ARC Guarantee:** All integer scalars copy by value, hold no heap identity, emit zero ARC retain/release barriers, and are never traced by the cycle collector.
 
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Primitive `int8`](int8.md) — Normative specification for 1-byte signed two's complement integers (`-128 ..= 127`).
-- [Primitive `int16`](int16.md) — Normative specification for 2-byte signed two's complement integers (`-32_768 ..= 32_767`).
+- [Primitive `int8`](int8.md) — Normative specification for 1-byte signed integers (`-128 ..= 127`).
+- [Primitive `int16`](int16.md) — Normative specification for 2-byte signed integers (`-32_768 ..= 32_767`).
 - [Primitive `int32`](int32.md) — Normative specification for 4-byte signed integers, default integer literals, and `main()` return values.
-- [Primitive `int64`](int64.md) — Normative specification for 8-byte signed integers and extended 64-bit register arithmetic.
-- [Primitive `uint8`](uint8.md) — Normative specification for 1-byte unsigned byte integers.
-- [Primitive `uint16`](uint16.md) — Normative specification for 2-byte unsigned integers.
-- [Primitive `uint32`](uint32.md) — Normative specification for 4-byte unsigned integers.
-- [Primitive `uint64`](uint64.md) — Normative specification for 8-byte unsigned integers.
+- [Primitive `int64`](int64.md) — Normative specification for 8-byte signed integers and 64-bit integer arithmetic.
+- [Primitive `uint8`](uint8.md) — Normative specification for 1-byte unsigned integers (`0 ..= 255`).
+- [Primitive `uint16`](uint16.md) — Normative specification for 2-byte unsigned integers (`0 ..= 65_535`).
+- [Primitive `uint32`](uint32.md) — Normative specification for 4-byte unsigned integers (`0 ..= 4_294_967_295`).
+- [Primitive `uint64`](uint64.md) — Normative specification for 8-byte unsigned integers (`0 ..= 2^64 - 1`).
 - [Primitive `float32`](float32.md) — Normative specification for single-precision IEEE-754 floating-point scalars.
 - [Primitive `float64`](float64.md) — Normative specification for double-precision IEEE-754 floating-point scalars.
 - [Primitive `bool`](bool.md) — Normative specification for boolean truth scalars required by conditional control flow.
 - [Primitive `char`](char.md) — Normative specification for single-byte character scalars and escape literals.
-- [Primitive `string`](string.md) — Normative specification for immutable UTF-8 heap strings backed by `std.string`.
+- [Primitive `string`](string.md) — Normative specification for immutable UTF-8 heap strings.
 - [Primitive `tuple`](tuple.md) — Normative specification for structural and dynamic heterogeneous tuples.
 - [Primitive `void`](void.md) — Normative specification for the zero-byte unit callable return type.
 - [Primitive `array`](array.md) — Normative specification for fixed-length homogeneous multidimensional heap arrays.
-- [Static Type System](../types.md) — Defines how primitives compose with nominal classes, interfaces, enums, generics, and callable pointers.
-- [Binder Type Resolver](../../compilation/pipeline/binder/type_resolver.md) — Documents AST `TypeAnnotation` resolution into `PrimitiveKind` and `Type` variants.
-- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Details literal inference, contextual narrowing, widening rules, and operator type checking.
-- [Runtime Value Model](../../runtime/execution/value_model.md) — Specifies the tagged 64-bit `Value` register layout and NaN-boxed storage encoding.
+- [Static Type System](../types.md) — Defines widening matrices, binary promotion priority, subtyping, and variance.
+- [Binder Type Resolver](../../compilation/pipeline/binder/type_resolver.md) — Documents AST type resolution into canonical primitives and aliases.
+- [Binder Type Checking](../../compilation/pipeline/binder/type_checking.md) — Details literal inference, contextual narrowing, and operator type checking.
+- [Runtime Value Model](../../runtime/execution/value_model.md) — Specifies tagged 64-bit VM value storage.
 
 ### Used By / Referenced From
 - [Language Specs Index](../README.md) — Links to this directory as one of the six normative language specification categories.
 - [Language Architecture](../../../architecture/language.md) — Summarizes the scalar-versus-reference primitive partition within the overall language pipeline.
-- [Static Type System](../types.md) — Delegates concrete scalar bit widths, literal ranges, and representation details to the primitives subtree.
+- [Static Type System](../types.md) — Delegates concrete scalar bit widths, literal ranges, and type semantics to the primitives subtree.
 - [Lexical Grammar](../lexical.md) — Connects reserved primitive keywords and literal tokenization to each primitive type's semantics.
 - [Variables & Types Guide](../../../guide/04_variables_and_types.md) — Directs tutorial readers here for exhaustive type ranges and storage semantics.

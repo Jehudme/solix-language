@@ -6,42 +6,60 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/dap.rs`](../../../../crates/solix-toolchain/src/commands/dap.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix dap` subcommand launches the Solix Debug Adapter Protocol (DAP) server, enabling interactive source-level debugging in VS Code and other DAP-compliant clients. Through `solix_dap`, debuggers can set line breakpoints, step through Solix statements (`next`, `stepIn`, `stepOut`), inspect call-stack frames and local register bindings, traverse ARC heap objects, and evaluate Watch expressions against a live virtual machine session.
-
-Mechanically, `execute_dap` resolves the optional workspace root directory `[PATH]`, initializes a Tokio async runtime, and delegates to `solix_dap::run_dap_server(args.port, root_path)`. Depending on whether `--port` is supplied, the adapter communicates either over standard input/output (`--stdio`, the default for local editor-managed debug sessions) or binds a TCP listener for remote debugger attachments.
+The `solix dap` subcommand starts the Solix Debug Adapter Protocol (DAP) server over stdio or TCP, enabling interactive source-level debugging—line/conditional/hit-count/logpoint breakpoints, statement stepping, call-stack inspection, ARC object traversal, and Watch expression evaluation—in VS Code and other DAP-compliant IDEs.
 
 > [!NOTE]
-> `solix dap` is intended to be spawned by IDE debug extensions (such as the Solix VS Code extension) rather than invoked manually. For the full DAP request lifecycle, launch configuration schema, and VM debug hook integration, see [DAP Protocol Index](../services/dap/README.md).
+> `solix dap` is spawned automatically by IDE debug extensions rather than invoked manually. For the full DAP lifecycle, launch schema, and VM debug hook protocol, see [DAP Protocol Index](../services/dap/README.md).
 
-## Synopsis & Transport Flags
+## Synopsis
 
 ```bash
-solix dap [--stdio] [--port <PORT>] [PATH]
+solix dap [PATH] [OPTIONS]
 ```
 
-The `--stdio` flag selects standard input/output transport for DAP JSON messages and defaults to `true`. Passing `--stdio` explicitly is supported for compatibility with IDE debug adapter configurations.
+## Options & Flags
 
-The `--port <PORT>` flag switches the adapter from stdio transport to a TCP server listening on the specified 16-bit port (`u16`), enabling remote or out-of-process debugger connections when an editor attaches over a socket rather than piping stdin/stdout.
+Positional arguments:
+- `[PATH]`: Optional project root directory used to resolve relative source paths and `manifest.yaml` (default: `.`, resolved via `std::env::current_dir()`).
 
-The optional `[PATH]` positional argument specifies the project root directory and defaults to `.` (the current working directory). When `[PATH]` is empty or `"."`, `execute_dap` resolves `std::env::current_dir()` before starting `solix_dap::run_dap_server` so relative source paths and `manifest.yaml` lookups resolve against the active project.
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--stdio` | flag | `true` | Communicate using DAP Content-Length framed JSON over `stdin`/`stdout`. |
+| `--port` | `<u16>` | `None` | Switch from stdio transport to a TCP listener bound on `127.0.0.1:<PORT>` for socket-based or remote debugger clients. |
+
+## Behavioral Workflow
+
+1. **Root Resolution & Runtime Startup:** Resolves `[PATH]` to a canonical workspace root directory, constructs a Tokio async runtime, and invokes `solix_dap::run_dap_server(args.port, root_path)`.
+2. **Transport Selection:** When `--port` is omitted, serves DAP JSON frames over `stdin`/`stdout`. When `--port <PORT>` is provided, binds a TCP listener on the specified port and accepts client connections (which is how the VS Code extension connects via `DebugAdapterServer`).
+3. **Session Termination & Exit Codes:** Terminates cleanly with exit code `0` upon receiving a DAP `disconnect` or `terminate` sequence (or EOF on stdio), and exits non-zero if binding the TCP port or initializing the async runtime fails.
 
 ## Usage Examples
 
-Standard local debug adapter launch used by IDE extensions over stdio:
+Launch the debug adapter over stdio transport:
 
 ```bash
 solix dap --stdio
 ```
 
-Launching the debug adapter as a TCP listener for remote client attachment:
+```text
+(Reads Content-Length framed DAP requests on stdin and emits responses/events on stdout)
+```
+
+Launch the debug adapter listening on a local TCP port for an external IDE client:
 
 ```bash
-solix dap --port 4711 /path/to/project
+solix dap /path/to/project --port 4711
 ```
+
+```text
+Solix DAP server listening on 127.0.0.1:4711
+```
+
+---
 
 ## References
 

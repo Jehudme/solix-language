@@ -78,10 +78,10 @@ public class Main {
         int8[] scratch_bytes = new int8[4];
         generator.next_bytes(scratch_bytes);
 
-        Console::write_line("Roll [1, 7): " + String::from_int32(roll_value));
-        Console::write_line("Unit float64: " + String::from_float64(unit_sample));
-        Console::write_line("Coin flip: " + String::from_bool(coin_flip));
-        Console::write_line("Filled bytes: " + String::from_int32(scratch_bytes.length));
+        Console::println("Roll [1, 7): " + String::from_int32(roll_value));
+        Console::println("Unit float64: " + String::from_float64(unit_sample));
+        Console::println("Coin flip: " + String::from_bool(coin_flip));
+        Console::println("Filled bytes: " + String::from_int32(scratch_bytes.length));
         return 0;
     }
 }

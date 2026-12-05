@@ -60,8 +60,8 @@ public class Main {
         String hex_output = Hex::encode(payload_bytes);
         int8[] decoded_bytes = Hex::decode(hex_output);
 
-        Console::write_line("Hex: " + hex_output);
-        Console::write_line("Decoded length: " + String::from_int32(decoded_bytes.length));
+        Console::println("Hex: " + hex_output);
+        Console::println("Decoded length: " + String::from_int32(decoded_bytes.length));
         return 0;
     }
 }

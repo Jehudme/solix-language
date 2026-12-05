@@ -19,6 +19,23 @@ Running under Python's standard `unittest` framework, the suite imports modules 
 
 By co-locating unit tests for documentation generation, release-train version calculation, native archive security, and benchmark rendering in one fast-running suite, CI catches regressions in repository automation before those scripts ever run against live pull requests or release tags.
 
+## Local Invocation & Test Suites
+
+CI executes all Python governance, scaffold, and bindgen unit tests together via standard library `unittest` discovery, or individual classes can be targeted locally during script development:
+
+```bash
+# Run the full Python governance, wiki, scaffold, and bindgen test suite (CI command)
+python3 -m unittest discover -s scripts/tests -v
+
+# Run only governance & docs unit tests
+python3 -m unittest scripts/tests/test_governance_and_docs.py -v
+```
+
+| Exit Code | Condition |
+| :--- | :--- |
+| `0` | All discovered `unittest` test cases passed (or were skipped cleanly, e.g., CLI matrix without a compiled binary). |
+| `1` | One or more assertions or regressions failed. |
+
 ## Risk Audit, Coverage, and Release-Note Assertions
 
 `PrRiskAuditTests` validates the non-blocking risk classification contract implemented by `pr_risk_audit.py`. It confirms that clean feature file paths produce zero risk alerts and exit with status `0`, that all four risk tiers (`CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` / `INFO` equivalents defined in `pr_risk_audit`) classify sensitive paths accurately, and that CLI invocations always exit `0` even when protected `CODEOWNERS` paths are modified, including writing formatted reports when `--step-summary` is enabled.

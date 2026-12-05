@@ -21,6 +21,22 @@ Every phase communicates exclusively through `CompilationContext`, reading upstr
 
 `CompilationPipeline` provides pre-configured constructors in [`pipeline.rs`](../../../../crates/solix-compilation/src/pipeline.rs) that assemble the exact phase ordering required by each consumer:
 
+```mermaid
+flowchart LR
+    Src["Source Buffers & manifest.yaml"] --> Dep["Phase 0: DependencyResolutionPhase"]
+    Src -. "lsp() / syntax_only()" .-> Lex["Phase 1: LexerPhase (Rayon)"]
+    Dep --> Lex
+    Lex --> Parse["Phase 2: ParserPhase (+ extern import)"]
+    Parse --> Bind["Phase 3: BinderPhase (Passes 1-3)"]
+    Bind -- "check() / lsp() exit" --> OutCheck["BindingArtifacts & Diagnostics"]
+    Bind -- "debug / test" --> Emit["Phase 5: EmitterPhase"]
+    Bind -- "standard() / release" --> Inline["Phase 4: AstInlinerPhase"]
+    Inline --> Emit
+    Emit -- "debug / test exit" --> OutDebug[".slxb (+ optional .slxasm)"]
+    Emit -- "standard() / release" --> Opt["Phase 6: BytecodeOptimizerPhase"]
+    Opt --> OutRel["Optimized .slxb (+ SLXAST01)"]
+```
+
 | Profile Constructor | Target Consumer | Ordered Phase Sequence |
 | :--- | :--- | :--- |
 | `CompilationPipeline::standard()` | Release builds | `DependencyResolutionPhase` -> `LexerPhase` -> `ParserPhase` -> `BinderPhase` -> `AstInlinerPhase` -> `EmitterPhase` -> `BytecodeOptimizerPhase` |

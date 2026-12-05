@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/net/HttpClient.slx`](../../../../libraries/solixlib/src/net/HttpClient.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -19,21 +19,93 @@ On the response path, `HttpClient` reads 16,384-byte chunks until either the dec
 > [!WARNING]
 > `HttpClient` supports `http://` URLs only. Passing an `https://` URL throws a catchable `[E0333] NetworkException` (`"Unsupported URL scheme 'https://' in HttpClient: TLS transport is not yet available"`) rather than silently downgrading encrypted requests to plaintext HTTP.
 
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `HttpResponse.status_code` | `int32` | — | Parsed HTTP numeric status code (`0` if raw response lacked `\r\n\r\n`). |
+| `HttpResponse.reason_phrase` | `String` | — | HTTP status reason phrase (normalized from `null` to `""`). |
+| `HttpResponse.headers` | `HashMap<String, String>` | — | Response headers keyed by lowercased header name. |
+| `HttpResponse.body` | `String` | — | Decoded UTF-8 response body text (normalized from `null` to `""`). |
+| `HttpResponse(int32, String, HashMap<String, String>, String)` | `HttpResponse` | — | Constructs a response, normalizing `null` fields to empty defaults. |
+| `HttpResponse.is_ok()` | `bool` | — | Returns `true` when `status_code >= 200 && status_code < 300`. |
+| `HttpResponse.get_header(string \| String header_name)` | `String` | — | Case-insensitive header lookup; returns `null` if absent or `null` input. |
+| `HttpClient::get(string \| String url)` | `String` | `NetworkException` (`[E0333]`), `R0015` | Sends a `GET` request and returns `response.body` directly. |
+| `HttpClient::get_response(string \| String url)` | `HttpResponse` | `NetworkException` (`[E0333]`), `R0015` | Sends a `GET` request and returns the full `HttpResponse`. |
+| `HttpClient::post(string \| String url, string \| String body)` | `HttpResponse` | `NetworkException` (`[E0333]`), `R0015` | Sends a `POST` request with a UTF-8 body and returns `HttpResponse`. |
+| `HttpClient::put(string \| String url, string \| String body)` | `HttpResponse` | `NetworkException` (`[E0333]`), `R0015` | Sends a `PUT` request with a UTF-8 body and returns `HttpResponse`. |
+| `HttpClient::delete(string \| String url)` | `HttpResponse` | `NetworkException` (`[E0333]`), `R0015` | Sends a `DELETE` request with no body and returns `HttpResponse`. |
+| `HttpClient::request(string method, string url)` | `HttpResponse` | `NetworkException` (`[E0333]`), `R0015` | Sends a custom HTTP verb request without a body and returns `HttpResponse`. |
+| `HttpClient::request(string method, string url, string body)` | `HttpResponse` | `NetworkException` (`[E0333]`), `R0015` | Sends a custom HTTP verb request with a body and returns `HttpResponse`. |
+| `HttpClient::request(String method, String url, String body, HashMap<String, String> custom_headers)` | `HttpResponse` | `NetworkException` (`[E0333]`), `R0015` | Canonical HTTP/1.1 request entry point supporting custom headers and returns `HttpResponse`. |
+
 ## `HttpResponse` Data Model and Header Lookup
 
-`HttpResponse` stores four public fields: `public int32 status_code`, `public String reason_phrase`, `public HashMap<String, String> headers`, and `public String body`. Its constructor `HttpResponse(int32 initial_status, String initial_reason, HashMap<String, String> initial_headers, String initial_body)` assigns `status_code` directly and normalizes `null` `initial_reason`, `initial_headers`, and `initial_body` values to `new String("")`, `new HashMap<String, String>()`, and `new String("")`, respectively. Under ARC, `HttpResponse` requires no custom destructor because all four fields are either scalar values or managed references.
+```solix
+public class HttpResponse {
+    public int32 status_code;
+    public String reason_phrase;
+    public HashMap<String, String> headers;
+    public String body;
 
-Two instance methods simplify response inspection. `public bool is_ok()` returns `true` when `this.status_code >= 200 && this.status_code < 300`. `public String get_header(string header_name)` and `public String get_header(String header_name)` perform case-insensitive lookups by lowercasing `header_name` (`header_name.to_lower()`) against `this.headers`, returning `null` if `header_name == null`, `this.headers == null`, or the header is absent.
+    public HttpResponse(
+        int32 initial_status,
+        String initial_reason,
+        HashMap<String, String> initial_headers,
+        String initial_body
+    );
+
+    public bool is_ok();
+    public String get_header(string header_name);
+    public String get_header(String header_name);
+}
+```
+
+`HttpResponse` stores four public fields: `status_code`, `reason_phrase`, `headers`, and `body`. Its constructor assigns `status_code` directly and normalizes `null` `initial_reason`, `initial_headers`, and `initial_body` values to `new String("")`, `new HashMap<String, String>()`, and `new String("")`, respectively. Under ARC, `HttpResponse` requires no custom destructor because all four fields are either scalar values or managed references.
+
+Two instance methods simplify response inspection:
+
+- `is_ok()` returns `true` when `this.status_code >= 200 && this.status_code < 300`.
+- `get_header(string header_name)` and `get_header(String header_name)` perform case-insensitive lookups by lowercasing `header_name` (`header_name.to_lower()`) against `this.headers`, returning `null` if `header_name == null`, `this.headers == null`, or the header is absent.
 
 ## `HttpClient` Static Request Methods
 
 `HttpClient` provides 13 `public static` methods (`HttpClient::...`) covering common HTTP verbs with both primitive `string` and boxed `String` parameters:
 
-`HttpClient::get(string url)` and `HttpClient::get(String url)` issue a `GET` request via `HttpClient::get_response(url)` and return `response.body` directly as a `String`. `HttpClient::get_response(string url)` and `HttpClient::get_response(String url)` issue a `GET` request and return the full `HttpResponse`.
+```solix
+public class HttpClient {
+    public static String get(string url);
+    public static String get(String url);
+    public static HttpResponse get_response(string url);
+    public static HttpResponse get_response(String url);
+    public static HttpResponse post(string url, string body);
+    public static HttpResponse post(String url, String body);
+    public static HttpResponse put(string url, string body);
+    public static HttpResponse put(String url, String body);
+    public static HttpResponse delete(string url);
+    public static HttpResponse delete(String url);
+    public static HttpResponse request(string method, string url);
+    public static HttpResponse request(string method, string url, string body);
+    public static HttpResponse request(
+        String method,
+        String url,
+        String body,
+        HashMap<String, String> custom_headers
+    );
+}
+```
 
-`HttpClient::post(string url, string body)` and `HttpClient::post(String url, String body)` issue a `POST` request, while `HttpClient::put(string url, string body)` and `HttpClient::put(String url, String body)` issue a `PUT` request (the `string` overloads normalize a `null` `body` to `new String("")`). `HttpClient::delete(string url)` and `HttpClient::delete(String url)` issue a `DELETE` request with no body.
+### Convenience Verb Methods
 
-For arbitrary verbs and headers, `HttpClient::request` offers three overloads: `request(string method, string url)` (defaulting a `null` `method` to `"GET"`), `request(string method, string url, string body)`, and the canonical `request(String method, String url, String body, HashMap<String, String> custom_headers)`.
+- **`GET` helpers:** `HttpClient::get(string url)` and `HttpClient::get(String url)` delegate to `HttpClient::get_response(url)` and return `response.body` directly as a `String`. `HttpClient::get_response(string url)` and `HttpClient::get_response(String url)` issue a `GET` request and return the full `HttpResponse`.
+- **`POST` and `PUT` helpers:** `HttpClient::post(string url, string body)`, `HttpClient::post(String url, String body)`, `HttpClient::put(string url, string body)`, and `HttpClient::put(String url, String body)` issue `POST` or `PUT` requests and return `HttpResponse`. The primitive `string` overloads normalize a `null` `body` to `new String("")`.
+- **`DELETE` helpers:** `HttpClient::delete(string url)` and `HttpClient::delete(String url)` issue a `DELETE` request with no body (`null`) and return `HttpResponse`.
+
+### General-Purpose `request` Overloads
+
+- `request(string method, string url)` defaults a `null` `method` to `"GET"`, sends no body or custom headers, and returns `HttpResponse`.
+- `request(string method, string url, string body)` defaults a `null` `method` to `"GET"`, forwards a non-null `body` wrapped as `String`, and returns `HttpResponse`.
+- `request(String method, String url, String body, HashMap<String, String> custom_headers)` is the canonical transport implementation executing URL validation, wire framing, socket I/O, and response parsing to return `HttpResponse`.
 
 ## URL Validation, Wire Framing, and Chunked Response Decoding
 

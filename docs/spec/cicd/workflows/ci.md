@@ -21,23 +21,102 @@ When a pull request originates from an external fork, GitHub Actions restricts `
 
 ## Triggers, Concurrency & Permissions
 
-The workflow triggers on three event families: `pull_request` targeting `dev` (for `opened`, `synchronize`, `reopened`, and `ready_for_review` activity types), a weekly `schedule` (`"0 6 * * 1"`, Monday at 06:00 UTC) for recurring dependency and workflow security re-scans, and manual `workflow_dispatch`. A dynamic `run-name` formats either `CI | PR #<number> (<head_ref>)` for pull requests or `CI | <ref_name> (<event_name>)` for scheduled and manual runs.
+The workflow triggers on three event families: `pull_request` targeting `dev`, a weekly Monday `schedule` (`0 6 * * 1` UTC) for recurring supply-chain scans, and manual `workflow_dispatch`. A dynamic `run-name` formats `CI | PR #<number> (<head_ref>)` for pull requests or `CI | <ref_name> (<event_name>)` otherwise.
 
-Concurrency is scoped to `${{ github.workflow }}-${{ github.ref }}`. In-progress runs are canceled automatically (`cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}`) on feature and PR refs so rapid force-pushes do not queue stale builds, while runs on `refs/heads/dev` are never canceled mid-flight.
+```yaml
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
 
-Top-level `permissions:` grants only `contents: read`. Only three jobs declare elevated job-level permissions: `pr-risk-audit`, `coverage`, and `pr-benchmark` add `pull-requests: write` and `issues: write` for sticky PR comments and labels, and `codeql` adds `security-events: write` for SARIF upload.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
+```
+
+In-progress runs cancel automatically on feature and PR refs so rapid pushes do not queue stale builds, while `refs/heads/dev` runs never cancel mid-flight. Only four jobs elevate beyond `contents: read`: `pr-risk-audit`, `coverage`, and `pr-benchmark` add `pull-requests: write` and `issues: write`, while `codeql` adds `security-events: write`.
 
 ## Job DAG & Path Gating
 
-The workflow forms a two-tier directed acyclic graph (DAG) rooted at `pr-risk-audit` and `security-audit`:
+The workflow forms a two-tier DAG rooted at `pr-risk-audit` and `security-audit`, routing expensive build, coverage, CodeQL, and benchmark jobs using outputs emitted during path classification.
 
-1. **`pr-risk-audit` (`Sensitive-Path Risk Audit`):** Runs on `ubuntu-latest` for `pull_request` events targeting `dev`. For same-repo PRs it checks out `github.sha`, whereas for fork PRs it checks out `github.base_ref` so untrusted fork code is never executed during metadata inspection. It provisions Python via [Composite Setup Action (`solix-setup`)](solix_setup.md), fetches the PR file list via `gh api --paginate repos/${REPO_NAME}/pulls/${PR_NUMBER}/files`, runs `scripts/ci/pr_risk_audit.py` (see [PR Risk Audit](../verification/pr_risk_audit.md)), and runs `scripts/ci/detect_changed_subsystems.py` (see [Subsystem Detection](../verification/subsystem_detection.md)) to emit `has_codeql_changes`, `has_crates`, `has_libraries`, `has_vscode`, `has_docs`, `benchmarks_needed`, and `docs_only`. It uploads the `pr-risk-audit` artifact (`report.json`, `advisory.md`, `pr_number.txt`, `changed_files.json`) and, for same-repo PRs, upserts or deletes the `<!-- solix-pr-risk-audit -->` sticky comment and `sensitive` label.
-2. **`security-audit` (`Security & Supply-Chain Audit`):** Runs in parallel with `pr-risk-audit` on `ubuntu-latest` for `schedule`, `workflow_dispatch`, and `pull_request` targeting `dev`. It restores `~/.cache/solix-ci-tools` (`actions/cache`), downloads and SHA-256-verifies `actionlint` v1.7.12, runs `zizmorcore/zizmor-action` v0.9.2 (`persona: regular`, `annotations: true`), and executes SHA-256-verified `cargo-deny` v0.19.0 (`cargo-deny check`) and `cargo-audit` v0.23.0 (`cargo-audit audit --deny warnings --ignore RUSTSEC-2025-0141`).
-3. **`codeql` (`CodeQL (${{ matrix.language }})`):** Depends on `pr-risk-audit` and runs a `fail-fast: false` matrix over `actions` and `python`. It executes on `schedule`, `workflow_dispatch`, or when `pr-risk-audit` succeeds with `has_codeql_changes == 'true'` (`.github/` or `.py` file changes).
-4. **`lint-and-docs` (`Lint, Formatting & Documentation Gate`):** Depends on `pr-risk-audit` and runs on `ubuntu-latest` for `workflow_dispatch` and `pull_request` targeting `dev` (using `fetch-depth: 0` for git diff checks). It sets up Rust (`rustfmt`, `clippy`), Cargo cache (`ci-linux`), Python, and Node.js via `solix-setup`, then enforces `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and strict production safety Clippy lints (`-D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::min_ident_chars` excluding `solix-tests`). It then runs [Doc Sync Gate](../verification/doc_sync_gate.md) (`scripts/ci/doc_sync_check.py --base` and `--all-docs`), [Doc Verification](../verification/doc_verification.md) (`scripts/ci/verify_docs.py`), [Doc Link Audit](../verification/doc_link_audit.md) (`scripts/ci/verify_doc_links.py`), [Docs Site Builder](../publishing/docs_site_builder.md) (`scripts/docs/build_docs_site.py`), [Governance Tests](../verification/governance_tests.md) (`python3 -m unittest discover -s scripts/tests -v`), and VS Code extension checks (`npm ci`, `compile`, `test:unit`, `test:contract`, `test:grammar`, `package`, verifying `build/solix-language.vsix`). Finally, it uploads `crates/solix-toolchain/assets/docs/` as the `staged-offline-docs` artifact (1-day retention).
-5. **`test-matrix` (`Test Matrix (${{ matrix.os }})`):** Depends on `pr-risk-audit` and `lint-and-docs`, running across `[ubuntu-latest, macos-latest, windows-latest]` (`fail-fast: false`) unless `docs_only == 'true'` on a PR. Each runner enables `core.longpaths` on Windows, restores `solix-setup` with `restore-bundled-libs: "true"`, installs OS packages (`cmake`, `libgl1-mesa-dev`, X11 headers, `lua5.4`, `luajit`, `gcc` on Linux; `cmake`, `lua` on macOS), downloads `staged-offline-docs`, builds `solix`, and on Linux builds host bundled libraries on cache miss and runs [Library Test Runner](../verification/library_test_runner.md) (`scripts/ci/run_library_tests_with_recovery.py`). All OSes execute `cargo test --workspace --all-targets`, the C/C++ FFI CTest suite (`ffi/c`), standalone embedded `solix wiki` verification (asserting `internals` and `guidelines` exclusion), `scripts/bench/solix_bench.py verify`, [FFI Runner](../verification/ffi_runner.md) (`scripts/tests/run_ffi_suite.py`, `--standalone-only` on non-Linux), [CLI Lifecycle Runner](../verification/cli_lifecycle_runner.md) (`scripts/tests/test_cli_lifecycle_matrix.py`, `--pure-solix-only` on non-Linux), and headless VS Code LSP/DAP JSON-RPC tests (`npm test`). Linux additionally runs `solix list` and `examples/breakout` build/run smoke tests.
-6. **`coverage` (`Workspace Code Coverage Gate`):** Depends on `pr-risk-audit` and `lint-and-docs`, running on `ubuntu-latest` when `docs_only != 'true'` (or on `workflow_dispatch`). It installs `llvm-tools-preview`, caches `cargo-llvm-cov` v0.9.1 (SHA-256 verified), downloads `staged-offline-docs`, runs `cargo llvm-cov --workspace --all-targets --ignore-filename-regex '(/rustc/|/tests/)' --fail-under-lines 55 --summary-only`, and invokes `scripts/ci/render_coverage_summary.py` (see [Coverage Gate](../verification/coverage_gate.md)). On PRs, it uploads `pr-coverage-report` (`coverage.md`, `coverage.json`, `pr_number.txt`) and upserts the `<!-- solix-pr-coverage -->` sticky comment on same-repo PRs.
-7. **`pr-benchmark` (`PR Performance Benchmark (vs dev)`):** Depends on `pr-risk-audit` and `lint-and-docs`, running on `ubuntu-latest` only for PRs targeting `dev` when `benchmarks_needed == 'true'`. It resolves `origin/dev` SHA, caches the `origin/dev` release binary (`solix-dev-bench-bin-${{ runner.os }}-${{ steps.dev-sha.outputs.sha }}`), builds the PR head release binary (and `dev` worktree binary on cache miss), and runs `scripts/bench/solix_bench.py` (`--pin-cpu --warmup 2 --iterations 5 --solix-only`) followed by `compare --same-host --min-delta-ms 0.5` (see [Benchmark Comparison](../benchmarks/comparison.md)). It appends the hardware variance warning, writes to `$GITHUB_STEP_SUMMARY`, uploads `pr-benchmark-report`, and upserts `<!-- solix-pr-benchmark -->` on same-repo PRs.
+```mermaid
+flowchart LR
+    PRA["pr-risk-audit"]
+    SEC["security-audit"]
+    CQL["codeql (actions, python)"]
+    LNT["lint-and-docs"]
+    TST["test-matrix (ubuntu, macos, windows)"]
+    COV["coverage"]
+    BMK["pr-benchmark"]
+
+    PRA -->|"has_codeql_changes == true or schedule/dispatch"| CQL
+    PRA -->|"PR to dev or dispatch"| LNT
+    PRA -->|"docs_only != true"| TST
+    LNT -->|"success"| TST
+    PRA -->|"docs_only != true"| COV
+    LNT -->|"success"| COV
+    PRA -->|"benchmarks_needed == true"| BMK
+    LNT -->|"success"| BMK
+```
+
+### Job Summary Table
+
+| Job | Runner | Needs | Condition | Key Artifacts / Secrets |
+| :--- | :--- | :--- | :--- | :--- |
+| `pr-risk-audit` | `ubuntu-latest` | — | `pull_request` targeting `dev` | Uploads `pr-risk-audit`; `github.token` (`pull-requests: write`, `issues: write`) |
+| `security-audit` | `ubuntu-latest` | — | `schedule`, `workflow_dispatch`, or `pull_request` targeting `dev` | Cache `~/.cache/solix-ci-tools`; `contents: read` |
+| `codeql` | `ubuntu-latest` (`actions`, `python`) | `pr-risk-audit` | `!cancelled()` and (`schedule`, `workflow_dispatch`, or `has_codeql_changes == 'true'`) | SARIF upload (`security-events: write`) |
+| `lint-and-docs` | `ubuntu-latest` | `pr-risk-audit` | `workflow_dispatch` or `pull_request` targeting `dev` | Uploads `staged-offline-docs`; `contents: read` |
+| `test-matrix` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pr-risk-audit`, `lint-and-docs` | `lint-and-docs == 'success'` and (`workflow_dispatch` or `docs_only != 'true'`) | Downloads `staged-offline-docs`; restores `solix-bundled` cache |
+| `coverage` | `ubuntu-latest` | `pr-risk-audit`, `lint-and-docs` | `lint-and-docs == 'success'` and (`workflow_dispatch` or `docs_only != 'true'`) | Downloads `staged-offline-docs`; uploads `pr-coverage-report`; `github.token` |
+| `pr-benchmark` | `ubuntu-latest` | `pr-risk-audit`, `lint-and-docs` | `lint-and-docs == 'success'`, `pull_request` to `dev`, and `benchmarks_needed == 'true'` | Downloads `staged-offline-docs`; caches `origin/dev` binary; uploads `pr-benchmark-report` |
+
+### `pr-risk-audit` (`Sensitive-Path Risk Audit`)
+
+Checks out `github.sha` for same-repo PRs or `github.base_ref` for fork PRs so untrusted fork code is never executed during metadata inspection. It provisions Python via [Composite Setup Action (`solix-setup`)](solix_setup.md) and fetches the PR file list with `gh api --paginate repos/${REPO_NAME}/pulls/${PR_NUMBER}/files`.
+
+Next, it runs `scripts/ci/pr_risk_audit.py` (see [PR Risk Audit](../verification/pr_risk_audit.md)) and `scripts/ci/detect_changed_subsystems.py` (see [Subsystem Detection](../verification/subsystem_detection.md)) to emit `has_codeql_changes`, `has_crates`, `has_libraries`, `has_vscode`, `has_docs`, `benchmarks_needed`, and `docs_only`. It uploads `pr-risk-audit` (`report.json`, `advisory.md`, `pr_number.txt`, `changed_files.json`) and, on same-repo PRs, upserts or deletes the `<!-- solix-pr-risk-audit -->` sticky comment and `sensitive` label.
+
+### `security-audit` (`Security & Supply-Chain Audit`)
+
+Runs in parallel with `pr-risk-audit` on `ubuntu-latest`. It restores `~/.cache/solix-ci-tools` (`actions/cache`) and downloads SHA-256-verified release binaries on cache miss.
+
+The job executes four scanners: `actionlint` v1.7.12, `zizmorcore/zizmor-action` v0.9.2 (`advanced-security: false`, `annotations: true`, `persona: regular`), `cargo-deny` v0.19.0 (`cargo-deny check`), and `cargo-audit` v0.23.0 (`cargo-audit audit --deny warnings --ignore RUSTSEC-2025-0141`).
+
+### `codeql` (`CodeQL (${{ matrix.language }})`)
+
+Runs a `fail-fast: false` matrix over `actions` and `python` using `github/codeql-action/init` and `analyze` v4.39.5. On pull requests, it executes only when `pr-risk-audit` detects `.github/` or `.py` file changes (`has_codeql_changes == 'true'`).
+
+### `lint-and-docs` (`Lint, Formatting & Documentation Gate`)
+
+Checks out the repository with `fetch-depth: 0` and provisions Rust (`rustfmt`, `clippy`), Cargo cache (`ci-linux`), Python, and Node.js via `solix-setup`. It enforces `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and strict production Clippy lints (`-D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::min_ident_chars`, excluding `solix-tests`).
+
+It then validates documentation and editor tooling: [Doc Sync Gate](../verification/doc_sync_gate.md) (`doc_sync_check.py --base` and `--all-docs`), [Doc Verification](../verification/doc_verification.md) (`verify_docs.py`), [Doc Link Audit](../verification/doc_link_audit.md) (`verify_doc_links.py`), [Docs Site Builder](../publishing/docs_site_builder.md) (`build_docs_site.py`), [Governance Tests](../verification/governance_tests.md) (`unittest discover -s scripts/tests -v`), and VS Code extension checks (`npm ci`, `compile`, `test:unit`, `test:contract`, `test:grammar`, `package` producing `build/solix-language.vsix`). Finally, it uploads `crates/solix-toolchain/assets/docs/` as `staged-offline-docs`.
+
+### `test-matrix` (`Test Matrix (${{ matrix.os }})`)
+
+Executes across `[ubuntu-latest, macos-latest, windows-latest]` (`fail-fast: false`) whenever a run is not `docs_only`. It enables `core.longpaths` on Windows, restores `solix-setup` with `restore-bundled-libs: "true"`, installs OS packages (`cmake`, OpenGL/X11 headers, `lua5.4`, `luajit`, `gcc` on Linux; `cmake`, `lua` on macOS), downloads `staged-offline-docs`, and builds `solix`.
+
+On Linux, it builds host bundled libraries on cache miss (`build_default_libraries.py --target host`), runs [Library Test Runner](../verification/library_test_runner.md), and smoke-tests `solix list` plus `examples/breakout` (`debug`, `release`, `test`, `run`). All OSes run `cargo test --workspace --all-targets`, the C/C++ FFI CTest suite (`ffi/c`), standalone embedded `solix wiki` verification, `scripts/bench/solix_bench.py verify`, [FFI Runner](../verification/ffi_runner.md) (`--standalone-only` on non-Linux), [CLI Lifecycle Runner](../verification/cli_lifecycle_runner.md) (`--pure-solix-only` on non-Linux), and headless VS Code LSP/DAP tests (`npm test`).
+
+### `coverage` (`Workspace Code Coverage Gate`)
+
+Runs on `ubuntu-latest` for non-`docs_only` runs. It provisions `llvm-tools-preview`, caches SHA-256-verified `cargo-llvm-cov` v0.9.1, downloads `staged-offline-docs`, and builds bundled libraries on cache miss before compiling `solix`.
+
+The job enforces `cargo llvm-cov --workspace --all-targets --ignore-filename-regex '(/rustc/|/tests/)' --fail-under-lines 55 --summary-only` and invokes `scripts/ci/render_coverage_summary.py` (see [Coverage Gate](../verification/coverage_gate.md)). On PRs, it uploads `pr-coverage-report` (`coverage.md`, `coverage.json`, `pr_number.txt`) and upserts `<!-- solix-pr-coverage -->` on same-repo PRs.
+
+### `pr-benchmark` (`PR Performance Benchmark (vs dev)`)
+
+Runs on `ubuntu-latest` for PRs targeting `dev` when `benchmarks_needed == 'true'`. It resolves `origin/dev` SHA, restores or builds the `origin/dev` release binary via a temporary `git worktree` cached under `solix-dev-bench-bin-${{ runner.os }}-${{ steps.dev-sha.outputs.sha }}`, and builds the PR head release binary.
+
+Both binaries run through `scripts/bench/solix_bench.py run --pin-cpu --warmup 2 --iterations 5 --solix-only` followed by `compare --same-host --min-delta-ms 0.5` (see [Benchmark Comparison](../benchmarks/comparison.md)). It appends the CI hardware variance warning, writes to `$GITHUB_STEP_SUMMARY`, uploads `pr-benchmark-report`, and upserts `<!-- solix-pr-benchmark -->` on same-repo PRs.
 
 > [!WARNING]
 > Because `test-matrix`, `coverage`, and `pr-benchmark` are gated by `needs.lint-and-docs.result == 'success'`, any formatting, Clippy, documentation sync, or Python unit test failure aborts downstream compilation and test execution immediately.

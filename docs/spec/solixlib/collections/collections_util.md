@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/Collections.slx`](../../../../libraries/solixlib/src/collections/Collections.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -18,6 +18,13 @@ Because `Collections` retains no state across calls, it introduces no Automatic 
 
 > [!NOTE]
 > Sequence-level mutation, sorting, binary search, and extrema routines live in the companion utility class [`Algorithms`](algorithms.md), while container contracts (`IIterable<T>`, `IIterator<T>`, `ICollection<T>`) are defined in [Collection Interfaces](interfaces.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Collections::are_equal<T>(T first_item, T second_item)` | `bool` | — | Null-safe generic equality helper dispatching to `IEquatable<T>::equals` when implemented, else `==`. |
+| `Collections::to_string<T>(IIterable<T> collection)` | `String` | — | Iterates any `IIterable<T>` and formats elements as `"[a, b, c]"` (`"null"` if `collection == null`). |
 
 ## Generic Equality Dispatch (`are_equal<T>`)
 

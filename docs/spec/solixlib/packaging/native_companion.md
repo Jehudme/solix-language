@@ -76,4 +76,4 @@ public class Main {
 - [Packaging Index](README.md) — Indexes this specification as the `__native_solixlib` companion contract.
 - [Solixlib Architecture](../../../architecture/solixlib.md) — Delegates crate layout, `SolixCValue` ABI, and `solix_register_natives` details here.
 - [Gzip Compression](../compress/gzip.md) — References `compress_bridge.rs` (`flate2`) backing for `Gzip::compress` and `Gzip::decompress`.
-- [JsonValue](../json/json_value.md) — References `json_bridge.rs` (`serde_json`) backing for JSON parsing and pointer queries.
+- [JSON (`JsonValue`)](../json.md) — References `json_bridge.rs` (`serde_json`) backing for JSON parsing and pointer queries.

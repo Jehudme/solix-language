@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/core/Optional.slx`](../../../../libraries/solixlib/src/core/Optional.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,20 @@ Implemented entirely in pure Solix bytecode with zero native FFI dependencies, `
 
 > [!NOTE]
 > When an operation needs to return a structured error payload explaining *why* a value is absent rather than merely signaling absence, prefer [`Result<T, E>`](result.md) over `Optional<T>`.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Optional()` / `Optional(T value)` | `Optional<T>` | — | Constructs an empty or unconditionally populated `Optional<T>`. |
+| `Optional::of(T value)` | `Optional<T>` | `NullPointerException` | Wraps a non-null `value` (throws if `value == null`). |
+| `Optional::empty()` / `Optional::of_nullable(T value)` | `Optional<T>` | — | Constructs an empty `Optional<T>` or wraps `value` (empty if `null`). |
+| `is_present()` / `has_value()` / `is_empty()` | `bool` | — | Queries whether a value is stored. |
+| `get()` / `value()` | `T` | `NoSuchElementException` | Returns the stored value or throws when empty. |
+| `or_else(T fallback)` / `or_else_get(T(*)() supplier)` | `T` | — | Returns the stored value or an eager/lazy fallback when empty. |
+| `if_present(void(*)(T) consumer)` | `void` | — | Invokes `consumer` with the stored value if present. |
+| `filter(bool(*)(T) predicate)` | `Optional<T>` | — | Returns `this` if present and `predicate` holds, otherwise an empty `Optional<T>`. |
+| `to_string()` | `String` | — | Formats `"Optional::empty"` or `"Optional[<value>]"`. |
 
 ## Constructors and Static Factories
 

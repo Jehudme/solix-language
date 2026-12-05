@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/net/TcpListener.slx`](../../../../libraries/solixlib/src/net/TcpListener.slx), [`libraries/solixlib/natives/solixlib_native/src/net_bridge.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/net_bridge.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -19,7 +19,32 @@ Validation errors in Solix bytecode—such as a `null` `host_port` passed to `bi
 > [!IMPORTANT]
 > Always close a `TcpListener` explicitly when shutting down a server loop if the variable remains in scope, or let it fall out of scope so `~TcpListener()` releases the bound OS port deterministically. Calling `accept()` after `close()` throws `[E0333] NetworkException`.
 
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `socket_id` | `int64` | — | Native `SOCKET_MAP` descriptor handle (`0` when closed). |
+| `TcpListener(int64 handle)` | `TcpListener` | — | Wraps a raw native listener handle. |
+| `~TcpListener()` | — | — | Deterministic ARC destructor calling `this.close()`. |
+| `TcpListener::bind(string \| String host_port)` | `TcpListener` | `NetworkException` (`[E0333]`), `R0015` | Binds a TCP server socket to `"host:port"`. |
+| `accept()` | `TcpStream` | `NetworkException` (`[E0333]`), `R0015` | Accepts the next incoming TCP client connection. |
+| `close()` | `void` | — | Idempotently releases the OS listener handle and resets `socket_id` to `0`. |
+
 ## Construction, Ownership, and Deterministic Destruction
+
+```solix
+public class TcpListener {
+    public int64 socket_id;
+
+    public TcpListener(int64 handle);
+    ~TcpListener();
+
+    public static TcpListener bind(string host_port);
+    public static TcpListener bind(String host_port);
+    public TcpStream accept();
+    public void close();
+}
+```
 
 `TcpListener` exposes `public int64 socket_id` and a public constructor `public TcpListener(int64 handle)` that assigns `this.socket_id = handle`. Application code normally constructs listeners through the static `TcpListener::bind` factory methods rather than passing raw integer handles directly.
 

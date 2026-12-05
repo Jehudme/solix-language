@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/TreeMap.slx`](../../../../libraries/solixlib/src/collections/TreeMap.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,21 @@ Implemented in pure Solix bytecode with zero `__native_solixlib` FFI dependencie
 
 > [!NOTE]
 > Use `TreeMap<K, V>` when sorted key iteration or floor/ceiling/range queries are required. When ordering is unnecessary and amortized $O(1)$ lookups are preferred, use [`HashMap<K, V>`](hash_map.md). For sorted unique sets backed by `TreeMap`, see [`TreeSet<T>`](tree_set.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `TreeMap()` / `TreeMap(int32(*)(K, K) comparator)` / `~TreeMap()` | `TreeMap<K, V>` / — | — | Constructs an AVL-balanced map with default or custom comparator; destructor calls `clear()`. |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries entry count/emptiness or iteratively breaks all tree links. |
+| `contains_key(K)` / `contains_value(V)` | `bool` | — | $O(\log n)$ key lookup or $O(n)$ value scan. |
+| `get(K lookup_key)` | `V` | `KeyNotFoundException` | Returns mapped value in $O(\log n)$ or throws if absent. |
+| `get_or_default(K lookup_key, V default_val)` | `V` | — | Returns mapped value or `default_val` if absent. |
+| `put(K, V)` / `remove(K)` | `void` / `V` | — | Inserts/updates or removes key in $O(\log n)$ while preserving AVL balance. |
+| `first_key()` / `last_key()` | `K` | `NoSuchElementException` | Returns minimum or maximum key in the tree. |
+| `floor_key(K)` / `ceiling_key(K)` / `lower_key(K)` / `higher_key(K)` | `K` | `NoSuchElementException` | Navigable predecessor/successor queries (`<=`, `>=`, `<`, `>`). |
+| `keys()` / `values()` / `entries()` | `List<K>` / `List<V>` / `List<KeyValuePair<K, V>>` | — | In-order ascending snapshots of keys, values, or key-value pairs. |
+| `for_each(void(*)(K, V))` / `to_string()` | `void` / `String` | — | In-order entry traversal or formatted `"{k=v, ...}"` string. |
 
 ## Constructors and Key Comparator Contract
 

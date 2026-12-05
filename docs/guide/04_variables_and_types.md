@@ -25,7 +25,16 @@ public class Main {
         int32[] scores = [10, 20, 30];
         (int32, bool) pair = (42, true);
 
-        Console::println(greeting + " max=" + max_users);
+        int32 first_score = scores[0];
+        int32 answer_value = pair[0];
+        bool answer_ready = pair[1];
+        if (is_active && answer_ready) {
+            Console::println(
+                greeting + " (" + initial + ") max=" + max_users
+                + " score0=" + first_score + " answer=" + answer_value
+                + " ratio=" + ratio + " ts=" + timestamp_ms
+            );
+        }
         return 0;
     }
 }

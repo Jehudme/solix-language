@@ -21,6 +21,21 @@ By design, `pr_risk_audit.py` is strictly advisory and **always exits `0`**. Leg
 
 `pr_risk_audit.py` supports three mutually prioritized input modes (`--files-json`, `--files`, and `--base`) and four output channels (`--json-out`, `--markdown-out`, `--step-summary`, and `--emit-annotations`).
 
+```bash
+# Audit explicit file paths locally
+python3 scripts/ci/pr_risk_audit.py \
+  --files .github/workflows/ci.yml Cargo.toml \
+  --json-out /tmp/risk_report.json \
+  --markdown-out /tmp/risk_advisory.md
+
+# Audit current branch against origin/dev with GitHub annotations
+python3 scripts/ci/pr_risk_audit.py --base origin/dev --emit-annotations
+```
+
+```text
+[pr_risk_audit] Audited 2 file(s); risk labels: sensitive.
+```
+
 | Flag | Type / Default | Behavior |
 | :--- | :--- | :--- |
 | `--files-json` | `Path` / `None` | Reads a JSON array of path strings or objects containing `"filename"`; takes precedence over `--files` and `--base`. |
@@ -31,7 +46,7 @@ By design, `pr_risk_audit.py` is strictly advisory and **always exits `0`**. Leg
 | `--step-summary` | `store_true` | Appends the rendered Markdown advisory to the file at `GITHUB_STEP_SUMMARY` when the environment variable is set. |
 | `--emit-annotations` | `store_true` | Prints `::warning file=<path>,title=Sensitive Path (<title>)::Modified sensitive path; confirm maintainer review.` for each matched file. |
 
-All discovered paths are normalized to POSIX format with leading `./` segments stripped and deduplicated in sorted order before pattern matching.
+All discovered paths are normalized to POSIX format with leading `./` segments stripped and deduplicated in sorted order before pattern matching. Exit status is always `0`.
 
 ## Governance Risk Tiers and Advisory Output
 

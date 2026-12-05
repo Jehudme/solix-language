@@ -19,9 +19,32 @@ Because automated dependency updates—such as weekly Cargo, npm, and GitHub Act
 
 ## CLI Flags, Diff Resolution, and Exit Semantics
 
-The script changes its working directory to the repository root and accepts two optional flags: `--base` (default `None`, accepting a base git commit or branch) and `--all-docs` (`store_true`, auditing every Markdown file under `docs/` for `GL-0011` compliance rather than only modified `docs/*.md` files). When `--base` is provided, `get_git_diff_files` resolves `<base>...HEAD` (treating all-zero SHAs as `HEAD~1`), falling back to `git diff --name-only <base>` or `git status --porcelain` in shallow or unbranched checkouts.
+The script changes its working directory to the repository root and supports two optional flags. Both the `GL-0013` Trigger Matrix (`check_trigger_matrix`) and `GL-0011` single-letter variable audit (`check_single_letter_variables`) run to completion before exit.
 
-Both checks—the `GL-0013` Trigger Matrix (`check_trigger_matrix`) and the `GL-0011` single-letter variable audit (`check_single_letter_variables`)—always run to completion before the script exits. If either check reports one or more violations, `doc_sync_check.py` prints the itemized failures and exits with status `1`; only when both `trigger_violations` and `gl0011_violations` are empty does it exit `0`.
+```bash
+# Check PR diff against origin/dev for GL-0013 sync + GL-0011 hygiene
+python3 scripts/ci/doc_sync_check.py --base origin/dev
+
+# Audit every Markdown file under docs/ for GL-0011 single-letter variables
+python3 scripts/ci/doc_sync_check.py --all-docs
+```
+
+| Flag / Exit Code | Value / Default | Behavior |
+| :--- | :--- | :--- |
+| `--base <ref>` | `None` | Compares `<base>...HEAD` (all-zero SHA resolves to `HEAD~1`), falling back to `git diff --name-only <base>` or `git status --porcelain`. |
+| `--all-docs` | `false` | Scans every Markdown file under `docs/` for `GL-0011` compliance instead of only modified `docs/*.md` files. |
+| Exit `0` | Pass | Zero `trigger_violations` and zero `gl0011_violations`. |
+| Exit `1` | Fail | One or more `GL-0013` Trigger Matrix or `GL-0011` code-block violations printed to stdout. |
+
+```text
+=== Solix Documentation Synchronization & Quality Gate ===
+Discovered 4 modified file(s).
+[PASS] Trigger Matrix Check: All modified code subsystems have synchronized documentation.
+Auditing 407 markdown file(s) for GL-0011 compliance...
+[PASS] GL-0011 Check: Zero single-letter variables found.
+
+Audit PASSED successfully.
+```
 
 ## Pure Dependency Bump Exemptions (`is_pure_dependency_bump_diff`)
 

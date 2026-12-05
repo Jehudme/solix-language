@@ -6,45 +6,82 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/pkg.rs`](../../../../crates/solix-toolchain/src/commands/pkg.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix install` command populates the local Solix environment by installing `.slxp` (or `.slxarc`) package archives, building and installing project directories, placing standalone `.slxb` executables into `~/.solix/bin/`, extracting bundled first-party packages, or installing the official Solix editor extension. It serves as the single entry point for registering local artifacts so downstream `solix compile`, `solix build`, and `solix run` invocations can resolve dependencies by name and version without hardcoded filesystem paths.
-
-Mechanically, `execute_install` in [`crates/solix-toolchain/src/commands/pkg.rs`](../../../../crates/solix-toolchain/src/commands/pkg.rs) dispatches between explicit subcommands (`package` and `binaries`), asset-installation flags (`--vscode` and `--bundled`), and direct path installation (`solix install <PATH>`). When installing a package archive or `.slxb` into the package store, `install_package_artifact` computes its SHA-256 digest, validates host platform compatibility for archives, creates the canonical `<name>-<profile>@<version>` folder under the [Package Store](../store/package_store.md), warms the [Package Cache](../store/package_cache.md) with the primary binary when present, and records full metadata in [Local Registry](../store/registry.md).
+The `solix install` command populates the local Solix environment by installing `.slxp` (or `.slxarc`) package archives, building and installing project directories, placing standalone `.slxb` executables into `~/.solix/bin/`, extracting bundled first-party packages, or installing the official Solix editor extension for VS Code, VSCodium, or Cursor.
 
 > [!NOTE]
-> When `--bundled` is passed, `solix install` delegates to [Bundled Bootstrap](../store/bundled_bootstrap.md) to extract embedded first-party packages such as the Solix standard library (`solix`) directly from the toolchain binary into the local store.
+> When `--bundled` is passed, `solix install` delegates to [Bundled Bootstrap](../store/bundled_bootstrap.md) to extract embedded first-party packages (such as `solix`) directly from the toolchain binary into the local store.
 
-If an identically named package, profile, and version (or standalone binary file) already exists in the target store, `solix install` aborts to prevent accidental overwrites unless `-f, --force` is supplied.
-
-## Synopsis & Installation Modes
+## Synopsis
 
 ```bash
-solix install [PATH] [--bundled] [--vscode] [-f, --force] [--profile <PROFILE>] [--pkg-dir <DIR>]
-solix install package <PATH> [-f, --force] [--profile <PROFILE>] [--pkg-dir <DIR>]
-solix install binaries <PATH> [-f, --force] [--profile <PROFILE>] [--pkg-dir <DIR>]
+solix install [PATH] [OPTIONS]
+solix install package <PATH> [OPTIONS]
+solix install binaries <PATH> [OPTIONS]
 ```
 
-In `solix install package <PATH>` mode (and when `solix install <PATH>` is given a directory or archive), `<PATH>` may be either a prebuilt `.slxp`/`.slxarc` archive or a project directory containing `manifest.yaml`. If `<PATH>` is a directory, the driver invokes `execute_build` for the resolved profile (defaulting to `release`), locates the generated `build/<profile>/<name>.slxp` (or `.slxarc`) archive, and installs it into `~/.solix/packages/<name>-<profile>@<version>/` while recording the project directory as `source` in `registry.json`. For `.slxp` archives, the installer also copies a dual-extension sibling file (`.slxarc`/`.slxp`) for container compatibility and warms `FilesystemPackageCache`.
+## Options & Flags
 
-In `solix install binaries <PATH>` mode, `<PATH>` must point to a compiled `.slxb` binary container. Unlike `install package` (which places `.slxb` artifacts into `~/.solix/packages/`), `install binaries` resolves the binary store directory—`~/.solix/bin/` by default, or `$SOLIX_BIN_DIR`, `$SOLIX_HOME/bin`, or `<pkg-dir>/bin`—copies `<binary_name>.slxb` there, and registers a `binaries` record in `registry.json` with `binary_name` derived from `program.package_name` (falling back to the file stem).
+Positional arguments:
+- `[PATH]` (`install`): Path to a `.slxb` binary, `.slxp`/`.slxarc` archive, or project directory. Required unless `--bundled` or `--vscode` is set.
+- `<PATH>` (`install package`): Required path to a `.slxp`/`.slxarc` archive or project directory containing `manifest.yaml`.
+- `<PATH>` (`install binaries`): Required path to a standalone compiled `.slxb` binary container.
 
-In direct `solix install [PATH]` mode without a subcommand, `--vscode` and `--bundled` act as standalone modes, and omitting both `<PATH>` and those flags returns an error prompting for a path or `--bundled`.
+| Flag / Alias | Value | Default | Scope | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `--bundled` | flag | `false` | `install` | Extract all bundled first-party default libraries from the toolchain binary into the local package store. |
+| `--vscode` | flag | `false` | `install` | Install the bundled `solix-language.vsix` extension into VS Code, VSCodium, or Cursor. Conflicts with `<PATH>`. |
+| `-f`, `--force` | flag | `false` | `all` | Overwrite an existing package, standalone binary, bundled package, or editor extension version. |
+| `--profile` | `<PROFILE>` | `release` | `all` | Target build profile when building a project directory, or override the recorded `build_profile` for archives/binaries. |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | `all` | Override the local package store root (`binaries` resolves to sibling `bin/` if ending in `packages`, else `<DIR>/bin/`). |
 
-## Flag Reference & Store Resolution
+## Behavioral Workflow
 
-The `--bundled` flag extracts all bundled first-party default packages embedded in the toolchain binary into the resolved package store directory and prints the count of installed packages. The `--vscode` flag conflicts with `<PATH>` and locates the bundled `solix-language.vsix` extension (respecting `SOLIX_VSCODE_VSIX_PATH`), then invokes `code`, `codium`, or `cursor` with `--install-extension` (and `--force` if requested). If none of those editor CLIs are found on `PATH`, `solix install --vscode` prints manual VSIX installation instructions with the resolved `.vsix` path; see [VS Code Extension](../services/vscode/extension.md) for extension packaging details.
+1. **Mode Dispatch:**
+   - **`install package <PATH>` (and direct `install <PATH>` for archives/directories):** If `<PATH>` is a directory, invokes `solix build` for `--profile` (default `release`) and locates `build/<profile>/<name>.slxp`. Validates host platform compatibility via `validate_archive_host_compatibility`, computes SHA-256 digests, installs into `~/.solix/packages/<name>-<profile>@<version>/` (keeping dual `.slxp`/`.slxarc` compatibility), warms `FilesystemPackageCache`, and registers the record in `registry.json`. For archives where `--profile` is omitted, defaults to `"release"` unless the manifest defines exactly one non-`release` profile.
+   - **`install binaries <PATH>`:** Copies `<binary_name>.slxb` (name derived from `program.package_name`, falling back to file stem) into `~/.solix/bin/` (or `$SOLIX_BIN_DIR`, `$SOLIX_HOME/bin`, or derived from `--pkg-dir`) and records a `binaries` entry in `registry.json`.
+   - **`--bundled` / `--vscode`:** `--bundled` extracts all embedded first-party packages and prints the installed count. `--vscode` locates `solix-language.vsix` (respecting `SOLIX_VSCODE_VSIX_PATH`) and runs `code`, `codium`, or `cursor` with `--install-extension` (plus `--force` when set), or prints manual installation instructions if none are on `PATH`.
+2. **Collision Protection & Exit Codes:** Aborts with a non-zero exit code if an identical `<name>-<profile>@<version>` or `<binary_name>.slxb` already exists without `-f`/`--force`, if an archive targets an incompatible host platform, or if neither `<PATH>`, `--bundled`, nor `--vscode` is supplied. Exits `0` on successful installation.
 
-The `-f, --force` flag permits overwriting an existing package entry (`<name>-<profile>@<version>`) in the package store, an existing `<binary_name>.slxb` in the binary store, existing bundled packages under `--bundled`, or an existing/newer editor extension under `--vscode` (where editors otherwise reject downgrades).
+## Usage Examples
 
-The `--profile <PROFILE>` flag sets the target build profile when building a project directory (defaulting to `"release"`) or overrides the recorded `build_profile` when installing an archive or binary. For `.slxp`/`.slxarc` archives where `--profile` is omitted, the installer defaults to `"release"` unless the manifest defines exactly one non-`release` profile, in which case that single profile is selected.
+Build and install a Solix library project from its directory, overwriting any prior version:
 
-The `--pkg-dir <DIR>` flag overrides the local package store root directory (normally `~/.solix/packages/` or `$SOLIX_HOME/packages`). For `install binaries`, if `--pkg-dir` ends with `packages`, the binary store resolves to its sibling `bin/` directory; otherwise it resolves to `<pkg-dir>/bin/`.
+```bash
+solix install package ./my_math_lib --profile release --force
+```
 
-> [!IMPORTANT]
-> Installing an `.slxp` or `.slxarc` archive enforces `validate_archive_host_compatibility` before copying files into the store. Archives built exclusively for incompatible host platforms are rejected before modifying `~/.solix/packages/` or `registry.json`.
+```text
+Building Solix project '/path/to/my_math_lib' (profile: release)...
+Installed package 'my_math_lib-release@0.1.0' into ~/.solix/packages/
+```
+
+Install a standalone compiled `.slxb` executable into `~/.solix/bin/`:
+
+```bash
+solix install binaries ./build/release/formatter.slxb
+```
+
+```text
+Installed binary 'formatter.slxb' into ~/.solix/bin/
+```
+
+Re-extract bundled standard library packages or install the official VS Code extension:
+
+```bash
+solix install --bundled --force
+solix install --vscode
+```
+
+```text
+Installed 1 bundled package(s) into ~/.solix/packages/
+Installed Solix VS Code extension via 'code --install-extension ...'
+```
+
+---
 
 ## References
 

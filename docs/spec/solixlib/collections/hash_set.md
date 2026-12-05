@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/HashSet.slx`](../../../../libraries/solixlib/src/collections/HashSet.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,18 @@ Implemented in pure Solix bytecode with zero `__native_solixlib` FFI backing, `H
 
 > [!NOTE]
 > `HashSet<T>` does not guarantee sorted iteration order. When elements must be traversed in ascending order or queried by range (`first`, `last`, `subset`), use [`TreeSet<T>`](tree_set.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `HashSet(...)` (8 overloads) | `HashSet<T>` | — | Constructs a set with optional capacity, `hasher`, `key_equality`, `T[]`, or `ICollection<T>`. |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries element count/emptiness or removes all entries. |
+| `contains(T item)` / `add(T item)` / `remove(T item)` | `bool` | `OutOfMemoryException` (`add` rehash overflow) | Membership test, insertion (`true` if newly added), or removal (`true` if existed). |
+| `to_array()` / `to_list()` / `iterator()` / `for_each(...)` | `T[]` / `List<T>` / `IIterator<T>` / `void` | `NoSuchElementException` (`next()`) | Copies elements, opens `HashSetIterator<T>`, or runs a callback per item. |
+| `union_with` / `intersect_with` / `difference_with` (`HashSet<T>` \| `ISet<T>`) | `void` | — | Mutates `this` in place with set union, intersection, or difference. |
+| `is_subset_of` / `is_superset_of` (`HashSet<T>` \| `ISet<T>`) | `bool` | — | Tests subset or superset relationships against another set. |
+| `to_string()` | `String` | — | Formats set elements as a string representation. |
 
 ## Constructors and Hashing Delegation
 

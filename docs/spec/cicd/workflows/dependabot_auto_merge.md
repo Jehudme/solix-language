@@ -19,20 +19,46 @@ Rather than using `pull_request_target` (which `zizmor` flags as a dangerous tri
 
 ## Triggers, Permissions & Concurrency
 
-The workflow listens to three events: `workflow_run` watching `Solix Continuous Integration` (`types: [completed]`), `push` to `dev` (so newly merged changes to `dev` immediately rebase any `BEHIND` Dependabot PRs), and `workflow_dispatch`. Its `run-name` renders `Dependabot Auto-Merge | ${{ github.event_name }}`.
+The workflow listens to three events so Dependabot PRs are evaluated both when CI completes and when new commits land on `dev`. No concurrency block is declared, allowing independent idempotent evaluations.
 
-Top-level `permissions:` restricts `contents` to `read`, while the single `approve-and-arm-automerge` job adds `pull-requests: write`. No concurrency block is declared, allowing `workflow_run` and `push` events to evaluate open Dependabot PRs independently and idempotently.
+```yaml
+on:
+  # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: [Solix Continuous Integration]
+    types: [completed]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  approve-and-arm-automerge:
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+```
+
+Its `run-name` renders `Dependabot Auto-Merge | ${{ github.event_name }}`.
 
 ## Job Execution & Branch Synchronization
 
-The `approve-and-arm-automerge` job runs on `ubuntu-latest` whenever the trigger is not `workflow_run`, or when a `workflow_run` event originated from a `pull_request` that concluded with `success`. It passes `secrets.RELEASE_TOKEN` as `GH_TOKEN` and checks out nothing.
+`approve-and-arm-automerge` checks out nothing and authenticates with `GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}`. If `GH_TOKEN` is empty (such as in forks), it logs `::warning::RELEASE_TOKEN secret is unavailable; skipping automated approval and merge.` and exits `0`.
 
-First, the script guards against an empty `GH_TOKEN` (for example in forks or unconfigured environments) by emitting `::warning::RELEASE_TOKEN secret is unavailable; skipping automated approval and merge.` and exiting `0`. Otherwise, it queries `gh pr list --base dev --author "app/dependabot" --state open` for non-draft PRs (`isDraft == false`), retrieving `number`, `reviewDecision`, `autoMergeRequest`, `mergeStateStatus`, and `mergeable`.
+Otherwise, it queries `gh pr list --base dev --author "app/dependabot" --state open` for non-draft PRs (`isDraft == false`) and evaluates three idempotent gates per PR:
 
-For each matching PR, the job performs three idempotent steps:
-- If `reviewDecision != "APPROVED"`, it submits `gh pr review --approve` with an automated approval note.
-- If `autoMergeRequest == null`, it arms `gh pr merge --auto --squash --delete-branch`.
-- If `mergeStateStatus == "BEHIND"`, it checks `mergeable`: when `CONFLICTING`, it comments `@dependabot rebase`; otherwise it runs `gh pr update-branch` and falls back to commenting `@dependabot rebase` if updating fails.
+| Gate Condition | Action Executed | Fallback / Guard |
+| :--- | :--- | :--- |
+| `reviewDecision != "APPROVED"` | `gh pr review <N> --approve --body "..."` | `\|\| true` (continues loop) |
+| `autoMergeRequest == null` | `gh pr merge <N> --auto --squash --delete-branch` | `\|\| true` (continues loop) |
+| `mergeStateStatus == "BEHIND"` and `mergeable == "CONFLICTING"` | `gh pr comment <N> --body "@dependabot rebase"` | `\|\| true` (continues loop) |
+| `mergeStateStatus == "BEHIND"` and not `CONFLICTING` | `gh pr update-branch <N>` | Falls back to commenting `@dependabot rebase \|\| true` |
 
 > [!NOTE]
 > Every `gh pr` mutation uses `|| true` so a transient permission or race condition on one Dependabot PR does not prevent the loop from evaluating and updating subsequent open Dependabot PRs.

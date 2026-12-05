@@ -6,37 +6,70 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/clean.rs`](../../../../crates/solix-toolchain/src/commands/clean.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix clean` command removes generated build outputs and intermediate compilation caches from a Solix project directory. During normal development with `solix build`, `solix test`, and `solix export`, projects accumulate profile output directories, `.slxb` binaries, `.slxp` archives, and incremental cache metadata under `build/`. `solix clean` provides a safe, deterministic way to reclaim disk space or force a clean rebuild from scratch.
-
-Mechanically, `execute_clean` in [`crates/solix-toolchain/src/commands/clean.rs`](../../../../crates/solix-toolchain/src/commands/clean.rs) canonicalizes the target project path and inspects `<project_root>/build` (or `<project_root>/build/.cache` when `--cache-only` is active). Before deleting anything, it traverses the target directory recursively using `count_files_and_bytes` to tally total file count and byte size while explicitly avoiding recursion into symbolic links, then formats the reclaimed footprint into human-readable units (`B`, `KB`, `MB`, or `GB`).
+The `solix clean` command removes generated build outputs and intermediate compilation caches under a project's `build/` directory, providing a deterministic, symlink-safe way to reclaim disk space or force a clean rebuild without touching the global `~/.solix/` store.
 
 > [!TIP]
 > Pass `--dry-run` before running a destructive cleanup in unfamiliar workspaces to inspect the exact target directory, file count, and reclaimable byte total without modifying disk state.
 
-If the `build/` directory (or `build/.cache/` in cache-only mode) does not exist, `solix clean` prints a status message indicating there is nothing to clean and exits with status `0` rather than treating an already-clean workspace as an error.
-
-## Synopsis & Cleanup Scope
+## Synopsis
 
 ```bash
-solix clean [PATH] [--cache-only] [--dry-run]
+solix clean [PATH] [OPTIONS]
 ```
 
-The optional `[PATH]` positional argument specifies the project root directory and defaults to the current working directory (`.`). `solix clean` does not require `manifest.yaml` to be present in order to delete an existing `build/` directory, though canonicalizing `[PATH]` fails if the directory itself does not exist.
+## Options & Flags
 
-When invoked without flags, `solix clean` targets the entire `<project_root>/build` directory tree, removing all profile subdirectories (`debug/`, `release/`, `test/`), compiled `.slxb` binaries, packaged `.slxp` archives, and `build/.cache/`. Global user-level stores under `~/.solix/packages/` and `~/.solix/bin/` are never touched by `solix clean`; managing global installations is the responsibility of [`solix uninstall`](uninstall.md) and the [Package Cache](../store/package_cache.md).
+Positional arguments:
+- `[PATH]`: Optional project root directory (default: `.`). Does not require `manifest.yaml` to exist, but `[PATH]` itself must exist on disk.
 
-## Flag Reference & Symlink Safety
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--cache-only` | flag | `false` | Clean only intermediate caches (`build/.cache/`) while keeping final `.slxp`/`.slxb` outputs under `build/<profile>/`. |
+| `--dry-run` | flag | `false` | Preview the target path, file count, and reclaimable byte size without deleting any files. |
 
-The `--cache-only` flag narrows the cleanup target from `<project_root>/build` to `<project_root>/build/.cache`. This preserves final distribution archives (`.slxp`) and compiled binaries (`.slxb`) under `build/<profile>/` while purging intermediate cache state. If `build/` exists but `build/.cache/` does not, the command reports that the cache directory does not exist and exits cleanly.
+## Behavioral Workflow
 
-The `--dry-run` flag computes the exact file count and human-readable byte size of the target directory and prints `[dry-run] Would clean '<path>': <size> across <count> file(s).` without invoking `fs::remove_dir_all`. When `--dry-run` is omitted, `solix clean` removes the target directory recursively and prints `Cleaned '<path>': Reclaimed <size> across <count> file(s).`.
+1. **Target Selection:** Canonicalizes `[PATH]` and selects `<project_root>/build` by default, or `<project_root>/build/.cache` when `--cache-only` is active. Global stores under `~/.solix/packages/` and `~/.solix/bin/` are never modified.
+2. **Symlink-Safe Accounting:** If the target directory does not exist, prints a status message stating there is nothing to clean and exits `0`. Otherwise recursively counts files and bytes while treating symbolic links as single entries without descending into link targets, preventing directory loops or accounting outside `build/`.
+3. **Deletion & Exit Codes:** With `--dry-run`, prints `[dry-run] Would clean '<path>': <size> across <count> file(s).` and exits `0`. Without `--dry-run`, removes the directory tree, prints `Cleaned '<path>': Reclaimed <size> across <count> file(s).`, and exits `0` (or non-zero if canonicalization or filesystem removal fails).
 
-> [!IMPORTANT]
-> During size calculation, `count_files_and_bytes` checks `file_type.is_symlink()` and counts symbolic links as single entries without descending into their targets. This prevents infinite directory-traversal loops and ensures symlinks pointing outside the project's `build/` tree are never traversed during accounting.
+## Usage Examples
+
+Preview reclaimable build artifacts without deleting anything:
+
+```bash
+solix clean --dry-run
+```
+
+```text
+[dry-run] Would clean '/path/to/my_app/build': 4.82 MB across 27 file(s).
+```
+
+Purge only intermediate build caches while preserving packaged `.slxp` outputs:
+
+```bash
+solix clean --cache-only
+```
+
+```text
+Cleaned '/path/to/my_app/build/.cache': Reclaimed 1.15 MB across 12 file(s).
+```
+
+Remove the entire `build/` directory of a sibling project:
+
+```bash
+solix clean ./services/worker
+```
+
+```text
+Cleaned '/path/to/services/worker/build': Reclaimed 6.40 MB across 34 file(s).
+```
+
+---
 
 ## References
 

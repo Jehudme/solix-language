@@ -29,7 +29,66 @@ Standard project manifests are also required to declare `profiles.release`. If `
 
 When `ProjectManifest::resolve_profile(target_profile)` runs, it first verifies that `profiles.release` or `target_profile` exists. If `target_profile` is not one of `"release"`, `"debug"`, or `"test"` and is not present in `manifest.profiles`, `resolve_profile` returns an error indicating an unknown build profile.
 
-For recognized or declared profile names, `resolve_profile` initializes a `ResolvedProfile` baseline. `ResolvedProfile::default_release_baseline` sets `entrypoint` to `Some("Main::main")`, `kind` to `TargetKind::Executable`, `sources` to `["src"]`, `platforms` to `["all"]`, and applies optimization level `3` (`inline_threshold: 16`, `debug_symbols: false`, `is_static: true`, `emit_disassembly: false`, `jit_mode: JitMode::Tiered`, `bytecode_optimization: true`, `strip_dead_code: true`, `embed_ast: false`, `verify_checksum: false`). `ResolvedProfile::default_debug_baseline` sets `entrypoint` to `Some("Main::main")`, `kind` to `TargetKind::Executable`, `sources` to `["src"]`, `platforms` to `["host"]`, and applies optimization level `0` (`inline_threshold: 0`, `debug_symbols: true`, `is_static: false`, `emit_disassembly: true`, `jit_mode: JitMode::Off`, `bytecode_optimization: false`, `strip_dead_code: false`, `embed_ast: false`, `verify_checksum: false`). `ResolvedProfile::default_test_baseline` starts from `default_debug_baseline("test")`, overrides `entrypoint` to `Some("TestRunner::test")`, and sets `sources` to `["src", "tests"]`.
+For recognized or declared profile names, `resolve_profile` initializes a `ResolvedProfile` baseline via `default_release_baseline`, `default_debug_baseline`, or `default_test_baseline` (custom profile names initialize from `default_debug_baseline(name)`):
+
+| Field | `release` (`default_release_baseline`) | `debug` (`default_debug_baseline`) | `test` (`default_test_baseline`) |
+| :--- | :--- | :--- | :--- |
+| `entrypoint` | `Some("Main::main")` | `Some("Main::main")` | `Some("TestRunner::test")` |
+| `kind` | `TargetKind::Executable` | `TargetKind::Executable` | `TargetKind::Executable` |
+| `sources` | `["src"]` | `["src"]` | `["src", "tests"]` |
+| `platforms` | `["all"]` | `["host"]` | `["host"]` |
+| `opt_level` | `3` | `0` | `0` |
+| `inline_threshold` | `16` | `0` | `0` |
+| `debug_symbols` | `false` | `true` | `true` |
+| `is_static` (`static`) | `true` | `false` | `false` |
+| `emit_disassembly` | `false` | `true` | `true` |
+| `jit_mode` | `JitMode::Tiered` | `JitMode::Off` | `JitMode::Off` |
+| `bytecode_optimization` | `true` | `false` | `false` |
+| `strip_dead_code` | `true` | `false` | `false` |
+| `embed_ast` | `false` | `false` | `false` |
+| `verify_checksum` | `false` | `false` | `false` |
+
+### Canonical `manifest.yaml` Profile Example
+
+Because `inherits:` is forbidden (`E0402`), share common dependency or source blocks with YAML anchors (`&` / `*` / `<<:`):
+
+```yaml
+configuration:
+  name: my-service
+  version: 1.0.0
+
+vars:
+  shared_deps: &shared_deps
+    solix-std: ">=1.0.0"
+
+profiles:
+  release:
+    entrypoint: Main::main
+    kind: executable
+    optimization_level: 3
+    sources: ["src"]
+    platforms: ["all"]
+    dependencies:
+      <<: *shared_deps
+
+  debug:
+    entrypoint: Main::main
+    kind: executable
+    optimization_level: 0
+    sources: ["src"]
+    platforms: ["host"]
+    dependencies:
+      <<: *shared_deps
+
+  test:
+    entrypoint: TestRunner::test
+    kind: executable
+    optimization_level: 0
+    sources: ["src", "tests"]
+    platforms: ["host"]
+    dependencies:
+      <<: *shared_deps
+```
 
 ## Field Override Precedence and Native Library Merging
 

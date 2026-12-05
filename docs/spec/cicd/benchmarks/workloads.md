@@ -29,40 +29,56 @@ For single-file workloads, `_ordered_solix_files` passes the lone `.slx` file to
 
 The first four suites isolate scalar arithmetic, branching, call-frame overhead, and floating-point throughput without heap allocation:
 
-* **`01_fib_recursive` (`fib.slx`, expected `RESULT: 2178309`):** Computes recursive Fibonacci `fib(32)`, stressing function call prologue/epilogue overhead, register-window frame allocation, and conditional return paths.
-* **`02_tight_loop_int` (`loop.slx`, expected `RESULT: 342161131`):** Executes an 8,000,000-iteration integer accumulation loop, measuring loop-counter induction, register-resident arithmetic, and JIT loop compilation.
-* **`03_nbody_float64` (`nbody.slx`, expected `RESULT: 14340304`):** Runs a 2,000,000-step 64-bit floating-point gravitational N-body simulation, exercising `float64` register arithmetic, `sqrt` math intrinsics, and floating-point instruction dispatch.
-* **`04_ackermann_stack` (`ackermann.slx`, expected `RESULT: 7635`):** Evaluates the deeply recursive Ackermann function repeated 15 times, testing deep call-stack growth, tail-heavy recursion pressure, and stack-limit checks.
+| Workload | Solix Source | Expected Checksum | Primary Subsystem Stressed |
+| :--- | :--- | :--- | :--- |
+| `01_fib_recursive` | `fib.slx` | `RESULT: 2178309` | Recursive `fib(32)` call prologue/epilogue, register frames, conditional returns |
+| `02_tight_loop_int` | `loop.slx` | `RESULT: 342161131` | 8,000,000-iteration integer accumulation loop, induction, JIT loop compilation |
+| `03_nbody_float64` | `nbody.slx` | `RESULT: 14340304` | 2,000,000-step `float64` N-body simulation, `sqrt` intrinsics, FP dispatch |
+| `04_ackermann_stack` | `ackermann.slx` | `RESULT: 7635` | Deeply recursive Ackermann repeated 15 times, call-stack growth and limit checks |
 
 ## Memory, ARC & Object-Oriented Dispatch (`05`–`08`)
 
 Suites `05` through `08` measure object allocation rates, Automatic Reference Counting (ARC) overhead, and polymorphic method dispatch in the [Runtime Architecture](../../../architecture/runtime.md):
 
-* **`05_object_churn_pod` (`churn.slx`, expected `RESULT: 913288672`):** Allocates and discards 3,000,000 plain-old-data `Point` instances in a tight loop, stressing fast-path heap allocation, ARC retain/release elimination, and immediate deallocation.
-* **`06_binary_trees_arc` (`btrees.slx`, expected `RESULT: 687761806`):** Builds and traverses recursive binary trees of `Node` objects across 100 outer iterations via `build_tree` and `check_tree`, exercising nested ARC reference graphs and recursive destructor cascades.
-* **`07_virtual_dispatch` (`vdispatch.slx`):** Instantiates `Circle`, `Square`, and `Triangle` subclasses extending `Shape` and dispatches virtual methods across 1,200,000 iterations, evaluating vtable lookup cost and monomorphic/polymorphic inline caching.
-* **`08_interface_dispatch` (`idispatch.slx`, expected `RESULT: 24000000`):** Dispatches `IWorker` interface calls across `WorkerA` and `WorkerB` implementations for 2,000,000 iterations, isolating interface-table (`itable`) resolution overhead.
+| Workload | Solix Source | Expected Checksum | Primary Subsystem Stressed |
+| :--- | :--- | :--- | :--- |
+| `05_object_churn_pod` | `churn.slx` | `RESULT: 913288672` | 3,000,000 POD `Point` allocations/deallocations, ARC retain/release elimination |
+| `06_binary_trees_arc` | `btrees.slx` | `RESULT: 687761806` | 100 iterations of recursive `Node` binary trees (`build_tree`/`check_tree`), ARC destructor cascades |
+| `07_virtual_dispatch` | `vdispatch.slx` | Cross-engine parity | `Circle`/`Square`/`Triangle` subclasses of `Shape` over 1,200,000 virtual calls, vtables & inline caches |
+| `08_interface_dispatch` | `idispatch.slx` | `RESULT: 24000000` | `IWorker` calls across `WorkerA`/`WorkerB` over 2,000,000 iterations, `itable` lookup |
 
 ## Arrays, Generics, Closures & Control Flow (`09`–`14`)
 
 Suites `09` through `14` target indexed collections, parameterized types, first-class functions, and exception handling:
 
-* **`09_sieve_bool_array` (`sieve.slx`, expected `RESULT: 78498`):** Runs the Sieve of Eratosthenes counting primes up to 1,000,000 (`78498` primes), measuring boolean array indexing, bounds-check overhead (`solix_fast` vs `solix_safe`), and nested stride loops.
-* **`10_matrix_multiply_2d` (`matmul.slx`, expected `RESULT: 1499836352`):** Performs 400 repetitions of 2D matrix multiplication, stressing nested array/index addressing and multiply-accumulate throughput.
-* **`11_generic_containers` (`generics.slx`, expected `RESULT: 128282240`):** Exercises generic `Box<T>` instantiation and member access over 800,000 iterations, validating monomorphized/generic type performance.
-* **`12_closures_capture` (`closures.slx`, expected `RESULT: 226000000`):** Invokes lexical closures capturing outer state across 4,000,000 iterations, measuring closure environment allocation and upvalue access.
-* **`13_function_pointers` (`fnptr.slx`, expected `RESULT: 165333298`):** Dispatches indirect calls across `fn1`, `fn2`, and `fn3` function pointers over 2,000,000 iterations, isolating indirect call-target overhead.
-* **`14_exception_zero_cost` (`exc.slx`, expected `RESULT: 208990000`):** Combines 2,000,000 non-throwing `try` iterations with 20,000 thrown `MyException` iterations, verifying both zero-cost happy-path `try` overhead and stack-unwinding performance when exceptions actually throw.
+| Workload | Solix Source | Expected Checksum | Primary Subsystem Stressed |
+| :--- | :--- | :--- | :--- |
+| `09_sieve_bool_array` | `sieve.slx` | `RESULT: 78498` | Sieve of Eratosthenes up to 1,000,000, boolean array indexing & bounds checks |
+| `10_matrix_multiply_2d` | `matmul.slx` | `RESULT: 1499836352` | 400 repetitions of 2D matrix multiplication, nested indexing & multiply-accumulate |
+| `11_generic_containers` | `generics.slx` | `RESULT: 128282240` | Generic `Box<T>` instantiation and member access over 800,000 iterations |
+| `12_closures_capture` | `closures.slx` | `RESULT: 226000000` | Lexical closures capturing outer state over 4,000,000 iterations, upvalue access |
+| `13_function_pointers` | `fnptr.slx` | `RESULT: 165333298` | Indirect dispatch across `fn1`, `fn2`, `fn3` function pointers over 2,000,000 iterations |
+| `14_exception_zero_cost` | `exc.slx` | `RESULT: 208990000` | 2,000,000 non-throwing `try` iterations + 20,000 thrown `MyException` unwinds |
 
 ## String Processing & Multi-Binary Linking (`15`–`16`)
 
 The final two suites evaluate standard-library string operations and cross-module linking in the [Compilation Architecture](../../../architecture/compilation.md):
 
-* **`15_string_processing` (`strproc.slx`, expected `RESULT: 47500000`):** Invokes `StrProcApp::process` over 1,500,000 iterations to stress string allocation, slicing/inspection, and immutable string handling.
-* **`16_multi_binary_link` (`lib.slx` + `main.slx`, expected `RESULT: 960000000`):** Compiles `Calculator::compute` in `lib.slx` alongside `MultiApp::main` in `main.slx` and executes 3,000,000 cross-module static calls, validating static linking and cross-unit call performance.
+| Workload | Solix Source | Expected Checksum | Primary Subsystem Stressed |
+| :--- | :--- | :--- | :--- |
+| `15_string_processing` | `strproc.slx` | `RESULT: 47500000` | `StrProcApp::process` over 1,500,000 iterations, immutable string slicing/inspection |
+| `16_multi_binary_link` | `lib.slx` + `main.slx` | `RESULT: 960000000` | 3,000,000 cross-module static calls (`Calculator::compute` -> `MultiApp::main`) |
+
+```bash
+# Verify a single workload's RESULT:<value> parity across all available engines
+python3 scripts/bench/solix_bench.py verify --workload 07_virtual
+
+# Benchmark a single scenario locally on Solix only
+python3 scripts/bench/solix_bench.py run --workload 07_virtual --solix-only
+```
 
 > [!TIP]
-> When iterating on a specific compiler optimization or VM opcode locally, pass `--workload <substring>` (for example `python3 scripts/bench/solix_bench.py run --workload 07_virtual --solix-only`) to isolate a single scenario in seconds before running the full sixteen-workload suite.
+> When iterating on a specific compiler optimization or VM opcode locally, pass `--workload <substring>` to isolate a single scenario in seconds before running the full sixteen-workload suite.
 
 ---
 

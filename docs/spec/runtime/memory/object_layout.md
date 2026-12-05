@@ -58,6 +58,42 @@ The 4-bit `BlockTag` nibble (`0x00`..`0x0A`) classifies the payload layout so th
 
 `BlockTag::ObjectPod` enables a critical fast path in `release_reference`: because POD objects are statically guaranteed to have neither reference fields nor a `~ClassName()` destructor, reaching `ref_count == 0` invokes `VirtualHeap::deallocate_pod_fast` immediately without consulting class metadata or pushing onto `release_worklist`.
 
+## Unified Heap Block Byte Layouts (`-8..0` Header + Payload)
+
+Every `Value::Ref(addr)` points to byte offset `+0` (the start of the payload), with its 8-byte `BlockHeader` immediately preceding at `[-8..0)`. Aggregate heap types (`Object`/`ObjectPod`, `ArrayRef`, `Tuple`, `Closure`) open with an 8-byte payload header (`[+0..+8)`) followed by their body at `+8..`, whereas `String` stores immutable UTF-8 bytes directly at `+0..+size`:
+
+```text
+Offset (from payload_addr):
+         -8              -4               0               +4              +8              +16             +24
+        +----------------+----------------+----------------+----------------+-------------------------------...
+Object  |  size (u32)    | tag_and_ref    | vtable_id (u32)| reserved (u32) | instance fields (+8..+size)
+(0x01/A)|  (>= 8 bytes)  | (0x01 or 0x0A) |                |      (0)       | (scalars & 64-bit Value::Ref)
+        +----------------+----------------+----------------+----------------+-------------------------------...
+
+        +----------------+----------------+----------------+--+-----+--+------------------------------------...
+ArrayRef|  size (u32)    | tag_and_ref    |  length (u32)  |es| vt  |tt| elements (+8 .. +8 + len*elem_size)
+(0x06)  | (8 + len*es)   |    (0x06)      | (elem count)   |+4|+5..7|+7| (8B Value::Ref slots for ref arrays)
+        +----------------+----------------+----------------+--+-----+--+------------------------------------...
+         es = elem_size (u8 @ +4), vt = elem vtable_id (u16 @ +5..+7), tt = elem_type_tag (u8 @ +7)
+
+        +----------------+----------------+----------------+----------------+----------------+----------------+
+Tuple   |  size (u32)    | tag_and_ref    |  length (u32)  |slot_stride(u32)| slot[0].tag    | slot[0].payload| ...
+(0x07)  | (8 + len*16)   |    (0x07)      | (slot count)   |     (16)       | (u64 @ +8)     | (u64 @ +16)    |
+        +----------------+----------------+----------------+----------------+----------------+----------------+
+         Each tuple element occupies 16 bytes: [tag: u64 | payload: u64] at +8 + 16*i.
+
+        +----------------+----------------+----------------+----------------+----------------+----------------+
+Closure |  size (u32)    | tag_and_ref    |function_id(u32)|capture_cnt(u32)| cap[0].tag     | cap[0].payload | ...
+(0x08)  | (8 + cnt*16)   |    (0x08)      | (lambda ID)    | (capture count)| (u64 @ +8)     | (u64 @ +16)    |
+        +----------------+----------------+----------------+----------------+----------------+----------------+
+         Each captured value occupies 16 bytes: [tag: u64 | payload: u64] at +8 + 16*i.
+
+        +----------------+----------------+-----------------------------------------------------------------...
+String  | byte_len (u32) | tag_and_ref    | UTF-8 bytes directly at +0 .. +byte_len (no 8B payload header;
+(0x09)  |                | (0x09; MAX_RC) | padded to 8-byte ALIGNMENT boundary)
+        +----------------+----------------+-----------------------------------------------------------------...
+```
+
 ## `GcColor` Cycle-Collection States
 
 Bits `26..28` of `tag_and_ref` store the 2-bit `GcColor` state used by the [Synchronous Bacon-Rajan Cycle Collector](cycle_collector.md). Freshly allocated blocks start in `GcColor::Black` (`0`), representing an active or non-suspect node. When a reference-bearing block is decremented to a non-zero `ref_count`, it transitions to `GcColor::Purple` (`3`) and is buffered as a candidate cycle root. During trial deletion, `MarkGray` paints traversed subgraphs `GcColor::Gray` (`1`), and `Scan` transitions surviving nodes back to `GcColor::Black` or confirmed cyclic garbage to `GcColor::White` (`2`) prior to destructor execution and reclamation.

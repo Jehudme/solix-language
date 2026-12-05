@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/Queue.slx`](../../../../libraries/solixlib/src/collections/Queue.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,17 @@ Rather than duplicating ring-buffer index arithmetic, `Queue<T>` is implemented 
 
 > [!NOTE]
 > `Queue<T>` is a **pure Solix** wrapper over `Deque<T>` and makes no `__native_solixlib` FFI calls (see [Native Companion](../packaging/native_companion.md)). Exception behavior and capacity growth limits match `Deque<T>` exactly.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Queue()` / `Queue(int32 initial_capacity)` | `Queue<T>` | — | Constructs a FIFO queue backed by `Deque<T>`. |
+| `enqueue(T item)` / `add(T item)` | `void` | `OutOfMemoryException` (beyond `2^30`) | Appends `item` to the back of the queue in amortized $O(1)$. |
+| `dequeue()` / `peek()` | `T` | `NoSuchElementException` | Removes and returns (`dequeue`) or inspects (`peek`) the front element. |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries count/emptiness or clears all elements. |
+| `contains(T item)` / `remove(T item)` | `bool` | — | Linear membership check or first-match removal. |
+| `to_array()` / `iterator()` / `to_string()` | `T[]` / `IIterator<T>` / `String` | `NoSuchElementException` (`next()`) | Copies elements in FIFO order, opens iterator, or formats as string. |
 
 ## Backing Storage & Generic Constraints
 
@@ -71,7 +82,7 @@ package example.collections;
 
 import solix.collections.IIterator;
 import solix.collections.Queue;
-import solix.core.Console;
+import solix.io.Console;
 import solix.core.String;
 
 public class Main {

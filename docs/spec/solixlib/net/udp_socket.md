@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/net/UdpSocket.slx`](../../../../libraries/solixlib/src/net/UdpSocket.slx), [`libraries/solixlib/natives/solixlib_native/src/net_bridge.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/net_bridge.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -19,7 +19,39 @@ Each `UdpSocket` holds a `public int64 socket_id` handle pointing to a `SocketHa
 > [!NOTE]
 > `UdpSocket::recv_from(int32 max_bytes)` returns the received payload bytes as `int8[]` and discards the remote sender address (`_peer_addr`) inside `udp_socket_native_recv_from`. Protocols that require sender identification should encode peer metadata inside the datagram payload.
 
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `socket_id` | `int64` | — | Native `SOCKET_MAP` descriptor handle (`0` when closed). |
+| `UdpSocket(int64 handle)` | `UdpSocket` | — | Wraps a raw native UDP socket handle. |
+| `~UdpSocket()` | — | — | Deterministic ARC destructor calling `this.close()`. |
+| `UdpSocket::bind(string \| String host_port)` | `UdpSocket` | `NetworkException` (`[E0333]`), `R0015` | Binds a UDP socket to local `"host:port"`. |
+| `send_to(int8[] buffer, string \| String target_address)` | `int32` | `R0015` (`[E0333]`) on OS failure | Sends a datagram to `"host:port"` (`0` if `null` args or closed). |
+| `recv_from(int32 max_bytes)` | `int8[]` | `R0015` (`[E0333]`) on OS failure | Receives a datagram payload up to `max_bytes` (empty `int8[0]` if closed or `<= 0`). |
+| `set_read_timeout(int32 timeout_ms)` | `bool` | `R0015` (`[E0333]`) on OS failure | Configures or clears (`<= 0`) the receive timeout; returns `false` if closed. |
+| `set_write_timeout(int32 timeout_ms)` | `bool` | `R0015` (`[E0333]`) on OS failure | Configures or clears (`<= 0`) the send timeout; returns `false` if closed. |
+| `close()` | `void` | — | Idempotently releases the OS UDP socket and resets `socket_id` to `0`. |
+
 ## Construction, Ownership, and `close()` Lifecycle
+
+```solix
+public class UdpSocket {
+    public int64 socket_id;
+
+    public UdpSocket(int64 handle);
+    ~UdpSocket();
+
+    public static UdpSocket bind(string host_port);
+    public static UdpSocket bind(String host_port);
+    public int32 send_to(int8[] buffer, string target_address);
+    public int32 send_to(int8[] buffer, String target_address);
+    public int8[] recv_from(int32 max_bytes);
+    public bool set_read_timeout(int32 timeout_ms);
+    public bool set_write_timeout(int32 timeout_ms);
+    public void close();
+}
+```
 
 `UdpSocket` declares `public int64 socket_id` and `public UdpSocket(int64 handle)`, storing `this.socket_id = handle`. Callers create sockets using `UdpSocket::bind` rather than instantiating raw handles directly.
 

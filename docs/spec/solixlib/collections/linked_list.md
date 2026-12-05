@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/LinkedList.slx`](../../../../libraries/solixlib/src/collections/LinkedList.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,21 @@ All three classes are implemented in pure Solix bytecode with no `__native_solix
 
 > [!IMPORTANT]
 > `LinkedListNode<T>::previous_node` is declared `weak`, and `~LinkedList()` calls `clear()` to walk the chain and null out `next_node` and `previous_node` on every node. This prevents ARC reference cycles and stack-overflow chains during deep list deallocation.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `head_node` / `tail_node` / `element_count` | `LinkedListNode<T>` / `int32` | — | Public doubly-linked head/tail node references and element count. |
+| `LinkedList()` / `LinkedList(T[] initial_items)` / `~LinkedList()` | `LinkedList<T>` / — | — | Constructs empty or array-seeded list; destructor calls `clear()` iteratively. |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries length/emptiness or iteratively unlinks every node. |
+| `add_first` / `push_front` / `add_last` / `push_back` / `add` | `void` | — | Prepends or appends a node in $O(1)$ time. |
+| `remove_first` / `pop_front` / `remove_last` / `pop_back` | `T` | `NoSuchElementException` | Unlinks and returns the head or tail element in $O(1)$ time. |
+| `peek_first()` / `peek_last()` | `T` | `NoSuchElementException` | Inspects the head or tail value without removal. |
+| `get(int32)` / `set(int32, T)` / `insert(int32, T)` / `remove_at(int32)` | `T` / `void` | `IndexOutOfBoundsException` | Indexed node traversal from nearest end (`head_node` or `tail_node`). |
+| `remove(T)` / `index_of(T)` / `contains(T)` | `bool` / `int32` / `bool` | — | Linear search or first-match unlink via `Collections::are_equal`. |
+| `to_array()` / `reverse()` / `iterator()` / `to_string()` | `T[]` / `void` / `IIterator<T>` / `String` | `NoSuchElementException` (`next()`) | Copies elements, reverses links in place, iterates, or formats as string. |
+| `filter` / `map<U>` / `for_each` | `LinkedList<T>` / `LinkedList<U>` / `void` | `ArgumentNullException` (`filter`, `map`) | Functional transformation and traversal helpers. |
 
 ## Internal Representation & ARC Ownership
 
@@ -109,7 +124,7 @@ package example.collections.linked_list;
 
 import solix.collections.IIterator;
 import solix.collections.LinkedList;
-import solix.core.Console;
+import solix.io.Console;
 import solix.core.String;
 
 public class Main {
@@ -120,12 +135,12 @@ public class Main {
         queue_items.add_last(new String("third"));
 
         String removed_head = queue_items.remove_first();
-        Console::write_line(new String("Removed: ") + removed_head);
+        Console::println(new String("Removed: ") + removed_head);
 
         queue_items.reverse();
         IIterator<String> cursor = queue_items.iterator();
         while (cursor.has_next()) {
-            Console::write_line(cursor.next());
+            Console::println(cursor.next());
         }
         return 0;
     }

@@ -21,9 +21,25 @@ By combining standalone CTest/Cargo verification with end-to-end multi-backend `
 
 ## Binary Resolution and Standalone Execution Mode
 
-Before running any stages, `resolve_solix_binary` determines the `solix` command from `--solix-binary`, the `SOLIX_BIN` environment variable, `target/debug/solix` or `target/release/solix` (with `.exe` on Windows), or falls back to `["cargo", "run", "--bin", "solix", "--"]`. Every verification step executes through `run_step`, which prints the exact command and immediately terminates via `SystemExit` if any step returns a non-zero exit code.
+Before running any stages, `resolve_solix_binary` determines the `solix` command from `--solix-binary`, `SOLIX_BIN`, `target/debug/solix` or `target/release/solix` (`.exe` on Windows), or falls back to `cargo run --bin solix --`. Every step executes through `run_step`, terminating immediately via `SystemExit` on non-zero status.
 
-When `--standalone-only` is passed, the runner executes host-only CTest, `cargo test`, and native scaffolding tests without invoking Docker-backed Solix plugin builds or `solix run` on `examples/ffi_dual_backend` and the combined polyglot smoke application. This allows fast local and non-Docker CI runners to verify C/C++/Rust SDK compilation and unit tests independently of container builders.
+```bash
+# Run full 5-stage FFI matrix (Linux with Docker plugin builds)
+python3 scripts/tests/run_ffi_suite.py --solix-binary ./target/debug/solix
+
+# Run host-only C/C++/Rust SDK & scaffold tests (macOS / Windows / no-Docker)
+python3 scripts/tests/run_ffi_suite.py \
+  --solix-binary ./target/debug/solix --standalone-only
+
+# Run Raylib binding generator unit tests
+python3 -m unittest scripts/tests/test_raylib_bindgen.py -v
+```
+
+| Flag / Exit Code | Default | Behavior |
+| :--- | :--- | :--- |
+| `--solix-binary <path>` | Auto-resolved | Explicit path to the `solix` CLI binary to invoke. |
+| `--standalone-only` | `false` | Runs CTest, `cargo test`, and standalone native scaffold tests without Docker-backed plugin builds or `examples/ffi_dual_backend` execution. |
+| Exit `0` / non-zero | — | Exits `0` when all enabled stages pass; exits immediately with the failing subprocess return code (`FAIL [<label>] exited with code <N>`). |
 
 ## Five-Stage Cross-Language FFI Pipeline
 

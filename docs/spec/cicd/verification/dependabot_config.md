@@ -19,9 +19,26 @@ To prevent pull-request churn and avoid split-version conflicts across tightly c
 
 ## Ecosystem Schedules, Cooldowns, and Concurrency Limits
 
-All three update blocks in `.github/dependabot.yml` use schema `version: 2`, target `target-branch: "dev"`, run on `interval: "weekly"` every `day: "monday"`, and apply `cooldown.default-days: 7`. Waiting seven days after an upstream release ensures security advisories, broken builds, or supply-chain compromises have time to surface before Solix's CI evaluates the update.
+All three update blocks in `.github/dependabot.yml` use schema `version: 2`, target `dev`, run weekly on Monday, and enforce a 7-day release cooldown so upstream regressions or advisories surface before CI evaluates an update.
 
-The `cargo` ecosystem monitors the workspace root directory (`/`) with `open-pull-requests-limit: 10`, reflecting the larger dependency graph of the compiler, Cranelift JIT backend, and CLI toolchain. The `github-actions` ecosystem also monitors `/` with a tighter `open-pull-requests-limit: 5`, while the `npm` ecosystem scopes specifically to `directory: "/editors/vscode"` with `open-pull-requests-limit: 5` so extension dependencies are isolated from the repository root.
+```yaml
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    target-branch: "dev"
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    ignore:
+      - dependency-name: "bincode"
+        versions: [">= 2.0.0"]
+```
+
+The `cargo` ecosystem monitors `/` with `open-pull-requests-limit: 10`, `github-actions` monitors `/` with `open-pull-requests-limit: 5`, and `npm` scopes to `/editors/vscode` with `open-pull-requests-limit: 5`.
 
 > [!IMPORTANT]
 > Targeting `dev` rather than `master` ensures every dependency update passes the full [CI Workflow](../workflows/ci.md) and soaks on the integration branch before reaching a production release train.

@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/time/Stopwatch.slx`](../../../../libraries/solixlib/src/time/Stopwatch.slx), [`libraries/solixlib/natives/solixlib_native/src/math_time.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/math_time.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -17,13 +17,42 @@ Both `Stopwatch::native_steady_nanos()` and `Stopwatch::native_sleep_millis(int6
 > [!NOTE]
 > Unlike `DateTime`, `Duration`, and `Instant`, `Stopwatch` is a mutable stateful helper and does not implement `IStringable`, `IEquatable`, `IComparable`, or `ICloneable`. For details on the native C-ABI bridge, see [Native Companion Library (`__native_solixlib`)](../packaging/native_companion.md).
 
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Stopwatch()` | `Stopwatch` | — | Constructs a stopped timer initialized to `0L`. |
+| `Stopwatch::start_new()` | `Stopwatch` | — | Allocates, starts, and returns a running `Stopwatch`. |
+| `Stopwatch::sleep(int64 milliseconds)` | `void` | — | Sleeps the calling OS thread for `milliseconds` (no-op if `<= 0L`). |
+| `start()` / `stop()` | `void` | — | Idempotently starts or pauses interval accumulation. |
+| `reset()` / `restart()` | `void` | — | Resets elapsed time to zero (and restarts immediately for `restart()`). |
+| `is_running()` | `bool` | — | Reports whether the stopwatch is currently running. |
+| `elapsed()` / `elapsed_nanos()` / `elapsed_millis()` | `Duration` / `int64` / `int64` | — | Reads cumulative elapsed time without stopping the timer. |
+
 ## Constructors & Static Methods
+
+```solix
+public Stopwatch();
+public static Stopwatch start_new();
+public static void sleep(int64 milliseconds);
+```
 
 Calling `new Stopwatch()` creates a stopped timer with `start_nanos = 0L`, `accumulated_nanos = 0L`, and `running_flag = false`. For immediate timing, the static factory `Stopwatch::start_new()` allocates a `Stopwatch`, invokes `start()`, and returns the running instance.
 
 `Stopwatch` also hosts the static thread-pause utility `Stopwatch::sleep(int64 milliseconds)`. When `milliseconds > 0L`, it calls `Stopwatch::native_sleep_millis(milliseconds)` to block the calling thread for at least the requested millisecond count; zero or negative arguments are treated as a no-op and return immediately without entering native code.
 
 ## Timer Lifecycle & Elapsed Queries
+
+```solix
+public void start();
+public void stop();
+public void reset();
+public void restart();
+public bool is_running();
+public Duration elapsed();
+public int64 elapsed_nanos();
+public int64 elapsed_millis();
+```
 
 State transitions on a `Stopwatch` are idempotent and non-throwing. Calling `start()` when `running_flag` is `false` records `Stopwatch::native_steady_nanos()` into `start_nanos` and sets `running_flag` to `true`; calling `start()` while already running has no effect, preserving the active interval. Calling `stop()` when `running_flag` is `true` samples `native_steady_nanos()`, adds `now_nanos - start_nanos` to `accumulated_nanos`, and sets `running_flag` to `false`; calling `stop()` while already stopped is a no-op.
 

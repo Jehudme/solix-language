@@ -19,17 +19,36 @@ Unlike pull request CI, `dev-release.yml` requires write access to repository ta
 
 ## Triggers, Concurrency & Permissions
 
-The workflow triggers on `push` to `dev` and manual `workflow_dispatch`, using `Dev Release | ${{ github.sha }}` as its `run-name`. It declares a single global concurrency group (`group: dev-release`) with `cancel-in-progress: false`. Disabling cancellation ensures that overlapping merges to `dev` serialize cleanly rather than aborting a mid-flight tag push or `gh release upload --clobber` operation.
+The workflow triggers on `push` to `dev` and manual `workflow_dispatch`, using `Dev Release | ${{ github.sha }}` as its `run-name`. Disabling `cancel-in-progress` serializes overlapping merges so tag pushes and `gh release upload --clobber` calls never abort mid-flight.
 
-Top-level `permissions:` grants `contents: read`, while the `build-and-publish-dev-release` job elevates `contents: write` and `issues: write`. No external custom secrets such as `RELEASE_TOKEN` or `CARGO_REGISTRY_TOKEN` are required; all GitHub tag pushes and release API mutations use `${{ github.token }}`.
+```yaml
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-release
+  cancel-in-progress: false
+```
+
+The single `build-and-publish-dev-release` job (`ubuntu-latest`) elevates `contents: write` and `issues: write`. All GitHub tag pushes and release API mutations use `${{ github.token }}`; no custom secrets are required.
 
 ## Job Execution, Artifacts & Telemetry Pipeline
 
-The single `build-and-publish-dev-release` job runs on `ubuntu-latest` with `fetch-depth: 0` on `dev` so cumulative changelog generation (`git log ${BASE_REF}..HEAD`) and tag comparisons have full commit history. It invokes [Composite Setup Action (`solix-setup`)](solix_setup.md) with `rust-components: llvm-tools-preview`, `rust-cache-shared-key: ci-linux`, `restore-bundled-libs: "true"`, and `bundled-libs-key-prefix: solix-bundled-dev-all`. It also restores `~/.cache/solix-ci-tools/cargo-llvm-cov` (`solix-ci-llvm-cov-0.9.1`), installs Linux C++/OpenGL/Lua dependencies, and SHA-256-verifies `cargo-llvm-cov` v0.9.1 if uncached.
+`build-and-publish-dev-release` checks out `dev` with `fetch-depth: 0` and `persist-credentials: true`, provisions Rust (`llvm-tools-preview`, `ci-linux` cache), Python, and `solix-bundled-dev-all` via [Composite Setup Action (`solix-setup`)](solix_setup.md), and restores SHA-256-verified `cargo-llvm-cov` v0.9.1.
 
-Before compiling, the job builds the embedded offline documentation portal via [Docs Site Builder](../publishing/docs_site_builder.md) (`scripts/docs/build_docs_site.py`), then compiles both `cargo build --release --bin solix` and `cargo build --bin solix`. When `bundled-libs-cache-hit != 'true'`, it installs `cross` v0.2.5 and runs [Library Builder](../publishing/library_builder.md) (`scripts/release/build_default_libraries.py --profiles release,debug --target host`) before rebuilding both binaries so the bundled `.slxp`/`.slxarc` assets are embedded.
-
-Packaging stages `solix-toolchain-x86_64-unknown-linux-gnu` containing `bin/solix`, `packages/`, `README.md`, and `LICENSE` into `.tar.gz` and `.tar.xz` archives with `.sha256` sidecars under `$RUNNER_TEMP/dev-artifacts/`, plus a generated `solix-toolchain-installer.sh` script targeting the `dev` release tag on `x86_64` Linux. Telemetry generation then discovers the latest non-prerelease tag (`LATEST_STABLE_TAG`), runs [Benchmark Harness](../benchmarks/harness.md) (`scripts/bench/solix_bench.py run --pin-cpu --warmup 2 --iterations 5`) on both `dev` and the downloaded stable binary (via `compare --same-host --cross-language --min-delta-ms 0.5`), runs `cargo llvm-cov --fail-under-lines 55` via [Coverage Gate](../verification/coverage_gate.md), runs [PR Risk Audit](../verification/pr_risk_audit.md) between `LATEST_STABLE_TAG` and `HEAD`, extracts the UTC timestamp and merge PR title, and assembles `$RUNNER_TEMP/dev_release_notes.md` via [Dev Release Notes](../publishing/dev_release_notes.md) (`scripts/release/assemble_dev_release_notes.py`).
+| Stage | Key Commands / Tools | Outputs / Artifacts |
+| :--- | :--- | :--- |
+| **Build & Bundle** | `scripts/docs/build_docs_site.py`, `cargo build --release --bin solix`, `cargo build --bin solix`, `build_default_libraries.py --profiles release,debug --target host` (on cache miss) | Release and debug `solix` binaries with embedded offline wiki and default packages |
+| **Package Archives** | `tar -czf` / `tar -cJf`, `sha256sum`, heredoc installer script | `solix-toolchain-x86_64-unknown-linux-gnu.tar.{gz,xz}` + `.sha256`, `solix-toolchain-installer.sh` |
+| **Benchmarks** | `scripts/bench/solix_bench.py run --pin-cpu --warmup 2 --iterations 5` + `compare --same-host --cross-language --min-delta-ms 0.5` | `$RUNNER_TEMP/telemetry/benchmark_report.md` (with CI hardware variance notice) |
+| **Coverage & Risk** | `cargo llvm-cov --fail-under-lines 55`, `render_coverage_summary.py`, `pr_risk_audit.py --base-ref "$LATEST_STABLE_TAG" --head-ref HEAD` | `coverage_report.md`, `sensitive_audit.md` |
+| **Release Notes** | `scripts/release/assemble_dev_release_notes.py` (with UTC timestamp, merge title, and 40-commit changelog preview) | `$RUNNER_TEMP/dev_release_notes.md` |
+| **Publish Pre-Release** | `git tag -f dev HEAD`, `git push ... refs/tags/dev --force`, `gh release edit`/`create dev --prerelease` + `gh release upload --clobber` | Updated rolling `dev` Git tag and `Solix Dev (Nightly) Build` pre-release |
 
 ## Publishing & Failure Modes
 

@@ -23,7 +23,46 @@ During Pass 2, `execute_pass2_type_hierarchy` initializes `current_field_offset 
 
 Each field's storage size is determined from the alias-unwrapped `Type`: `Type::Primitive(prim)` uses `prim.byte_size()`, `Type::Enum` occupies `4` bytes, and all reference, array, tuple, and function-pointer types occupy `8` bytes. The field is recorded in `field_offsets` at `current_field_offset`, and `current_field_offset` advances by `field_size.max(4)` so every field occupies at least a 4-byte slot. Once all fields are processed, `class_layout.instance_size_bytes` is set to the final `current_field_offset`.
 
-Each field offset is also tagged in `field_types: HashMap<usize, u8>` with a numeric type tag (`1` for `Int8`, `2` for `UInt8`/`Char`, `3` for `Int16`, `4` for `UInt16`, `5` for `Int32`/`Enum`, `6` for `UInt32`, `7` for `Int64`, `8` for `UInt64`, `9` for `Float32`, `10` for `Float64`, `11` for `Bool`, `12` for `TuplePrimitive` and reference types, `0` for `Void`). If the field carries `Modifier::Weak`, Pass 2 verifies `unwrapped_field_type.is_reference_type()` (emitting `BindingError::InvalidWeakModifier`, `E0229`, otherwise) and appends `current_field_offset` to `weak_field_offsets`. Non-weak fields satisfying `is_gc_managed_reference_type()` are appended to `reference_field_offsets` for deterministic ARC destruction.
+Each field offset is also tagged in `field_types: HashMap<usize, u8>` using the canonical numeric tag mapping in `execute_pass2_type_hierarchy`:
+
+| Tag | Solix Type(s) | Slot Advance (`field_size.max(4)`) |
+| :---: | :--- | :--- |
+| `0` | `void` (`PrimitiveKind::Void`) | `4` bytes |
+| `1` | `int8` (`PrimitiveKind::Int8`) | `4` bytes |
+| `2` | `uint8`, `char` (`PrimitiveKind::UInt8`, `PrimitiveKind::Char`) | `4` bytes |
+| `3` | `int16` (`PrimitiveKind::Int16`) | `4` bytes |
+| `4` | `uint16` (`PrimitiveKind::UInt16`) | `4` bytes |
+| `5` | `int32` (`PrimitiveKind::Int32`), `Type::Enum` | `4` bytes |
+| `6` | `uint32` (`PrimitiveKind::UInt32`) | `4` bytes |
+| `7` | `int64` (`PrimitiveKind::Int64`) | `8` bytes |
+| `8` | `uint64` (`PrimitiveKind::UInt64`) | `8` bytes |
+| `9` | `float32` (`PrimitiveKind::Float32`) | `4` bytes |
+| `10` | `float64` (`PrimitiveKind::Float64`) | `8` bytes |
+| `11` | `bool` (`PrimitiveKind::Bool`) | `4` bytes |
+| `12` | `TuplePrimitive`, class/interface/array/tuple/string/function-pointer reference types | `8` bytes |
+
+If a field carries `Modifier::Weak`, Pass 2 verifies `unwrapped_field_type.is_reference_type()` (emitting `BindingError::InvalidWeakModifier`, `E0229`, otherwise) and appends `current_field_offset` to `weak_field_offsets`. Non-weak fields satisfying `is_gc_managed_reference_type()` are appended to `reference_field_offsets` for deterministic ARC destruction.
+
+### Heap Object Memory Layout & Subclass Prefix Inheritance
+
+Because derived classes start laying out their own fields at `super_layout.instance_size_bytes`, every base-class field offset remains identical under polymorphic upcasting (`Base ref = new Derived()`):
+
+```text
+Base (instance_size_bytes = 20):
++--------------------+--------------------+--------------------+
+| 0..8   (8B)        | 8..12  (4B)        | 12..20 (8B)        |
+| Object Header      | id: int32          | parent: Node       |
+| (meta + vtable_id) | (tag=5)            | (tag=12, ARC ref)  |
++--------------------+--------------------+--------------------+
+
+Derived extends Base (instance_size_bytes = 32):
++--------------------+--------------------+--------------------+--------------------+--------------------+
+| 0..8   (8B)        | 8..12  (4B)        | 12..20 (8B)        | 20..28 (8B)        | 28..32 (4B)        |
+| Object Header      | id: int32          | parent: Node       | score: float64     | active: bool       |
+| (Derived vtable)   | [inherited prefix] | [inherited prefix] | (tag=10)           | (tag=11, min 4B)   |
++--------------------+--------------------+--------------------+--------------------+--------------------+
+|<-------------- Base prefix invariant (0..20) --------------->|<--------- Derived own fields ---------->|
+```
 
 ## VTable and ITable Slot Assignment
 

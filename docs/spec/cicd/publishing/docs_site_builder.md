@@ -17,6 +17,25 @@ The builder enforces a strict boundary between user documentation and internal c
 > [!NOTE]
 > The toolchain runtime behavior that extracts this compiled portal to `~/.solix/docs/` and opens it in a browser is specified in [Wiki Generator Tool](../../toolchain/tools/wiki_generator.md) and [Toolchain Architecture](../../../architecture/toolchain.md).
 
+## CLI Invocation & Flag Reference
+
+```bash
+# Default CI invocation staging into crates/solix-toolchain/assets/docs/
+python3 scripts/docs/build_docs_site.py
+
+# Local preview build into a temporary directory with version override
+python3 scripts/docs/build_docs_site.py \
+  --output /tmp/solix_docs_preview \
+  --version 3.0.0-dev
+```
+
+| Flag | Default | Behavior |
+| :--- | :--- | :--- |
+| `--docs-dir <dir>` | `<repo>/docs` | Source Markdown root containing `README.md`, `guide/`, `architecture/`, and `spec/`. |
+| `--output <dir>` | `<repo>/crates/solix-toolchain/assets/docs` | Destination static HTML directory (also emits `manifest.json`). |
+| `--version <str>` | `[workspace.package].version` in `Cargo.toml` | Solix version string baked into HTML headers and external GitHub blob links. |
+| `--api-dir <name=path>` | Repeatable (`None`) | Copies prebuilt API HTML into `<output>/api/<name>/` and indexes its `index.html` under `"api"`. |
+
 ## Source Collection, Exclusion Rules & Path Mapping
 
 `collect_user_doc_sources` locates the repository root (containing `Cargo.toml` and `docs/`) and sweeps `docs/README.md` plus every `*.md` file under `USER_DOC_DIRS = ("guide", "architecture", "spec")`. Any file whose relative path contains `guidelines` or `internals` is skipped. `markdown_rel_to_html_rel` maps `README.md` files to `index.html` within their respective directory and converts all other `*.md` filenames to `*.html`. Non-Markdown static assets (such as images) inside `guide/`, `architecture/`, and `spec/` are copied verbatim to `--output`, excluding `internals/` paths.

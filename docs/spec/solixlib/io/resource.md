@@ -101,7 +101,7 @@ public class Main {
             Console::println("Resolved path: " + resolved_path.to_string());
 
             List<String> config_lines = Resource::read_all_lines(config_uri);
-            Console::println("Line count: " + config_lines.count().to_string());
+            Console::println("Line count: " + config_lines.size().to_string());
         } else {
             Console::println("Configuration resource not found.");
         }

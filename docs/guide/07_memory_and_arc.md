@@ -13,7 +13,7 @@ Because destructors are invoked automatically by the runtime rather than called 
 
 Strong references keep an object alive for as long as at least one owner points to it. In parent-child trees, doubly linked lists, or observer graphs, two objects holding strong references to each other would never reach a zero count on scope exit.
 
-Marking a back-reference field with `weak` instructs the compiler and VM not to increment the target's strong reference count when assigning to that field. In the example below, `child.parent_node` observes `root` without owning it, so both `Node` instances are reclaimed cleanly when `main` returns:
+Marking a back-reference field with `weak` instructs the compiler and VM not to increment the target's strong reference count when assigning to that field. In the example below, `root.child_node` holds a strong owning reference to `child`, while `child.parent_node` holds a `weak` non-owning back-reference to `root`, breaking what would otherwise be a strong parent-child cycle so both `Node` instances are reclaimed cleanly when `main` returns:
 
 ```solix
 package guide.arc_demo;
@@ -22,6 +22,7 @@ import solix.io.Console;
 
 public class Node {
     public string label;
+    public Node child_node;
     public weak Node parent_node;
 
     public Node(string node_label) {
@@ -37,8 +38,9 @@ public class Main {
     public static int32 main() {
         Node root = new Node("root");
         Node child = new Node("child");
+        root.child_node = child;
         child.parent_node = root;
-        return 0; // child and root destructors run deterministically on scope exit
+        return 0; // Strong root -> child link and weak child -> root link break the cycle cleanly
     }
 }
 ```

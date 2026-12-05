@@ -17,6 +17,21 @@ Mirroring is strictly one-way from the repository `docs/` source of truth (`docs
 > [!IMPORTANT]
 > Never edit the GitHub Wiki directly through the GitHub web UI: the next release run of `sync_github_wiki.py` clears all non-`.git` files in `--output` and overwrites every page from `docs/`.
 
+## CLI Invocation & Flag Reference
+
+To test wiki flattening and link rewriting locally without touching a GitHub Wiki remote, stage into an empty temporary directory:
+
+```bash
+python3 scripts/docs/sync_github_wiki.py \
+  --output /tmp/solix_wiki_preview \
+  --version 3.0.0
+```
+
+| Flag | Default | Behavior |
+| :--- | :--- | :--- |
+| `--output <dir>` | Required | Target GitHub Wiki clone/staging directory (preserves `.git/`, clears all other stale files). |
+| `--version <str>` | `[workspace.package].version` in `Cargo.toml` | Release version string injected into page banners, `_Sidebar.md`, and source blob URLs. |
+
 ## One-Way Mirroring, Filename Flattening & Sidebar Generation
 
 When `stage_github_wiki` runs, it preserves any existing `.git` directory inside `--output` while removing all other stale files and subdirectories so deleted or renamed `docs/` pages do not linger in the published Wiki. It collects `docs/README.md` followed by all sorted `*.md` files under `MIRROR_DIRS = ("guide", "architecture", "spec")`.

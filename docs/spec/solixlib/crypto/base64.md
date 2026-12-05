@@ -61,8 +61,8 @@ public class Main {
         String encoded_text = Base64::encode_string(source_text);
         String decoded_text = Base64::decode_to_string(encoded_text);
 
-        Console::write_line("Encoded: " + encoded_text);
-        Console::write_line("Decoded: " + decoded_text);
+        Console::println("Encoded: " + encoded_text);
+        Console::println("Decoded: " + decoded_text);
 
         int8[] raw_bytes = new int8[3];
         raw_bytes[0] = (int8)1;
@@ -71,7 +71,7 @@ public class Main {
 
         String encoded_bytes = Base64::encode(raw_bytes);
         int8[] roundtrip_bytes = Base64::decode(encoded_bytes);
-        Console::write_line("Byte count: " + String::from_int32(roundtrip_bytes.length));
+        Console::println("Byte count: " + String::from_int32(roundtrip_bytes.length));
         return 0;
     }
 }

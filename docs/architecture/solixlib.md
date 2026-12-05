@@ -1,7 +1,7 @@
 # Solixlib Standard Library Architecture
 
-| Metadata | Value |
-| --- | --- |
+| Field | Value |
+| :--- | :--- |
 | **Tier** | Architecture |
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
@@ -10,7 +10,7 @@
 
 ## Summary
 
-The Solix standard library architecture (`solixlib`) defines the managed and host-native runtime substrate shared by general-purpose Solix applications, uniting precompiled `.slxb` bytecode archives with a dedicated Rust companion shared library so programs run uniformly across the interpreter, Cranelift JIT compiler, and standalone `.slxpac` distribution bundles. Authored as package `solix` (`version: "2.3.0"`, `kind: library`) under [`libraries/solixlib/manifest.yaml`](../../libraries/solixlib/manifest.yaml), the library structures its API surface across ten coherent namespaces—`solix.core`, `solix.collections`, `solix.io`, `solix.json`, `solix.compress`, `solix.crypto`, `solix.math`, `solix.net`, `solix.system`, and `solix.time`—while routing OS descriptor operations, compression codecs, cryptography, JSON parsing, networking, and scalar math intrinsics into [`libraries/solixlib/natives/solixlib_native/Cargo.toml`](../../libraries/solixlib/natives/solixlib_native/Cargo.toml) (`solixlib_native`, serving as the architectural `__native_solixlib` companion crate).
+The Solix standard library architecture (`solixlib`) defines the managed and host-native runtime substrate shared by general-purpose Solix applications, uniting precompiled `.slxb` bytecode archives with a dedicated Rust companion shared library so programs run uniformly across the interpreter, Cranelift JIT compiler, and standalone `.slxpac` distribution bundles. Authored as package `solix` (`version: "2.3.0"`, `kind: library`) under [`libraries/solixlib/manifest.yaml`](../../libraries/solixlib/manifest.yaml), the library structures its API surface across ten coherent namespaces—`solix.core`, `solix.collections`, `solix.io`, `solix.json`, `solix.compress`, `solix.crypto`, `solix.math`, `solix.net`, `solix.system`, and `solix.time`—while routing OS descriptor operations, compression codecs, cryptography, JSON parsing, networking, and scalar math intrinsics into [`libraries/solixlib/natives/solixlib_native/Cargo.toml`](../../libraries/solixlib/natives/solixlib_native/Cargo.toml) (`solixlib_native`, declared explicitly via `natives.solixlib_native` rather than the `__native_<name>` auto-discovery prefix used by user extensions).
 
 Unlike toolchains that bake standard library symbols opaquely into compiler internals, `solixlib` participates directly in Solix's declarative package manifest, optimization preset engine, dependency solver, and `.slxarc`/`.slxp` archive pipeline. During workspace creation, `solix new` resolves the bundled library version via [`crates/solix-toolchain/src/assets.rs`](../../crates/solix-toolchain/src/assets.rs) and pins `solix` inside a shared YAML dependency anchor across build profiles, whereas passing `--no-std` (or `--no-default-deps`) produces freestanding binaries completely free of standard library archives. Offline usability is enforced at compiler-build time: [`crates/solix-toolchain/build.rs`](../../crates/solix-toolchain/build.rs) embeds `solix.slxarc` inside the toolchain binary so first-run CLI execution materializes the full package offline into `~/.solix/packages` without requiring internet access.
 
@@ -18,6 +18,8 @@ Memory safety and resource determinism across this bytecode-to-native stack rely
 
 > [!IMPORTANT]
 > Compiler AST lowering, VM dispatch loops, Bacon-Rajan cycle collection internals, and workspace CLI orchestration span multiple crates outside `libraries/solixlib/`. Pair this monograph with the [Compilation Pipeline Architecture](compilation.md), the [Runtime Architecture](runtime.md), and the [Toolchain Architecture](toolchain.md) alongside the [Solixlib Specification Hub](../spec/solixlib/README.md).
+
+---
 
 ## Package Structure, Library Compilation, and Native Companion
 
@@ -83,6 +85,8 @@ flowchart LR
     StageMeta --> Archives
 ```
 
+---
+
 ## Default Dependency Pinning, Freestanding Binaries, and Offline Bootstrap
 
 ### Scaffolding Defaults versus `--no-std` Freestanding Projects
@@ -126,6 +130,8 @@ sequenceDiagram
 > [!TIP]
 > Air-gapped CI workers and deterministic container images can pre-seed `~/.solix/packages` explicitly using [`solix pkg` install](../spec/toolchain/commands/install.md) and export `SOLIX_NO_AUTO_BOOTSTRAP=1` to lock the local package store against automatic extraction during parallel builds.
 
+---
+
 ## Bytecode-to-Native FFI Bridge and Runtime Builtins
 
 ### Two-Tier Execution Split and Multi-Alias Native Registration
@@ -153,6 +159,8 @@ flowchart LR
     RustGuard -- "Ok Result" --> GuestAlloc["Allocate Guest BlockTag::String / Bytes via SolixVmContext"]
     RustGuard -- "set_native_error" --> TrapR0015["RuntimeError::NativeFunctionError (R0015 VM Trap)"]
 ```
+
+---
 
 ## Namespace Architecture Across the Ten Standard Library Domains
 
@@ -206,7 +214,7 @@ flowchart TD
 
 ### `solix.json`: DOM Value Parsing and `serde_json` Serialization
 
-Structured JSON serialization in `solix.json` combines an ergonomic managed DOM tree centered on [`JsonValue`](../spec/solixlib/json/json_value.md) with high-throughput parsing and formatting inside `json_bridge.rs` atop Rust's `serde_json` (`1.0.154`). In `JsonValue::parse`, bytecode checks input nullability before forwarding strings over `SolixCValue`, converting null inputs directly into `JsonException` with `[E0332]` while translating `serde_json` syntax errors or malformed token streams through `[E0332]` native errors back across the VM boundary. Keeping parser state machines in compiled Rust rather than interpreter loops ensures RFC-8259 strictness and linear-time DOM materialization without maintaining duplicate lexers across languages; full query and serialization APIs appear in the [JSON Domain Specification](../spec/solixlib/json/README.md).
+Structured JSON serialization in `solix.json` combines an ergonomic managed DOM tree centered on [`JsonValue`](../spec/solixlib/json.md) with high-throughput parsing and formatting inside `json_bridge.rs` atop Rust's `serde_json` (`1.0.154`). In `JsonValue::parse`, bytecode checks input nullability before forwarding strings over `SolixCValue`, converting null inputs directly into `JsonException` with `[E0332]` while translating `serde_json` syntax errors or malformed token streams through `[E0332]` native errors back across the VM boundary. Keeping parser state machines in compiled Rust rather than interpreter loops ensures RFC-8259 strictness and linear-time DOM materialization without maintaining duplicate lexers across languages; full query and serialization APIs appear in the [JSON Value Specification](../spec/solixlib/json.md).
 
 ### `solix.compress`: RFC Streaming Codecs Over `flate2`
 
@@ -230,7 +238,7 @@ Transport networking and HTTP/1.1 client requests in `solix.net` pair OS socket 
 
 ### `solix.system`: Environment, Subprocess Handles, and 56-Channel VM Introspection
 
-Host process orchestration and live runtime inspection reside inside `solix.system`, indexed under the [System Domain Specification](../spec/solixlib/system/README.md). Operating system queries and child subprocess lifecycles span `Environment` ([`environment.md`](../spec/solixlib/system/environment.md)), `Process` ([`process.md`](../spec/solixlib/system/process.md)), `ProcessResult` ([`process_result.md`](../spec/solixlib/system/process_result.md)), and `solix.system.Console` ([`system_console.md`](../spec/solixlib/system/system_console.md), aliasing `solix::io::Console`), managing native process handles inside `PROCESS_TABLE` (`sys_process.rs`) and reporting errors via `ProcessException`.
+Host process orchestration and live runtime inspection reside inside `solix.system`, indexed under the [System Domain Specification](../spec/solixlib/system/README.md). Operating system queries and child subprocess lifecycles span `Environment` ([`environment.md`](../spec/solixlib/system/environment.md)), `Process` ([`process.md`](../spec/solixlib/system/process.md)), `ProcessResult` ([`process_result.md`](../spec/solixlib/system/process_result.md)), and `solix.system.Console` (documented in [`console.md`](../spec/solixlib/io/console.md) and [`system/README.md`](../spec/solixlib/system/README.md), aliasing `solix::io::Console`), managing native process handles inside `PROCESS_TABLE` (`sys_process.rs`) and reporting errors via `ProcessException`.
 
 VM runtime introspection centers on [`Vm`](../spec/solixlib/system/vm.md) and [`VmMetrics`](../spec/solixlib/system/vm_metrics.md). Invoking `Vm::metrics()` atomically gathers fifty-six integer telemetry channels (`0` through `55`) covering heap allocations (`0..=11`), ARC and cycle collector statistics (`12..=19`), operand/call stack occupancy (`20..=27`), bytecode and JIT execution counts (`28..=35`), distribution container context flags (`36..=43`, recording `container_is_slxpac` at ID `36`, `container_is_slxarc` at ID `37`, and `container_is_slxb` at ID `38`), and OS host process memory counters (`44..=55`). Complementary methods `Vm::set_cycle_threshold(int32)` and `Vm::collect_cycles()` allow applications to govern cycle reclamation pauses explicitly alongside typed numeric workloads.
 
@@ -251,6 +259,8 @@ public class Main {
     }
 }
 ```
+
+---
 
 ## ARC Ownership, Weak Cycle-Breaking, and Destructor Guarantees
 
@@ -280,6 +290,8 @@ flowchart TD
     ResidualCycles -- "Purple Buffer" --> CollectSweep["Threshold Trigger or Vm::collect_cycles() Reclaims Graph"]
 ```
 
+---
+
 ## Structured Stdlib Diagnostics and Container Boundaries
 
 ### Error Attribution Across `E0330` Through `E0334`
@@ -290,62 +302,64 @@ Diagnostics `E0332` through `E0334` attribute parser, transport, and compression
 
 ### Exception `throw` Recovery versus `R0015` Native Faults
 
-Because standard library logic straddles managed `.slxb` bytecode and `solixlib_native`, callers must distinguish between pure-Solix `throw` validation and host `set_native_error` traps when structuring fault-tolerant error handling. Validation failures caught inside `.slx` wrappers—specifically `[E0330]` container write denials inside `File::resolve_mount_path`, `[E0332]` null-string guards in `JsonValue::parse`, and `[E0333]` URI or empty-response checks in `HttpClient`—execute managed `throw` statements carrying `IOException`, `JsonException`, or `NetworkException`, enabling normal recovery inside guest `try`/`catch` blocks.
+Because standard library logic straddles managed `.slxb` bytecode and `solixlib_native`, callers must distinguish between pure-Solix `throw` validation and host `set_native_error` traps when structuring fault-tolerant error handling. Precondition failures detected inside `.slx` wrappers execute managed `throw` statements carrying typed `IOException`, `JsonException`, or `NetworkException` instances, enabling normal recovery inside guest `try`/`catch` blocks.
 
-In production software operating on untrusted files, sockets, or container archives, combining catchable exception guards with explicit `Result<T, E>` return values preserves process uptime for invalid URIs and immutable `mount://` paths while isolating lower-level FFI faults cleanly. Conversely, host codec or OS failures (`[E0331]` in `string_prim.rs`, `[E0332]` in `json_bridge.rs`, `[E0333]` in `net_bridge.rs`, and `[E0334]` in `compress_bridge.rs`) report errors out of Rust by calling `set_native_error` to write a `BlockTag::String` into `out_error`, terminating the VM frame with [`RuntimeError::NativeFunctionError`](../../crates/solix-runtime/src/exceptions/errors.rs) (`R0015`).
+In production software operating on untrusted files, sockets, or container archives, combining those catchable exception guards with explicit `Result<T, E>` return values preserves process uptime for invalid inputs while isolating lower-level FFI faults cleanly. Conversely, host codec, string-transcoding, JSON-bridge, socket, or compression failures inside `solixlib_native` report errors out of Rust by calling `set_native_error` to write a `BlockTag::String` into `out_error`, which terminates the active VM frame with [`RuntimeError::NativeFunctionError`](../../crates/solix-runtime/src/exceptions/errors.rs) (`R0015`).
 
 ```mermaid
 flowchart LR
     BoundaryInput["Caller Invokes Stdlib API Across Domain Boundary"] --> CheckLayer{"Validation Layer?"}
-    CheckLayer -- "Pure Solix Guard (E0330 mount:// write, E0332 null JsonValue, E0333 HttpClient URI)" --> ThrowManaged["throw IOException / JsonException / NetworkException"]
+    CheckLayer -- "Pure Solix Wrapper Guard" --> ThrowManaged["throw IOException / JsonException / NetworkException"]
     ThrowManaged --> GuestCatch["Interceptable Inside Solix try / catch Handler"]
-    CheckLayer -- "Native Rust Callback (E0331 string_prim, E0332 serde_json, E0333 socket, E0334 flate2)" --> NativeErr["set_native_error -> BlockTag::String in out_error"]
+    CheckLayer -- "solixlib_native Rust Callback" --> NativeErr["set_native_error -> BlockTag::String in out_error"]
     NativeErr --> InvokeTrap["invoke_c_native Raises RuntimeError::NativeFunctionError (R0015)"]
 ```
 
 > [!WARNING]
-> Native failures reported by `solixlib_native` modules (`[E0331]` in `string_prim.rs`, `[E0332]` in `json_bridge.rs`, `[E0333]` in `net_bridge.rs`, and `[E0334]` in `compress_bridge.rs`) populate `out_error` through `set_native_error`, causing `invoke_c_native` to return `RuntimeError::NativeFunctionError` (`R0015`)—an uncatchable VM-level fault that terminates execution unless intercepted by a host embedding runtime.
+> Errors reported through `set_native_error` inside `solixlib_native` cause `invoke_c_native` to return `RuntimeError::NativeFunctionError` (`R0015`)—an uncatchable VM-level fault that terminates execution unless intercepted by a host embedding runtime.
+
+---
 
 ## References
 
 ### Uses / Redirects To
 
-- [Solixlib Specification Hub](../spec/solixlib/README.md): Master specification index cataloguing all twelve `solixlib` domain namespaces, packaging specifications, and error references.
-- [Packaging Architecture Specification](../spec/solixlib/packaging/README.md): Authoritative specification group detailing `solix` library layout, optimization presets, `solixlib_native` companion builds, and offline `.slxarc` materialization.
-- [Packaging Layout Specification](../spec/solixlib/packaging/layout.md): Detailed layout contract for `libraries/solixlib/manifest.yaml`, compiled `.slxp`/`.slxarc` archives, and `SLXAST01` metadata retention.
-- [Native Companion Specification](../spec/solixlib/packaging/native_companion.md): Specification of `solixlib_native`, `solix_register_natives`, and multi-architecture native linking.
-- [Bootstrap Specification](../spec/solixlib/packaging/bootstrap.md): Specification detailing build-time `solix.slxarc` embedding, `.bundled_bootstrapped_v<ver>` markers, and `--no-std` opt-out behavior.
-- [Stdlib Errors Reference](../spec/solixlib/errors/stdlib_errors.md): Exhaustive diagnostic reference documenting error codes `E0330` through `E0334`, trigger boundaries, and recovery semantics.
-- [Target Kinds Specification](../spec/compilation/project_config/target_kinds.md): Normative specification for `kind: library` compiler defaults enforcing `embed_ast: true` (`SLXAST01`) and `strip_dead_code: false`.
-- [Optimization Presets Specification](../spec/compilation/project_config/optimization_presets.md): Compiler specification mapping `optimization_level` (`0..=3`) onto `inline_threshold`, `debug_symbols`, `static`, and JIT presets.
-- [Native Builders Specification](../spec/compilation/bundling/native_builders.md): Build specification covering `natives` Cargo/Cross Docker cross-compilation, `dynamic_libraries` promotion, and SHA-256 `native_library_checksums`.
-- [Bundled Bootstrap Store Specification](../spec/toolchain/store/bundled_bootstrap.md): Specification of `build.rs` `EMBEDDED_BUNDLED_PACKAGES_PACK` asset embedding and first-run `~/.solix/packages` store extraction.
-- [`solix new` Command Specification](../spec/toolchain/commands/new.md): CLI scaffolding contract covering automatic `solix` pinning under `&dependencies` versus `--no-std` freestanding targets.
-- [FFI ABI Contract](../spec/runtime/ffi/abi_contract.md): Normative contract defining `SolixVmContext`, `SolixCValue` discriminants, `catch_unwind` rules, and `out_error` `NativeFunctionError` (`R0015`) propagation.
-- [Native Loader Specification](../spec/runtime/ffi/native_loader.md): Shared library discovery, `solix_register_natives` registration, and SHA-256 checksum validation contract for `solixlib_native`.
-- [ARC Memory Architecture](../spec/runtime/memory/arc.md): Memory management specification governing strong and `weak` reference counting, `~ClassName()` destructors, and collection ownership invariants.
-- [Cycle Collector Specification](../spec/runtime/memory/cycle_collector.md): Bacon-Rajan `GcColor::Purple` trial-deletion algorithm backing `Vm::set_cycle_threshold` and `Vm::collect_cycles`.
-- [Core Domain Specification](../spec/solixlib/core/README.md): Complete API contract for `Primitives`, UTF-8 `String`, `StringBuilder`, `Optional<T>`, `Result<T, E>`, core interfaces, and twenty-four `Exception` subclasses.
-- [Collections Domain Specification](../spec/solixlib/collections/README.md): Complete API contract for collection interfaces, `Algorithms`, `List<T>`, `LinkedList<T>`, `Deque<T>`, separate-chaining `HashMap<K, V>`, AVL `TreeMap<K, V>`, sets, and `BitSet`.
-- [I/O Domain Specification](../spec/solixlib/io/README.md): Complete API contract for `Console`, `File`, `Directory`, `Path`, `Resource`, stream decorators, and `mount://` versus `res://` container path isolation.
-- [JSON Domain Specification](../spec/solixlib/json/README.md): Normative contract for `JsonValue` parsing, serialization, and `[E0332]` `JsonException` semantics bridged to `serde_json`.
-- [Compression Domain Specification](../spec/solixlib/compress/README.md): Normative contract for `gzip`, `zlib`, and raw `deflate` codecs wrapping `flate2`.
-- [Cryptography Domain Specification](../spec/solixlib/crypto/README.md): Normative contract for hashing digests, Base64 codecs, and hexadecimal utilities backed by `crypto.rs`.
-- [Math Domain Specification](../spec/solixlib/math/README.md): Normative contract for pure-Solix and native `Math` routines, Cranelift JIT `Math::sqrt` lowering, and SplitMix64 `Random`.
-- [Net Domain Specification](../spec/solixlib/net/README.md): Normative contract for `TcpListener`, `TcpStream`, `UdpSocket`, pure-Solix `HttpClient`, `SOCKET_MAP` cleanup, and `NetworkException`.
-- [System Domain Specification](../spec/solixlib/system/README.md): Normative contract for `Environment`, `Process`, `ProcessResult`, `solix.system.Console`, `Vm`, and 56-channel `VmMetrics`.
-- [Time Domain Specification](../spec/solixlib/time/README.md): Normative contract for `DateTime`, nanosecond `Duration`, monotonic `Instant`, and `Stopwatch`.
-- [Compilation Pipeline Architecture](compilation.md): Companion monograph describing `.slxb` bytecode emission, dependency `SLXAST01` metadata loading, and Cranelift JIT code generation.
-- [Runtime Architecture](runtime.md): Companion monograph covering VM dispatch loops, native library loading, ARC heap layouts, and runtime traps (`R0015`).
-- [Toolchain Architecture](toolchain.md): Companion monograph covering workspace orchestration, dependency solving, package cache sync, and CLI workflows.
+- [Solixlib Specification Hub](../spec/solixlib/README.md) — Master specification index cataloguing all twelve `solixlib` domain namespaces, packaging specifications, and error references.
+- [Packaging Architecture Specification](../spec/solixlib/packaging/README.md) — Authoritative specification group detailing `solix` library layout, optimization presets, `solixlib_native` companion builds, and offline `.slxarc` materialization.
+- [Packaging Layout Specification](../spec/solixlib/packaging/layout.md) — Detailed layout contract for `libraries/solixlib/manifest.yaml`, compiled `.slxp`/`.slxarc` archives, and `SLXAST01` metadata retention.
+- [Native Companion Specification](../spec/solixlib/packaging/native_companion.md) — Specification of `solixlib_native`, `solix_register_natives`, and multi-architecture native linking.
+- [Bootstrap Specification](../spec/solixlib/packaging/bootstrap.md) — Specification detailing build-time `solix.slxarc` embedding, `.bundled_bootstrapped_v<ver>` markers, and `--no-std` opt-out behavior.
+- [Stdlib Errors Reference](../spec/solixlib/errors/stdlib_errors.md) — Exhaustive diagnostic reference documenting error codes `E0330` through `E0334`, trigger boundaries, and recovery semantics.
+- [Target Kinds Specification](../spec/compilation/project_config/target_kinds.md) — Normative specification for `kind: library` compiler defaults enforcing `embed_ast: true` (`SLXAST01`) and `strip_dead_code: false`.
+- [Optimization Presets Specification](../spec/compilation/project_config/optimization_presets.md) — Compiler specification mapping `optimization_level` (`0..=3`) onto `inline_threshold`, `debug_symbols`, `static`, and JIT presets.
+- [Native Builders Specification](../spec/compilation/bundling/native_builders.md) — Build specification covering `natives` Cargo/Cross Docker cross-compilation, `dynamic_libraries` promotion, and SHA-256 `native_library_checksums`.
+- [Bundled Bootstrap Store Specification](../spec/toolchain/store/bundled_bootstrap.md) — Specification of `build.rs` `EMBEDDED_BUNDLED_PACKAGES_PACK` asset embedding and first-run `~/.solix/packages` store extraction.
+- [`solix new` Command Specification](../spec/toolchain/commands/new.md) — CLI scaffolding contract covering automatic `solix` pinning under `&dependencies` versus `--no-std` freestanding targets.
+- [FFI ABI Contract](../spec/runtime/ffi/abi_contract.md) — Normative contract defining `SolixVmContext`, `SolixCValue` discriminants, `catch_unwind` rules, and `out_error` `NativeFunctionError` (`R0015`) propagation.
+- [Native Loader Specification](../spec/runtime/ffi/native_loader.md) — Shared library discovery, `solix_register_natives` registration, and SHA-256 checksum validation contract for `solixlib_native`.
+- [ARC Memory Architecture](../spec/runtime/memory/arc.md) — Memory management specification governing strong and `weak` reference counting, `~ClassName()` destructors, and collection ownership invariants.
+- [Cycle Collector Specification](../spec/runtime/memory/cycle_collector.md) — Bacon-Rajan `GcColor::Purple` trial-deletion algorithm backing `Vm::set_cycle_threshold` and `Vm::collect_cycles`.
+- [Core Domain Specification](../spec/solixlib/core/README.md) — Complete API contract for `Primitives`, UTF-8 `String`, `StringBuilder`, `Optional<T>`, `Result<T, E>`, core interfaces, and twenty-four `Exception` subclasses.
+- [Collections Domain Specification](../spec/solixlib/collections/README.md) — Complete API contract for collection interfaces, `Algorithms`, `List<T>`, `LinkedList<T>`, `Deque<T>`, separate-chaining `HashMap<K, V>`, AVL `TreeMap<K, V>`, sets, and `BitSet`.
+- [I/O Domain Specification](../spec/solixlib/io/README.md) — Complete API contract for `Console`, `File`, `Directory`, `Path`, `Resource`, stream decorators, and `mount://` versus `res://` container path isolation.
+- [JSON Value Specification](../spec/solixlib/json.md) — Normative contract for `JsonValue` parsing, serialization, and `[E0332]` `JsonException` semantics bridged to `serde_json`.
+- [Compression Domain Specification](../spec/solixlib/compress/README.md) — Normative contract for `gzip`, `zlib`, and raw `deflate` codecs wrapping `flate2`.
+- [Cryptography Domain Specification](../spec/solixlib/crypto/README.md) — Normative contract for hashing digests, Base64 codecs, and hexadecimal utilities backed by `crypto.rs`.
+- [Math Domain Specification](../spec/solixlib/math/README.md) — Normative contract for pure-Solix and native `Math` routines, Cranelift JIT `Math::sqrt` lowering, and SplitMix64 `Random`.
+- [Net Domain Specification](../spec/solixlib/net/README.md) — Normative contract for `TcpListener`, `TcpStream`, `UdpSocket`, pure-Solix `HttpClient`, `SOCKET_MAP` cleanup, and `NetworkException`.
+- [System Domain Specification](../spec/solixlib/system/README.md) — Normative contract for `Environment`, `Process`, `ProcessResult`, `solix.system.Console`, `Vm`, and 56-channel `VmMetrics`.
+- [Time Domain Specification](../spec/solixlib/time/README.md) — Normative contract for `DateTime`, nanosecond `Duration`, monotonic `Instant`, and `Stopwatch`.
+- [Compilation Pipeline Architecture](compilation.md) — Companion monograph describing `.slxb` bytecode emission, dependency `SLXAST01` metadata loading, and Cranelift JIT code generation.
+- [Runtime Architecture](runtime.md) — Companion monograph covering VM dispatch loops, native library loading, ARC heap layouts, and runtime traps (`R0015`).
+- [Toolchain Architecture](toolchain.md) — Companion monograph covering workspace orchestration, dependency solving, package cache sync, and CLI workflows.
 
 ### Used By / Referenced From
 
-- [Architecture Hub](README.md): Top-level architectural map indexing `solixlib` alongside language, compilation, runtime, toolchain, and CI/CD domains.
-- [Repository Overview](../../README.md): Root repository overview introducing `solixlib`, the native companion crate, and top-level architecture entrypoints.
-- [Docs Portal](../README.md): Central repository documentation landing page connecting developer guides, domain architectures, and normative specs.
-- [Hello World Guide](../guide/03_hello_world.md): Introductory tutorial exercising default `solix` scaffolding dependencies and `solix.io.Console::println`.
-- [Variables and Types Guide](../guide/04_variables_and_types.md): Language fundamentals guide explaining scalar types grounded in `solix.core` bounds and intrinsics.
-- [Memory and ARC Guide](../guide/07_memory_and_arc.md): Developer guide illustrating `weak` references and `~ClassName()` RAII destructors exemplified by `solixlib` collections and handles.
-- [Error Handling Guide](../guide/08_error_handling.md): Developer guide covering typed `Exception` hierarchies and `Result<T, E>` patterns provided by `solix.core`.
-- [Library Test Runner Specification](../spec/cicd/verification/library_test_runner.md): Automated test harness specification executing the `test` profile (`TestRunner::test`) of [`libraries/solixlib/manifest.yaml`](../../libraries/solixlib/manifest.yaml).
+- [Architecture Hub](README.md) — Top-level architectural map indexing `solixlib` alongside language, compilation, runtime, toolchain, and CI/CD domains.
+- [Repository Overview](../../README.md) — Root repository overview introducing `solixlib`, the native companion crate, and top-level architecture entrypoints.
+- [Docs Portal](../README.md) — Central repository documentation landing page connecting developer guides, domain architectures, and normative specs.
+- [Hello World Guide](../guide/03_hello_world.md) — Introductory tutorial exercising default `solix` scaffolding dependencies and `solix.io.Console::println`.
+- [Variables and Types Guide](../guide/04_variables_and_types.md) — Language fundamentals guide explaining scalar types grounded in `solix.core` bounds and intrinsics.
+- [Memory and ARC Guide](../guide/07_memory_and_arc.md) — Developer guide illustrating `weak` references and `~ClassName()` RAII destructors exemplified by `solixlib` collections and handles.
+- [Error Handling Guide](../guide/08_error_handling.md) — Developer guide covering typed `Exception` hierarchies and `Result<T, E>` patterns provided by `solix.core`.
+- [Library Test Runner Specification](../spec/cicd/verification/library_test_runner.md) — Automated test harness specification executing the `test` profile (`TestRunner::test`) of [`libraries/solixlib/manifest.yaml`](../../libraries/solixlib/manifest.yaml).

@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/core/String.slx`](../../../../libraries/solixlib/src/core/String.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -18,6 +18,31 @@ Under deterministic Automatic Reference Counting (ARC), every `String` instance 
 
 > [!NOTE]
 > Formatting errors in `String::format` and `String::format_array` raise native runtime errors tagged with `[E0331]`. See [Standard Library Error Codes](../errors/stdlib_errors.md) for the normative `E0330`–`E0334` catalog and [Native Companion (`__native_solixlib`)](../packaging/native_companion.md) for the FFI registration boundary.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `data` | `string` | — | Underlying immutable primitive character sequence. |
+| `String(...)` (10 overloads) | `String` | `ArgumentNullException`, `IndexOutOfBoundsException` (`char[], offset, count`) | Constructs a `String` from empty, `string`, `String`, `char[]`, slice, or primitive. |
+| `length()` / `is_empty()` / `is_blank()` | `int32` / `bool` | — | Queries length, emptiness, or whitespace-only status. |
+| `char_at(int32 index)` | `char` | `IndexOutOfBoundsException` | Returns the character at `index`. |
+| `substring(int32)` / `substring(int32, int32)` | `String` | `IndexOutOfBoundsException` | Extracts a strictly bounds-checked substring. |
+| `slice(int32 start_index, int32 end_index)` | `String` | — | Extracts a clamped substring (returns `""` if `start_index >= end_index`). |
+| `to_upper()` / `to_lower()` / `trim()` / `trim_start()` / `trim_end()` | `String` | — | Returns Unicode case-folded or ASCII-whitespace-trimmed text. |
+| `starts_with` / `ends_with` / `contains` | `bool` | — | Checks prefix, suffix, or substring presence (`false` on `null`). |
+| `index_of` / `last_index_of` / `count` | `int32` | — | Locates first/last match (`-1` if absent) or counts non-overlapping occurrences. |
+| `replace` / `replace_first` / `repeat` / `pad_left` / `pad_right` / `reverse` | `String` | — | Produces transformed immutable strings without mutating `this`. |
+| `split(char delimiter)` / `lines()` | `String[]` | — | Splits text on `delimiter` or `'\n'` (always returns at least 1 segment). |
+| `String::join(String, String[])` | `String` | — | Joins non-null array segments with an optional delimiter. |
+| `String::format<args...>(...)` / `format_array(...)` | `String` | `R0015` (`[E0331]`) on malformed format | Interpolates `std::format`-style `{...}` placeholders via `string_prim.rs`. |
+| `String::from_int32` / `from_int64` / `from_float64` / `from_bool` / `from_any<T>` | `String` | — | Static primitive and generic conversion factories. |
+| `to_int32()` / `to_int64()` / `to_float64()` / `String::parse_int` / `parse_double` | `int32` / `int64` / `float64` | `NumberFormatException` | Parses trimmed numeric text into signed integer or floating-point values. |
+| `to_bool()` / `String::parse_bool(String)` | `bool` | — | Returns `true` for `"true"`, `"True"`, or `"1"`; `false` otherwise. |
+| `to_chars()` / `to_utf8_bytes()` | `char[]` / `int8[]` | — | Exports character buffer or UTF-8 encoded bytes. |
+| `String::from_utf8_bytes(int8[])` / `(int8[], int32, int32)` | `String` | `IndexOutOfBoundsException` (slice overload) | Decodes UTF-8 bytes lossily (invalid sequences become U+FFFD). |
+| `hash_code()` / `equals(String)` / `compare_to(String)` / `clone()` / `to_string()` | `int32` / `bool` / `int32` / `String` / `String` | — | Implements `IHashable`, `IEquatable<String>`, `IComparable<String>`, `ICloneable<String>`, and `IStringable`. |
+| `operator+` / `==` / `!=` / `<` / `<=` / `>` / `>=` | `String` / `bool` | — | Concatenation (`String`/`string`) and null-safe lexicographical comparisons. |
 
 ## Constructors and Public State
 
@@ -118,9 +143,15 @@ public static String from_int64(int64 value)
 public static String from_float64(float64 value)
 public static String from_bool(bool value)
 public static String from_any<T>(T value)
+public int32 to_int32()
+public int64 to_int64()
+public float64 to_float64()
+public bool to_bool()
 public static int32 parse_int(String text)
 public static float64 parse_double(String text)
 public static bool parse_bool(String text)
+public char[] to_chars()
+public int8[] to_utf8_bytes()
 public static String from_utf8_bytes(int8[] raw_bytes)
 public static String from_utf8_bytes(int8[] raw_bytes, int32 offset, int32 count)
 ```
@@ -138,11 +169,15 @@ For raw encoding interop, `to_chars()` returns `char[]`, `to_utf8_bytes()` retur
 
 ## Interface Implementations and Operator Overloads
 
-`String` implements all five [`solix.core` interfaces](interfaces.md): `hash_code()` computes a polynomial rolling hash (`hash * 31 + char_code`), `equals(String other)` compares `this.data == other.data` (returning `false` for `null`), `compare_to(String other)` performs lexicographical UTF-16/code-unit comparison (returning `1` when `other == null`), `clone()` returns `new String(this.data)`, and `to_string()` returns `this`.
-
-`String` also defines eight operator overloads for concatenation and lexicographical comparison:
+`String` implements all five [`solix.core` interfaces](interfaces.md) and defines eight operator overloads for concatenation and lexicographical comparison:
 
 ```solix
+public int32 hash_code()
+public bool equals(String other)
+public int32 compare_to(String other)
+public String clone()
+public String to_string()
+
 public String operator+(String other)
 public String operator+(string other)
 public bool operator==(String other)
@@ -152,6 +187,8 @@ public bool operator<=(String other)
 public bool operator>(String other)
 public bool operator>=(String other)
 ```
+
+`hash_code()` computes a polynomial rolling hash (`hash * 31 + char_code`), `equals(String other)` compares `this.data == other.data` (returning `false` for `null`), `compare_to(String other)` performs lexicographical UTF-16/code-unit comparison (returning `1` when `other == null`), `clone()` returns `new String(this.data)`, and `to_string()` returns `this`.
 
 Concatenating `null` via `operator+` returns `this` unchanged. Equality operators (`==`, `!=`) treat `null` safely (`== null` returns `false`, `!= null` returns `true`), and relational operators (`<`, `<=`, `>`, `>=`) delegate directly to `this.compare_to(other)`.
 

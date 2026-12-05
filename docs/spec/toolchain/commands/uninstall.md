@@ -6,39 +6,76 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/pkg.rs`](../../../../crates/solix-toolchain/src/commands/pkg.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix uninstall` command removes previously installed packages or standalone binaries from the local Solix environment, keeping on-disk storage, native extraction caches, and `registry.json` metadata synchronized. Whether a developer wants to remove all versions of a library, prune a specific profile and semantic version such as `raylib:debug@1.0.0`, or delete a standalone executable from `~/.solix/bin/`, `solix uninstall` performs deterministic matching and cleanup without leaving orphaned registry records.
-
-Mechanically, `execute_uninstall` in [`crates/solix-toolchain/src/commands/pkg.rs`](../../../../crates/solix-toolchain/src/commands/pkg.rs) routes between `uninstall package <SPEC>`, `uninstall binaries <SPEC>`, and the top-level fallback `uninstall <SPEC>`. Each mode parses `<SPEC>` via `parse_package_spec` into `(name, optional_profile, optional_version)`, updates [Local Registry](../store/registry.md) to drop matching `PackageRecord` entries, and deletes the corresponding directories or `.slxb` files from the [Package Store](../store/package_store.md) and native cache.
+The `solix uninstall` command removes installed packages or standalone binaries from the local Solix store while keeping `registry.json`, `~/.solix/packages/`, `~/.solix/bin/`, and the native extraction cache synchronized.
 
 > [!NOTE]
-> Uninstalling a package also sweeps matching entries from the native extraction cache (`resolve_native_cache_dir`) so stale shared libraries from removed package versions do not linger on disk.
+> Uninstalling a package also purges matching entries from the native extraction cache so stale shared libraries from removed package versions do not linger on disk.
 
-If neither `registry.json` nor the filesystem contains any entry matching `<SPEC>`, `solix uninstall` fails with an explicit error reporting that the target package or binary is not currently installed.
-
-## Synopsis & Matching Modes
+## Synopsis
 
 ```bash
-solix uninstall [SPEC] [--pkg-dir <DIR>]
-solix uninstall package <SPEC> [--pkg-dir <DIR>]
-solix uninstall binaries <SPEC> [--pkg-dir <DIR>]
+solix uninstall <SPEC> [OPTIONS]
+solix uninstall package <SPEC> [OPTIONS]
+solix uninstall binaries <SPEC> [OPTIONS]
 ```
 
-In `solix uninstall package <SPEC>` mode, `<SPEC>` accepts a bare package name (removing all installed profiles and versions of that package), a version-qualified specifier (`<name>@<version>`), or a profile-qualified specifier (`<name>:<profile>` or `<name>:<profile>@<version>`). The driver calls `registry.unregister_matching` filtered to `kind = "package"`, removes matching `<name>-<profile>@<version>` folders from the package store, cleans any legacy nested `<store>/<name>/<version>` directories (removing the parent `<store>/<name>` folder if empty), and purges matching folders from the native cache directory.
+## Options & Flags
 
-In `solix uninstall binaries <SPEC>` mode, the driver filters registry removal to `kind = "binaries"` and deletes `<binary_name>.slxb` from the resolved binary store (`~/.solix/bin/` by default, or `$SOLIX_BIN_DIR` / `$SOLIX_HOME/bin`). Notice that `uninstall binaries` removes the `<binary_name>.slxb` file in `bin/` rather than scanning `~/.solix/packages/` folders.
+Positional arguments:
+- `<SPEC>` (`all`): Package or binary specifier parsed into `(name, optional_profile, optional_version)` — accepts `<name>`, `<name>@<version>`, `<name>:<profile>`, or `<name>:<profile>@<version>`. Required in all forms.
 
-In top-level `solix uninstall <SPEC>` mode (when neither `package` nor `binaries` is specified), `<SPEC>` is required; omitting it fails with a usage error. When provided, it invokes `registry.unregister` across all record kinds and removes matching package-store folders, legacy nested folders, and native cache directories.
+| Flag / Alias | Value | Default | Scope | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | `all` | Override the local package store root directory (for `binaries`, resolves to sibling `bin/` if ending in `packages`, else `<DIR>/bin/`). |
 
-## Flag Reference & Store Overrides
+## Behavioral Workflow
 
-The `--pkg-dir <DIR>` flag is available across `uninstall`, `uninstall package`, and `uninstall binaries`, overriding the default `~/.solix/packages/` store root. Both `resolve_package_store_dir` and `resolve_native_cache_dir` derive their paths from `--pkg-dir` when supplied. For `uninstall binaries`, `--pkg-dir` also governs `resolve_bin_store_dir`: if `--pkg-dir` ends with `packages`, the binary directory resolves to its sibling `bin/` folder; otherwise it resolves to `<pkg-dir>/bin/`.
+1. **Matching Scope:**
+   - **`uninstall package <SPEC>`:** Filters `registry.json` removal strictly to `kind = "package"`, deletes matching `<name>-<profile>@<version>` directories (and any legacy nested `<store>/<name>/<version>` trees), and sweeps matching folders from the native extraction cache.
+   - **`uninstall binaries <SPEC>`:** Filters `registry.json` removal strictly to `kind = "binaries"` and removes `<binary_name>.slxb` from the resolved binary store (`~/.solix/bin/`, `$SOLIX_BIN_DIR`, `$SOLIX_HOME/bin`, or derived from `--pkg-dir`).
+   - **Top-level `uninstall <SPEC>`:** Unregisters matching records across all kinds and removes matching package-store folders, legacy nested folders, and native cache directories.
+2. **Exit Codes:** Exits `0` after removing matching artifacts and persisting `registry.json`. Exits non-zero if `<SPEC>` is omitted or if neither `registry.json` nor the filesystem contains any matching installation.
 
 > [!WARNING]
 > Omitting `@<version>` and `:<profile>` from `<SPEC>` removes every installed version and build profile matching that package name, including entries in both `registry.json` and the native extraction cache.
+
+## Usage Examples
+
+Uninstall a specific profile and version of an installed library package:
+
+```bash
+solix uninstall package raylib:debug@5.5.0
+```
+
+```text
+Uninstalled package 'raylib:debug@5.5.0' from ~/.solix/packages/
+```
+
+Remove a standalone binary from `~/.solix/bin/`:
+
+```bash
+solix uninstall binaries formatter
+```
+
+```text
+Uninstalled binary 'formatter.slxb' from ~/.solix/bin/
+```
+
+Remove all installed versions of a package from a custom store directory:
+
+```bash
+solix uninstall mathkit --pkg-dir /opt/solix-store
+```
+
+```text
+Uninstalled 2 matching entry(s) for 'mathkit' from /opt/solix-store
+```
+
+---
 
 ## References
 

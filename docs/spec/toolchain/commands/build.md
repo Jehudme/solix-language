@@ -6,45 +6,86 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/build.rs`](../../../../crates/solix-toolchain/src/commands/build.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix build` subcommand orchestrates end-to-end declarative project builds from `manifest.yaml`, compiling any Cargo or CMake native subprojects, staging pre-compiled libraries and resources, compiling Solix sources into `binaries.slxb`, recording SHA-256 native library checksums, and packaging the final `.slxp` (and companion `.slxarc`) archive under `build/<profile>/`. Implemented in [`crates/solix-toolchain/src/commands/build.rs`](../../../../crates/solix-toolchain/src/commands/build.rs), it is the standard build driver for multi-file Solix applications and native-backed libraries.
-
-Before emitting any artifacts, `solix build` discovers native subprojects declared in the active profile, verifies that required build tools (such as Docker for containerized native cross-compilation) are reachable, and resets the staging directory under `build/<profile>/stage/`. It then executes `pre_compile` hooks, builds native libraries, stages `bin/` and `resources/`, resolves dependency native libraries, compiles Solix sources via `compile_solix_project_sources`, writes a minimal packaged `manifest.yaml`, packs the `.slxp` ZIP archive (`Stored` for `debug`/`test`, `Deflated` for `release`), and runs `post_compile` hooks.
+The `solix build` subcommand orchestrates end-to-end declarative project builds from `manifest.yaml`: verifying native cross-compilation environments, executing `pre_compile` hooks, compiling Cargo or CMake native subprojects, staging shared libraries and `resources/`, compiling Solix sources into `binaries.slxb`, recording SHA-256 native checksums, packing the `.slxp` (and companion `.slxarc`) archive under `build/<profile>/`, and running `post_compile` hooks.
 
 > [!NOTE]
-> For the full phase-by-phase breakdown of staging, hooks, and archive assembly, see [Project Builder](../../compilation/bundling/project_builder.md) and [SLXP Container](../../compilation/bundling/slxp_container.md). Native Cargo/CMake containerization rules are detailed in [Cross Compilation](../../compilation/bundling/cross_compilation.md) and [Native Builders](../../compilation/bundling/native_builders.md).
+> For the phase-by-phase breakdown of staging, hooks, and archive assembly, see [Project Builder](../../compilation/bundling/project_builder.md) and [SLXP Container](../../compilation/bundling/slxp_container.md). Native Cargo/CMake containerization rules are detailed in [Cross Compilation](../../compilation/bundling/cross_compilation.md) and [Native Builders](../../compilation/bundling/native_builders.md).
 
-### Synopsis
+## Synopsis
 
 ```bash
 solix build [PATH] [OPTIONS]
 ```
 
-## Project, Profile & Environment Flags
+## Options & Flags
 
-The optional positional `PATH` argument specifies the project root directory containing `manifest.yaml` and defaults to the current working directory (`"."`). The `--profile <PROFILE>` flag selects which manifest profile to build (`debug`, `release`, or `test`), defaulting to `"release"` when omitted. Once the profile is resolved, `solix build` runs pre-flight environment verification (`verify_build_environment`) to ensure Docker and any required toolchains are available for the discovered native entries.
+Positional arguments:
+- `[PATH]`: Optional project root directory containing `manifest.yaml` (default: `.`).
 
-Passing `--check-env` (which exposes the visible alias `--verify-only`) stops execution immediately after pre-flight environment verification, printing `[check] Pre-flight environment verification passed.` without running hooks, native compilers, or bytecode compilation. This provides a fast readiness check in CI runners and developer workstations.
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--profile` | `<PROFILE>` | `release` | Target build profile override (`debug`, `release`, `test`, or a custom profile). Takes precedence over shorthand profile flags. |
+| `--debug` | flag (hidden shorthand) | `false` | Shorthand for `--profile debug`. Conflicts with `--release` and `--test`. |
+| `--release` | flag (hidden shorthand) | `false` | Shorthand for `--profile release`. Conflicts with `--debug` and `--test`. |
+| `--test` | flag (hidden shorthand) | `false` | Shorthand for `--profile test`. Conflicts with `--debug` and `--release`. |
+| `--platform` | `<FAMILY>` | Profile `platforms` | Filter expanded native build targets by platform family (e.g., `windows`, `linux`, `darwin`, `all`; comma-separated). |
+| `--target` | `<TRIPLE>` | `None` | Override target triple list with one or more comma-separated Rust triples or `host` (overrides `SOLIX_TARGET_TRIPLE` and manifest platforms). |
+| `--pkg-dir` | `<DIR>` (hidden) | `~/.solix/packages` | Override the local package store root directory for dependency resolution and `-i`/`--install`. |
+| `-i`, `--install` (`--sync`) | flag | `false` | Automatically install the built `.slxp` archive into the local package store after packaging completes. |
+| `-f`, `--force` | flag | `false` | Overwrite an existing package installation of the same name, profile, and version when paired with `--install`. |
+| `--check-env` (`--verify-only`) | flag | `false` | Run pre-flight environment and toolchain verification only, then exit without building. |
+| `--jit` | `<off\|tiered\|eager>` | Profile default | Override Cranelift JIT compilation mode stamped into compiled bytecode functions. |
+| `--kind` | `<executable\|library>` | Profile default | Override compilation target kind and apply its default `embed_ast` and `strip_dead_code` rules. |
+| `--embed-ast` / `--no-embed-ast` | mutually exclusive flags | Profile / kind default | Force embedding or omitting `SLXAST01` export AST metadata in the compiled binary. |
+| `--strip-dead-code` / `--no-strip-dead-code` | mutually exclusive flags | Profile / kind default | Force enabling or disabling pre-emission AST dead-code pruning (requires a valid entrypoint). |
+| `--disasm` | flag | `false` | Emit human-readable bytecode disassembly (`build/<profile>/<name>.slxasm`) alongside the packaged archive. |
 
-## Native Target & Platform Filtering
+## Behavioral Workflow
 
-When a project declares native subprojects under `natives:` or `platforms:`, `solix build` expands the profile's platform list into Rust target triples. Two flags narrow or override this matrix at build time: `--platform <TARGET>` and `--target <TRIPLE>`. Passing `--platform <TARGET>` filters the profile's expanded triples by platform family (such as `windows`, `linux`, `darwin`, or `all`, supporting comma-separated values). Passing `--target <TRIPLE>` overrides the target triple list directly with one or more comma-separated Rust target triples or the special token `host` (which resolves to the host machine's triple), taking precedence over both `SOLIX_TARGET_TRIPLE` and `manifest.yaml` platform filters.
+1. **Manifest & Profile Resolution:** `execute_build` canonicalizes `[PATH]`, locates `manifest.yaml` (or legacy `manifest.toml`), and resolves the active profile in precedence order: explicit `--profile`, then `--release`, `--test`, `--debug`, and finally `"release"` when none is supplied.
+2. **Pre-Flight Environment Check:** Native entries under `natives:` are discovered and target triples are computed from `--target`, `--platform`, and profile `platforms`. If `--check-env` (`--verify-only`) is set, the command validates required native toolchains/Docker availability, prints `[check] Pre-flight environment verification passed.`, and exits `0`.
+3. **Hooks, Native Build & Staging:** The staging folder `build/<profile>/stage/` is reset. `pre_compile` shell hooks run via `sh -c` (or `cmd /S /C` on Windows) with `SOLIX_PROJECT_ROOT`, `SOLIX_PROFILE`, `SOLIX_BIN`, `SOLIX_STAGE_DIR`, and `SOLIX_CACHE_DIR` exported. Cargo/CMake native subprojects are compiled, shared libraries and `resources/` are staged, and upstream dependency native libraries matching the active target triples are collected.
+4. **Bytecode Compilation, Packaging & Post-Hooks:** Solix sources are compiled into `binaries.slxb` with native library SHA-256 digests recorded, a packaged `manifest.yaml` is written, and the archive is packed (`Stored` for `debug`/`test`, `Deflated` for `release`) to `build/<profile>/<name>.slxp`. `post_compile` hooks then run with `SOLIX_OUTPUT_SLXARC` additionally exported. If `-i`/`--install` is set, the archive is installed into `~/.solix/packages/<name>-<profile>@<version>/`. Exits `0` on success and non-zero on verification, hook, native compiler, Solix compiler, or packaging failure.
 
-Both flags also govern which dependency native shared libraries are staged into `build/<profile>/stage/bin/` from upstream `.slxp` dependencies, ensuring that cross-compiled packages only bundle the native binaries matching the requested target platforms.
+## Usage Examples
 
-## Bytecode Codegen & Store Installation Flags
+Build the default `release` profile and install the resulting `.slxp` package into the local store:
 
-Although bytecode compilation settings normally come from the selected `manifest.yaml` profile, `solix build` exposes direct CLI overrides for rapid testing and inspection. Passing `--kind <KIND>` overrides the target kind (`executable` or `library`) and applies its default `embed_ast` and `strip_dead_code` settings. Passing `--jit <MODE>` overrides the Cranelift JIT compilation mode (`off`, `tiered`, or `eager`) stamped into the compiled binary.
+```bash
+solix build --install --force
+```
 
-Metadata embedding and dead-code elimination can be toggled explicitly with the mutually exclusive pairs `--embed-ast` / `--no-embed-ast` (controlling `SLXAST01` export metadata) and `--strip-dead-code` / `--no-strip-dead-code` (controlling pre-emission dead-code pruning). Passing `--disasm` emits a human-readable bytecode disassembly file at `build/<profile>/<name>.slxasm` alongside the packaged `.slxp` archive.
+```text
+Building Solix project '/path/to/my_app' (profile: release)...
+Packaged 'build/release/my_app.slxp' (42.1 KiB)
+Installed package 'my_app-release@0.1.0' into ~/.solix/packages/
+```
 
-Finally, `-i` / `--install` (which exposes the visible alias `--sync`) automatically installs the built package archive into the local package store (`~/.solix/packages/<name>-<profile>@<version>/`) immediately after packaging and post-compile hooks complete. Passing `-f` / `--force` overwrites an existing installation of the same package name, profile, and version in the local store.
+Build the `debug` profile for the host architecture only and emit bytecode disassembly:
 
-> [!IMPORTANT]
-> If a project's `manifest.yaml` declares `pre_compile` or `post_compile` hooks, `solix build` executes them via `sh -c` (or `cmd /S /C` on Windows) with `SOLIX_PROJECT_ROOT`, `SOLIX_PROFILE`, `SOLIX_BIN`, `SOLIX_STAGE_DIR`, `SOLIX_CACHE_DIR`, and (for post-compile) `SOLIX_OUTPUT_SLXARC` exported in the environment.
+```bash
+solix build --debug --target host --disasm
+```
+
+```text
+Building Solix project '/path/to/my_app' (profile: debug)...
+Packaged 'build/debug/my_app.slxp' (58.4 KiB)
+Wrote disassembly to 'build/debug/my_app.slxasm'
+```
+
+Verify Docker and cross-compilation toolchain readiness in CI without compiling:
+
+```bash
+solix build ./my_native_lib --profile release --platform linux --check-env
+```
+
+```text
+[check] Pre-flight environment verification passed.
+```
 
 ---
 

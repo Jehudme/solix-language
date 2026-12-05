@@ -81,7 +81,7 @@ public class Main {
         try {
             Directory::create_directory(scratch_dir.value());
             List<String> sub_dirs = Directory::list_directories(workspace_root);
-            Console::printf("Subdirectories in workspace: {0}\n", sub_dirs.count());
+            Console::printf("Subdirectories in workspace: {0}\n", sub_dirs.size());
             Directory::delete_with_recursive(scratch_dir.value(), true);
         } catch (DirectoryNotFoundException missing_error) {
             Console::error(missing_error.to_string());

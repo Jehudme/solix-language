@@ -19,11 +19,32 @@ Because `solix-setup` is a local repository composite action, every third-party 
 
 ## Inputs, Outputs & Cache Strategy
 
-The action exposes ten optional string inputs that let lightweight jobs (such as `pr-risk-audit` or `build-vscode-extension`) disable unneeded toolchains while heavy build jobs enable the full stack:
+The composite action exposes ten optional string inputs and one output (`bundled-libs-cache-hit`) so lightweight jobs can disable unneeded toolchains while build jobs enable the full stack.
 
-- **Rust & Cargo Caching:** `enable-rust` (default `"true"`) installs the `stable` Rust toolchain via `dtolnay/rust-toolchain` with optional comma-separated `rust-components` and `rust-targets`. When `enable-rust-cache` (default `"true"`) is also enabled, `Swatinem/rust-cache` selects one of three mutually exclusive cache modes: `rust-cache-shared-key` (preferred when non-empty, used by `lint-and-docs` and `dev-release` as `ci-linux`), `rust-cache-prefix-key` (used by `test-matrix`, `coverage`, `pr-benchmark`, and `release` jobs to isolate per-OS or per-target caches), or the default `rust-cache` key when both are empty.
-- **Python & Node.js:** `enable-python` (default `"true"`) provisions Python `3.12` via `actions/setup-python`. `enable-node` (default `"false"`) provisions Node.js `22` via `actions/setup-node` with `npm` caching keyed on `editors/vscode/package-lock.json`.
-- **Bundled First-Party Libraries:** `restore-bundled-libs` (default `"false"`) restores `crates/solix-toolchain/assets/packages` via `actions/cache` using the key `${{ inputs.bundled-libs-key-prefix }}-${{ runner.os }}-${{ hashFiles('libraries/**', 'crates/solix-common/src/**', 'crates/solix-compilation/src/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}` (where `bundled-libs-key-prefix` defaults to `"solix-bundled"`). The action exports `bundled-libs-cache-hit` from that step so callers can skip rebuilding `solixlib` and other default libraries when the hash matches.
+| Input / Output | Default | Effect & Cache Behavior |
+| :--- | :--- | :--- |
+| `enable-rust` | `"true"` | Installs `stable` Rust via `dtolnay/rust-toolchain` |
+| `rust-components` | `""` | Comma-separated `rustup` components (e.g., `rustfmt, clippy` or `llvm-tools-preview`) |
+| `rust-targets` | `""` | Comma-separated `rustup` targets (used by cross-platform release jobs) |
+| `enable-rust-cache` | `"true"` | Enables `Swatinem/rust-cache` when `enable-rust == 'true'` |
+| `rust-cache-shared-key` | `""` | Preferred shared cache key (e.g., `ci-linux`); overrides `rust-cache-prefix-key` |
+| `rust-cache-prefix-key` | `""` | Isolated prefix key when `rust-cache-shared-key` is empty; falls back to default key if both empty |
+| `enable-python` | `"true"` | Provisions Python `3.12` via `actions/setup-python` |
+| `enable-node` | `"false"` | Provisions Node.js `22` with `npm` cache keyed on `editors/vscode/package-lock.json` |
+| `restore-bundled-libs` | `"false"` | Restores `crates/solix-toolchain/assets/packages` via `actions/cache` |
+| `bundled-libs-key-prefix` | `"solix-bundled"` | Prefix for `${{ prefix }}-${{ runner.os }}-${{ hashFiles('libraries/**', 'crates/solix-common/src/**', 'crates/solix-compilation/src/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}` |
+| **Output:** `bundled-libs-cache-hit` | — | Mirrors `steps.bundled-libs-cache.outputs.cache-hit` (`"true"` on cache hit) |
+
+```yaml
+- name: Set up Rust, Cargo cache, Python, Node.js, and bundled package cache
+  id: setup
+  uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
+  with:
+    rust-cache-prefix-key: ci-test-${{ matrix.os }}
+    enable-node: "true"
+    restore-bundled-libs: "true"
+    bundled-libs-key-prefix: solix-bundled
+```
 
 ## Failure Modes & Operational Boundaries
 

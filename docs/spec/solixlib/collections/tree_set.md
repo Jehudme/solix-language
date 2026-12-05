@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/collections/TreeSet.slx`](../../../../libraries/solixlib/src/collections/TreeSet.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,20 @@ Implemented in pure Solix bytecode with zero `__native_solixlib` FFI dependencie
 
 > [!NOTE]
 > Use `TreeSet<T>` when elements must stay sorted or when `first()`, `last()`, or half-open `subset()` queries are needed. When ordering is not required, [`HashSet<T>`](hash_set.md) provides faster amortized $O(1)$ membership operations.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `TreeSet(...)` (4 overloads) / `~TreeSet()` | `TreeSet<T>` / — | — | Constructs a sorted set (empty, custom comparator, `T[]`, or `ICollection<T>`); destructor calls `clear()`. |
+| `size()` / `is_empty()` / `clear()` | `int32` / `bool` / `void` | — | Queries element count/emptiness or clears backing `TreeMap<T, bool>`. |
+| `contains(T)` / `add(T)` / `remove(T)` | `bool` | — | $O(\log n)$ membership check, unique insertion, or removal. |
+| `first()` / `last()` | `T` | `NoSuchElementException` | Returns smallest or largest element in $O(\log n)$. |
+| `subset(T from_element, T to_element)` | `TreeSet<T>` | — | Returns a new sorted `TreeSet<T>` containing elements in `[from_element, to_element)`. |
+| `to_array()` / `to_list()` / `iterator()` / `for_each(...)` | `T[]` / `List<T>` / `IIterator<T>` / `void` | `NoSuchElementException` (`next()`) | Produces sorted ascending snapshots or opens `TreeSetIterator<T>`. |
+| `union_with` / `intersect_with` / `difference_with` (`TreeSet<T>` \| `ISet<T>`) | `void` | — | In-place set algebra operations. |
+| `is_subset_of` / `is_superset_of` (`TreeSet<T>` \| `ISet<T>`) | `bool` | — | Tests subset or superset relationships. |
+| `to_string()` | `String` | — | Formats sorted elements as a string representation. |
 
 ## Constructors and Comparator Delegation
 

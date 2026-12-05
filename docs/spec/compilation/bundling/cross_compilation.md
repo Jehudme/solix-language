@@ -19,6 +19,60 @@ To eliminate host-environment drift across Linux, Windows, and macOS developer m
 
 In addition to the Docker container matrix in `build.rs`, `build.rs` provides a Zig CMake toolchain generator (`write_zig_toolchain_file`) and `crates/solix-toolchain/assets/scripts/solix_build.py` implements a multi-strategy native plan (`_select_release_target_plan`) supporting macOS `native-clang`, `cargo-zigbuild` + `zig`, `cargo-xwin`, and system cross-GCC linkers.
 
+## Cross-Compilation Matrix Tables
+
+### Platform Token, Target Triple, Container & Zig Mapping
+
+The table below unifies `platform_id_to_target_triple` (`crates/solix-common/src/project.rs`) with `cross_image_for_triple`, `dockcross_image_for_triple`, and `cmake_target_descriptor` (`crates/solix-toolchain/src/commands/build.rs`):
+
+| Shorthand Token(s) | Canonical Platform ID | Target Triple | `cross` Cargo Image | `dockcross` CMake Image | Zig Target (`CMAKE_SYSTEM_NAME` / `PROCESSOR`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `linux`, `all` | `linux-x86_64` | `x86_64-unknown-linux-gnu` | `ghcr.io/cross-rs/x86_64-unknown-linux-gnu:edge` | `dockcross/linux-x64` | `x86_64-linux-gnu.2.28` (`Linux` / `x86_64`) |
+| `linux`, `all` | `linux-aarch64` | `aarch64-unknown-linux-gnu` | `ghcr.io/cross-rs/aarch64-unknown-linux-gnu:edge` | `dockcross/linux-arm64` | `aarch64-linux-gnu.2.28` (`Linux` / `aarch64`) |
+| `windows`, `win`, `win32`, `win64`, `all` | `windows-x86_64` | `x86_64-pc-windows-gnu` (MSVC normalized to GNU in `cross`) | `ghcr.io/cross-rs/x86_64-pc-windows-gnu:edge` | `dockcross/windows-static-x64` | `x86_64-windows-gnu` (`Windows` / `x86_64`) |
+| `macos`, `apple`, `darwin`, `all` | `macos-x86_64` | `x86_64-apple-darwin` | `solix/apple-darwin-cross:15.5-ubuntu` | `solix/apple-darwin-cross:15.5-ubuntu` | `x86_64-macos` (`Darwin` / `x86_64`) |
+| `macos`, `apple`, `darwin`, `all` | `macos-aarch64` | `aarch64-apple-darwin` | `solix/apple-darwin-cross:15.5-ubuntu` | `solix/apple-darwin-cross:15.5-ubuntu` | `aarch64-macos` (`Darwin` / `arm64`) |
+
+> [!TIP]
+> `"host"` expands to `host_platform_id()` and maps to `host_target_triple()` (preserving `x86_64-pc-windows-msvc` on Windows hosts when targeting the host), while `"universal"` is skipped during native triple expansion.
+
+### Apple Darwin OSXCross Environment Variables (`osxcross_cargo_env_vars`)
+
+For `x86_64-apple-darwin` and `aarch64-apple-darwin`, `osxcross_cargo_env_vars` injects the following variables (and adds them to `[build.env].passthrough` in the generated `Cross.toml`), where `<u_triple>` is `triple.replace('-', "_")` and `<U_TRIPLE>` is its uppercase form:
+
+| Environment Variable | Value (`x86_64-apple-darwin` / `aarch64-apple-darwin`) |
+| :--- | :--- |
+| `OSXCROSS_HOST` | `x86_64-apple-darwin24.5` / `aarch64-apple-darwin24.5` |
+| `CMAKE_TOOLCHAIN_FILE_<u_triple>` | `/osxcross/toolchain.cmake` |
+| `MACOSX_DEPLOYMENT_TARGET` | `11.0` |
+| `CMAKE_OSX_DEPLOYMENT_TARGET` | `11.0` |
+| `CC_<u_triple>` | `<OSXCROSS_HOST>-clang` |
+| `CXX_<u_triple>` | `<OSXCROSS_HOST>-clang++` |
+| `AR_<u_triple>` | `<OSXCROSS_HOST>-ar` |
+| `RANLIB_<u_triple>` | `<OSXCROSS_HOST>-ranlib` |
+| `CARGO_TARGET_<U_TRIPLE>_LINKER` | `<OSXCROSS_HOST>-clang` |
+| `CARGO_TARGET_<U_TRIPLE>_AR` | `<OSXCROSS_HOST>-ar` |
+
+### Concrete `manifest.yaml` Cross-Compilation Example
+
+```yaml
+profiles:
+  release:
+    entrypoint: Main::main
+    optimization_level: 3
+    platforms: ["linux", "windows", "macos"]
+    natives:
+      audio_dsp:
+        path: natives/audio_dsp
+        backend: cargo
+        profile: release
+        features: ["simd"]
+      codec_c:
+        path: natives/codec_c
+        backend: cmake
+        docker_image: dockcross/linux-x64   # optional explicit container override
+```
+
 ## Platform Token & Target Triple Expansion
 
 Platform expansion is governed by `expand_platform_list` and `expand_platforms_to_triples` in `crates/solix-common/src/project.rs`. Solix defines five canonical desktop platform identifiers in `ALL_DESKTOP_PLATFORMS`: `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-x86_64`, and `macos-aarch64`. Shorthand tokens expand deterministically without duplicates: `"all"` expands to all five desktop platforms, `"host"` expands to `host_platform_id()`, `"linux"` expands to `linux-x86_64` and `linux-aarch64`, `"macos"`, `"apple"`, and `"darwin"` expand to `macos-x86_64` and `macos-aarch64`, and `"windows"`, `"win"`, `"win32"`, and `"win64"` expand to `windows-x86_64`.

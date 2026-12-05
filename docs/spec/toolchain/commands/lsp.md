@@ -6,42 +6,60 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/lsp.rs`](../../../../crates/solix-toolchain/src/commands/lsp.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix lsp` subcommand starts the Solix Language Server Protocol (LSP) daemon, exposing compiler intelligence—live diagnostics, autocompletion, hover documentation, signature help, inlay hints, go-to-definition, find-references, semantic tokens, document symbols, rename refactoring, and formatting—to IDEs and code editors such as VS Code, Neovim, and Helix. Embedding the language server inside the `solix` CLI binary ensures that editor features always match the exact parser, type binder, and package resolver of the active toolchain.
-
-Mechanically, `execute_lsp` initializes a `ClientModuleSolver` backed by the active package store directory, resolves the workspace root path, constructs a multi-threaded Tokio async runtime, and delegates to `solix_lsp::run_stdio_server`. All LSP JSON-RPC 2.0 frames are exchanged over standard input and standard output (`--stdio`), allowing editors to spawn `solix lsp` as a managed child process with zero port allocation or daemon management.
+The `solix lsp` subcommand starts the embedded Solix Language Server Protocol (LSP 3.17) daemon over standard input/output, exposing live diagnostics, completion, hover, signature help, inlay hints, go-to-definition, references, rename refactoring, semantic tokens, code actions, and formatting to IDEs such as VS Code, Neovim, and Helix.
 
 > [!NOTE]
-> `solix lsp` is designed to be launched by IDE language-client extensions rather than invoked interactively by users. For the full JSON-RPC capability matrix, incremental document state, and resilient AST fallback behavior, see [LSP Protocol Index](../services/lsp/README.md).
+> `solix lsp` is launched automatically by IDE language-client extensions rather than typed interactively. For the full JSON-RPC capability matrix, debounced analysis, and workspace model, see [LSP Protocol Index](../services/lsp/README.md).
 
-## Synopsis & Transport Flags
+## Synopsis
 
 ```bash
-solix lsp [--stdio] [PATH] [--pkg-dir <DIR>]
+solix lsp [PATH] [OPTIONS]
 ```
 
-The `--stdio` flag selects standard input/output JSON-RPC transport and defaults to `true`. It is accepted explicitly for compatibility with standard editor launch configurations (such as VS Code's `LanguageClient` transport arguments, which commonly pass `["lsp", "--stdio"]`).
+## Options & Flags
 
-The optional `[PATH]` positional argument specifies the initial workspace root directory and defaults to `.` (the current working directory). When `[PATH]` is empty or `"."`, `execute_lsp` resolves `std::env::current_dir()` so the server begins with a canonical workspace root even before the client sends `initialize` workspace folders.
+Positional arguments:
+- `[PATH]`: Optional initial workspace root directory (default: `.`; resolved via `std::env::current_dir()` when empty or `.`).
 
-The `--pkg-dir <DIR>` flag overrides the local package store root directory (defaulting to `~/.solix/`) passed to `ClientModuleSolver::with_store_dir`. This allows editors working in isolated environments, CI containers, or custom toolchains to resolve `import` statements against a non-default package store.
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--stdio` | flag | `true` | Communicate using LSP JSON-RPC 2.0 framing over `stdin`/`stdout` (accepted explicitly for editor client compatibility). |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory passed to `ClientModuleSolver` for resolving `import` statements. |
+
+## Behavioral Workflow
+
+1. **Workspace & Store Initialization:** Resolves `[PATH]` to a canonical workspace root directory and initializes `ClientModuleSolver` against `--pkg-dir` (or `~/.solix/packages/`).
+2. **Tokio Runtime & Stdio Server:** Spawns a multi-threaded Tokio async runtime and runs `solix_lsp::run_stdio_server`, reading Content-Length framed JSON-RPC messages from `stdin` and writing responses and notifications to `stdout`.
+3. **Lifecycle & Exit Codes:** Runs until the client issues LSP `shutdown` followed by `exit` (or closes `stdin`), exiting with code `0` on clean shutdown and non-zero if runtime initialization or transport I/O fails fatally.
 
 ## Usage Examples
 
-Editor clients typically spawn the language server with explicit `--stdio` transport:
+Launch the language server with explicit `--stdio` transport (standard VS Code / Neovim client invocation):
 
 ```bash
 solix lsp --stdio
 ```
 
-When testing against a workspace with a custom package store:
+```text
+(Reads Content-Length framed JSON-RPC 2.0 requests on stdin and writes responses on stdout)
+```
+
+Launch the language server targeting a specific workspace and isolated package store:
 
 ```bash
-solix lsp --stdio /path/to/workspace --pkg-dir /opt/solix-store
+solix lsp /path/to/workspace --stdio --pkg-dir /opt/solix-store
 ```
+
+```text
+(Serves LSP 3.17 requests for /path/to/workspace using /opt/solix-store for package resolution)
+```
+
+---
 
 ## References
 

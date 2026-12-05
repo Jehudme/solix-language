@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/core/Exceptions.slx`](../../../../libraries/solixlib/src/core/Exceptions.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,17 @@ Every exception class in this module is implemented entirely in pure Solix bytec
 
 > [!NOTE]
 > Control-flow syntax for `try`, `catch`, `finally`, and `throw` is specified in the language layer, while [Error Handling Guide](../../../guide/08_error_handling.md) demonstrates idiomatic exception handling. For non-throwing typed error propagation without stack unwinding, use [`Result<T, E>`](result.md) or [`Optional<T>`](optional.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Exception.message` / `Exception.cause` | `string` / `Exception` | — | Public message text and optional causal inner exception. |
+| `Exception(...)` (5 overloads) | `Exception` | — | Constructs root exception with optional `string`/`String` message and `Exception cause`. |
+| `get_message()` / `get_cause()` / `to_string()` | `string` / `Exception` / `String` | — | Inspects message, inner cause, or boxed `String` representation. |
+| `RuntimeException` & 15 runtime subclasses | `RuntimeException` | — | Standard recoverable runtime errors (`IllegalArgumentException`, `ArgumentNullException`, `ArgumentOutOfRangeException`, `IndexOutOfBoundsException`, `NullPointerException`, `InvalidOperationException`, `ArithmeticException`, `FormatException`, `NumberFormatException`, `InvalidCastException`, `UnsupportedOperationException`, `KeyNotFoundException`, `NoSuchElementException`, `TimeoutException`, `OutOfMemoryException`). |
+| `IOException` / `FileNotFoundException` / `DirectoryNotFoundException` / `EndOfStreamException` | `IOException` | — | I/O exception hierarchy carrying optional `target_path` metadata on path subclasses. |
+| `SecurityException` / `CryptoException` / `ProcessException` / `AssertionError` | `Exception` | — | Domain-specific security, cryptographic, subprocess, and assertion exceptions. |
 
 ## Root `Exception` Contract and Causal Chaining
 

@@ -1,7 +1,7 @@
 # 12. Native Extensions in C (`solix::ffi`)
 
 > [!TIP]
-> Author portable C11 shared-library plugins using the single-header [`solix_ffi.h`](../../ffi/c/include/solix_ffi.h) SDK (`solix::ffi` in CMake). For the complete `SolixVmContext` helper table and checksum verification rules, see the [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md) and [Native Builders Spec](../spec/compilation/bundling/native_builders.md).
+> Author portable C11 shared-library plugins using the single-header `solix_ffi.h` SDK (`solix::ffi` in CMake). For the complete `SolixVmContext` helper table and checksum verification rules, see the [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md) and [Native Builders Spec](../spec/compilation/bundling/native_builders.md).
 
 ## 1. Scaffold a C Native Extension
 
@@ -12,7 +12,7 @@ solix new c_plugin_demo --native c
 cd c_plugin_demo
 ```
 
-This generates `manifest.yaml`, `src/main.slx`, and `natives/c_plugin_demo/CMakeLists.txt` linking `solix::ffi` alongside `src/solix_bridge.c`. During `solix build`, the toolchain drives CMake automatically and bundles the resulting shared library into your `.slxp` package.
+This generates `manifest.yaml`, `src/main.slx`, and `natives/c_plugin_demo_bridge/CMakeLists.txt` linking `solix::ffi` alongside `src/solix_bridge.c`. During `solix build`, the toolchain drives CMake automatically and bundles the resulting shared library into your `.slxp` package.
 
 ## 2. Declare Native Methods in `src/main.slx`
 
@@ -38,7 +38,7 @@ public class Main {
 
 ## 3. Implement & Register in C
 
-Inside `natives/c_plugin_demo/src/solix_bridge.c`, include `"solix_ffi.h"`, unpack arguments with `solix_cvalue_as_i32`, and return a tagged `SolixCValue` via `solix_cvalue_i32`. Registering your functions with `SOLIX_REGISTER_MODULE` (or `SOLIX_EXPORT_NATIVES_BEGIN()` / `SOLIX_EXPORT_NATIVE(...)` / `SOLIX_EXPORT_NATIVES_END()`) emits the `solix_register_natives` entry point with platform-appropriate symbol visibility:
+Inside `natives/c_plugin_demo_bridge/src/solix_bridge.c`, include `"solix_ffi.h"`, unpack arguments with `solix_cvalue_as_i32`, and return a tagged `SolixCValue` via `solix_cvalue_i32`. Registering your functions with `SOLIX_REGISTER_MODULE` (or `SOLIX_EXPORT_NATIVES_BEGIN()` / `SOLIX_EXPORT_NATIVE(...)` / `SOLIX_EXPORT_NATIVES_END()`) emits the `solix_register_natives` entry point with platform-appropriate symbol visibility:
 
 ```c
 #include "solix_ffi.h"
@@ -81,4 +81,4 @@ solix run package build/release/c_plugin_demo.slxp
 ## Further Reading
 - Complete C SDK Reference: [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md)
 - Dual-Backend Native Build Rules: [Native Builders Spec](../spec/compilation/bundling/native_builders.md) · [Cross Compilation Spec](../spec/compilation/bundling/cross_compilation.md)
-- Working Reference Project: [`examples/ffi_dual_backend`](../../examples/ffi_dual_backend/README.md)
+- Working Reference Project: `examples/ffi_dual_backend` in the repository root (see also [ABI Contract](../spec/runtime/ffi/abi_contract.md))

@@ -6,7 +6,7 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/core/Interfaces.slx`](../../../../libraries/solixlib/src/core/Interfaces.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,16 @@ All five interfaces are pure Solix declarations with zero `__native_solixlib` FF
 
 > [!NOTE]
 > Collection-specific structural interfaces (`IIterator<T>`, `IIterable<T>`, `IReadOnlyCollection<T>`, `ICollection<T>`, `IList<T>`, `IDeque<T>`, `ISet<T>`, `IMap<K, V>`) are defined separately in [`solix.collections` Interfaces](../collections/interfaces.md), which extends `IStringable` for container formatting.
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `IStringable.to_string()` | `String` | — | Returns a human-readable `String` representation of the implementing object. |
+| `IHashable.hash_code()` | `int32` | — | Computes a deterministic 32-bit hash code consistent with `equals`. |
+| `IEquatable<T>.equals(T other)` | `bool` | — | Tests structural value equality against `other` (`false` for `null`). |
+| `IComparable<T>.compare_to(T other)` | `int32` | — | Computes total ordering (`< 0`, `0`, or `> 0`) against `other`. |
+| `ICloneable<T>.clone()` | `T` | — | Returns a shallow or deep copy of the implementing instance. |
 
 ## Stringification and Hashing Contracts
 

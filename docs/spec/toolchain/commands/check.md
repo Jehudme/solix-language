@@ -6,33 +6,62 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), [`crates/solix-toolchain/src/commands/compile.rs`](../../../../crates/solix-toolchain/src/commands/compile.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix check` subcommand performs fast static verification of a Solix project without running bytecode optimization, bytecode emission, or native Cargo/CMake builds. Implemented in `execute_check` inside [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), it constructs a `CompilePackageArgs` request with `check: true` and delegates to `execute_compile_package`, which resolves the target profile in `manifest.yaml` and runs `CompilationPipeline::check()`.
-
-By stopping the compiler pipeline immediately after semantic binding, `solix check` validates dependency resolution, lexical tokenization, AST parsing, symbol discovery, type checking, and `private` versus `public` visibility rules while skipping all codegen and `.slxb` serialization overhead. When all passes succeed, it prints `Check passed (0 errors)` and exits with status code `0`; if any phase emits diagnostics, it renders them with source spans and aborts with a non-zero exit status.
+The `solix check` subcommand performs fast static verification of a Solix project without running bytecode optimization, bytecode emission, or native Cargo/CMake builds. It delegates to `CompilationPipeline::check()`, validating dependency resolution, lexing, parsing, symbol discovery, type checking, and `private`/`public` visibility rules across the selected manifest profile.
 
 > [!NOTE]
-> `solix check` exercises the front-end stages documented in the [Compilation Pipeline](../../compilation/pipeline/README.md) specification and all six passes of the [Binder](../../compilation/pipeline/binder/README.md). If you need phase timing or JSON metrics during a check run, pass `--check` to [`solix compile`](compile.md) instead.
+> `solix check` exercises the front-end stages documented in the [Compilation Pipeline](../../compilation/pipeline/README.md) specification and all six passes of the [Binder](../../compilation/pipeline/binder/README.md). If you need phase timing or JSON metrics during a check run, pass `--check` to [`solix compile`](compile.md).
 
-### Synopsis
+## Synopsis
 
 ```bash
-solix check [PATH] [-p, --profile <PROFILE>] [--pkg-dir <DIR>] [--no-verify]
+solix check [PATH] [OPTIONS]
 ```
 
-## Argument & Flag Mechanics
+## Options & Flags
 
-The optional positional `PATH` argument identifies the project root directory containing `manifest.yaml` and defaults to the current working directory (`"."`). `execute_compile_package` canonicalizes `PATH` and searches upward (stopping at `.git` or the user's home directory) to locate the enclosing manifest, then collects all `.slx` source files from the directories configured in the active profile's `sources` list.
+Positional arguments:
+- `[PATH]`: Optional project root directory containing `manifest.yaml` (default: `.`).
 
-Profile selection and dependency resolution are controlled by `-p` / `--profile <PROFILE>` and `--pkg-dir <DIR>`. The `-p` / `--profile` flag selects which profile from `manifest.yaml` to verify—such as `debug`, `release`, or `test`—and defaults to `"debug"`, which is ideal for rapid iteration because it includes `src` sources without requiring release-mode optimizations. The `--pkg-dir <DIR>` flag overrides the local package store root (`~/.solix/packages/`) used by `ClientModuleSolver` when resolving profile dependencies.
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `-p`, `--profile` | `<PROFILE>` | `debug` | Target manifest build profile to verify (`debug`, `release`, `test`, or custom). |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory for dependency resolution. |
+| `--no-verify` (`--ignore-checksum`) | flag | `false` | Bypass cryptographic SHA-256 checksum verification on resolved dependencies and native libraries. |
 
-Integrity verification during dependency loading is governed by `--no-verify` (which also exposes the visible alias `--ignore-checksum`). By default, `solix check` enforces cryptographic SHA-256 checksum verification on resolved dependencies and native libraries unless the selected profile disables `verify_checksum` in `manifest.yaml`. Passing `--no-verify` bypasses those checksum checks for local development against modified or unsigned artifacts.
+## Behavioral Workflow
+
+1. **Manifest Discovery & Source Collection:** Canonicalizes `[PATH]` and searches upward (stopping at `.git` or the user's home directory) for `manifest.yaml`, resolves `--profile` (default `debug`), and collects all `.slx` source files from the profile's `sources` directories.
+2. **Front-End Pipeline Execution:** Instantiates `ClientModuleSolver` against `--pkg-dir` (enforcing SHA-256 verification unless `--no-verify` or profile `verify_checksum: false` is set) and runs `CompilationPipeline::check()`, halting immediately after semantic binding without emitting `.slxb` bytecode.
+3. **Output & Exit Codes:** Prints `Check passed (0 errors)` and exits with code `0` when all passes succeed. Emits source-spanned diagnostics and exits non-zero if any manifest, dependency, lexer, parser, or binder error occurs.
 
 > [!CAUTION]
-> Passing `--no-verify` (`--ignore-checksum`) disables cryptographic SHA-256 verification of dependency packages and native libraries. Reserve it for local development and never enable it in untrusted CI or release verification pipelines; see [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) for details.
+> Passing `--no-verify` (`--ignore-checksum`) disables cryptographic SHA-256 verification of dependency packages and native libraries. Reserve it for local development and never enable it in untrusted CI or release verification pipelines; see [Checksum Verification](../../compilation/dependency_system/checksum_verification.md).
+
+## Usage Examples
+
+Type-check the current project under the default `debug` profile:
+
+```bash
+solix check
+```
+
+```text
+Check passed (0 errors)
+```
+
+Verify the `release` profile of a project against an isolated CI package store:
+
+```bash
+solix check ./services/api --profile release --pkg-dir /ci/solix-store
+```
+
+```text
+Check passed (0 errors)
+```
 
 ---
 

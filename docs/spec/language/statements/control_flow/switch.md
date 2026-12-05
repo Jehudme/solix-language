@@ -54,7 +54,7 @@ When a `case` clause has an empty statement list (`case A: case B:`), the emitte
 
 ## Verified Examples and Anti-Patterns
 
-The valid example below illustrates exhaustive enum switching with grouped empty `case` labels, a `switch` over a `tuple` discriminant with structural matching, and a `case instanceof` type-pattern dispatch with automatic non-fallthrough.
+The valid example below illustrates exhaustive enum switching with grouped empty `case` labels (establishing definite assignment of `state_label` without `default:`), a `switch` over a `tuple` discriminant with structural matching, and a `case instanceof` type-pattern dispatch with automatic non-fallthrough.
 
 ```solix
 package app.switch_demo;
@@ -68,17 +68,35 @@ public enum TaskState {
     Failed
 }
 
+public class Shape {}
+
+public class Circle extends Shape {
+    public int32 radius;
+    public Circle(int32 initial_radius) {
+        this.radius = initial_radius;
+    }
+}
+
+public class Square extends Shape {
+    public int32 side;
+    public Square(int32 initial_side) {
+        this.side = initial_side;
+    }
+}
+
 public class Main {
     public static string describe_state(TaskState state_value) {
+        string state_label;
         switch (state_value) {
             case TaskState::Queued:
             case TaskState::Running:
-                return "active";
+                state_label = "active";
             case TaskState::Succeeded:
-                return "complete";
+                state_label = "complete";
             case TaskState::Failed:
-                return "error";
+                state_label = "error";
         }
+        return state_label;
     }
 
     public static int32 route_pair(tuple<int32, string> packet_pair) {
@@ -92,10 +110,22 @@ public class Main {
         }
     }
 
+    public static string classify_shape(Shape target_shape) {
+        switch (target_shape) {
+            case instanceof Circle:
+                return "circle";
+            case instanceof Square:
+                return "square";
+            default:
+                return "shape";
+        }
+    }
+
     public static int32 main() {
         Console::println(Main::describe_state(TaskState::Queued));
         int32 exit_status = Main::route_pair((200, "ok"));
-        Console::println("route=" + exit_status.to_string());
+        Shape sample_shape = new Circle(10);
+        Console::println("route=" + exit_status.to_string() + " kind=" + Main::classify_shape(sample_shape));
         return 0;
     }
 }

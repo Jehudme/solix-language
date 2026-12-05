@@ -6,20 +6,16 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/run.rs`](../../../../crates/solix-toolchain/src/commands/run.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix run` command is the primary execution driver of the Solix toolchain, responsible for launching compiled `.slxb` bytecode containers, packaged `.slxp` archives, project directories, installed store packages, or raw `.slx` source files inside the Solix Register Virtual Machine. Rather than forcing developers into separate compile-and-execute workflows during iteration, `solix run` unifies precompiled container loading with on-the-fly in-memory compilation and automatic archive extraction, while exposing fine-grained runtime controls over heap capacity, call-stack depth, cycle collection, Cranelift JIT tiers, and telemetry reporting.
-
-Mechanically, the driver partitions incoming targets by file extension or package specifier, bootstraps bundled first-party packages into the local store when needed, and constructs a [`RuntimeOptions`](../../runtime/embedding/runtime_options.md) configuration before instantiating [`VirtualMachine`](../../runtime/embedding/virtual_machine.md). When given `.slxp`, `.slxarc`, or `.slxpac` containers, it extracts embedded native libraries and `resources/` assets into a temporary run directory, mounts all primary and secondary `.slxb` programs, and resolves the entrypoint from explicit flags, `manifest.yaml` profile metadata, or baked binary headers. When given `.slx` source files, it runs `CompilationPipeline::standard()` in memory—honoring any parent `manifest.yaml` dependencies and profile settings—and feeds the resulting `BinaryProgram` directly into the VM without writing intermediate binaries to disk.
+The `solix run` command executes compiled `.slxb` bytecode containers, packaged `.slxp` (or `.slxarc`/`.slxpac`) archives, project directories, installed store packages, or raw `.slx` source files on the Solix Register Virtual Machine and Cranelift JIT. It serves as the runtime control plane for memory budgets, Bacon–Rajan ARC cycle collection, JIT tiers, cryptographic checksum verification, and execution telemetry.
 
 > [!NOTE]
 > For VM instruction dispatch, `@init` static initialization ordering, and bytecode quickening semantics once `solix run` hands off execution, see [Virtual Machine](../../runtime/embedding/virtual_machine.md) and [Runtime Options](../../runtime/embedding/runtime_options.md).
 
-Because Solix enforces deterministic Automatic Reference Counting (ARC) paired with a configurable Bacon–Rajan cycle collector, `solix run` also acts as the operational control plane for runtime memory limits and verification gates. By default, every loaded dependency and native library undergoes SHA-256 checksum validation before execution, and any runtime trap or entrypoint mismatch surfaces structured diagnostics (`[E0301]`, `[E0341]`, `[R0008]`) alongside optional JSON or text telemetry.
-
-## Synopsis & Execution Modes
+## Synopsis
 
 ```bash
 solix run [BINARIES...] [OPTIONS] [-- <PROGRAM_ARGS>...]
@@ -27,34 +23,87 @@ solix run package <PACKAGE> [OPTIONS] [-- <PROGRAM_ARGS>...]
 solix run source <SOURCES>... [OPTIONS] [-- <PROGRAM_ARGS>...]
 ```
 
-`solix run` supports three invocation forms governed by `RunArgs`, `RunPackageArgs`, and `RunSourceArgs` in [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs). In direct mode (`solix run [BINARIES...]`), the driver accepts one or more `.slxb` binaries, `.slxp`/`.slxarc`/`.slxpac` archives, or `.slx` source files. If no positional targets are supplied and the current working directory contains `manifest.yaml`, `manifest.yml`, or `manifest.toml`, `solix run` automatically delegates to `solix run package .`; otherwise it aborts with an error stating that no binary container or source files were provided. If a single positional argument does not exist on disk and resembles a package specifier (containing `:`, `@`, or lacking a recognized container/source extension), the driver parses it as `<name>[:profile][@version]`, ensures bundled packages are installed, and resolves the highest matching semantic version from the local [Package Store](../store/package_store.md).
+## Options & Flags
 
-In `solix run package <PACKAGE>` mode, the `<PACKAGE>` positional argument points either to a `.slxp` archive file or to a project directory containing `manifest.yaml`. When `<PACKAGE>` is a directory, the driver checks for prebuilt artifacts under `build/<profile>/<name>.slxp`, `build/<profile>/<name>.slxarc`, or `binaries.slxb`; if none exist, it invokes `execute_build` automatically for the resolved profile (defaulting to `release`) before executing the resulting archive. The entrypoint defaults to the manifest's configured entrypoint unless overridden via `--entry`.
+Positional arguments:
+- `[BINARIES...]` (`run`): Zero or more `.slxb` binaries, `.slxp`/`.slxarc`/`.slxpac` archives, `.slx` sources, or a single installed package specifier (`<name>[:profile][@version]`). Omitting positional arguments inside a project directory delegates to `solix run package .`.
+- `<PACKAGE>` (`run package`): Required path to a `.slxp` archive or project directory containing `manifest.yaml`.
+- `<SOURCES>...` (`run source`): One or more `.slx` source files compiled in memory before execution.
+- `-- <PROGRAM_ARGS>...` (`all`): Trailing arguments forwarded verbatim to the guest program's entry point.
 
-In `solix run source <SOURCES>...` mode, one or more `.slx` files are required and compiled on-the-fly into an in-memory `BinaryProgram` with export AST emission disabled. If a parent `manifest.yaml` is discovered above the first source file, `solix run source` inherits its package name, version, profile link mode, `inline_threshold`, debug symbols, bytecode optimization level, JIT mode, and declared dependencies. Any arguments placed after `--` (`PROGRAM_ARGS`) are forwarded verbatim to the guest program's `Main::main` entrypoint.
+| Flag / Alias | Value | Default | Scope | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `-e`, `--entry` | `<SYMBOL>` | Manifest or `Main::main` | `all` | Override the entry point function symbol (raises `[E0301]` if absent). |
+| `-p`, `--profile` | `<PROFILE>` | `release` (for packages/dirs) | `all` | Target build profile (`debug`, `release`, `test`, or custom). Takes precedence over shorthand profile flags. |
+| `--debug` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile debug`. Conflicts with `--release` and `--test`. |
+| `--release` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile release`. Conflicts with `--debug` and `--test`. |
+| `--test` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile test`. Conflicts with `--debug` and `--release`. |
+| `-l`, `--lib` | `<PATH>` (repeatable) | `[]` | `run`, `source` | Mount additional `.slxb`, `.slxp`, `.slxarc`, or native `.so`/`.dll`/`.dylib` libraries. |
+| `--inline-threshold` | `<usize>` | `8` | `run`, `source` | Statement-count limit for `AstInlinerPhase` during on-the-fly `.slx` compilation. |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | `all` | Override the local package store root directory for dependency and package resolution. |
+| `--heap-size` | `<SIZE>` | `32MB` | `all` | Virtual heap capacity limit; accepts integer bytes or case-insensitive `B`, `KB`, `MB`, `GB` suffixes. |
+| `--max-stack` | `<FRAMES>` | `1024` | `all` | Maximum call frame recursion depth before trapping with stack overflow. |
+| `--cycle-collector` | `<on\|off\|true\|false\|1\|0>` | `on` | `all` | Enable or disable the Bacon & Rajan (2001) ARC cycle collector. |
+| `--cycle-threshold` | `<COUNT>` | `1024` | `all` | Candidate buffer size threshold triggering cycle collection (`0` is rejected with `[E0341]`). |
+| `--cycle-budget-us` | `<MICROSEC>` | `None` | `all` | Per-pass execution budget in microseconds before deferring remaining cycle roots. |
+| `-v`, `--verbose` (`--gc-stats`) | flag | `false` | `all` | Print post-run exit code, `last_return_value`, and `verify_clean_memory()` leak report. |
+| `--safe` | flag | `false` | `all` | Enable bounds-checked safe execution mode with defensive invariant validation. |
+| `--jit` | `<off\|tiered\|eager>` | Per-function metadata | `all` | Global Cranelift JIT mode override across all loaded functions. |
+| `--metrics` | `[text\|json]` | `None` (`text` if flag has no value) | `all` | Emit execution telemetry, timing, memory, and JIT statistics. |
+| `--no-verify` (`--ignore-checksum`) | flag | `false` | `all` | Bypass SHA-256 checksum verification for dependencies and native libraries (warns on `stderr`). |
 
-## Target, Compilation & Linking Flags
+## Behavioral Workflow
 
-Several flags control how `solix run` locates, compiles, and verifies code before the VM begins executing instructions. These options bridge [CLI Dispatcher](../cli/dispatcher.md) argument parsing with both the compilation pipeline and the module solver.
-
-The `-l, --lib <PATH>` flag (available on `run` and `run source`, and repeatable) mounts additional libraries alongside the primary target. Depending on the file extension, shared native libraries (`.so`, `.dll`, `.dylib`) are registered directly with `RuntimeOptions::with_native_library`, `.slxp`/`.slxarc`/`.slxpac` archives are extracted into a temporary run cache so both their native libraries and bytecode programs are mounted, and standalone `.slxb` containers are deserialized and added as dependency binaries. The `-e, --entry <SYMBOL>` flag (available across all three modes) overrides the default `Main::main` or manifest-configured entrypoint symbol, raising `[E0301]` if the requested symbol is absent from the loaded program.
-
-The `-p, --profile <PROFILE>` flag selects the target build profile (such as `release`, `debug`, or `test`) when resolving installed package specs, building a package directory, or inheriting settings from a parent `manifest.yaml` in source mode; when omitted, package resolution and directory builds default to `release`. The `--inline-threshold <LIMIT>` flag (available on `run` and `run source`, defaulting to `8`) sets the statement count threshold for `AstInlinerPhase` during on-the-fly source compilation, though a parent manifest profile's `inline_threshold` takes precedence when present. The `--pkg-dir <DIR>` flag overrides the local package store root directory passed to `ClientModuleSolver` and `PackageRegistry`, allowing isolated testing against custom stores.
+1. **Target Dispatch & Resolution:**
+   - **`solix run` (direct):** When no targets are passed and `manifest.yaml` (or `.yml`/`.toml`) exists in the current directory, delegates to `solix run package .`. If a single target does not exist on disk and looks like a package spec (`<name>[:profile][@version]`), bootstraps bundled packages and resolves the highest matching semantic version from the local store. Otherwise partitions file inputs into archives, `.slxb` containers, and `.slx` sources.
+   - **`solix run package <PACKAGE>`:** If `<PACKAGE>` is a directory, locates `build/<profile>/<name>.slxp` (or `.slxarc` / `binaries.slxb`); if missing, automatically invokes `solix build` for the resolved profile (defaulting to `release`).
+   - **`solix run source <SOURCES>...`:** Compiles `.slx` inputs in memory via `CompilationPipeline::standard()` (inheriting settings and dependencies from any enclosing `manifest.yaml`) without writing intermediate `.slxb` files to disk.
+2. **CLI Resource Defaults vs. `RuntimeOptions::default()`:**
+   `solix run` intentionally overrides two defaults from [`RuntimeOptions::default()`](../../runtime/embedding/runtime_options.md) (`DEFAULT_HEAP_SIZE = 64 MiB` and `DEFAULT_MAX_CALL_STACK_DEPTH = 65_536`) with tighter CLI defaults of `--heap-size 32MB` and `--max-stack 1024`. The embedding API's generous defaults accommodate long-running host servers and deeply recursive embedded workloads, whereas CLI invocations default to conservative bounds so runaway allocations and accidental infinite recursion in scripts, tests, and local development fail fast with predictable memory footprints rather than consuming host RAM or producing huge stack traces. Callers executing memory- or recursion-heavy workloads from the CLI can raise either cap explicitly with `--heap-size` and `--max-stack`.
+3. **Verification, VM Execution & Exit Codes:** Archives extract native libraries and `resources/` into a temporary run directory and verify SHA-256 checksums unless `--no-verify` is set. The VM runs `@init` static initializers and invokes the resolved entrypoint with `<PROGRAM_ARGS>`. The process exits with the guest program's returned exit code (`0` if unset), or non-zero on compilation errors, missing entrypoints (`[E0301]`), invalid cycle config (`[E0341]`), or runtime traps (`[R0008]`).
 
 > [!CAUTION]
-> Passing `--no-verify` (or its visible alias `--ignore-checksum`) disables cryptographic SHA-256 verification for dependencies and native libraries in both compilation and runtime loading. The driver prints a warning to `stderr` whenever checksum validation is bypassed; never use this flag in production or untrusted environments.
+> Passing `--no-verify` (`--ignore-checksum`) disables cryptographic SHA-256 verification for dependencies and native libraries. Never use this flag in production or untrusted environments.
 
-## Virtual Machine, Memory & Telemetry Flags
+## Usage Examples
 
-Runtime resource bounds, JIT compilation, and diagnostic reporting are governed by a uniform set of VM flags shared across `run`, `run package`, and `run source`.
+Run the current manifest project and forward arguments to `Main::main`:
 
-The `--heap-size <SIZE>` flag sets the virtual heap capacity limit and defaults to `32MB`. Its parser accepts integer byte counts as well as case-insensitive `B`, `KB`, `MB`, and `GB` suffixes. The `--max-stack <FRAMES>` flag caps the VM call stack depth at `1024` frames by default to guard against unbounded recursion traps.
+```bash
+solix run -- --port 8080 --workers 4
+```
 
-Memory reclamation for cyclic object graphs is tuned through three flags. The `--cycle-collector <MODE>` flag defaults to `on` and accepts `on`, `off`, `true`, `false`, `1`, or `0` to enable or disable the Bacon–Rajan (2001) cycle collector. The `--cycle-threshold <COUNT>` flag defaults to `1024` candidate roots before triggering a collection pass; passing `0` is rejected immediately with `[E0341]` as specified in [Cycle Config Error](../../runtime/errors/cycle_config.md). The optional `--cycle-budget-us <MICROSEC>` flag establishes a per-pass microsecond time budget after which remaining cycle roots are deferred to preserve interactive frame or request latency.
+```text
+Listening on port 8080 with 4 workers
+```
 
-Execution safety and JIT behavior are controlled by `--safe` and `--jit <MODE>`. Enabling `--safe` activates defensive bounds-checked execution and invariant validation inside the VM. The `--jit <MODE>` flag accepts `off`, `tiered`, or `eager` to override per-function Cranelift JIT metadata across the entire run; when omitted, the VM honors the JIT mode stamped into each compiled function.
+Compile and execute a standalone `.slx` source file on the fly with verbose leak verification and safe mode:
 
-For observability, `-v, --verbose` (aliased as `--gc-stats`) prints an execution summary after the program exits containing the exit code, `last_return_value`, and the result of `vm.verify_clean_memory()` to report whether zero guest leaks remain. The `--metrics [FORMAT]` flag enables runtime metrics tracking and emits a structured breakdown covering process wall time, pure VM execution time, binary load time, peak virtual heap bytes, peak host OS RSS, heap amplification ratio, allocation/deallocation counts, active leaks, dispatched instructions, peak stack depth, quickened instructions, and JIT compilation statistics. Passing `--metrics` without a value defaults to `text`, while `--metrics json` serializes a `RunMetricsReport` JSON object via [Telemetry](../cli/telemetry.md).
+```bash
+solix run source scripts/hello.slx --safe --verbose
+```
+
+```text
+Hello from Solix!
+Exit Code:    0
+Memory Check: clean (0 leaks)
+```
+
+Execute a precompiled binary with raised VM bounds, eager JIT, and JSON execution telemetry:
+
+```bash
+solix run build/release/sim.slxb --heap-size 128MB --max-stack 4096 --jit eager --metrics json
+```
+
+```json
+{
+  "exit_code": 0,
+  "timings": { "vm_exec_ms": 12.4 },
+  "memory": { "peak_virtual_heap_bytes": 16777216, "active_leaks": 0 }
+}
+```
+
+---
 
 ## References
 

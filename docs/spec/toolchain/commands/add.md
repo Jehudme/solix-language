@@ -6,33 +6,63 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
-The `solix add` subcommand resolves a package requirement against the local Solix package store and registers or updates its typed `DependencySpec` entry across all build profiles in a project's `manifest.yaml`. Implemented in `execute_add` inside [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), it eliminates manual YAML editing errors by validating version constraints and visibility settings before serializing the updated manifest back to disk.
-
-When invoked, `solix add` locates the project's `manifest.yaml`, bootstraps any bundled first-party packages into the local store if needed, and parses the positional package specifier. If the user omits an explicit version constraint, `solix add` queries `ClientModuleSolver::resolve_latest` in the local package store to pin the newest installed version of that package (falling back to `"*"` if the package is not yet installed locally). It then inserts the resulting `DependencySpec`—recording `version`, `profile`, and `visibility`—into every profile defined in `manifest.yaml`.
+The `solix add` subcommand validates a package specifier against the local Solix package store and registers or updates its typed `DependencySpec` entry (`version`, `profile`, `visibility`) across all build profiles in a project's `manifest.yaml`.
 
 > [!NOTE]
-> `solix add` modifies `manifest.yaml` metadata only; it does not download packages from a remote registry. Ensure the target package is already installed in your local store via [`solix install`](install.md), or consult [Requirement Syntax](../../compilation/dependency_system/requirement_syntax.md) for supported version constraint formats.
+> `solix add` edits `manifest.yaml` only; it does not download remote packages. Install packages into the local store first with [`solix install`](install.md), or consult [Requirement Syntax](../../compilation/dependency_system/requirement_syntax.md) for version constraint formats.
 
-### Synopsis
+## Synopsis
 
 ```bash
-solix add <PACKAGE> [--path <DIR>] [--dep-profile <PROFILE>] [--visibility <private|public>] [--pkg-dir <DIR>]
+solix add <PACKAGE> [OPTIONS]
 ```
 
-## Argument & Flag Mechanics
+## Options & Flags
 
-The required positional `<PACKAGE>` argument accepts a package specifier parsed by `parse_package_spec`, such as `"raylib"`, `"raylib@5.5.0"`, or `"raylib@1.0.0#debug"`. When a version segment is present after `@`, `solix add` validates it immediately via `PackageVersion::parse_constraint`, aborting before touching `manifest.yaml` if the constraint is malformed. When no version segment is provided, `ClientModuleSolver` searches the local package store for the latest installed version of the named package and falls back to `"*"` if no installed copy exists.
+Positional arguments:
+- `<PACKAGE>`: Required package specifier (e.g., `raylib`, `raylib@5.5.0`, or `raylib@1.0.0#debug`).
 
-Project discovery and store lookup are controlled by `--path <DIR>` and `--pkg-dir <DIR>`. The `--path` flag specifies the project root directory containing `manifest.yaml` and defaults to the current working directory (`"."`); if no manifest exists there, `solix add` fails with an error. The `--pkg-dir` flag overrides the default local package store root (`~/.solix/packages/`) for both bundled-package bootstrapping and `resolve_latest` lookups.
+| Flag / Alias | Value | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--path` | `<DIR>` | `.` | Project root directory containing `manifest.yaml`. |
+| `--dep-profile` | `<PROFILE>` | `release` | Dependency build profile to link against (overridden by an explicit `#<profile>` suffix in `<PACKAGE>`). |
+| `--visibility` | `<private\|public>` | `private` | Controls whether types imported from this dependency may be re-exported in the package's public API. |
+| `--pkg-dir` | `<DIR>` | `~/.solix/packages` | Override the local package store root directory queried for version resolution. |
 
-Dependency linking and re-export semantics are controlled by `--dep-profile <PROFILE>` and `--visibility <private|public>`. The `--dep-profile` flag sets which build profile of the dependency package to link against (for example `release`, `debug`, or `test`) and defaults to `"release"`, though an explicit `#<profile>` suffix inside `<PACKAGE>` takes precedence over `--dep-profile`. The `--visibility` flag accepts `"private"` or `"public"` (defaulting to `"private"`), controlling whether types imported from the dependency may be re-exported in the current package's public API; see [Visibility Rules](../../compilation/project_config/visibility_rules.md) for how the compiler enforces this boundary.
+## Behavioral Workflow
+
+1. **Manifest & Store Setup:** Locates `manifest.yaml` inside `--path` (failing if absent or if `profiles:` is empty) and bootstraps bundled first-party packages into the active package store (`--pkg-dir` or `~/.solix/packages/`).
+2. **Specifier Parsing & Version Pinning:** Parses `<PACKAGE>` via `parse_package_spec`. If an explicit `@<version>` constraint is supplied, validates it immediately via `PackageVersion::parse_constraint`. If omitted, queries `ClientModuleSolver::resolve_latest` to pin the newest locally installed version (falling back to `"*"` if not yet installed). An inline `#<profile>` suffix takes precedence over `--dep-profile`.
+3. **Manifest Update & Exit Codes:** Writes the resulting `DependencySpec` into every profile in `manifest.yaml` and saves the updated file. Exits `0` on success and non-zero if `manifest.yaml` is missing, has no profiles, or contains an invalid version constraint.
 
 > [!IMPORTANT]
-> `manifest.yaml` must define at least one profile under `profiles:` for `solix add` to succeed; if `profiles` is empty, the command aborts with an error because dependencies are stored per profile.
+> `manifest.yaml` must define at least one profile under `profiles:` for `solix add` to succeed because dependencies are stored per profile. See [Visibility Rules](../../compilation/project_config/visibility_rules.md) for how `--visibility public` vs `private` is enforced by the binder.
+
+## Usage Examples
+
+Add a locally installed package by name, automatically pinning the latest installed version:
+
+```bash
+solix add raylib
+```
+
+```text
+Added dependency 'raylib@5.5.0' (profile: release, visibility: private) to manifest.yaml
+```
+
+Add an explicit version constraint re-exported publicly and linked against its `debug` profile:
+
+```bash
+solix add mathkit@^1.2.0 --dep-profile debug --visibility public --path ./my_library
+```
+
+```text
+Added dependency 'mathkit@^1.2.0' (profile: debug, visibility: public) to ./my_library/manifest.yaml
+```
 
 ---
 

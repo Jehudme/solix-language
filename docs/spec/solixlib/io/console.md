@@ -5,8 +5,8 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`libraries/solixlib/src/io/Console.slx`](../../../../libraries/solixlib/src/io/Console.slx) |
-| **Last Verified** | `2026-12-03` |
+| **Source Scope** | [`libraries/solixlib/src/io/Console.slx`](../../../../libraries/solixlib/src/io/Console.slx), [`libraries/solixlib/src/system/Console.slx`](../../../../libraries/solixlib/src/system/Console.slx) |
+| **Last Verified** | `2026-12-04` |
 
 ## Summary
 
@@ -16,6 +16,25 @@ To bridge Solix's ARC-managed string and array types to host standard streams (`
 
 > [!NOTE]
 > Formatting in `Console::printf` and numeric/boolean parsing in `Console::input_int`, `Console::input_double`, and `Console::input_bool` execute in pure Solix on top of `solix.core.String`, delegating only raw character output and line reading to [`Native Companion`](../packaging/native_companion.md).
+
+## Method Summary
+
+| Method / Member | Returns | Throws / Traps | Description |
+| :--- | :--- | :--- | :--- |
+| `Console::print(string \| String \| char[] \| int32 \| int64 \| float64 \| bool \| char \| IStringable)` | `void` | — | Writes a value to `stdout` without a trailing newline (`null` is ignored). |
+| `Console::println()` / `println(string \| String \| char[] \| int32 \| int64 \| float64 \| bool \| char \| IStringable)` | `void` | — | Writes a value (or blank line) followed by a newline to `stdout`. |
+| `Console::printf<args...>(string \| String format_template, args...)` | `void` | `R0015` (`[E0331]`) on malformed format | Formats variadic arguments via `String::format_array` and writes to `stdout`. |
+| `Console::error(string \| String message)` | `void` | — | Writes an ANSI red `[ERROR]` line to `stderr`. |
+| `Console::warning(string \| String message)` | `void` | — | Writes an ANSI yellow `[WARN]` line to `stderr`. |
+| `Console::info(string \| String message)` | `void` | — | Writes an ANSI blue `[INFO]` line to `stdout`. |
+| `Console::success(string \| String message)` | `void` | — | Writes an ANSI green `[SUCCESS]` line to `stdout`. |
+| `Console::read_line()` | `String` | — | Reads one line from `stdin` with trailing `\r`/`\n` stripped. |
+| `Console::read_char()` | `char` | — | Reads a single byte from `stdin` (or `(char)-1` on EOF/error). |
+| `Console::input_int()` / `input_double()` / `input_bool()` | `int32` / `float64` / `bool` | `NumberFormatException` | Reads a trimmed line from `stdin` and parses it to the target primitive type. |
+| `Console::clear()` / `flush()` | `void` | — | Clears the terminal (`\x1b[2J\x1b[H`) or flushes `stdout`. |
+| `Console::set_color(ConsoleColor color)` / `reset_color()` | `void` | — | Applies an ANSI [`ConsoleColor`](enums.md) or resets terminal attributes (`\x1b[0m`). |
+| `Console::set_cursor_position(int32 row, int32 col)` | `void` | — | Moves the terminal cursor and flushes `stdout`. |
+| `Console::set_title(string \| String title_text)` | `void` | — | Emits an OSC terminal window title sequence and flushes `stdout`. |
 
 ## Output & Formatting (`print`, `println`, `printf`)
 
@@ -103,6 +122,20 @@ public static void set_title(String title_text)
 
 In `solixlib_native`, `console_io.rs` registers the 22 `private static native` methods declared in `Console.slx` (`native_print_string`, `native_print_int`, `native_print_double`, `native_print_bool`, `native_print_char`, `native_println`, `native_error_string`, `native_error_int`, `native_warning_string`, `native_warning_int`, `native_info_string`, `native_info_int`, `native_success_string`, `native_success_int`, `native_read_line`, `native_read_char`, `native_clear`, `native_flush`, `native_set_color`, `native_reset_color`, `native_set_cursor_position`, and `native_set_title`) using `register_symbol_variants` so the VM resolves them regardless of package-qualified symbol mangling.
 
+## `solix.system.Console` Namespace Alias
+
+For CLI ergonomics, [`libraries/solixlib/src/system/Console.slx`](../../../../libraries/solixlib/src/system/Console.slx) re-exports `solix.io.Console` into `package solix.system;` using a compile-time namespace alias:
+
+```solix
+package solix.system;
+
+import solix.io.Console;
+
+alias Console = solix::io::Console;
+```
+
+Importing `solix.system.Console` resolves directly to `solix.io.Console` during semantic binding, introducing zero duplicate bytecode classes or FFI symbol registrations. Callers invoking `set_color(...)` via `solix.system.Console` still pass [`ConsoleColor`](enums.md) values from `solix.io`.
+
 ## Usage Example
 
 The following `GL-0011`-compliant example demonstrates formatted output, diagnostic logging, and exception-safe integer input using `Console`.
@@ -146,4 +179,5 @@ public class Main {
 
 ### Used By / Referenced From
 - [`Io Index`](README.md) — Indexes `console.md` as the terminal I/O specification for `solix.io`.
+- [`System Index`](../system/README.md) — Re-exports `solix.io.Console` as `solix.system.Console` via `alias Console = solix::io::Console;`.
 - [`Hello World Guide`](../../../guide/03_hello_world.md) — Uses `Console::println` in introductory Solix examples.
