@@ -205,3 +205,15 @@ fn test_issue_464_lossy_narrowing_without_cast_rejected() {
     "#;
     assert_compile_error(code, "E0203");
 }
+
+#[test]
+fn test_issue_466_invalid_primitive_and_object_casts_rejected_at_compile_time() {
+    assert_compile_error("void test() { int32 x = (int32)\"hello\"; }", "E0269");
+    assert_compile_error("void test() { string s = (string)42; }", "E0269");
+    assert_compile_error("void test() { bool b = (bool)123; }", "E0269");
+    assert_compile_error(
+        "class Box {} void test(Box b) { int32 x = (int32)b; }",
+        "E0269",
+    );
+    assert_compile_error("class Box {} void test() { Box b = (Box)42; }", "E0269");
+}

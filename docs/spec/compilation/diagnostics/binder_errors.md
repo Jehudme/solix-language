@@ -66,7 +66,7 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0252`** | `TupleIndexOutOfRange` | Pass 3 | Constant tuple index `t.N` is `>=` the tuple's element count. |
 | **`E0253`** | `CannotAssignToReadOnly` | Pass 3 | Assignment targets a read-only binding, property, or immutable receiver. |
 | **`E0254`** | `VoidTypeNotAllowedHere` | Pass 2 / Pass 3 | `void` used as a variable, field, parameter, array element, or generic argument type. |
-| **`E0269`** | `InvalidCastType` | Pass 3 | `cast(expr, TargetType)` attempts conversion between unrelated, incompatible types. |
+| **`E0269`** | `InvalidCastType` | Pass 3 | `cast(expr, TargetType)` attempts conversion between unrelated classes or incompatible primitive/reference types. |
 | **`E0270`** | `InvalidTypeForInstanceOf` | Pass 3 | Right-hand side of `instanceof` is not a class or interface type. |
 | **`E0286`** | `ParameterDefaultValueMismatch` | Pass 3 | Default parameter expression does not match the parameter's declared type. |
 | **`E0287`** | `InvalidExpressionInConstantContext` | Pass 3 | Non-constant expression used where a compile-time constant is required. |

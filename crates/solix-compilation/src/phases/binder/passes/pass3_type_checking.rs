@@ -1903,24 +1903,77 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     self.symbol_table,
                 );
 
-                if let (
-                    Type::Class {
-                        symbol_name: src_cls,
-                        ..
-                    },
-                    Type::Class {
-                        symbol_name: tgt_cls,
-                        ..
-                    },
-                ) = (&src_type, &tgt_type)
-                    && !self.check_is_subtype(src_cls, tgt_cls)
-                    && !self.check_is_subtype(tgt_cls, src_cls)
-                {
-                    self.errors.push(BindingError::InvalidCastType {
-                        source_type: src_cls.clone(),
-                        target_type: tgt_cls.clone(),
-                        span: span.to_source_span(),
-                    });
+                let src_unwrapped = src_type.unwrap_alias();
+                let tgt_unwrapped = tgt_type.unwrap_alias();
+                let is_deferred_type = |ty: &Type| {
+                    matches!(
+                        ty,
+                        Type::GenericParameter { .. }
+                            | Type::Unresolved(_)
+                            | Type::Error
+                            | Type::Primitive(PrimitiveKind::TuplePrimitive)
+                    )
+                };
+                let is_numeric_or_char = |ty: &Type| {
+                    matches!(
+                        ty,
+                        Type::Primitive(
+                            PrimitiveKind::Int8
+                                | PrimitiveKind::Int16
+                                | PrimitiveKind::Int32
+                                | PrimitiveKind::Int64
+                                | PrimitiveKind::UInt8
+                                | PrimitiveKind::UInt16
+                                | PrimitiveKind::UInt32
+                                | PrimitiveKind::UInt64
+                                | PrimitiveKind::Float32
+                                | PrimitiveKind::Float64
+                                | PrimitiveKind::Char
+                        )
+                    )
+                };
+
+                if !is_deferred_type(src_unwrapped) && !is_deferred_type(tgt_unwrapped) {
+                    let cast_allowed = match (src_unwrapped, tgt_unwrapped) {
+                        (
+                            Type::Class {
+                                symbol_name: src_cls,
+                                ..
+                            },
+                            Type::Class {
+                                symbol_name: tgt_cls,
+                                ..
+                            },
+                        ) => {
+                            self.check_is_subtype(src_cls, tgt_cls)
+                                || self.check_is_subtype(tgt_cls, src_cls)
+                        }
+                        (
+                            Type::Class { .. } | Type::Interface { .. },
+                            Type::Class { .. } | Type::Interface { .. },
+                        ) => true,
+                        (Type::Null, tgt) if tgt.is_reference_type() => true,
+                        (Type::Tuple(_), _) => true,
+                        (Type::Enum { .. }, tgt)
+                            if tgt.is_signed_integer() || tgt.is_unsigned_integer() =>
+                        {
+                            true
+                        }
+                        (src, tgt) if is_numeric_or_char(src) && is_numeric_or_char(tgt) => true,
+                        (
+                            Type::Primitive(PrimitiveKind::Bool),
+                            Type::Primitive(PrimitiveKind::Bool),
+                        ) => true,
+                        (src, tgt) if src == tgt => true,
+                        _ => false,
+                    };
+                    if !cast_allowed {
+                        self.errors.push(BindingError::InvalidCastType {
+                            source_type: src_type.to_string(),
+                            target_type: tgt_type.to_string(),
+                            span: span.to_source_span(),
+                        });
+                    }
                 }
                 tgt_type
             }

@@ -238,15 +238,11 @@ fn verify_instruction(
             check_reg(instruction.src1(), "src1")?;
         }
 
-        OpCode::LoadI32
-        | OpCode::LoadI64
-        | OpCode::LoadF64
-        | OpCode::LoadBool
-        | OpCode::LoadNull => {
+        OpCode::LoadI32 | OpCode::LoadI64 | OpCode::LoadBool | OpCode::LoadNull => {
             check_reg(instruction.dst(), "dst")?;
         }
 
-        OpCode::LoadConst => {
+        OpCode::LoadConst | OpCode::LoadF64 => {
             check_reg(instruction.dst(), "dst")?;
             let pool_index = instruction.imm32() as usize;
             if pool_index >= constant_pool_len {
