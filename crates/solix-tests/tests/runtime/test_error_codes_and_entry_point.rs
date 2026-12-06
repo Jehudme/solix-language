@@ -399,3 +399,55 @@ fn test_issue_459_unresolved_get_static_global_reports_symbol_name() {
         "Must not report constant-pool index as static slot offset: {message}"
     );
 }
+
+#[test]
+fn test_issue_465_invalid_cast_displays_real_type_names_and_debug_location() {
+    use solix_common::bytecode::SourceMapEntry;
+    use solix_common::span::Span;
+    use solix_runtime::exceptions::RuntimeErrorCode;
+
+    let mut binary = BinaryProgram::new();
+    binary.source_files.push("src/main.slx".to_string());
+    let mut main_fn = CompiledFunction::new("Main::main", 0, 0, 2);
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadBool, 0, 0, 1));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::CastCheck, 3, 1, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+    main_fn.source_map.push(SourceMapEntry {
+        instruction_pc: 1,
+        span: Span {
+            id: 0,
+            start: 0,
+            end: 5,
+        },
+        line: 42,
+        column: 17,
+    });
+    binary.functions.push(main_fn);
+    binary.entry_point_id = Some(0);
+
+    let options = RuntimeOptions::new().with_binary(binary);
+    let context = RuntimeContext::new(options).expect("RuntimeContext loads binary");
+    let mut vm = VirtualMachine::new(context);
+
+    let err = vm.run().expect_err("Invalid CastCheck must trap");
+    assert_eq!(err.error_code(), RuntimeErrorCode::InvalidCast);
+    let formatted = vm.format_runtime_error(&err);
+    assert!(
+        formatted.contains("int32"),
+        "Expected Solix type name 'int32' instead of 'type tag #3', got: {formatted}"
+    );
+    assert!(
+        !formatted.contains("type tag #"),
+        "Must not leak 'type tag #' in formatted error: {formatted}"
+    );
+    assert!(
+        formatted.contains("Main::main") && formatted.contains("src/main.slx:42:17"),
+        "Expected function name and file:line:column in formatted error, got: {formatted}"
+    );
+}

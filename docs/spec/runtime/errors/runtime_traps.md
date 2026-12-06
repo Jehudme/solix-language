@@ -78,7 +78,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0006` — `InvalidCast`
 
-`RuntimeError::InvalidCast { from, to }` (exit code `6`) triggers on `CastCheck` when a runtime object's class (`from`) is neither identical to, a subclass of, nor an implementer of the target class/interface (`to`). `RuntimeError::InvalidVTableAccess { vtable_id }` also maps to `R0006` when a vtable lookup encounters an unregistered or out-of-range `vtable_id`. Catchable in `try`/`catch`; recover by guarding downcasts with `instanceof` before casting.
+`RuntimeError::InvalidCast { from, to }` (exit code `6`) triggers on `CastCheck` when a runtime object's class (`from`, resolved from `vtable_id` when available) is neither identical to, a subclass of, nor an implementer of the target class/interface (`to`), or when a tagged primitive/string cast fails (displaying Solix type names `int8`..`string` rather than internal tag numbers). When debug source-map metadata is present, `VirtualMachine::format_runtime_error` (used by `solix run`) appends the active call stack with function symbols and `file:line:column` coordinates. `RuntimeError::InvalidVTableAccess { vtable_id }` also maps to `R0006` when a vtable lookup encounters an unregistered or out-of-range `vtable_id`. Catchable in `try`/`catch`; recover by guarding downcasts with `instanceof` before casting.
 
 ### `R0007` — `FunctionNotFound`
 

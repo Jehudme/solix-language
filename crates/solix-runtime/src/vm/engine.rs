@@ -1108,6 +1108,62 @@ impl VirtualMachine {
         res
     }
 
+    /// Formats a [`RuntimeError`] with the active call stack, function symbols, and source
+    /// file/line coordinates when debug source-map metadata is present in the loaded binaries.
+    #[must_use]
+    pub fn format_runtime_error(&self, error: &RuntimeError) -> String {
+        let mut output = error.to_string();
+        for frame in self.call_frames.iter().rev() {
+            let Some(func_meta) = self.context.get_function(frame.function_id) else {
+                continue;
+            };
+            let lookup_pc = frame.pc.saturating_sub(1);
+            let source_entry = func_meta
+                .source_map
+                .iter()
+                .filter(|entry| entry.instruction_pc <= lookup_pc)
+                .max_by_key(|entry| entry.instruction_pc);
+            let source_file = self
+                .context
+                .loaded_binaries
+                .get(frame.binary_id as usize)
+                .and_then(|binary| {
+                    let file_idx = source_entry
+                        .map(|entry| entry.span.id as usize)
+                        .unwrap_or(func_meta.source_id as usize);
+                    binary
+                        .source_files
+                        .get(file_idx)
+                        .or_else(|| binary.source_files.get(func_meta.source_id as usize))
+                });
+            match (source_file, source_entry) {
+                (Some(file_path), Some(entry)) if entry.line > 0 => {
+                    if entry.column > 0 {
+                        output.push_str(&format!(
+                            "\n  at {} ({file_path}:{}:{})",
+                            func_meta.symbol, entry.line, entry.column
+                        ));
+                    } else {
+                        output.push_str(&format!(
+                            "\n  at {} ({file_path}:{})",
+                            func_meta.symbol, entry.line
+                        ));
+                    }
+                }
+                (Some(file_path), _) => {
+                    output.push_str(&format!(
+                        "\n  at {} ({file_path} @ pc {})",
+                        func_meta.symbol, lookup_pc
+                    ));
+                }
+                _ => {
+                    output.push_str(&format!("\n  at {} (pc {})", func_meta.symbol, lookup_pc));
+                }
+            }
+        }
+        output
+    }
+
     fn run_internal(&mut self) -> Result<Value, RuntimeError> {
         let execution_start = std::time::Instant::now();
         let execution_result = (|| -> Result<Value, RuntimeError> {

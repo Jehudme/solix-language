@@ -875,7 +875,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 "Runtime error: [E0301] Specified entrypoint symbol '{symbol}' was not found in the loaded program or container."
             );
         }
-        bail!("Runtime error: {runtime_error}");
+        let formatted_error = vm.format_runtime_error(&runtime_error);
+        bail!("Runtime error: {formatted_error}");
     }
 
     if args.verbose {

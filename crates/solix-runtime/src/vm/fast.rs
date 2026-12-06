@@ -218,19 +218,60 @@ fn constant_pool_symbol_type_error(pool_val: &ConstantPoolValue) -> RuntimeError
 
 #[cold]
 #[inline(never)]
-fn invalid_cast_tag_error(val: Value, tag: u8) -> RuntimeError {
-    RuntimeError::InvalidCast {
-        from: format!("{val}"),
-        to: format!("type tag #{tag}"),
+pub(crate) fn primitive_tag_name(tag: u8) -> &'static str {
+    match tag {
+        1 => "int8",
+        2 => "int16",
+        3 => "int32",
+        4 => "int64",
+        5 => "uint8",
+        6 => "uint16",
+        7 => "uint32",
+        8 => "uint64",
+        9 => "float32",
+        10 => "float64",
+        11 => "bool",
+        12 => "char",
+        13 => "string",
+        _ => "unknown",
     }
 }
 
 #[cold]
 #[inline(never)]
-fn invalid_cast_vtable_error(obj_addr: u32, target_vtable_id: u32) -> RuntimeError {
+fn invalid_cast_tag_error(val: Value, tag: u8) -> RuntimeError {
+    let target_name = match tag {
+        1..=13 => primitive_tag_name(tag).to_string(),
+        _ => format!("type tag #{tag}"),
+    };
     RuntimeError::InvalidCast {
-        from: format!("ref 0x{obj_addr:08X}"),
-        to: format!("vtable #{target_vtable_id}"),
+        from: format!("{val}"),
+        to: target_name,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_cast_vtable_error(
+    vm: &VirtualMachine,
+    obj_addr: u32,
+    target_vtable_id: u32,
+) -> RuntimeError {
+    let from_name = vm
+        .heap
+        .read_u32(obj_addr)
+        .ok()
+        .and_then(|obj_vtable_id| vm.context.get_class_by_vtable_id(obj_vtable_id))
+        .map(|cls| cls.symbol.clone())
+        .unwrap_or_else(|| format!("ref 0x{obj_addr:08X}"));
+    let to_name = vm
+        .context
+        .get_class_by_vtable_id(target_vtable_id)
+        .map(|cls| cls.symbol.clone())
+        .unwrap_or_else(|| format!("vtable #{target_vtable_id}"));
+    RuntimeError::InvalidCast {
+        from: from_name,
+        to: to_name,
     }
 }
 
@@ -3258,6 +3299,7 @@ impl VirtualMachine {
         };
         if !is_instance {
             return Err(VmTrap::from_error(invalid_cast_vtable_error(
+                self,
                 obj_addr,
                 target_vtable_id,
             )));
@@ -5957,7 +5999,15 @@ impl VirtualMachine {
                     OpCode::CastCheck => {
                         let val = unsafe { *reg_base.add(inst.src1() as usize) };
                         let converted =
-                            self.execute_cast_check(val, inst.flags(), inst.src2() as u32)?;
+                            match self.execute_cast_check(val, inst.flags(), inst.src2() as u32) {
+                                Ok(converted) => converted,
+                                Err(trap) => {
+                                    if let Some(frame) = self.call_frames.last_mut() {
+                                        frame.pc = pc as u32;
+                                    }
+                                    return Err(trap);
+                                }
+                            };
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = converted;
                         }
