@@ -2632,6 +2632,16 @@ fn compile_constructor(
         {
             let base_name = &base_cls.class_name;
             let simple_base = extract_simple_class_name(base_name);
+            let window_size = 1 + super_args.len();
+            let arg_base = emitter.allocator.alloc_window(window_size)?;
+            emitter.emit_instruction(
+                Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
+                Some(ctor.span),
+            );
+            for (arg_index, arg) in super_args.iter().enumerate() {
+                emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
+            }
+            let dummy = emitter.allocator.alloc_temp()?;
             if let Some(super_func_id) = emitter.resolve_typed_function_id(
                 &[base_name.as_str(), simple_base.as_str()],
                 CTOR_SYMBOL,
@@ -2639,16 +2649,6 @@ fn compile_constructor(
                 ctor.span,
                 true,
             ) {
-                let window_size = 1 + super_args.len();
-                let arg_base = emitter.allocator.alloc_window(window_size)?;
-                emitter.emit_instruction(
-                    Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
-                    Some(ctor.span),
-                );
-                for (arg_index, arg) in super_args.iter().enumerate() {
-                    emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
-                }
-                let dummy = emitter.allocator.alloc_temp()?;
                 emitter.emit_instruction(
                     Instruction::format_call(
                         OpCode::CallDirect,
@@ -2659,9 +2659,24 @@ fn compile_constructor(
                     ),
                     Some(ctor.span),
                 );
-                emitter.allocator.free_temp(dummy);
-                emitter.allocator.free_window(arg_base, window_size);
+            } else {
+                let super_ctor_sym = format!("{base_name}::{CTOR_SYMBOL}");
+                let mangled_super_sym =
+                    emitter.mangle_extern_function_call(&super_ctor_sym, super_args, window_size);
+                let sym_idx = emitter.pool.add_string(&mangled_super_sym)?;
+                emitter.emit_instruction(
+                    Instruction::format_call(
+                        OpCode::CallExtern,
+                        dummy,
+                        sym_idx as u16,
+                        arg_base,
+                        window_size as u8,
+                    ),
+                    Some(ctor.span),
+                );
             }
+            emitter.allocator.free_temp(dummy);
+            emitter.allocator.free_window(arg_base, window_size);
         }
 
         // Initialize inline instance fields before executing explicit constructor body

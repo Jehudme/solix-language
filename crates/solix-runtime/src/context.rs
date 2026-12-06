@@ -1316,6 +1316,25 @@ impl RuntimeContext {
             {
                 return Some(found_id);
             }
+            // Fallback to arity-aware base match for symbols stored without `(params)` (e.g. `@op_+`)
+            // or generic template methods whose parameter signature uses uninstantiated type params.
+            for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
+                let func_sym = func.symbol.replace('.', "::");
+                let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
+                let is_ctor = solix_common::is_ctor_symbol(cand_base);
+                let is_op = cand_base.contains("::@op_");
+                let fn_arity = if is_ctor || is_op {
+                    func.param_count.saturating_sub(1) as usize
+                } else {
+                    func.param_count as usize
+                };
+                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
+                    return Some(func_idx as u32);
+                }
+            }
             if hashed_scope.is_some() {
                 return None;
             }
@@ -1334,7 +1353,8 @@ impl RuntimeContext {
                 let func_sym = func.symbol.replace('.', "::");
                 let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
                 let is_ctor = solix_common::is_ctor_symbol(cand_base);
-                let fn_arity = if is_ctor {
+                let is_op = cand_base.contains("::@op_");
+                let fn_arity = if is_ctor || is_op {
                     func.param_count.saturating_sub(1) as usize
                 } else {
                     func.param_count as usize
@@ -1345,6 +1365,25 @@ impl RuntimeContext {
             }
             if let Some(&found_id) = self.symbol_to_function_id.get(base_symbol) {
                 return Some(found_id);
+            }
+            // Fallback to arity-aware base match for symbols stored without `(params)` (e.g. `@op_+`)
+            // or generic template methods whose parameter signature uses uninstantiated type params.
+            for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
+                let func_sym = func.symbol.replace('.', "::");
+                let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
+                let is_ctor = solix_common::is_ctor_symbol(cand_base);
+                let is_op = cand_base.contains("::@op_");
+                let fn_arity = if is_ctor || is_op {
+                    func.param_count.saturating_sub(1) as usize
+                } else {
+                    func.param_count as usize
+                };
+                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
+                    return Some(func_idx as u32);
+                }
             }
             if hashed_scope.is_some() {
                 return None;
@@ -1545,9 +1584,18 @@ fn compute_topological_init_order(
 }
 
 fn cand_base_matches(cand_base: &str, normalized_base: &str) -> bool {
-    cand_base == normalized_base
+    if cand_base == normalized_base
         || normalized_base.ends_with(&format!("::{cand_base}"))
         || cand_base.ends_with(&format!("::{normalized_base}"))
+    {
+        return true;
+    }
+    let cand_erased = cand_base.split('<').next().unwrap_or(cand_base);
+    let norm_erased = normalized_base.split('<').next().unwrap_or(normalized_base);
+    (cand_erased != cand_base || norm_erased != normalized_base)
+        && (cand_erased == norm_erased
+            || norm_erased.ends_with(&format!("::{cand_erased}"))
+            || cand_erased.ends_with(&format!("::{norm_erased}")))
 }
 
 fn verify_and_resolve_runtime_dependencies(
