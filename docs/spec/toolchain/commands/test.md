@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/workflow.rs`](../../../../crates/solix-toolchain/src/commands/workflow.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-04` |
+| **Last Verified** | `2026-12-06` |
 
 ## Summary
 
@@ -38,7 +38,7 @@ Positional arguments:
 
 1. **Build & Archive Extraction:** `execute_test` resolves `[PATH]`, validates the requested profile in `manifest.yaml` (default `test`), and invokes `solix build` to produce `build/<profile>/<name>.slxp`. The archive is extracted into a temporary directory and bundled standard library packages are verified in the local store.
 2. **Test Discovery & Fallback:** The driver scans `primary_program.functions`, extracting the trailing identifier after the last `::`. Every function whose short name starts with `test_` and whose `param_count == 0` is selected (filtered by `--filter` if provided). If zero `test_*` functions match, the runner falls back to the profile's configured `entrypoint` (such as `TestRunner::test`) if present in the binary.
-3. **Isolated Execution & Exit Codes:** Each selected test executes in its own `VirtualMachine` with per-test pass/fail status and millisecond timings printed to `stdout`. If no matching tests or fallback entrypoint exist, `solix test` prints `"No matching test functions found."` and exits `0`. Otherwise it exits `0` when all tests succeed and `1` if any test traps or fails.
+3. **Isolated Execution & Exit Codes:** Each selected test executes in its own `VirtualMachine` (via `with_entry_point`) with per-test pass/fail status and millisecond timings printed to `stdout`. A test fails if it traps with a runtime error, returns `false`, or returns a non-zero integer (`i32`/`i64`) or sets a non-zero VM exit code. If no matching tests or fallback entrypoint exist, `solix test` prints `"No matching test functions found."` and exits `0`. Otherwise it exits `0` when all tests succeed and `1` if any test traps or fails.
 
 > [!IMPORTANT]
 > Because `solix test` delegates compilation to `solix build`, test sources or `TestRunner::test` entrypoints must be included under the selected profile's `sources` in `manifest.yaml`.

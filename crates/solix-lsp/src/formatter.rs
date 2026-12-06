@@ -45,7 +45,10 @@ pub fn compute_indent_level_at_line(source_text: &str, target_line_index: u32) -
         }
         if in_block_comment {
             if trimmed_line.contains("*/") {
-                let (_, _) = count_code_braces(trimmed_line, &mut in_block_comment);
+                let (open_brace_count, close_brace_count) =
+                    count_code_braces(trimmed_line, &mut in_block_comment);
+                indent_level =
+                    adjust_indent_level(indent_level, false, open_brace_count, close_brace_count);
             }
             continue;
         }
@@ -58,20 +61,12 @@ pub fn compute_indent_level_at_line(source_text: &str, target_line_index: u32) -
 
         let (open_brace_count, close_brace_count) =
             count_code_braces(trimmed_line, &mut in_block_comment);
-
-        if starts_with_closing_brace {
-            let remaining_close_count = close_brace_count.saturating_sub(1);
-            if open_brace_count > remaining_close_count {
-                indent_level += open_brace_count - remaining_close_count;
-            } else if remaining_close_count > open_brace_count {
-                indent_level =
-                    indent_level.saturating_sub(remaining_close_count - open_brace_count);
-            }
-        } else if open_brace_count > close_brace_count {
-            indent_level += open_brace_count - close_brace_count;
-        } else if close_brace_count > open_brace_count {
-            indent_level = indent_level.saturating_sub(close_brace_count - open_brace_count);
-        }
+        indent_level = adjust_indent_level(
+            indent_level,
+            starts_with_closing_brace,
+            open_brace_count,
+            close_brace_count,
+        );
     }
     indent_level
 }
@@ -159,29 +154,23 @@ pub fn format_source_with_base_indent(source: &str, initial_indent_level: usize)
             continue;
         }
 
-        // Handle block comments without touching their inner indentation
-        if in_block_comment {
-            if trimmed.contains("*/") {
-                in_block_comment = false;
-            }
+        // Handle block comments without touching their inner content when they span the full line
+        if in_block_comment && !trimmed.contains("*/") {
             formatted_lines.push(format!("{}{trimmed}", INDENT_SPACES.repeat(indent_level)));
             continue;
         }
 
-        if trimmed.starts_with("/*") && !trimmed.contains("*/") {
-            in_block_comment = true;
-            formatted_lines.push(format!("{}{trimmed}", INDENT_SPACES.repeat(indent_level)));
-            continue;
-        }
+        let starts_in_block_comment = in_block_comment;
 
         // Adjust indent level down before emitting if line starts with closing brace
-        let starts_with_closing_brace = trimmed.starts_with('}') || trimmed.starts_with(']');
+        let starts_with_closing_brace =
+            !starts_in_block_comment && (trimmed.starts_with('}') || trimmed.starts_with(']'));
         if starts_with_closing_brace {
             indent_level = indent_level.saturating_sub(1);
         }
 
         // Apply statement formatting
-        let formatted_content = format_line_content(trimmed);
+        let formatted_content = format_line_content(trimmed, starts_in_block_comment);
         formatted_lines.push(format!(
             "{}{formatted_content}",
             INDENT_SPACES.repeat(indent_level)
@@ -189,19 +178,12 @@ pub fn format_source_with_base_indent(source: &str, initial_indent_level: usize)
 
         // Adjust indent level for trailing opening braces (lexical-aware, ignoring comments & strings)
         let (open_count, close_count) = count_code_braces(trimmed, &mut in_block_comment);
-
-        if starts_with_closing_brace {
-            let remaining_close = close_count.saturating_sub(1);
-            if open_count > remaining_close {
-                indent_level += open_count - remaining_close;
-            } else if remaining_close > open_count {
-                indent_level = indent_level.saturating_sub(remaining_close - open_count);
-            }
-        } else if open_count > close_count {
-            indent_level += open_count - close_count;
-        } else if close_count > open_count {
-            indent_level = indent_level.saturating_sub(close_count - open_count);
-        }
+        indent_level = adjust_indent_level(
+            indent_level,
+            starts_with_closing_brace,
+            open_count,
+            close_count,
+        );
     }
 
     let mut result = formatted_lines.join("\n");
@@ -209,6 +191,24 @@ pub fn format_source_with_base_indent(source: &str, initial_indent_level: usize)
         result.push('\n');
     }
     result
+}
+
+fn adjust_indent_level(
+    indent_level: usize,
+    starts_with_closing_brace: bool,
+    open_count: usize,
+    close_count: usize,
+) -> usize {
+    let effective_close_count = if starts_with_closing_brace {
+        close_count.saturating_sub(1)
+    } else {
+        close_count
+    };
+    if open_count > effective_close_count {
+        indent_level + (open_count - effective_close_count)
+    } else {
+        indent_level.saturating_sub(effective_close_count - open_count)
+    }
 }
 
 fn count_code_braces(line: &str, in_block_comment: &mut bool) -> (usize, usize) {
@@ -263,9 +263,9 @@ fn count_code_braces(line: &str, in_block_comment: &mut bool) -> (usize, usize) 
             in_string = true;
         } else if current == '\'' {
             in_char = true;
-        } else if current == '{' {
+        } else if current == '{' || current == '[' {
             open_braces += 1;
-        } else if current == '}' {
+        } else if current == '}' || current == ']' {
             close_braces += 1;
         }
         index += 1;
@@ -274,13 +274,14 @@ fn count_code_braces(line: &str, in_block_comment: &mut bool) -> (usize, usize) 
     (open_braces, close_braces)
 }
 
-fn format_line_content(line: &str) -> String {
-    // If it's a comment line, return as is
-    if line.starts_with("//") || line.starts_with("/*") || line.starts_with('*') {
+fn format_line_content(line: &str, starts_in_block_comment: bool) -> String {
+    // If it's a line comment, return as is
+    if !starts_in_block_comment && line.starts_with("//") {
         return line.to_string();
     }
 
     let mut result = String::with_capacity(line.len());
+    let mut in_block_comment = starts_in_block_comment;
     let mut in_string = false;
     let mut in_char = false;
     let mut escape_active = false;
@@ -291,6 +292,20 @@ fn format_line_content(line: &str) -> String {
 
     while index < chars.len() {
         let current = chars[index];
+
+        if in_block_comment {
+            if current == '*' && index + 1 < chars.len() && chars[index + 1] == '/' {
+                result.push_str("*/");
+                in_block_comment = false;
+                previous_char = '/';
+                index += 2;
+                continue;
+            }
+            result.push(current);
+            previous_char = current;
+            index += 1;
+            continue;
+        }
 
         if in_string || in_char {
             result.push(current);
@@ -305,6 +320,15 @@ fn format_line_content(line: &str) -> String {
             }
             previous_char = current;
             index += 1;
+            continue;
+        }
+
+        // Inline block comment start (must precede quote checks so quotes inside /* ... */ are ignored)
+        if current == '/' && index + 1 < chars.len() && chars[index + 1] == '*' {
+            result.push_str("/*");
+            in_block_comment = true;
+            previous_char = '*';
+            index += 2;
             continue;
         }
 
@@ -373,6 +397,18 @@ fn format_line_content(line: &str) -> String {
                 index += 1;
             }
             previous_char = ':';
+            continue;
+        }
+
+        // Variadic ellipsis '...' (preserve space after, e.g. `string... args`)
+        if current == '.'
+            && index + 2 < chars.len()
+            && chars[index + 1] == '.'
+            && chars[index + 2] == '.'
+        {
+            result.push_str("...");
+            index += 3;
+            previous_char = '.';
             continue;
         }
 
@@ -537,4 +573,58 @@ fn format_line_content(line: &str) -> String {
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_indent_level_at_line, format_source};
+
+    #[test]
+    fn inline_block_comments_with_quotes_do_not_desync_strings() {
+        let input =
+            "string text=/* don't */ \"it's a=b\";\nstring other = /* \"quote\" */ \"c=d\";\n";
+        let expected =
+            "string text = /* don't */ \"it's a=b\";\nstring other = /* \"quote\" */ \"c=d\";\n";
+        let formatted = format_source(input);
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted), formatted);
+    }
+
+    #[test]
+    fn multiline_bracket_literals_indent_and_dedent_properly() {
+        let input = "void main() {\nint[] arr = [\n1,\n2,\n];\nint after=1;\n}\n";
+        let expected = "void main() {\n    int[] arr = [\n        1,\n        2,\n    ];\n    int after = 1;\n}\n";
+        let formatted = format_source(input);
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted), formatted);
+    }
+
+    #[test]
+    fn block_comment_close_followed_by_code_counts_braces() {
+        let input = "/*\ncomment\n*/ public void bar(){\nint x=1;\n}\n";
+        let expected = "/*\ncomment\n*/ public void bar() {\n    int x = 1;\n}\n";
+        let formatted = format_source(input);
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted), formatted);
+        assert_eq!(compute_indent_level_at_line(expected, 3), 1);
+        assert_eq!(compute_indent_level_at_line(expected, 4), 1);
+    }
+
+    #[test]
+    fn variadic_parameters_preserve_space() {
+        let input = "void log(string... args){\nprint(args);\n}\n";
+        let expected = "void log(string... args) {\n    print(args);\n}\n";
+        let formatted = format_source(input);
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted), formatted);
+    }
+
+    #[test]
+    fn leading_asterisk_outside_block_comment_is_formatted_as_code() {
+        let input = "int total=alpha\n* beta=gamma\n* delta;\n/**\n* doc comment a=b\n*/\n";
+        let expected = "int total = alpha\n* beta = gamma\n* delta;\n/**\n* doc comment a=b\n*/\n";
+        let formatted = format_source(input);
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted), formatted);
+    }
 }

@@ -1544,6 +1544,12 @@ class Main {
 #[test]
 fn test_cli_clean_full_and_cache_only() {
     let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    workspace
+        .write_file(
+            "manifest.yaml",
+            "configuration:\n  name: clean_test\n  version: \"0.1.0\"\n",
+        )
+        .expect("write manifest");
     let build_directory = workspace.root_path().join("build");
     let cache_directory = build_directory.join(".cache");
     let release_directory = build_directory.join("release");
@@ -2924,4 +2930,230 @@ public class Main {
         parsed_json["symbol_identity"].as_str(),
         Some(format!("standalone_demo#{sha_prefix}").as_str())
     );
+}
+
+#[test]
+fn test_issue_453_clean_refuses_without_manifest() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let build_dir = workspace.root_path().join("build");
+    std::fs::create_dir_all(&build_dir).expect("create build dir");
+    let marker = build_dir.join("keep_me.txt");
+    std::fs::write(&marker, "important").expect("write marker");
+
+    let clean_cli = Cli::try_parse_from([
+        "solix",
+        "clean",
+        workspace.root_path().to_str().expect("valid path"),
+    ])
+    .expect("parse clean");
+    assert!(
+        run(clean_cli).is_err(),
+        "solix clean must refuse when manifest.yaml is absent"
+    );
+    assert!(marker.exists(), "build directory must remain untouched");
+}
+
+#[test]
+fn test_issue_453_test_fails_on_nonzero_return_and_false() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    workspace
+        .write_file(
+            "manifest.yaml",
+            r#"
+configuration:
+  name: test_return_demo
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: "Main::main"
+    sources:
+      - "src"
+  test:
+    entrypoint: "TestRunner::test"
+    sources:
+      - "tests"
+"#,
+        )
+        .expect("write manifest");
+    workspace
+        .write_file(
+            "src/main.slx",
+            "public class Main { public static int32 main() { return 0; } }\n",
+        )
+        .expect("write main");
+    workspace
+        .write_file(
+            "tests/runner.slx",
+            "public class TestRunner { public static int32 test() { return 0; } }\n",
+        )
+        .expect("write test runner");
+
+    workspace
+        .write_file(
+            "tests/test_fail_int.slx",
+            r#"
+public int32 test_nonzero_fails() {
+    return 1;
+}
+"#,
+        )
+        .expect("write int fail test");
+    let fail_int_cli = Cli::try_parse_from([
+        "solix",
+        "test",
+        workspace.root_path().to_str().expect("valid path"),
+        "--pkg-dir",
+        workspace
+            .file_path("pkg_store")
+            .to_str()
+            .expect("valid path"),
+    ])
+    .expect("parse solix test");
+    assert_ne!(
+        run(fail_int_cli).expect("solix test returns exit code"),
+        0,
+        "solix test must fail when a test_ function returns non-zero"
+    );
+
+    std::fs::remove_file(workspace.file_path("tests/test_fail_int.slx")).expect("remove int test");
+    workspace
+        .write_file(
+            "tests/test_pass.slx",
+            r#"
+public int32 test_zero_passes() {
+    return 0;
+}
+public void test_void_passes() {
+}
+"#,
+        )
+        .expect("write pass test");
+    let pass_cli = Cli::try_parse_from([
+        "solix",
+        "test",
+        workspace.root_path().to_str().expect("valid path"),
+        "--pkg-dir",
+        workspace
+            .file_path("pkg_store")
+            .to_str()
+            .expect("valid path"),
+    ])
+    .expect("parse solix test");
+    assert_eq!(run(pass_cli).expect("solix test must pass"), 0);
+}
+
+#[test]
+fn test_issue_453_add_rejects_empty_package_name() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    workspace
+        .write_file(
+            "manifest.yaml",
+            "configuration:\n  name: add_demo\n  version: \"0.1.0\"\n",
+        )
+        .expect("write manifest");
+
+    let add_cli = Cli::try_parse_from([
+        "solix",
+        "add",
+        "",
+        "--path",
+        workspace.root_path().to_str().expect("valid path"),
+    ])
+    .expect("parse add");
+    assert!(
+        run(add_cli).is_err(),
+        "solix add must reject empty package names"
+    );
+}
+
+#[test]
+fn test_issue_453_uninstall_rejects_path_traversal() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let uninstall_cli = Cli::try_parse_from([
+        "solix",
+        "uninstall",
+        "../escape",
+        "--pkg-dir",
+        workspace
+            .file_path("pkg_store")
+            .to_str()
+            .expect("valid path"),
+    ])
+    .expect("parse uninstall");
+    assert!(
+        run(uninstall_cli).is_err(),
+        "solix uninstall must reject path traversal segments"
+    );
+}
+
+#[test]
+fn test_issue_453_run_directory_target_and_stale_rebuild() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    workspace
+        .write_file(
+            "manifest.yaml",
+            r#"
+configuration:
+  name: run_dir_demo
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: "Main::main"
+    sources:
+      - "src"
+"#,
+        )
+        .expect("write manifest");
+    workspace
+        .write_file(
+            "src/main.slx",
+            r#"
+public class Main {
+    public static int32 main() {
+        return 11;
+    }
+}
+"#,
+        )
+        .expect("write initial main");
+
+    let run1 = Cli::try_parse_from([
+        "solix",
+        "run",
+        workspace.root_path().to_str().expect("valid path"),
+        "--pkg-dir",
+        workspace
+            .file_path("pkg_store")
+            .to_str()
+            .expect("valid path"),
+    ])
+    .expect("parse run 1");
+    assert_eq!(run(run1).expect("first run succeeds"), 11);
+
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    workspace
+        .write_file(
+            "src/main.slx",
+            r#"
+public class Main {
+    public static int32 main() {
+        return 77;
+    }
+}
+"#,
+        )
+        .expect("write updated main");
+
+    let run2 = Cli::try_parse_from([
+        "solix",
+        "run",
+        workspace.root_path().to_str().expect("valid path"),
+        "--pkg-dir",
+        workspace
+            .file_path("pkg_store")
+            .to_str()
+            .expect("valid path"),
+    ])
+    .expect("parse run 2");
+    assert_eq!(run(run2).expect("second run rebuilds stale artifact"), 77);
 }

@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/clean.rs`](../../../../crates/solix-toolchain/src/commands/clean.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-04` |
+| **Last Verified** | `2026-12-06` |
 
 ## Summary
 
@@ -24,7 +24,7 @@ solix clean [PATH] [OPTIONS]
 ## Options & Flags
 
 Positional arguments:
-- `[PATH]`: Optional project root directory (default: `.`). Does not require `manifest.yaml` to exist, but `[PATH]` itself must exist on disk.
+- `[PATH]`: Optional project root directory (default: `.`). `[PATH]` and `<PATH>/manifest.yaml` must exist on disk; `solix clean` refuses to delete `build/` in unrecognized directories without a manifest.
 
 | Flag / Alias | Value | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -33,7 +33,7 @@ Positional arguments:
 
 ## Behavioral Workflow
 
-1. **Target Selection:** Canonicalizes `[PATH]` and selects `<project_root>/build` by default, or `<project_root>/build/.cache` when `--cache-only` is active. Global stores under `~/.solix/packages/` and `~/.solix/bin/` are never modified.
+1. **Target Selection & Manifest Guard:** Canonicalizes `[PATH]`, verifies that `manifest.yaml` exists at `[PATH]`, and selects `<project_root>/build` by default, or `<project_root>/build/.cache` when `--cache-only` is active. Global stores under `~/.solix/packages/` and `~/.solix/bin/` are never modified.
 2. **Symlink-Safe Accounting:** If the target directory does not exist, prints a status message stating there is nothing to clean and exits `0`. Otherwise recursively counts files and bytes while treating symbolic links as single entries without descending into link targets, preventing directory loops or accounting outside `build/`.
 3. **Deletion & Exit Codes:** With `--dry-run`, prints `[dry-run] Would clean '<path>': <size> across <count> file(s).` and exits `0`. Without `--dry-run`, removes the directory tree, prints `Cleaned '<path>': Reclaimed <size> across <count> file(s).`, and exits `0` (or non-zero if canonicalization or filesystem removal fails).
 

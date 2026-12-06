@@ -81,6 +81,82 @@ fn to_snake_case(raw_name: &str) -> String {
     }
 }
 
+fn validate_project_name(raw_name: &str) -> Result<()> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        bail!("Project name cannot be empty.");
+    }
+    if trimmed
+        .chars()
+        .any(|ch: char| ch.is_control() || ch == '/' || ch == '\\')
+    {
+        bail!(
+            "Invalid project name '{trimmed}': project names cannot contain control characters or path separators."
+        );
+    }
+    if trimmed.starts_with(|ch: char| ch.is_ascii_digit()) {
+        bail!(
+            "Invalid project name '{trimmed}': project names cannot start with a digit (use --name <valid_name> to override)."
+        );
+    }
+    if !trimmed.chars().any(|ch: char| ch.is_ascii_alphabetic()) {
+        bail!(
+            "Invalid project name '{trimmed}': project names must contain at least one ASCII letter."
+        );
+    }
+    let snake_name = to_snake_case(trimmed);
+    if snake_name.starts_with(|ch: char| ch.is_ascii_digit()) {
+        bail!(
+            "Invalid project name '{trimmed}': sanitized package identifier '{snake_name}' cannot start with a digit."
+        );
+    }
+    Ok(())
+}
+
+fn derive_directory_name(canonical_path: &Path, raw_path: &Path) -> Option<String> {
+    if let Some(name) = canonical_path
+        .file_name()
+        .and_then(|segment| segment.to_str())
+        .filter(|segment| !segment.is_empty())
+    {
+        return Some(name.to_string());
+    }
+    raw_path
+        .components()
+        .rev()
+        .find_map(|component| match component {
+            std::path::Component::Normal(segment) => segment
+                .to_str()
+                .filter(|val| !val.is_empty())
+                .map(ToString::to_string),
+            _ => None,
+        })
+}
+
+fn is_valid_solix_identifier(ident: &str) -> bool {
+    let mut chars = ident.chars();
+    let Some(first_ch) = chars.next() else {
+        return false;
+    };
+    (first_ch.is_ascii_alphabetic() || first_ch == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn parse_entrypoint_symbol(raw_entry: &str, role_label: &str) -> Result<(String, String)> {
+    let trimmed = raw_entry.trim();
+    let Some((raw_class, raw_method)) = trimmed.split_once("::") else {
+        bail!("Invalid {role_label} entrypoint '{raw_entry}': expected 'ClassName::method_name'.");
+    };
+    let class_name = raw_class.rsplit('.').next().unwrap_or(raw_class).trim();
+    let method_name = raw_method.trim();
+    if !is_valid_solix_identifier(class_name) || !is_valid_solix_identifier(method_name) {
+        bail!(
+            "Invalid {role_label} entrypoint '{raw_entry}': class and method must be valid Solix identifiers."
+        );
+    }
+    Ok((class_name.to_string(), method_name.to_string()))
+}
+
 /// Executes `solix new` or delegates `solix new native`.
 ///
 /// # Errors
@@ -127,18 +203,23 @@ pub fn execute_new_package(args: NewPackageArgs) -> Result<()> {
 
     let target_path = solix_common::canonicalize_host_path(&raw_target_path)
         .unwrap_or_else(|_| raw_target_path.clone());
-    let fallback_name = raw_target_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("untitled");
+    let fallback_name = derive_directory_name(&target_path, &raw_target_path)
+        .unwrap_or_else(|| "untitled".to_string());
     let project_name = args
         .name
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .unwrap_or(fallback_name)
+        .unwrap_or(&fallback_name)
         .to_string();
+    validate_project_name(&project_name)?;
+
+    let (main_class_ident, main_method_ident) = if args.lib {
+        ("Main".to_string(), "main".to_string())
+    } else {
+        parse_entrypoint_symbol(&args.main, "main")?
+    };
+    let (test_class_ident, test_method_ident) = parse_entrypoint_symbol(&args.test, "test")?;
 
     if let Some(existing_manifest) = find_manifest_path(&target_path)
         && !args.force
@@ -189,9 +270,10 @@ pub fn execute_new_package(args: NewPackageArgs) -> Result<()> {
             fs::write(triple_dir.join(".gitkeep"), "")?;
         }
     }
+    let safe_comment_name = sanitize_single_line_comment(&project_name);
     fs::write(
         target_path.join("resources").join("config.txt"),
-        format!("# Solix resources directory for {project_name}\n"),
+        format!("# Solix resources directory for {safe_comment_name}\n"),
     )?;
     fs::write(
         target_path.join(".gitignore"),
@@ -204,22 +286,26 @@ pub fn execute_new_package(args: NewPackageArgs) -> Result<()> {
         description: &args.description,
         license: &args.license,
         authors: &args.authors,
-        main_entry: &args.main,
-        test_entry: &args.test,
+        main_entry: args.main.trim(),
+        test_entry: args.test.trim(),
         is_library: args.lib,
         native_key: native_lang.map(|_| bridge_folder_name.as_str()),
         dependencies: &parsed_deps,
     });
     fs::write(target_path.join("manifest.yaml"), manifest_yaml)?;
 
-    write_project_solix_sources(
-        &target_path,
-        &project_name,
-        &safe_snake_name,
-        args.lib,
+    write_project_solix_sources(&SolixSourceScaffoldSpec {
+        target_path: &target_path,
+        project_name: &project_name,
+        safe_snake_name: &safe_snake_name,
+        main_class: &main_class_ident,
+        main_method: &main_method_ident,
+        test_class: &test_class_ident,
+        test_method: &test_method_ident,
+        is_library: args.lib,
         include_native,
-        parsed_deps.contains_key("solix"),
-    )?;
+        has_solix_std: parsed_deps.contains_key("solix"),
+    })?;
 
     if let Some(lang) = native_lang {
         let native_dir = target_path.join("natives").join(&bridge_folder_name);
@@ -256,6 +342,15 @@ pub fn execute_new_package(args: NewPackageArgs) -> Result<()> {
 /// already exist without `--force`, or writing/updating files fails.
 pub fn execute_new_native(args: NewNativeArgs) -> Result<()> {
     let lang = NativeLanguage::parse(&args.lang)?;
+    validate_project_name(&args.name)?;
+    if let Some(explicit_pkg_name) = args
+        .package_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+    {
+        validate_project_name(explicit_pkg_name)?;
+    }
     let package_name = args
         .package_name
         .as_deref()
@@ -387,16 +482,16 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     if !spec.dependencies.is_empty() {
         lines.push("  dependencies: &dependencies".to_string());
         for (dep_name, dep_ver) in spec.dependencies {
-            lines.push(format!("    {dep_name}:"));
-            lines.push(format!("      version: \"{}\"", dep_ver));
+            lines.push(format!("    {}:", yaml_key_scalar(dep_name)));
+            lines.push(format!("      version: {}", yaml_quoted_scalar(dep_ver)));
             lines.push("      profile: release".to_string());
         }
     }
     lines.push(String::new());
 
     lines.push("configuration:".to_string());
-    lines.push(format!("  name: {}", spec.project_name));
-    lines.push(format!("  version: \"{}\"", spec.version));
+    lines.push(format!("  name: {}", yaml_quoted_scalar(spec.project_name)));
+    lines.push(format!("  version: {}", yaml_quoted_scalar(spec.version)));
     lines.push(format!(
         "  description: {}",
         yaml_quoted_scalar(spec.description)
@@ -417,7 +512,10 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     if spec.is_library {
         lines.push("    kind: library".to_string());
     } else {
-        lines.push(format!("    entrypoint: {}", spec.main_entry));
+        lines.push(format!(
+            "    entrypoint: {}",
+            yaml_quoted_scalar(spec.main_entry)
+        ));
     }
     lines.extend([
         "    optimization_level: 3".to_string(),
@@ -445,7 +543,10 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     if spec.is_library {
         lines.push("    kind: library".to_string());
     } else {
-        lines.push(format!("    entrypoint: {}", spec.main_entry));
+        lines.push(format!(
+            "    entrypoint: {}",
+            yaml_quoted_scalar(spec.main_entry)
+        ));
     }
     lines.extend([
         "    optimization_level: 0".to_string(),
@@ -467,7 +568,7 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
 
     lines.push("  test:".to_string());
     lines.extend([
-        format!("    entrypoint: {}", spec.test_entry),
+        format!("    entrypoint: {}", yaml_quoted_scalar(spec.test_entry)),
         "    optimization_level: 0".to_string(),
         "    sources:".to_string(),
         "      - src".to_string(),
@@ -489,23 +590,108 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
     lines.join("\n")
 }
 
+fn yaml_key_scalar(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        key.to_string()
+    } else {
+        yaml_quoted_scalar(key)
+    }
+}
+
 fn yaml_quoted_scalar(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other if other.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(escaped, "\\u{:04x}", other as u32);
+            }
+            other => escaped.push(other),
+        }
+    }
     format!("\"{escaped}\"")
 }
 
-fn write_project_solix_sources(
-    target_path: &Path,
-    project_name: &str,
-    safe_snake_name: &str,
+fn escape_string_literal(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other if other.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(escaped, "\\u{:04x}", other as u32);
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn sanitize_single_line_comment(value: &str) -> String {
+    value.replace(['\r', '\n'], " ")
+}
+
+fn sanitize_cmake_version(raw_version: &str) -> String {
+    let trimmed = raw_version.trim().trim_start_matches(['v', 'V']);
+    let core_part = trimmed
+        .split('+')
+        .next()
+        .unwrap_or(trimmed)
+        .split('-')
+        .next()
+        .unwrap_or(trimmed);
+    let numeric_parts: Vec<&str> = core_part
+        .split('.')
+        .take(4)
+        .take_while(|segment| {
+            !segment.is_empty() && segment.chars().all(|ch: char| ch.is_ascii_digit())
+        })
+        .collect();
+    if numeric_parts.is_empty() {
+        "0.1.0".to_string()
+    } else {
+        numeric_parts.join(".")
+    }
+}
+
+struct SolixSourceScaffoldSpec<'a> {
+    target_path: &'a Path,
+    project_name: &'a str,
+    safe_snake_name: &'a str,
+    main_class: &'a str,
+    main_method: &'a str,
+    test_class: &'a str,
+    test_method: &'a str,
     is_library: bool,
     include_native: bool,
     has_solix_std: bool,
-) -> Result<()> {
-    let main_class_name = to_pascal_case(project_name);
+}
 
-    let main_source = if include_native {
-        if is_library {
+fn write_project_solix_sources(spec: &SolixSourceScaffoldSpec<'_>) -> Result<()> {
+    let main_class_name = to_pascal_case(spec.project_name);
+    let safe_snake_name = spec.safe_snake_name;
+    let main_class = spec.main_class;
+    let main_method = spec.main_method;
+    let test_class = spec.test_class;
+    let test_method = spec.test_method;
+    let escaped_project_name = escape_string_literal(spec.project_name);
+    let comment_project_name = sanitize_single_line_comment(spec.project_name);
+
+    let main_source = if spec.include_native {
+        if spec.is_library {
             format!(
                 r#"package {safe_snake_name};
 
@@ -528,8 +714,8 @@ public class MathBridge {{
     native public static int32 fast_add(int32 left_value, int32 right_value);
 }}
 
-public class Main {{
-    public static int32 main() {{
+public class {main_class} {{
+    public static int32 {main_method}() {{
         int32 computed_sum = MathBridge::fast_add(15, 27);
         return computed_sum;
     }}
@@ -537,7 +723,7 @@ public class Main {{
 "#
             )
         }
-    } else if is_library {
+    } else if spec.is_library {
         format!(
             r#"package {safe_snake_name};
 
@@ -548,16 +734,16 @@ public class {main_class_name}Api {{
 }}
 "#
         )
-    } else if has_solix_std {
+    } else if spec.has_solix_std {
         format!(
             r#"package {safe_snake_name};
 
 import solix.io.Console;
 
-public class Main {{
-    public static int32 main() {{
-        // Entry point for the '{project_name}' Solix application.
-        Console::println("Hello from {project_name}!");
+public class {main_class} {{
+    public static int32 {main_method}() {{
+        // Entry point for the '{comment_project_name}' Solix application.
+        Console::println("Hello from {escaped_project_name}!");
         return 0;
     }}
 }}
@@ -567,9 +753,9 @@ public class Main {{
         format!(
             r#"package {safe_snake_name};
 
-public class Main {{
-    public static int32 main() {{
-        // Freestanding entry point for '{project_name}' (--no-std).
+public class {main_class} {{
+    public static int32 {main_method}() {{
+        // Freestanding entry point for '{comment_project_name}' (--no-std).
         return 0;
     }}
 }}
@@ -577,21 +763,24 @@ public class Main {{
         )
     };
 
-    let main_filename = if is_library {
+    let main_filename = if spec.is_library {
         "lib.slx".to_string()
     } else {
         "main.slx".to_string()
     };
-    fs::write(target_path.join("src").join(main_filename), main_source)?;
+    fs::write(
+        spec.target_path.join("src").join(main_filename),
+        main_source,
+    )?;
 
-    let test_source = if is_library {
+    let test_source = if spec.is_library {
         format!(
             r#"package {safe_snake_name}.tests;
 
 import {safe_snake_name}.{main_class_name}Api;
 
-public class TestRunner {{
-    public static int32 test() {{
+public class {test_class} {{
+    public static int32 {test_method}() {{
         int32 sum_result = {main_class_name}Api::add_numbers(10, 32);
         if (sum_result != 42) {{
             return 1;
@@ -602,15 +791,16 @@ public class TestRunner {{
 "#
         )
     } else {
+        let expected_exit_code = if spec.include_native { 42 } else { 0 };
         format!(
             r#"package {safe_snake_name}.tests;
 
-import {safe_snake_name}.Main;
+import {safe_snake_name}.{main_class};
 
-public class TestRunner {{
-    public static int32 test() {{
-        int32 exit_code = Main::main();
-        if (exit_code != 42) {{
+public class {test_class} {{
+    public static int32 {test_method}() {{
+        int32 exit_code = {main_class}::{main_method}();
+        if (exit_code != {expected_exit_code}) {{
             return 1;
         }}
         return 0;
@@ -620,7 +810,10 @@ public class TestRunner {{
         )
     };
 
-    fs::write(target_path.join("tests").join("test_main.slx"), test_source)?;
+    fs::write(
+        spec.target_path.join("tests").join("test_main.slx"),
+        test_source,
+    )?;
     Ok(())
 }
 
@@ -682,7 +875,7 @@ fn write_rust_native_template(spec: &NativeScaffoldSpec<'_>) -> Result<()> {
         let joined: Vec<String> = spec
             .authors
             .iter()
-            .map(|item| format!("\"{}\"", item.replace('"', "\\\"")))
+            .map(|item| format!("\"{}\"", escape_string_literal(item)))
             .collect();
         author_entries = format!("authors = [{}]\n", joined.join(", "));
     }
@@ -708,9 +901,9 @@ solix-native = ["dep:solix-ffi"]
 {ffi_dep}
 "#,
         pkg = spec.package_name,
-        ver = spec.version,
-        desc = spec.description.replace('"', "\\\""),
-        lic = spec.license.replace('"', "\\\""),
+        ver = escape_string_literal(spec.version),
+        desc = escape_string_literal(spec.description),
+        lic = escape_string_literal(spec.license),
         authors = author_entries,
         ffi_dep = rust_ffi_dependency_spec(),
     );
@@ -848,8 +1041,8 @@ else()
 endif()
 "#,
         pkg = pkg,
-        ver = spec.version,
-        desc = spec.description.replace('"', "\\\""),
+        ver = sanitize_cmake_version(spec.version),
+        desc = escape_string_literal(spec.description),
         fetch_block = cmake_fetchcontent_ffi_block(),
     );
     fs::write(spec.target_dir.join("CMakeLists.txt"), cmakelists)?;
@@ -990,8 +1183,8 @@ else()
 endif()
 "#,
         pkg = pkg,
-        ver = spec.version,
-        desc = spec.description.replace('"', "\\\""),
+        ver = sanitize_cmake_version(spec.version),
+        desc = escape_string_literal(spec.description),
         fetch_block = cmake_fetchcontent_ffi_block(),
     );
     fs::write(spec.target_dir.join("CMakeLists.txt"), cmakelists)?;
@@ -1115,7 +1308,7 @@ fn register_native_in_manifest(
     };
 
     let target_profiles: Vec<String> = if requested_profiles.is_empty() {
-        ["release", "debug"]
+        ["release", "debug", "test"]
             .into_iter()
             .filter(|prof| manifest.profiles.contains_key(*prof))
             .map(ToString::to_string)
@@ -1183,4 +1376,264 @@ fn compute_relative_forward_path(base_dir: &Path, target_dir: &Path) -> String {
         return rel.display().to_string().replace('\\', "/");
     }
     target_dir.display().to_string().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn default_package_args(path: PathBuf) -> NewPackageArgs {
+        NewPackageArgs {
+            path,
+            name: None,
+            version: "0.1.0".to_string(),
+            description: "A Solix package".to_string(),
+            license: "Apache-2.0".to_string(),
+            authors: Vec::new(),
+            main: "Main::main".to_string(),
+            test: "TestRunner::test".to_string(),
+            lib: false,
+            native: None,
+            no_native: false,
+            no_std: true,
+            deps: Vec::new(),
+            force: false,
+        }
+    }
+
+    #[test]
+    fn test_new_dot_derives_name_from_canonical_directory() {
+        let temp = tempdir().expect("create tempdir");
+        let project_dir = temp.path().join("my_dot_project");
+        fs::create_dir_all(&project_dir).expect("create project dir");
+
+        let dot_path = project_dir.join(".");
+        execute_new_package(default_package_args(dot_path)).expect("solix new . should succeed");
+
+        let manifest = ProjectManifest::from_file(project_dir.join("manifest.yaml"))
+            .expect("manifest.yaml should parse");
+        assert_eq!(manifest.name(), "my_dot_project");
+        assert_ne!(manifest.name(), "untitled");
+    }
+
+    #[test]
+    fn test_digit_leading_project_name_is_rejected() {
+        let temp = tempdir().expect("create tempdir");
+
+        let dir_err = execute_new_package(default_package_args(temp.path().join("123app")))
+            .expect_err("digit-leading directory name must be rejected");
+        assert!(
+            dir_err.to_string().contains("digit"),
+            "unexpected error: {dir_err}"
+        );
+
+        let mut override_args = default_package_args(temp.path().join("valid_dir"));
+        override_args.name = Some("9lives".to_string());
+        let name_err =
+            execute_new_package(override_args).expect_err("digit-leading --name must be rejected");
+        assert!(
+            name_err.to_string().contains("digit"),
+            "unexpected error: {name_err}"
+        );
+
+        let native_err = execute_new_native(NewNativeArgs {
+            name: "42native".to_string(),
+            project: None,
+            package_name: None,
+            version: "0.1.0".to_string(),
+            lang: "rust".to_string(),
+            output: Some(temp.path().join("native_out")),
+            platforms: Vec::new(),
+            profiles: Vec::new(),
+            description: "Test".to_string(),
+            license: "Apache-2.0".to_string(),
+            authors: Vec::new(),
+            no_register: true,
+            force: false,
+        })
+        .expect_err("digit-leading native name must be rejected");
+        assert!(
+            native_err.to_string().contains("digit"),
+            "unexpected error: {native_err}"
+        );
+    }
+
+    #[test]
+    fn test_default_generated_test_passes_out_of_the_box() {
+        let temp = tempdir().expect("create tempdir");
+        let project_dir = temp.path().join("passing_app");
+
+        execute_new_package(default_package_args(project_dir.clone()))
+            .expect("scaffold default app");
+
+        let main_slx = fs::read_to_string(project_dir.join("src").join("main.slx"))
+            .expect("read src/main.slx");
+        assert!(
+            main_slx.contains("return 0;"),
+            "default non-native Main::main() must return 0:\n{main_slx}"
+        );
+
+        let test_slx = fs::read_to_string(project_dir.join("tests").join("test_main.slx"))
+            .expect("read test_main.slx");
+        assert!(
+            test_slx.contains("int32 exit_code = Main::main();"),
+            "default test must invoke Main::main():\n{test_slx}"
+        );
+        assert!(
+            test_slx.contains("if (exit_code != 0)"),
+            "default non-native test must check for exit_code != 0:\n{test_slx}"
+        );
+        assert!(
+            !test_slx.contains("exit_code != 42"),
+            "default non-native test must not assert exit_code == 42:\n{test_slx}"
+        );
+
+        let native_dir = temp.path().join("passing_native_app");
+        let mut native_args = default_package_args(native_dir.clone());
+        native_args.native = Some("rust".to_string());
+        execute_new_package(native_args).expect("scaffold native app");
+
+        let native_test_slx = fs::read_to_string(native_dir.join("tests").join("test_main.slx"))
+            .expect("read native test_main.slx");
+        assert!(
+            native_test_slx.contains("if (exit_code != 42)"),
+            "native app test must match fast_add(15, 27) == 42:\n{native_test_slx}"
+        );
+    }
+
+    #[test]
+    fn test_custom_main_and_test_entrypoints_are_respected() {
+        let temp = tempdir().expect("create tempdir");
+        let project_dir = temp.path().join("custom_entry_app");
+
+        let mut args = default_package_args(project_dir.clone());
+        args.main = "AppEntry::start".to_string();
+        args.test = "SuiteRunner::verify".to_string();
+        execute_new_package(args).expect("scaffold custom entrypoint app");
+
+        let manifest =
+            ProjectManifest::from_file(project_dir.join("manifest.yaml")).expect("parse manifest");
+        assert_eq!(
+            manifest.main_entrypoint().as_deref(),
+            Some("AppEntry::start")
+        );
+        assert_eq!(
+            manifest.test_entrypoint().as_deref(),
+            Some("SuiteRunner::verify")
+        );
+
+        let main_slx = fs::read_to_string(project_dir.join("src").join("main.slx"))
+            .expect("read src/main.slx");
+        assert!(main_slx.contains("public class AppEntry"));
+        assert!(main_slx.contains("public static int32 start()"));
+
+        let test_slx = fs::read_to_string(project_dir.join("tests").join("test_main.slx"))
+            .expect("read tests/test_main.slx");
+        assert!(test_slx.contains("import custom_entry_app.AppEntry;"));
+        assert!(test_slx.contains("AppEntry::start()"));
+        assert!(test_slx.contains("if (exit_code != 0)"));
+        assert!(test_slx.contains("public class SuiteRunner"));
+        assert!(test_slx.contains("public static int32 verify()"));
+    }
+
+    #[test]
+    fn test_yaml_and_solix_string_escaping() {
+        let temp = tempdir().expect("create tempdir");
+        let project_dir = temp.path().join("escaped_app");
+
+        let mut args = default_package_args(project_dir.clone());
+        args.no_std = false;
+        args.name = Some("escaped: \"app\"".to_string());
+        args.description = "Line 1\nLine \"2\": \\slash".to_string();
+        args.authors = vec!["Jane \"Dev\" Doe".to_string()];
+        execute_new_package(args).expect("scaffold project with special characters");
+
+        let manifest = ProjectManifest::from_file(project_dir.join("manifest.yaml"))
+            .expect("manifest.yaml with escaped strings must parse");
+        assert_eq!(manifest.name(), "escaped: \"app\"");
+        assert_eq!(manifest.authors(), &["Jane \"Dev\" Doe"]);
+
+        let main_slx =
+            fs::read_to_string(project_dir.join("src").join("main.slx")).expect("read main.slx");
+        assert!(
+            main_slx.contains(r#"Console::println("Hello from escaped: \"app\"!");"#),
+            "Solix string literal must be properly escaped:\n{main_slx}"
+        );
+    }
+
+    #[test]
+    fn test_semver_prerelease_cmake_sanitization() {
+        assert_eq!(sanitize_cmake_version("1.0.0-alpha.1+build"), "1.0.0");
+        assert_eq!(sanitize_cmake_version("v2.3.4-rc.2"), "2.3.4");
+        assert_eq!(sanitize_cmake_version("1.2.3.4+meta"), "1.2.3.4");
+        assert_eq!(sanitize_cmake_version("invalid"), "0.1.0");
+
+        let temp = tempdir().expect("create tempdir");
+        let c_dir = temp.path().join("c_native");
+        execute_new_native(NewNativeArgs {
+            name: "fast_c".to_string(),
+            project: None,
+            package_name: None,
+            version: "1.0.0-alpha.1+build".to_string(),
+            lang: "c".to_string(),
+            output: Some(c_dir.clone()),
+            platforms: Vec::new(),
+            profiles: Vec::new(),
+            description: "C \"native\"\nlib".to_string(),
+            license: "Apache-2.0".to_string(),
+            authors: Vec::new(),
+            no_register: true,
+            force: false,
+        })
+        .expect("scaffold C native with prerelease version");
+
+        let cmakelists =
+            fs::read_to_string(c_dir.join("CMakeLists.txt")).expect("read CMakeLists.txt");
+        assert!(
+            cmakelists.contains("project(fast_c VERSION 1.0.0 "),
+            "CMakeLists.txt must strip prerelease/build metadata:\n{cmakelists}"
+        );
+        assert!(
+            !cmakelists.contains("1.0.0-alpha.1+build"),
+            "CMakeLists.txt must not contain raw prerelease version"
+        );
+    }
+
+    #[test]
+    fn test_native_wiring_in_manifest_yaml() {
+        let temp = tempdir().expect("create tempdir");
+        let project_dir = temp.path().join("wired_app");
+        execute_new_package(default_package_args(project_dir.clone()))
+            .expect("scaffold base project");
+
+        execute_new_native(NewNativeArgs {
+            name: "FastMath".to_string(),
+            project: Some(project_dir.clone()),
+            package_name: None,
+            version: "0.1.0".to_string(),
+            lang: "rust".to_string(),
+            output: None,
+            platforms: vec!["host".to_string()],
+            profiles: Vec::new(),
+            description: "Native math".to_string(),
+            license: "Apache-2.0".to_string(),
+            authors: Vec::new(),
+            no_register: false,
+            force: false,
+        })
+        .expect("register native module");
+
+        let manifest =
+            ProjectManifest::from_file(project_dir.join("manifest.yaml")).expect("reload manifest");
+        for profile_name in ["release", "debug", "test"] {
+            let resolved = manifest
+                .resolve_profile(profile_name)
+                .expect("profile should exist");
+            assert!(
+                resolved.natives.contains_key("fastmath"),
+                "profile '{profile_name}' must wire native module 'fastmath'"
+            );
+        }
+    }
 }

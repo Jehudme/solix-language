@@ -178,10 +178,11 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         })
         .transpose()?;
 
-    for (func_id, func_name) in &test_candidates {
+    for (_func_id, func_name) in &test_candidates {
         let mut runtime_options = RuntimeOptions::new()
             .with_heap_size(32 * 1024 * 1024)
             .with_solver(solver.clone())
+            .with_entry_point(func_name.clone())
             .with_native_function("println", builtin_println)
             .with_native_function("print", builtin_print)
             .with_native_function("Console::println", builtin_println)
@@ -203,19 +204,32 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
             .map_err(|err| anyhow::anyhow!("Runtime initialization failed: {err}"))?;
         let mut virtual_machine = VirtualMachine::new(runtime_ctx);
         let start_time = Instant::now();
-        let exec_result = virtual_machine
-            .push_frame(*func_id, 0, &[])
-            .and_then(|()| virtual_machine.run());
+        let exec_result = virtual_machine.run();
         let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
 
         match exec_result {
-            Ok(_) => {
-                passed_count += 1;
-                println!("  [PASS] {func_name} ({elapsed_ms:.2}ms)");
+            Ok(return_value) => {
+                let non_zero_exit = virtual_machine.exit_code.is_some_and(|code| code != 0);
+                let non_zero_return = matches!(return_value, solix_runtime::Value::I32(code) if code != 0)
+                    || matches!(return_value, solix_runtime::Value::I64(code) if code != 0)
+                    || matches!(return_value, solix_runtime::Value::Bool(false));
+                if non_zero_exit || non_zero_return {
+                    failed_count += 1;
+                    let failure_reason = if let Some(code) = virtual_machine.exit_code {
+                        format!("exited with status code {code}")
+                    } else {
+                        format!("returned {return_value}")
+                    };
+                    eprintln!("  [FAIL] {func_name} ({elapsed_ms:.2}ms): {failure_reason}");
+                } else {
+                    passed_count += 1;
+                    println!("  [PASS] {func_name} ({elapsed_ms:.2}ms)");
+                }
             }
             Err(runtime_err) => {
                 failed_count += 1;
-                eprintln!("  [FAIL] {func_name} ({elapsed_ms:.2}ms): {runtime_err}");
+                let formatted = virtual_machine.format_runtime_error(&runtime_err);
+                eprintln!("  [FAIL] {func_name} ({elapsed_ms:.2}ms): {formatted}");
             }
         }
     }
@@ -286,6 +300,9 @@ pub fn execute_add(args: AddArgs) -> Result<()> {
     })?;
 
     let (package_name, requested_profile, requested_ver) = parse_package_spec(&args.package);
+    if package_name.trim().is_empty() {
+        bail!("Dependency package name cannot be empty.");
+    }
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
     let _ = crate::assets::ensure_bundled_packages_installed(&store_directory);
     let solver = ClientModuleSolver::with_store_dir(store_directory);

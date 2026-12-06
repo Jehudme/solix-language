@@ -188,6 +188,8 @@ pub struct SymbolTable {
     pub root_package: String,
     /// Source IDs synthesized from external dependency API metadata (exempt from local root-package ownership).
     pub external_source_ids: HashSet<u16>,
+    /// Optional source ID of the compiler-injected `<builtin::prelude>` source.
+    pub builtin_prelude_source_id: Option<u16>,
 }
 
 impl SymbolTable {
@@ -218,6 +220,7 @@ impl SymbolTable {
             active_package: None,
             root_package: String::new(),
             external_source_ids: HashSet::new(),
+            builtin_prelude_source_id: None,
         }
     }
 

@@ -701,6 +701,9 @@ pub fn resolve_bundled_package_version_from_dir(
         let Some((profile_part, version_part)) = remainder.split_once('@') else {
             continue;
         };
+        if !matches!(profile_part, "release" | "debug" | "test") {
+            continue;
+        }
         let trimmed_version = version_part.trim();
         if trimmed_version.is_empty() {
             continue;

@@ -18,6 +18,39 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Canonicalizes and deduplicates source file paths while preserving discovery order.
+///
+/// Falls back to the original path when canonicalization fails so downstream file-read
+/// diagnostics report the user-supplied path.
+pub(crate) fn deduplicate_source_paths(source_paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen_canonical = std::collections::HashSet::new();
+    let mut deduplicated = Vec::with_capacity(source_paths.len());
+    for source_path in source_paths {
+        let canonical_or_raw = solix_common::canonicalize_host_path(&source_path)
+            .unwrap_or_else(|_| source_path.clone());
+        if seen_canonical.insert(canonical_or_raw.clone()) {
+            deduplicated.push(canonical_or_raw);
+        }
+    }
+    deduplicated
+}
+
+/// Maps a resolved manifest profile to the compiler [`solix_compilation::BuildProfile`].
+///
+/// Profiles with `opt_level >= 2` and `debug_symbols == false` (and not named `"test"`)
+/// resolve to `Release`; profiles with `debug_symbols: true` or `opt_level < 2` resolve to `Debug`.
+pub(crate) fn derive_compiler_profile(
+    resolved_profile: &solix_common::project::ResolvedProfile,
+) -> solix_compilation::BuildProfile {
+    if resolved_profile.name == "test" {
+        solix_compilation::BuildProfile::Test
+    } else if resolved_profile.opt_level >= 2 && !resolved_profile.debug_symbols {
+        solix_compilation::BuildProfile::Release
+    } else {
+        solix_compilation::BuildProfile::Debug
+    }
+}
+
 /// Recursively walks `directory_path` collecting all files with `.slx` extension in sorted order.
 pub(crate) fn collect_slx_sources_recursively(
     directory_path: &Path,
@@ -140,13 +173,37 @@ pub(crate) fn execute_compile_source_with_resolved(
 ) -> Result<()> {
     let start_total = Instant::now();
 
-    // 1. Resolve build profile
-    let profile = args
+    // 1. Validate CLI flags upfront and resolve build profile
+    let requested_profile = args
         .profile
         .parse::<solix_compilation::BuildProfile>()
         .map_err(|error_message| anyhow::anyhow!("{error_message}"))?;
 
-    // 2. Resolve user source files (expanding directories recursively)
+    if !args.r#static {
+        args.link
+            .parse::<solix_compilation::LinkMode>()
+            .map_err(|error_message| anyhow::anyhow!("{error_message}"))?;
+    }
+
+    if let Some(metrics_format) = args.metrics.as_deref()
+        && !matches!(metrics_format, "text" | "json")
+    {
+        bail!("Invalid metrics format '{metrics_format}': expected 'text' or 'json'");
+    }
+
+    let explicit_cli_kind = args
+        .kind
+        .as_deref()
+        .map(|kind_str| {
+            solix_common::TargetKind::parse_str(kind_str).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid target kind '{kind_str}': expected 'executable' or 'library'"
+                )
+            })
+        })
+        .transpose()?;
+
+    // 2. Resolve user source files (expanding directories recursively and deduplicating)
     let mut resolved_sources = Vec::new();
     for source_path in &args.sources {
         if source_path.is_dir() {
@@ -155,6 +212,7 @@ pub(crate) fn execute_compile_source_with_resolved(
             resolved_sources.push(source_path.clone());
         }
     }
+    let resolved_sources = deduplicate_source_paths(resolved_sources);
 
     if resolved_sources.is_empty() {
         bail!("No Solix source files (*.slx) found to compile");
@@ -229,6 +287,7 @@ pub(crate) fn execute_compile_source_with_resolved(
         None
     };
     let effective_resolved_profile = explicit_resolved_profile.or(discovered_profile.as_ref());
+    let profile = effective_resolved_profile.map_or(requested_profile, derive_compiler_profile);
 
     let mut options = CompilationOptions::new()
         .with_profile(profile)
@@ -245,11 +304,8 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_jit_mode(resolved_prof.jit_mode);
     }
 
-    let effective_target_kind_hint = args
-        .kind
-        .as_deref()
-        .and_then(solix_common::TargetKind::parse_str)
-        .or_else(|| effective_resolved_profile.map(|resolved| resolved.kind));
+    let effective_target_kind_hint =
+        explicit_cli_kind.or_else(|| effective_resolved_profile.map(|resolved| resolved.kind));
 
     let effective_entry = args.entry.or_else(|| {
         effective_resolved_profile
@@ -284,18 +340,6 @@ pub(crate) fn execute_compile_source_with_resolved(
     if explicit_resolved_profile.is_none() && args.inline_threshold != 8 {
         options = options.with_inline_threshold(args.inline_threshold);
     }
-
-    let explicit_cli_kind = args
-        .kind
-        .as_deref()
-        .map(|kind_str| {
-            solix_common::TargetKind::parse_str(kind_str).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Invalid target kind '{kind_str}': expected 'executable' or 'library'"
-                )
-            })
-        })
-        .transpose()?;
 
     let effective_target_kind = explicit_cli_kind
         .or_else(|| effective_resolved_profile.map(|resolved| resolved.kind))
@@ -348,27 +392,32 @@ pub(crate) fn execute_compile_source_with_resolved(
         args.disasm || effective_resolved_profile.is_some_and(|resolved| resolved.emit_disassembly);
 
     // 5. Register user source files
+    let mut registered_sources: std::collections::HashSet<PathBuf> =
+        resolved_sources.iter().cloned().collect();
     for (source_path, code) in read_sources {
         options = options.with_source(source_path, code);
     }
 
     // 5b. Register explicit source dependencies passed via --deps-source
+    let mut dependency_source_files = Vec::new();
     for dependency_source_path in &args.deps_source {
-        let mut source_files = Vec::new();
         if dependency_source_path.is_dir() {
-            collect_slx_sources_recursively(dependency_source_path, &mut source_files)?;
+            collect_slx_sources_recursively(dependency_source_path, &mut dependency_source_files)?;
         } else {
-            source_files.push(dependency_source_path.clone());
+            dependency_source_files.push(dependency_source_path.clone());
         }
-        for path_entry in source_files {
-            let code = fs::read_to_string(&path_entry).with_context(|| {
-                format!(
-                    "Failed to read dependency source file '{}'",
-                    path_entry.display()
-                )
-            })?;
-            options = options.with_source(path_entry.display().to_string(), code);
+    }
+    for path_entry in deduplicate_source_paths(dependency_source_files) {
+        if !registered_sources.insert(path_entry.clone()) {
+            continue;
         }
+        let code = fs::read_to_string(&path_entry).with_context(|| {
+            format!(
+                "Failed to read dependency source file '{}'",
+                path_entry.display()
+            )
+        })?;
+        options = options.with_source(path_entry.display().to_string(), code);
     }
 
     // 6. Register explicit dependency specifications (--deps <name>@<version>) and parent manifest dependencies
@@ -384,10 +433,12 @@ pub(crate) fn execute_compile_source_with_resolved(
         options = options.with_dependency_spec(requirement);
     }
 
-    if let Some(ref manifest) = parent_manifest {
+    if explicit_resolved_profile.is_none()
+        && let Some(ref manifest) = parent_manifest
+    {
         let resolved_deps = manifest
             .resolved_dependencies_for_profile(&args.profile)
-            .unwrap_or_else(|_| manifest.resolved_dependencies());
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
         for resolved_dependency in resolved_deps {
             if explicit_dep_names.contains(&resolved_dependency.package_name) {
                 continue;
@@ -453,6 +504,20 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     // 7c. Mount legacy `-l, --lib` files
     for lib_path in &args.libs {
+        if lib_path.is_dir() {
+            bail!(
+                "Dependency library path '{}' is a directory; expected a .slxb, .slxp, or .slxarc file",
+                lib_path.display()
+            );
+        }
+        if let Some(extension) = lib_path.extension().and_then(|ext| ext.to_str())
+            && !matches!(extension, "slxb" | "slxp" | "slxarc")
+        {
+            bail!(
+                "Invalid library container '{}' for -l/--lib: expected .slxb, .slxp, or .slxarc",
+                lib_path.display()
+            );
+        }
         if lib_path
             .extension()
             .is_some_and(|extension| extension == "slxp" || extension == "slxarc")
@@ -668,11 +733,12 @@ pub(crate) fn execute_compile_source_with_resolved(
     }
 
     if args.install {
+        let install_profile = profile.to_string();
         crate::commands::pkg::install_package_artifact(
             &output_path,
             None,
             args.force,
-            Some(&args.profile),
+            Some(&install_profile),
             args.pkg_dir.as_deref(),
         )?;
     }
@@ -857,6 +923,7 @@ fn execute_compile_package_to_output_with_overrides(
             discovered_files.push(source_root.clone());
         }
     }
+    let discovered_files = deduplicate_source_paths(discovered_files);
     if discovered_files.is_empty() {
         bail!(
             "No Solix source files (*.slx) found in profile '{}' sources",
@@ -866,13 +933,7 @@ fn execute_compile_package_to_output_with_overrides(
 
     let dep_specs = format_manifest_dependency_specs(&resolved_profile.dependencies);
 
-    let compiler_profile = if resolved_profile.name == "test" {
-        "test".to_string()
-    } else if resolved_profile.opt_level >= 2 && !resolved_profile.debug_symbols {
-        "release".to_string()
-    } else {
-        "debug".to_string()
-    };
+    let compiler_profile = derive_compiler_profile(&resolved_profile).to_string();
 
     execute_compile_source_with_resolved(
         CompileSourceArgs {
@@ -918,8 +979,52 @@ fn execute_compile_package_to_output_with_overrides(
 
 #[cfg(test)]
 mod tests {
-    use super::find_parent_manifest;
+    use super::{
+        deduplicate_source_paths, derive_compiler_profile, execute_compile_source,
+        find_parent_manifest,
+    };
+    use crate::cli::CompileSourceArgs;
+    use solix_common::bytecode::BinaryProgram;
+    use solix_common::project::ResolvedProfile;
+    use solix_compilation::BuildProfile;
     use std::fs;
+    use std::path::PathBuf;
+
+    fn make_compile_source_args(sources: Vec<PathBuf>, output: PathBuf) -> CompileSourceArgs {
+        CompileSourceArgs {
+            sources,
+            output: Some(output),
+            deps_source: Vec::new(),
+            deps_package: Vec::new(),
+            deps_binaries: Vec::new(),
+            deps: Vec::new(),
+            libs: Vec::new(),
+            name: Some("test_pkg".to_string()),
+            version: "0.1.0".to_string(),
+            description: None,
+            profile: "release".to_string(),
+            emit_api: None,
+            check: false,
+            time: false,
+            metrics: None,
+            metrics_json: false,
+            inline_threshold: 8,
+            entry: None,
+            link: "dynamic".to_string(),
+            r#static: false,
+            pkg_dir: None,
+            install: false,
+            force: false,
+            no_verify: true,
+            jit: None,
+            kind: None,
+            embed_ast: false,
+            no_embed_ast: false,
+            strip_dead_code: false,
+            no_strip_dead_code: false,
+            disasm: false,
+        }
+    }
 
     #[test]
     fn test_find_parent_manifest_stops_at_git_boundary() {
@@ -943,5 +1048,130 @@ mod tests {
             find_parent_manifest(&standalone_file).is_none(),
             "Traversal must stop at .git boundary instead of walking past the repository root"
         );
+    }
+
+    #[test]
+    fn test_deduplicate_source_paths_canonicalizes_duplicates() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let src_dir = temp_dir.path().join("src");
+        fs::create_dir_all(&src_dir).expect("create src dir");
+        let main_file = src_dir.join("main.slx");
+        let helper_file = src_dir.join("helper.slx");
+        fs::write(&main_file, "int32 main() { return 0; }").expect("write main");
+        fs::write(&helper_file, "int32 helper() { return 1; }").expect("write helper");
+
+        let dot_relative_main = src_dir.join(".").join("main.slx");
+        let parent_relative_main = src_dir.join("..").join("src").join("main.slx");
+
+        let deduplicated = deduplicate_source_paths(vec![
+            main_file.clone(),
+            dot_relative_main,
+            helper_file.clone(),
+            parent_relative_main,
+        ]);
+
+        assert_eq!(deduplicated.len(), 2);
+        let canonical_main =
+            solix_common::canonicalize_host_path(&main_file).expect("canonical main");
+        let canonical_helper =
+            solix_common::canonicalize_host_path(&helper_file).expect("canonical helper");
+        assert_eq!(deduplicated[0], canonical_main);
+        assert_eq!(deduplicated[1], canonical_helper);
+    }
+
+    #[test]
+    fn test_derive_compiler_profile_respects_debug_symbols_and_opt_level() {
+        let mut release_profile = ResolvedProfile::default_release_baseline();
+        assert_eq!(
+            derive_compiler_profile(&release_profile),
+            BuildProfile::Release
+        );
+
+        release_profile.debug_symbols = true;
+        assert_eq!(
+            derive_compiler_profile(&release_profile),
+            BuildProfile::Debug,
+            "Profile with debug_symbols: true must stamp debug, not release"
+        );
+
+        let mut low_opt_profile = ResolvedProfile::default_release_baseline();
+        low_opt_profile.opt_level = 1;
+        assert_eq!(
+            derive_compiler_profile(&low_opt_profile),
+            BuildProfile::Debug,
+            "Profile with opt_level < 2 must stamp debug, not release"
+        );
+
+        let test_profile = ResolvedProfile::default_test_baseline();
+        assert_eq!(derive_compiler_profile(&test_profile), BuildProfile::Test);
+    }
+
+    #[test]
+    fn test_compile_source_stamps_debug_profile_when_manifest_has_debug_symbols() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let project_dir = temp_dir.path().join("proj");
+        let src_dir = project_dir.join("src");
+        fs::create_dir_all(&src_dir).expect("create src dir");
+        fs::create_dir_all(project_dir.join(".git")).expect("create .git");
+
+        fs::write(
+            project_dir.join("manifest.yaml"),
+            "configuration:\n  name: solix\n  version: \"0.1.0\"\nprofiles:\n  release:\n    optimization_level: 2\n    debug_symbols: true\n",
+        )
+        .expect("write manifest");
+
+        let main_file = src_dir.join("main.slx");
+        fs::write(
+            &main_file,
+            "package solix.stamp_test;\nint32 main() { return 0; }",
+        )
+        .expect("write main");
+        let output_file = temp_dir.path().join("out.slxb");
+
+        let mut args =
+            make_compile_source_args(vec![main_file.clone(), main_file], output_file.clone());
+        args.name = None;
+        args.entry = Some("main".to_string());
+        args.pkg_dir = Some(temp_dir.path().join("pkg_store"));
+        execute_compile_source(args).expect("compile should succeed with deduplicated source");
+
+        let bytes = fs::read(&output_file).expect("read compiled binary");
+        let program = BinaryProgram::from_bytes(&bytes).expect("decode compiled binary");
+        assert_eq!(
+            program.build_profile, "debug",
+            "Compiled binary must stamp 'debug' when release profile has debug_symbols: true"
+        );
+    }
+
+    #[test]
+    fn test_compile_source_validates_invalid_flags() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let main_file = temp_dir.path().join("main.slx");
+        fs::write(&main_file, "int32 main() { return 0; }").expect("write main");
+        let output_file = temp_dir.path().join("out.slxb");
+
+        let mut bad_profile_args =
+            make_compile_source_args(vec![main_file.clone()], output_file.clone());
+        bad_profile_args.profile = "nonexistent".to_string();
+        assert!(execute_compile_source(bad_profile_args).is_err());
+
+        let mut bad_kind_args =
+            make_compile_source_args(vec![main_file.clone()], output_file.clone());
+        bad_kind_args.kind = Some("invalid_kind".to_string());
+        assert!(execute_compile_source(bad_kind_args).is_err());
+
+        let mut bad_metrics_args =
+            make_compile_source_args(vec![main_file.clone()], output_file.clone());
+        bad_metrics_args.metrics = Some("xml".to_string());
+        assert!(execute_compile_source(bad_metrics_args).is_err());
+
+        let mut bad_link_args =
+            make_compile_source_args(vec![main_file.clone()], output_file.clone());
+        bad_link_args.link = "invalid_link".to_string();
+        assert!(execute_compile_source(bad_link_args).is_err());
+
+        let mut bad_lib_args = make_compile_source_args(vec![main_file], output_file);
+        bad_lib_args.libs = vec![temp_dir.path().join("not_a_lib.txt")];
+        assert!(execute_compile_source(bad_lib_args).is_err());
     }
 }

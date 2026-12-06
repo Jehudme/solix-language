@@ -675,33 +675,13 @@ pub fn parse_package_spec(specification: &str) -> (String, Option<String>, Optio
     }
 
     // No colon present: check for '@' (version delimiter)
-    let (name_part, version_filter) =
-        if let Some((left_part, right_part)) = trimmed_spec.split_once('@') {
-            (left_part.trim(), Some(right_part.trim().to_string()))
-        } else {
-            (trimmed_spec, None)
-        };
-
-    // Legacy fallback check: does name_part end with '-debug', '-release', or '-test'?
-    if let Some(base_name) = name_part.strip_suffix("-debug") {
+    if let Some((left_part, right_part)) = trimmed_spec.split_once('@') {
         (
-            base_name.to_string(),
-            Some("debug".to_string()),
-            version_filter,
-        )
-    } else if let Some(base_name) = name_part.strip_suffix("-release") {
-        (
-            base_name.to_string(),
-            Some("release".to_string()),
-            version_filter,
-        )
-    } else if let Some(base_name) = name_part.strip_suffix("-test") {
-        (
-            base_name.to_string(),
-            Some("test".to_string()),
-            version_filter,
+            left_part.trim().to_string(),
+            None,
+            Some(right_part.trim().to_string()),
         )
     } else {
-        (name_part.to_string(), None, version_filter)
+        (trimmed_spec.to_string(), None, None)
     }
 }

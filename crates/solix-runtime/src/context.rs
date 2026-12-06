@@ -205,6 +205,25 @@ impl RuntimeContext {
                 }
             }
 
+            let is_builtin_prelude_symbol = |raw_symbol: &str| -> bool {
+                [
+                    "solix::core::Exception",
+                    "solix::core::RuntimeException",
+                    "solix::core::ArithmeticException",
+                    "solix::core::NullPointerException",
+                    "solix::core::IndexOutOfBoundsException",
+                    "solix::core::InvalidCastException",
+                    "solix::core::ArrayStoreException",
+                    "solix::core::OutOfMemoryException",
+                    "solix::core::StackOverflowError",
+                    "solix::core::AssertionError",
+                ]
+                .iter()
+                .any(|prefix| {
+                    raw_symbol == *prefix || raw_symbol.starts_with(&format!("{prefix}::"))
+                })
+            };
+
             let dedup_symbol_key = |raw_symbol: &str| -> String {
                 if !normalized_pkg.is_empty()
                     && !actual_hash16.is_empty()
@@ -250,7 +269,9 @@ impl RuntimeContext {
                 if !is_generic_instantiation && !is_generic_template {
                     let dedup_key = dedup_symbol_key(&class.symbol);
                     if let Some(first_module) = defined_classes.get(&dedup_key) {
-                        if first_module != &binary_label {
+                        if first_module != &binary_label
+                            && !is_builtin_prelude_symbol(&class.symbol)
+                        {
                             return Err(RuntimeError::DuplicateSymbolDefinition {
                                 kind: "class".to_string(),
                                 symbol: class.symbol.clone(),
@@ -283,7 +304,8 @@ impl RuntimeContext {
                 if !is_synthetic && !is_generic_instantiation && !is_generic_template {
                     let dedup_key = dedup_symbol_key(&func.symbol);
                     if let Some(first_module) = defined_functions.get(&dedup_key) {
-                        if first_module != &binary_label {
+                        if first_module != &binary_label && !is_builtin_prelude_symbol(&func.symbol)
+                        {
                             return Err(RuntimeError::DuplicateSymbolDefinition {
                                 kind: "function".to_string(),
                                 symbol: func.symbol.clone(),
