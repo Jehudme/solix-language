@@ -132,3 +132,44 @@ fn test_case_4_5_constructor_declared_inside_method_body() {
     "#;
     assert_compile_error(code, "E01");
 }
+
+#[test]
+fn test_issue_462_explicit_constructor_runs_inline_field_initializers() {
+    let code = r#"
+        class Inner {
+            public int32 value = 7;
+        }
+
+        class Base {
+            public int32 base_val = 10;
+        }
+
+        class Sub extends Base {
+            public Inner inner = new Inner();
+            public int32 extra = 5;
+
+            public Sub(int32 override_val) : super() {
+                this.inner.value += override_val;
+            }
+        }
+
+        class GenericBox<T> {
+            public int32 tag = 100;
+            public T item;
+
+            public GenericBox(T item) {
+                this.item = item;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                Sub sub = new Sub(3);
+                GenericBox<int32> boxed = new GenericBox<int32>(20);
+                return sub.base_val + sub.inner.value + sub.extra + boxed.tag + boxed.item;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(145));
+}

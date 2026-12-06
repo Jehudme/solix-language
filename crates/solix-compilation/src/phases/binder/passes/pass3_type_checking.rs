@@ -3291,7 +3291,9 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                     }
                 }
 
-                if !matching_ctor {
+                if !matching_ctor
+                    && !(expected_counts.is_empty() && evaluated_super_arg_types.is_empty())
+                {
                     let expected_count = expected_counts.first().copied().unwrap_or(0);
                     self.errors
                         .push(BindingError::SuperConstructorArgumentMismatch {

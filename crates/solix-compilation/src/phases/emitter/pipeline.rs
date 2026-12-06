@@ -2186,6 +2186,7 @@ fn compile_source_functions(
                     let func = compile_constructor(
                         &full_sym,
                         ast.source_id,
+                        cls,
                         ctor,
                         Some(effective_package.as_str()),
                         env,
@@ -2511,10 +2512,65 @@ fn compile_single_method(
     Ok(func)
 }
 
+fn emit_instance_field_initializers(
+    cls: &ClassDeclaration,
+    cls_name: &str,
+    emitter: &mut Emitter<'_>,
+    sources: &[String],
+    class_layouts: &HashMap<String, ClassLayout>,
+) -> Result<(), EmissionError> {
+    let simple_cls = extract_simple_class_name(cls_name);
+    for member in &cls.members {
+        if let ClassMember::Field(field_decl) = member
+            && !field_decl
+                .modifiers
+                .iter()
+                .any(|modifier| matches!(modifier, Modifier::Static))
+            && let Some(init) = &field_decl.initializer
+        {
+            let field_name = get_span_text(
+                field_decl.name_span,
+                &sources[field_decl.name_span.id as usize],
+            );
+            let (offset, is_weak) = if let Some(layout) = class_layouts
+                .get(cls_name)
+                .or_else(|| class_layouts.get(&simple_cls))
+            {
+                let field_offset = layout.field_offsets.get(field_name).copied().unwrap_or(0);
+                let weak = layout.weak_field_offsets.contains(&field_offset);
+                (field_offset as u16, weak)
+            } else {
+                (0, false)
+            };
+            let set_flags = if is_weak {
+                solix_common::bytecode::instruction::FLAG_WEAK
+            } else {
+                0
+            };
+            let r_val = emitter.emit_expression(init, None)?;
+            emitter.emit_instruction(
+                Instruction::format_a(OpCode::SetField, set_flags, r_val, 0, offset),
+                Some(field_decl.span),
+            );
+            if emitter.query_type(init.span()).is_reference_type()
+                && !matches!(init, Expression::Identifier { .. })
+            {
+                emitter.emit_instruction(
+                    Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                    Some(field_decl.span),
+                );
+            }
+            emitter.allocator.free_temp(r_val);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_constructor(
     symbol: &str,
     source_id: u16,
+    cls: &ClassDeclaration,
     ctor: &ConstructorDeclaration,
     package_override: Option<&str>,
     env: &PipelineEmitEnv<'_>,
@@ -2609,6 +2665,9 @@ fn compile_constructor(
                 }
             }
         }
+
+        // Initialize inline instance fields before executing explicit constructor body
+        emit_instance_field_initializers(cls, cls_name, &mut emitter, sources, class_layouts)?;
 
         emitter.emit_block_statement(&ctor.body, &mut loop_stack)?;
 
@@ -2707,42 +2766,7 @@ fn compile_default_constructor(
         }
 
         // Initialize fields with default values/initializers
-        for member in &cls.members {
-            if let ClassMember::Field(field_decl) = member
-                && !field_decl
-                    .modifiers
-                    .iter()
-                    .any(|modifier| matches!(modifier, Modifier::Static))
-                && let Some(init) = &field_decl.initializer
-            {
-                let field_name = get_span_text(
-                    field_decl.name_span,
-                    &sources[field_decl.name_span.id as usize],
-                );
-                let offset = if let Some(layout) = class_layouts
-                    .get(cls_name)
-                    .or_else(|| class_layouts.get(&simple_cls))
-                {
-                    layout.field_offsets.get(field_name).copied().unwrap_or(0) as u16
-                } else {
-                    0
-                };
-                let r_val = emitter.emit_expression(init, None)?;
-                emitter.emit_instruction(
-                    Instruction::format_a(OpCode::SetField, 0, r_val, 0, offset),
-                    Some(field_decl.span),
-                );
-                if emitter.query_type(init.span()).is_reference_type()
-                    && !matches!(init, Expression::Identifier { .. })
-                {
-                    emitter.emit_instruction(
-                        Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
-                        Some(field_decl.span),
-                    );
-                }
-                emitter.allocator.free_temp(r_val);
-            }
-        }
+        emit_instance_field_initializers(cls, cls_name, &mut emitter, sources, class_layouts)?;
 
         emitter.emit_return_arc_cleanup(None);
         emitter.emit_instruction(Instruction::format_a(OpCode::Return, 0, 0, 0, 0), None);
@@ -3158,6 +3182,7 @@ fn compile_monomorphized_class_functions(
                 let func = compile_constructor(
                     &full_sym,
                     source_id,
+                    mono_cls,
                     ctor,
                     pkg_override,
                     env,
