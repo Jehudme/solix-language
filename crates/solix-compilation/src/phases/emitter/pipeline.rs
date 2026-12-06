@@ -2619,50 +2619,48 @@ fn compile_constructor(
 
         let mut loop_stack = Vec::<LoopContext>::new();
 
-        // Superclass constructor chaining: super(...)
-        if let Some(super_args) = &ctor.super_call_args {
-            let cls_name = extract_class_name_from_method_symbol(symbol);
-            let simple_cls = extract_simple_class_name(cls_name);
-            if let Some(layout) = class_layouts
-                .get(cls_name)
-                .or_else(|| class_layouts.get(&simple_cls))
-                && let Some(base_vtable_id) = layout.base_vtable_id
-                && let Some(base_cls) = class_layouts
-                    .values()
-                    .find(|layout| layout.vtable_id == base_vtable_id)
-            {
-                let base_name = &base_cls.class_name;
-                let simple_base = extract_simple_class_name(base_name);
-                if let Some(super_func_id) = emitter.resolve_typed_function_id(
-                    &[base_name.as_str(), simple_base.as_str()],
-                    CTOR_SYMBOL,
-                    super_args,
-                    ctor.span,
-                    true,
-                ) {
-                    let window_size = 1 + super_args.len();
-                    let arg_base = emitter.allocator.alloc_window(window_size)?;
-                    emitter.emit_instruction(
-                        Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
-                        Some(ctor.span),
-                    );
-                    for (arg_index, arg) in super_args.iter().enumerate() {
-                        emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
-                    }
-                    let dummy = emitter.allocator.alloc_temp()?;
-                    emitter.emit_instruction(
-                        Instruction::format_call(
-                            OpCode::CallDirect,
-                            dummy,
-                            super_func_id as u16,
-                            arg_base,
-                            window_size as u8,
-                        ),
-                        Some(ctor.span),
-                    );
-                    emitter.allocator.free_temp(dummy);
-                    emitter.allocator.free_window(arg_base, window_size);
+        // Superclass constructor chaining: explicit super(...) or implicit zero-arg super()
+        let super_args: &[Expression] = ctor.super_call_args.as_deref().unwrap_or(&[]);
+        let simple_cls = extract_simple_class_name(cls_name);
+        if let Some(layout) = class_layouts
+            .get(cls_name)
+            .or_else(|| class_layouts.get(&simple_cls))
+            && let Some(base_vtable_id) = layout.base_vtable_id
+            && let Some(base_cls) = class_layouts
+                .values()
+                .find(|layout| layout.vtable_id == base_vtable_id)
+        {
+            let base_name = &base_cls.class_name;
+            let simple_base = extract_simple_class_name(base_name);
+            if let Some(super_func_id) = emitter.resolve_typed_function_id(
+                &[base_name.as_str(), simple_base.as_str()],
+                CTOR_SYMBOL,
+                super_args,
+                ctor.span,
+                true,
+            ) {
+                let window_size = 1 + super_args.len();
+                let arg_base = emitter.allocator.alloc_window(window_size)?;
+                emitter.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
+                    Some(ctor.span),
+                );
+                for (arg_index, arg) in super_args.iter().enumerate() {
+                    emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
                 }
+                let dummy = emitter.allocator.alloc_temp()?;
+                emitter.emit_instruction(
+                    Instruction::format_call(
+                        OpCode::CallDirect,
+                        dummy,
+                        super_func_id as u16,
+                        arg_base,
+                        window_size as u8,
+                    ),
+                    Some(ctor.span),
+                );
+                emitter.allocator.free_temp(dummy);
+                emitter.allocator.free_window(arg_base, window_size);
             }
         }
 

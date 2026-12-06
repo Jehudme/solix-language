@@ -3307,6 +3307,32 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                     span: node.span.to_source_span(),
                 });
             }
+        } else if let Some(base_class_id) = self
+            .current_class
+            .and_then(|class_id| self.symbol_table.get_symbol(class_id))
+            .and_then(|class_entry| class_entry.parent_symbol)
+            && let Some(base_entry) = self.symbol_table.get_symbol(base_class_id)
+        {
+            let mut expected_counts = Vec::new();
+            for &member_id in &base_entry.members {
+                if let Some(member_entry) = self.symbol_table.get_symbol(member_id)
+                    && member_entry.name == solix_common::CTOR_SYMBOL
+                    && let Type::FunctionPointer {
+                        ref parameter_types,
+                        ..
+                    } = member_entry.symbol_type
+                {
+                    expected_counts.push(parameter_types.len());
+                }
+            }
+            if !expected_counts.is_empty() && !expected_counts.contains(&0) {
+                self.errors
+                    .push(BindingError::SuperConstructorArgumentMismatch {
+                        expected: expected_counts[0],
+                        found: 0,
+                        span: node.span.to_source_span(),
+                    });
+            }
         }
 
         for statement in &node.body.statements {

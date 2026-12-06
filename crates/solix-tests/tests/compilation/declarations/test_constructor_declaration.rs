@@ -173,3 +173,53 @@ fn test_issue_462_explicit_constructor_runs_inline_field_initializers() {
     let (res, _) = compile_and_run(code);
     assert_eq!(res, Value::I32(145));
 }
+
+#[test]
+fn test_issue_460_implicit_super_zero_arg_constructor_chaining() {
+    let code = r#"
+        class Entity {
+            public int32[] children;
+
+            public Entity() {
+                this.children = new int32[2];
+                this.children[0] = 40;
+                this.children[1] = 2;
+            }
+        }
+
+        class Player extends Entity {
+            public int32 score;
+
+            public Player(int32 score) {
+                this.score = score;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                Player player = new Player(10);
+                return player.children[0] + player.children[1] + player.score;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(52));
+}
+
+#[test]
+fn test_issue_460_missing_super_when_base_requires_args_emits_diagnostic() {
+    let code = r#"
+        class Base {
+            public int32 id;
+            public Base(int32 id) {
+                this.id = id;
+            }
+        }
+
+        class Sub extends Base {
+            public Sub() {
+            }
+        }
+    "#;
+    assert_compile_error(code, "E02");
+}

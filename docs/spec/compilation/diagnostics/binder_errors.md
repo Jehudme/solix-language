@@ -87,7 +87,7 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0235`** | `CannotInheritFromFinalClass` | Pass 2 | Class attempts to `extends` a class marked `final`. |
 | **`E0236`** | `SuperclassMustBeClass` | Pass 2 (reserved) | Type specified after `extends` is not a class. |
 | **`E0237`** | `ImplementedTypeMustBeInterface` | Pass 2 | Type specified in an `implements` clause is not an `interface`. |
-| **`E0242`** | `SuperConstructorArgumentMismatch` | Pass 3 | `: super(...)` call supplies the wrong number or types of arguments for the base constructor. |
+| **`E0242`** | `SuperConstructorArgumentMismatch` | Pass 3 | `: super(...)` call supplies the wrong number or types of arguments for the base constructor, or omits `: super(...)` when the base class has no zero-argument constructor. |
 | **`E0259`** | `ConstructorChainingCycle` | Pass 2 / Pass 3 (reserved) | Recursive `: this(...)` constructor delegation forms a cycle. |
 | **`E0264`** | `AbstractMethodInNonAbstractClass` | Pass 2 | Non-`abstract` class declares an `abstract` method. |
 | **`E0265`** | `NonAbstractClassMissingAbstractImpl` | Pass 2 (reserved) | Concrete subclass fails to implement an inherited `abstract` method. |
