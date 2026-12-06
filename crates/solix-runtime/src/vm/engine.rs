@@ -1552,7 +1552,8 @@ impl VirtualMachine {
     }
 
     /// Modifies a compiled instruction in-place and records the quickening operation.
-    pub(crate) fn patch_instruction(
+    #[doc(hidden)]
+    pub fn patch_instruction(
         &mut self,
         function_id: u32,
         instruction_pc: usize,

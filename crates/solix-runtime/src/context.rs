@@ -825,6 +825,12 @@ impl RuntimeContext {
                 continue;
             }
 
+            if options.sandboxed {
+                return Err(RuntimeError::SecurityViolation {
+                    action: format!("loading native shared library '{}'", library_path.display()),
+                });
+            }
+
             if options.verify_checksums {
                 let expected_checksum = options.binaries.iter().find_map(|binary_program| {
                     solix_common::project::resolve_expected_native_checksum(

@@ -254,25 +254,44 @@ fn test_cycle_collector_opt_out_speed() {
 
 #[test]
 fn test_negative_invalid_threshold_rejection_e0341() {
-    let invalid_threshold = 0usize;
-    let validation_result: Result<(), String> = if invalid_threshold == 0 {
-        Err(
-            "[E0341] Invalid cycle collector configuration parameter: cycle threshold must be greater than zero."
-                .to_string(),
-        )
-    } else {
-        Ok(())
-    };
+    let temp_dir = tempfile::tempdir().expect("create temp dir for CLI test");
+    let source_path = temp_dir.path().join("main.slx");
+    std::fs::write(
+        &source_path,
+        r#"
+package main;
 
-    assert!(validation_result.is_err());
-    let error_message = validation_result.unwrap_err();
+public class Main {
+    public static int32 main() {
+        return 0;
+    }
+}
+"#,
+    )
+    .expect("write test source");
+
+    let cli_command = clap::Parser::try_parse_from([
+        "solix",
+        "run",
+        source_path.to_str().expect("valid UTF-8 path"),
+        "--cycle-threshold",
+        "0",
+    ])
+    .expect("parse solix run --cycle-threshold 0");
+
+    let run_result = solix_toolchain::run(cli_command);
+    assert!(
+        run_result.is_err(),
+        "solix run --cycle-threshold 0 must fail with [E0341]"
+    );
+    let error_message = format!("{:?}", run_result.unwrap_err());
     assert!(
         error_message.contains("[E0341]"),
         "Diagnostic message must include error code [E0341], got: {error_message}"
     );
     assert!(
         error_message.contains("must be greater than zero"),
-        "Diagnostic message must explain threshold constraint"
+        "Diagnostic message must explain threshold constraint, got: {error_message}"
     );
 }
 

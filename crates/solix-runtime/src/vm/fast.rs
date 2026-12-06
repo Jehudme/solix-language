@@ -2144,6 +2144,13 @@ impl VirtualMachine {
         caller_arg_start: usize,
         arg_count: usize,
     ) -> Result<Value, VmTrap> {
+        if self.context.options.sandboxed
+            && matches!(native_callback, crate::native::NativeCallback::CAbi(_))
+        {
+            return Err(VmTrap::from_error(RuntimeError::SecurityViolation {
+                action: "invoking C-ABI native function".to_string(),
+            }));
+        }
         self.record_native_call();
         let call_args =
             self.register_stack[caller_arg_start..caller_arg_start + arg_count].to_vec();

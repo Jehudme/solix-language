@@ -15,4 +15,6 @@ solix-runtime = { workspace = true }
 tempfile = { workspace = true }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 solix-ffi = { path = "../../ffi/rust" }
+solix-toolchain = { path = "../solix-toolchain" }
+clap = { workspace = true }
 zip = { workspace = true }

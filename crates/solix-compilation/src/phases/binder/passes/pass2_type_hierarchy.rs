@@ -1567,6 +1567,19 @@ pub fn execute_pass2_type_hierarchy(
                                         },
                                     );
                                 }
+                                let (base_rank, base_vis) = visibility_rank(&base_entry.modifiers);
+                                let (override_rank, override_vis) =
+                                    visibility_rank(&method_declaration.modifiers);
+                                if override_rank < base_rank {
+                                    accumulated_errors.push(
+                                        BindingError::NarrowingVisibilityInOverride {
+                                            method_name: method_name.to_string(),
+                                            original_visibility: base_vis.to_string(),
+                                            new_visibility: override_vis.to_string(),
+                                            span: method_declaration.span.to_source_span(),
+                                        },
+                                    );
+                                }
                                 if let Type::FunctionPointer {
                                     return_type: ref base_ret,
                                     parameter_types: ref base_params,
@@ -2285,4 +2298,16 @@ pub fn execute_pass2_type_hierarchy(
     }
 
     Ok(())
+}
+
+fn visibility_rank(modifiers: &[Modifier]) -> (u8, &'static str) {
+    if modifiers.contains(&Modifier::Public) {
+        (3, "public")
+    } else if modifiers.contains(&Modifier::Protected) {
+        (1, "protected")
+    } else if modifiers.contains(&Modifier::Private) {
+        (0, "private")
+    } else {
+        (2, "package-private")
+    }
 }

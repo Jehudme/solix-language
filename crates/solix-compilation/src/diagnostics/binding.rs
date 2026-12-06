@@ -278,16 +278,6 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
-    #[error("Cannot infer type for expression")]
-    #[diagnostic(
-        code(solix::binder::cannot_infer_type),
-        help("Provide an explicit type annotation.")
-    )]
-    CannotInferType {
-        #[label("type inference failure")]
-        span: SourceSpan,
-    },
-
     #[error(
         "Ambiguous imported symbol '{symbol_name}'; matches candidates: {}",
         candidates.join(", ")
@@ -398,32 +388,8 @@ pub enum BindingError {
     },
 
     // ------------------------------------------------------------------------
-    // Granular Binder Errors (E0233 - E0288)
+    // Granular Binder Errors (E0235 - E0288)
     // ------------------------------------------------------------------------
-    #[error("Duplicate local variable declaration '{name}'")]
-    #[diagnostic(
-        code(solix::binder::duplicate_local_variable),
-        help(
-            "Rename the variable to avoid shadowing or duplicate declarations in the same scope."
-        )
-    )]
-    DuplicateLocalVariable {
-        name: String,
-        #[label("duplicate local variable")]
-        span: SourceSpan,
-    },
-
-    #[error("Duplicate parameter name '{name}' in parameter list")]
-    #[diagnostic(
-        code(solix::binder::duplicate_parameter_name),
-        help("Parameter names within a declaration must be unique.")
-    )]
-    DuplicateParameterName {
-        name: String,
-        #[label("duplicate parameter name")]
-        span: SourceSpan,
-    },
-
     #[error("Cannot inherit from class '{class_name}'")]
     #[diagnostic(
         code(solix::binder::cannot_inherit_from_final_class),
@@ -432,17 +398,6 @@ pub enum BindingError {
     CannotInheritFromFinalClass {
         class_name: String,
         #[label("cannot inherit from final class")]
-        span: SourceSpan,
-    },
-
-    #[error("Type '{found}' cannot be used as a superclass; expected a class")]
-    #[diagnostic(
-        code(solix::binder::superclass_must_be_class),
-        help("Only classes can be extended via 'extends'.")
-    )]
-    SuperclassMustBeClass {
-        found: String,
-        #[label("expected a class")]
         span: SourceSpan,
     },
 
@@ -571,18 +526,6 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
-    #[error("Unary operator '{operator}' cannot be applied to operand of type '{operand_type}'")]
-    #[diagnostic(
-        code(solix::binder::unary_operator_type_mismatch),
-        help("Apply the unary operator to a compatible operand type.")
-    )]
-    UnaryOperatorTypeMismatch {
-        operator: String,
-        operand_type: String,
-        #[label("incompatible operand type")]
-        span: SourceSpan,
-    },
-
     #[error(
         "Binary operator '{operator}' cannot be applied to types '{left_type}' and '{right_type}'"
     )]
@@ -598,17 +541,6 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
-    #[error("Conditional expression must evaluate to 'bool', found '{found}'")]
-    #[diagnostic(
-        code(solix::binder::logical_condition_not_boolean),
-        help("Ensure loop or if conditions produce boolean values.")
-    )]
-    LogicalConditionNotBoolean {
-        found: String,
-        #[label("expected 'bool'")]
-        span: SourceSpan,
-    },
-
     #[error("Array size expression must evaluate to an integer type, found '{found}'")]
     #[diagnostic(
         code(solix::binder::array_length_not_integer),
@@ -617,17 +549,6 @@ pub enum BindingError {
     ArrayLengthNotInteger {
         found: String,
         #[label("expected integer array size")]
-        span: SourceSpan,
-    },
-
-    #[error("Array index expression must evaluate to an integer type, found '{found}'")]
-    #[diagnostic(
-        code(solix::binder::index_expression_not_integer),
-        help("Subscript index expressions must evaluate to integers.")
-    )]
-    IndexExpressionNotInteger {
-        found: String,
-        #[label("expected integer index")]
         span: SourceSpan,
     },
 
@@ -675,52 +596,6 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
-    #[error("Duplicate field '{field_name}' in class '{class_name}'")]
-    #[diagnostic(
-        code(solix::binder::duplicate_field_declaration),
-        help("Field names within a class must be unique.")
-    )]
-    DuplicateFieldDeclaration {
-        field_name: String,
-        class_name: String,
-        #[label("duplicate field")]
-        span: SourceSpan,
-    },
-
-    #[error("Duplicate method '{method_signature}' in class '{class_name}'")]
-    #[diagnostic(
-        code(solix::binder::duplicate_method_declaration),
-        help("Method signatures within a class must be unique.")
-    )]
-    DuplicateMethodDeclaration {
-        method_signature: String,
-        class_name: String,
-        #[label("duplicate method signature")]
-        span: SourceSpan,
-    },
-
-    #[error("Duplicate constructor signature '{constructor_signature}'")]
-    #[diagnostic(
-        code(solix::binder::duplicate_constructor_declaration),
-        help("Constructor overloads must have distinct parameter lists.")
-    )]
-    DuplicateConstructorDeclaration {
-        constructor_signature: String,
-        #[label("duplicate constructor signature")]
-        span: SourceSpan,
-    },
-
-    #[error("Constructor chaining cycle detected in constructor '{constructor_name}'")]
-    #[diagnostic(
-        code(solix::binder::constructor_chaining_cycle),
-        help("Avoid recursive ': this(...)' constructor delegations.")
-    )]
-    ConstructorChainingCycle {
-        constructor_name: String,
-        #[label("constructor cycle detected")]
-        span: SourceSpan,
-    },
-
     #[error(
         "Keyword 'this' can only be used inside instance methods, constructors, or destructors"
     )]
@@ -730,30 +605,6 @@ pub enum BindingError {
     )]
     ThisUsedOutsideInstanceMethod {
         #[label("'this' outside instance method")]
-        span: SourceSpan,
-    },
-
-    #[error("Keyword 'super' can only be used inside subclasses with a declared superclass")]
-    #[diagnostic(
-        code(solix::binder::super_used_outside_subclass),
-        help("Ensure the enclosing class extends a base class before using 'super'.")
-    )]
-    SuperUsedOutsideSubclass {
-        #[label("'super' outside subclass")]
-        span: SourceSpan,
-    },
-
-    #[error(
-        "Static method '{method_name}' of class '{class_name}' should be invoked via '::' rather than an instance"
-    )]
-    #[diagnostic(
-        code(solix::binder::static_method_access_via_instance),
-        help("Invoke static methods using the class name: 'ClassName::method()'.")
-    )]
-    StaticMethodAccessViaInstance {
-        method_name: String,
-        class_name: String,
-        #[label("static method called on instance")]
         span: SourceSpan,
     },
 
@@ -780,32 +631,6 @@ pub enum BindingError {
         method_name: String,
         class_name: String,
         #[label("abstract method in concrete class")]
-        span: SourceSpan,
-    },
-
-    #[error(
-        "Class '{class_name}' must either be declared abstract or implement abstract method '{missing_method}'"
-    )]
-    #[diagnostic(
-        code(solix::binder::non_abstract_class_missing_abstract_impl),
-        help("Implement all inherited abstract methods or mark the class 'abstract'.")
-    )]
-    NonAbstractClassMissingAbstractImpl {
-        class_name: String,
-        missing_method: String,
-        #[label("missing abstract method implementation")]
-        span: SourceSpan,
-    },
-
-    #[error("Fields in interfaces must be compile-time constants")]
-    #[diagnostic(
-        code(solix::binder::interface_field_not_constant),
-        help("Declare interface fields 'const' with compile-time literal initializers.")
-    )]
-    InterfaceFieldNotConstant {
-        field_name: String,
-        interface_name: String,
-        #[label("non-constant interface field")]
         span: SourceSpan,
     },
 
@@ -863,16 +688,6 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
-    #[error("Unreachable statement detected after return or throw")]
-    #[diagnostic(
-        code(solix::binder::dead_code_after_return_or_throw),
-        help("Remove unreachable statements after unconditional control flow divergence.")
-    )]
-    DeadCodeAfterReturnOrThrow {
-        #[label("unreachable statement")]
-        span: SourceSpan,
-    },
-
     #[error("Local variable '{variable_name}' used before being initialized")]
     #[diagnostic(
         code(solix::binder::uninitialized_variable_used),
@@ -881,17 +696,6 @@ pub enum BindingError {
     UninitializedVariableUsed {
         variable_name: String,
         #[label("use of uninitialized variable")]
-        span: SourceSpan,
-    },
-
-    #[error("Duplicate access modifier '{modifier}'")]
-    #[diagnostic(
-        code(solix::binder::duplicate_access_modifier),
-        help("Remove duplicate access modifiers.")
-    )]
-    DuplicateAccessModifier {
-        modifier: String,
-        #[label("duplicate access modifier")]
         span: SourceSpan,
     },
 
@@ -949,37 +753,6 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
-    #[error("Modifier 'inline' can only be applied to functions or methods")]
-    #[diagnostic(
-        code(solix::binder::inline_on_non_method_or_function),
-        help("Remove 'inline'; only callable declarations can be inline.")
-    )]
-    InlineOnNonMethodOrFunction {
-        #[label("inline on non-callable")]
-        span: SourceSpan,
-    },
-
-    #[error("Modifier 'static' cannot be applied to constructors or destructors")]
-    #[diagnostic(
-        code(solix::binder::static_on_constructor_or_destructor),
-        help("Constructors and destructors cannot be declared static.")
-    )]
-    StaticOnConstructorOrDestructor {
-        is_destructor: bool,
-        #[label("static on constructor/destructor")]
-        span: SourceSpan,
-    },
-
-    #[error("Access modifiers cannot be applied to destructors")]
-    #[diagnostic(
-        code(solix::binder::visibility_on_destructor),
-        help("Destructors have no visibility modifier; remove 'public', 'private', etc.")
-    )]
-    VisibilityOnDestructor {
-        #[label("visibility on destructor")]
-        span: SourceSpan,
-    },
-
     #[error("Method '{method_name}' marked 'override' does not override any base class method")]
     #[diagnostic(
         code(solix::binder::override_without_base_method),
@@ -1012,17 +785,6 @@ pub enum BindingError {
     )]
     DestructorInvocationDirect {
         #[label("direct destructor invocation")]
-        span: SourceSpan,
-    },
-
-    #[error("Extern symbol '{symbol_name}' is missing an explicit type signature")]
-    #[diagnostic(
-        code(solix::binder::extern_symbol_missing_signature),
-        help("Provide explicit types for extern functions and variables.")
-    )]
-    ExternSymbolMissingSignature {
-        symbol_name: String,
-        #[label("missing extern signature")]
         span: SourceSpan,
     },
 
@@ -1437,7 +1199,6 @@ impl BindingError {
             Self::InvalidOperatorOverload { .. } => "E0220",
             Self::NonIndexableType { .. } => "E0221",
             Self::NonCallableType { .. } => "E0222",
-            Self::CannotInferType { .. } => "E0223",
             Self::AmbiguousImport { .. } => "E0224",
             Self::NonConstantCaseValue { .. } => "E0225",
             Self::StaticAccessViaDot { .. } => "E0226",
@@ -1448,10 +1209,7 @@ impl BindingError {
             Self::UnresolvedAliasTarget { .. } => "E0231",
             Self::CannotResolveImport { .. } => "E0232",
 
-            Self::DuplicateLocalVariable { .. } => "E0233",
-            Self::DuplicateParameterName { .. } => "E0234",
             Self::CannotInheritFromFinalClass { .. } => "E0235",
-            Self::SuperclassMustBeClass { .. } => "E0236",
             Self::ImplementedTypeMustBeInterface { .. } => "E0237",
             Self::ArgumentCountMismatch { .. } => "E0238",
             Self::ArgumentTypeMismatch { .. } => "E0239",
@@ -1462,45 +1220,28 @@ impl BindingError {
             Self::MultipleMainMethodsFound { .. } => "E0244",
             Self::DuplicateEnumVariant { .. } => "E0245",
             Self::EnumExplicitValueNotInteger { .. } => "E0246",
-            Self::UnaryOperatorTypeMismatch { .. } => "E0247",
             Self::BinaryOperatorTypeMismatch { .. } => "E0248",
-            Self::LogicalConditionNotBoolean { .. } => "E0249",
             Self::ArrayLengthNotInteger { .. } => "E0250",
-            Self::IndexExpressionNotInteger { .. } => "E0251",
             Self::TupleIndexOutOfRange { .. } => "E0252",
             Self::CannotAssignToReadOnly { .. } => "E0253",
             Self::VoidTypeNotAllowedHere { .. } => "E0254",
             Self::UnknownTypeInDeclaration { .. } => "E0255",
-            Self::DuplicateFieldDeclaration { .. } => "E0256",
-            Self::DuplicateMethodDeclaration { .. } => "E0257",
-            Self::DuplicateConstructorDeclaration { .. } => "E0258",
-            Self::ConstructorChainingCycle { .. } => "E0259",
             Self::ThisUsedOutsideInstanceMethod { .. } => "E0260",
-            Self::SuperUsedOutsideSubclass { .. } => "E0261",
-            Self::StaticMethodAccessViaInstance { .. } => "E0262",
             Self::InstanceMethodAccessViaStatic { .. } => "E0263",
             Self::AbstractMethodInNonAbstractClass { .. } => "E0264",
-            Self::NonAbstractClassMissingAbstractImpl { .. } => "E0265",
-            Self::InterfaceFieldNotConstant { .. } => "E0266",
             Self::FinalMethodOverridden { .. } => "E0267",
             Self::NarrowingVisibilityInOverride { .. } => "E0268",
             Self::InvalidCastType { .. } => "E0269",
             Self::InvalidTypeForInstanceOf { .. } => "E0270",
-            Self::DeadCodeAfterReturnOrThrow { .. } => "E0271",
             Self::UninitializedVariableUsed { .. } => "E0272",
-            Self::DuplicateAccessModifier { .. } => "E0273",
             Self::ConflictingModifierCombination { .. } => "E0274",
             Self::ModifierNotApplicableToDeclaration { .. } => "E0275",
             Self::VirtualOnNonMethod { .. } => "E0276",
             Self::OverrideOnNonMethod { .. } => "E0277",
             Self::NativeOnNonMethodOrFunction { .. } => "E0278",
-            Self::InlineOnNonMethodOrFunction { .. } => "E0279",
-            Self::StaticOnConstructorOrDestructor { .. } => "E0280",
-            Self::VisibilityOnDestructor { .. } => "E0281",
             Self::OverrideWithoutBaseMethod { .. } => "E0282",
             Self::OverrideNonVirtualMethod { .. } => "E0283",
             Self::DestructorInvocationDirect { .. } => "E0284",
-            Self::ExternSymbolMissingSignature { .. } => "E0285",
             Self::ParameterDefaultValueMismatch { .. } => "E0286",
             Self::InvalidExpressionInConstantContext { .. } => "E0287",
             Self::BitwiseOperatorOnNonInteger { .. } => "E0288",
@@ -1560,7 +1301,6 @@ impl BindingError {
             | Self::InvalidOperatorOverload { span, .. }
             | Self::NonIndexableType { span, .. }
             | Self::NonCallableType { span, .. }
-            | Self::CannotInferType { span }
             | Self::AmbiguousImport { span, .. }
             | Self::NonConstantCaseValue { span }
             | Self::StaticAccessViaDot { span, .. }
@@ -1570,10 +1310,7 @@ impl BindingError {
             | Self::CircularAlias { span, .. }
             | Self::UnresolvedAliasTarget { span, .. }
             | Self::CannotResolveImport { span, .. }
-            | Self::DuplicateLocalVariable { span, .. }
-            | Self::DuplicateParameterName { span, .. }
             | Self::CannotInheritFromFinalClass { span, .. }
-            | Self::SuperclassMustBeClass { span, .. }
             | Self::ImplementedTypeMustBeInterface { span, .. }
             | Self::ArgumentCountMismatch { span, .. }
             | Self::ArgumentTypeMismatch { span, .. }
@@ -1584,45 +1321,28 @@ impl BindingError {
             | Self::MultipleMainMethodsFound { span, .. }
             | Self::DuplicateEnumVariant { span, .. }
             | Self::EnumExplicitValueNotInteger { span, .. }
-            | Self::UnaryOperatorTypeMismatch { span, .. }
             | Self::BinaryOperatorTypeMismatch { span, .. }
-            | Self::LogicalConditionNotBoolean { span, .. }
             | Self::ArrayLengthNotInteger { span, .. }
-            | Self::IndexExpressionNotInteger { span, .. }
             | Self::TupleIndexOutOfRange { span, .. }
             | Self::CannotAssignToReadOnly { span, .. }
             | Self::VoidTypeNotAllowedHere { span }
             | Self::UnknownTypeInDeclaration { span, .. }
-            | Self::DuplicateFieldDeclaration { span, .. }
-            | Self::DuplicateMethodDeclaration { span, .. }
-            | Self::DuplicateConstructorDeclaration { span, .. }
-            | Self::ConstructorChainingCycle { span, .. }
             | Self::ThisUsedOutsideInstanceMethod { span }
-            | Self::SuperUsedOutsideSubclass { span }
-            | Self::StaticMethodAccessViaInstance { span, .. }
             | Self::InstanceMethodAccessViaStatic { span, .. }
             | Self::AbstractMethodInNonAbstractClass { span, .. }
-            | Self::NonAbstractClassMissingAbstractImpl { span, .. }
-            | Self::InterfaceFieldNotConstant { span, .. }
             | Self::FinalMethodOverridden { span, .. }
             | Self::NarrowingVisibilityInOverride { span, .. }
             | Self::InvalidCastType { span, .. }
             | Self::InvalidTypeForInstanceOf { span, .. }
-            | Self::DeadCodeAfterReturnOrThrow { span }
             | Self::UninitializedVariableUsed { span, .. }
-            | Self::DuplicateAccessModifier { span, .. }
             | Self::ConflictingModifierCombination { span, .. }
             | Self::ModifierNotApplicableToDeclaration { span, .. }
             | Self::VirtualOnNonMethod { span }
             | Self::OverrideOnNonMethod { span }
             | Self::NativeOnNonMethodOrFunction { span }
-            | Self::InlineOnNonMethodOrFunction { span }
-            | Self::StaticOnConstructorOrDestructor { span, .. }
-            | Self::VisibilityOnDestructor { span }
             | Self::OverrideWithoutBaseMethod { span, .. }
             | Self::OverrideNonVirtualMethod { span, .. }
             | Self::DestructorInvocationDirect { span }
-            | Self::ExternSymbolMissingSignature { span, .. }
             | Self::ParameterDefaultValueMismatch { span, .. }
             | Self::InvalidExpressionInConstantContext { span, .. }
             | Self::BitwiseOperatorOnNonInteger { span, .. }
@@ -1689,11 +1409,11 @@ mod tests {
         };
         assert_eq!(error_undefined.error_code(), "E0201");
 
-        let error_dup_local = BindingError::DuplicateLocalVariable {
-            name: "counter".to_string(),
+        let error_dup_symbol = BindingError::DuplicateSymbol {
+            symbol_name: "counter".to_string(),
             span: dummy_span,
         };
-        assert_eq!(error_dup_local.error_code(), "E0233");
+        assert_eq!(error_dup_symbol.error_code(), "E0202");
 
         let error_arg_count = BindingError::ArgumentCountMismatch {
             expected: 2,

@@ -806,11 +806,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     let entry_id = vm.context.entry_point_function_id.ok_or_else(|| {
         if let Some(ref requested_entry) = args.entry {
             anyhow::anyhow!(
-                "Runtime error: [E0301] Specified entrypoint symbol '{requested_entry}' was not found in the loaded program or container."
+                "Runtime error: [E0351] Specified entrypoint symbol '{requested_entry}' was not found in the loaded program or container."
             )
         } else if let Some(ref configured_entry) = vm.context.options.entry_point {
             anyhow::anyhow!(
-                "Runtime error: [E0301] Specified entrypoint symbol '{configured_entry}' was not found in the loaded program or container."
+                "Runtime error: [E0351] Specified entrypoint symbol '{configured_entry}' was not found in the loaded program or container."
             )
         } else {
             anyhow::anyhow!(
@@ -951,7 +951,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             &runtime_error
         {
             bail!(
-                "Runtime error: [E0301] Specified entrypoint symbol '{symbol}' was not found in the loaded program or container."
+                "Runtime error: [E0351] Specified entrypoint symbol '{symbol}' was not found in the loaded program or container."
             );
         }
         let formatted_error = vm.format_runtime_error(&runtime_error);

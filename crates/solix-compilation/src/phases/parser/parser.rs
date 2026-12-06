@@ -3663,6 +3663,11 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         instance_type: inst_type,
                         arguments,
                     })
+                } else if matches!(inst_type, TypeAnnotation::Primitive { .. }) {
+                    self.consume_open_bracket()?;
+                    Err(ParsingError::ExpectedOpenBracket {
+                        span: self.cursor.current_span().to_source_span(),
+                    })
                 } else {
                     Err(ParsingError::ExpectedConstructorCallOrSize {
                         span: self.cursor.current_span().to_source_span(),
@@ -4892,7 +4897,6 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         }
     }
 
-    #[allow(dead_code)]
     fn consume_open_bracket(&mut self) -> Result<Token, ParsingError> {
         if self.cursor.check(TokenKind::PunctuationOpenBracket) {
             Ok(self.cursor.advance().copied().unwrap_or_default())

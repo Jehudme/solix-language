@@ -33,7 +33,7 @@ Positional arguments:
 
 | Flag / Alias | Value | Default | Scope | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `-e`, `--entry` | `<SYMBOL>` | Manifest or `Main::main` | `all` | Override the entry point function symbol (raises `[E0301]` if absent). |
+| `-e`, `--entry` | `<SYMBOL>` | Manifest or `Main::main` | `all` | Override the entry point function symbol (raises `[E0351]` if absent). |
 | `-p`, `--profile` | `<PROFILE>` | `release` (for packages/dirs) | `all` | Target build profile (`debug`, `release`, `test`, or custom). Takes precedence over shorthand profile flags. |
 | `--debug` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile debug`. Conflicts with `--release` and `--test`. |
 | `--release` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile release`. Conflicts with `--debug` and `--test`. |
@@ -60,7 +60,7 @@ Positional arguments:
    - **`solix run source <SOURCES>...`:** Compiles `.slx` inputs in memory via `CompilationPipeline::standard()` (inheriting settings and dependencies from any enclosing `manifest.yaml`) without writing intermediate `.slxb` files to disk.
 2. **CLI Resource Defaults vs. `RuntimeOptions::default()`:**
    `solix run` intentionally overrides two defaults from [`RuntimeOptions::default()`](../../runtime/embedding/runtime_options.md) (`DEFAULT_HEAP_SIZE = 64 MiB` and `DEFAULT_MAX_CALL_STACK_DEPTH = 65_536`) with tighter CLI defaults of `--heap-size 32MB` and `--max-stack 1024`. The embedding API's generous defaults accommodate long-running host servers and deeply recursive embedded workloads, whereas CLI invocations default to conservative bounds so runaway allocations and accidental infinite recursion in scripts, tests, and local development fail fast with predictable memory footprints rather than consuming host RAM or producing huge stack traces. Callers executing memory- or recursion-heavy workloads from the CLI can raise either cap explicitly with `--heap-size` and `--max-stack`.
-3. **Verification, VM Execution & Exit Codes:** Archives extract native libraries and `resources/` into a temporary run directory and verify SHA-256 checksums unless `--no-verify` is set. The VM runs `@init` static initializers and invokes the resolved entrypoint with `<PROGRAM_ARGS>`. The process exits with the guest program's returned exit code (`0` if unset), or non-zero on compilation errors, missing entrypoints (`[E0301]`), invalid cycle config (`[E0341]`), or runtime traps formatted via `VirtualMachine::format_runtime_error` (including function symbols and debug `file:line:column` stack frames when source-map metadata is present).
+3. **Verification, VM Execution & Exit Codes:** Archives extract native libraries and `resources/` into a temporary run directory and verify SHA-256 checksums unless `--no-verify` is set. The VM runs `@init` static initializers and invokes the resolved entrypoint with `<PROGRAM_ARGS>`. The process exits with the guest program's returned exit code (`0` if unset), or non-zero on compilation errors, missing entrypoints (`[E0351]`), invalid cycle config (`[E0341]`), or runtime traps formatted via `VirtualMachine::format_runtime_error` (including function symbols and debug `file:line:column` stack frames when source-map metadata is present).
 
 > [!CAUTION]
 > Passing `--no-verify` (`--ignore-checksum`) disables cryptographic SHA-256 verification for dependencies and native libraries. Never use this flag in production or untrusted environments.

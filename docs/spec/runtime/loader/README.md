@@ -36,7 +36,7 @@ After `RuntimeContext` construction completes, [Topological `@init` Static Initi
 ### Uses / Redirects To
 - [Binary Container Loader](binary_loader.md) — Deserializes `.slxb` payloads via checked `BinaryProgram::from_bytes`, computes single-pass `content_sha256`, interns strings, and relocates multi-binary tables (`R0013`, `R0024`).
 - [Load-Time Dependency & Native Verification](dependency_verification.md) — Runs BFS dependency resolution, validates `<pkg>#<sha256_16>` hashes and native library SHA-256 digests, and documents `--no-verify` (`R0023`, `R0025`).
-- [Pre-Execution Bytecode Verifier](bytecode_verifier.md) — Audits every `CompiledFunction` via `verify_program_with_classes` for opcode, register, jump, pool, static, and field-offset invariants prior to sentinel `Return` insertion (`R0009`–`R0013`).
+- [Pre-Execution Bytecode Verifier](bytecode_verifier.md) — Audits every `CompiledFunction` via `verify_program_with_classes` for opcode, register, jump, pool, static, and field-offset invariants prior to sentinel `Return` insertion (`R0010`, `R0012`, `R0013`).
 - [Topological `@init` Static Initialization](static_initialization.md) — Orders and executes `@init` static initializers post-order across dependencies during `VirtualMachine::new_initialized`.
 - [Entrypoint Discovery & Signature Validation](entry_resolution.md) — Resolves `Main::main` or `--entry`, enforces `public` visibility and CLI parameter/return contracts, and injects `string[] args` (`R0008`, `R0020`).
 - [Execution ISA](../execution/isa.md) — Defines the 64-bit instruction encodings and opcode semantics audited by the bytecode verifier.

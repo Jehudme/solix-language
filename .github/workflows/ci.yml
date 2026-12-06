@@ -314,6 +314,7 @@ jobs:
         run: |
           python3 scripts/ci/verify_docs.py
           python3 scripts/ci/verify_doc_links.py
+          python3 scripts/ci/verify_error_code_tests.py
           python3 scripts/docs/build_docs_site.py
 
       - name: Run Python governance, wiki & security unit tests
@@ -429,6 +430,7 @@ jobs:
           fi
           export SOLIX_BIN
           cargo test --workspace --all-targets
+          cargo test --manifest-path libraries/solixlib/natives/solixlib_native/Cargo.toml
 
       - name: Run C/C++ FFI SDK CTest suite (ffi/c)
         shell: bash

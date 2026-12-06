@@ -496,16 +496,6 @@ pub enum ParsingError {
         span: SourceSpan,
     },
 
-    #[error("Unexpected token")]
-    #[diagnostic(
-        code(solix::parser::unexpected_token),
-        help("Remove or replace this unexpected token with valid Solix grammar.")
-    )]
-    UnexpectedToken {
-        #[label("unexpected token here")]
-        span: SourceSpan,
-    },
-
     #[error("Integer literal exceeds 64-bit capacity")]
     #[diagnostic(
         code(solix::parser::integer_literal_overflow),
@@ -1116,7 +1106,6 @@ impl ParsingError {
             Self::MalformedWhileCondition { .. } => "E0144",
             Self::MalformedDoWhile { .. } => "E0145",
             Self::MalformedAlias { .. } => "E0146",
-            Self::UnexpectedToken { .. } => "E0147",
             Self::ExpressionNestingDepthExceeded { .. } => "E0148",
             Self::RequiredParameterAfterDefaultParameter { .. } => "E0149",
             Self::IntegerLiteralOverflow { .. } => "E0150",
@@ -1223,7 +1212,6 @@ impl ParsingError {
             | Self::MalformedWhileCondition { span }
             | Self::MalformedDoWhile { span }
             | Self::MalformedAlias { span }
-            | Self::UnexpectedToken { span }
             | Self::ExpressionNestingDepthExceeded { span }
             | Self::RequiredParameterAfterDefaultParameter { span }
             | Self::IntegerLiteralOverflow { span }

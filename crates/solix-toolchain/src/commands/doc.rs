@@ -104,7 +104,7 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
     } else if let Some(ref manifest_path) = manifest_path_opt {
         let project_manifest = ProjectManifest::from_file(manifest_path).with_context(|| {
             format!(
-                "[E0303] Failed to parse project manifest at '{}'",
+                "[E0353] Failed to parse project manifest at '{}'",
                 manifest_path.display()
             )
         })?;
@@ -147,7 +147,7 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
 
     if source_paths.is_empty() {
         bail!(
-            "[E0303] No Solix source files (*.slx) found for documentation in '{}'",
+            "[E0353] No Solix source files (*.slx) found for documentation in '{}'",
             workspace_path.display()
         );
     }
@@ -158,7 +158,7 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
     for source_path in &source_paths {
         let source_content = fs::read_to_string(source_path).with_context(|| {
             format!(
-                "[E0303] Failed to read source file '{}'",
+                "[E0353] Failed to read source file '{}'",
                 source_path.display()
             )
         })?;
@@ -212,7 +212,7 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
 
     fs::create_dir_all(&args.output).with_context(|| {
         format!(
-            "[E0302] Failed to create documentation output directory '{}'",
+            "[E0352] Failed to create documentation output directory '{}'",
             args.output.display()
         )
     })?;
@@ -273,7 +273,7 @@ fn collect_solix_sources(
     }
     let read_dir = fs::read_dir(current_dir).with_context(|| {
         format!(
-            "[E0303] Failed to read directory '{}'",
+            "[E0353] Failed to read directory '{}'",
             current_dir.display()
         )
     })?;
@@ -825,7 +825,7 @@ fn generate_markdown_docs(
     }
 
     fs::write(output_dir.join("README.md"), index_content)
-        .with_context(|| "[E0302] Failed to write README.md")?;
+        .with_context(|| "[E0352] Failed to write README.md")?;
 
     for (doc_type, file_name) in types.iter().zip(file_names.iter()) {
         let mut type_page = format!(
@@ -937,7 +937,7 @@ fn generate_markdown_docs(
         }
 
         fs::write(output_dir.join(file_name), type_page)
-            .with_context(|| "[E0302] Failed to write type markdown documentation")?;
+            .with_context(|| "[E0352] Failed to write type markdown documentation")?;
     }
 
     Ok(())
@@ -1107,7 +1107,7 @@ th {
 "#;
 
     fs::write(output_dir.join("style.css"), css_content)
-        .with_context(|| "[E0302] Failed to write style.css")?;
+        .with_context(|| "[E0352] Failed to write style.css")?;
 
     let file_names = assign_unique_filenames(types, "html");
     let escaped_project_name = escape_html(project_name);
@@ -1195,7 +1195,7 @@ th {
     );
 
     fs::write(output_dir.join("index.html"), index_html)
-        .with_context(|| "[E0302] Failed to write index.html")?;
+        .with_context(|| "[E0352] Failed to write index.html")?;
 
     for (doc_type, file_name) in types.iter().zip(file_names.iter()) {
         let mut members_html = String::new();
@@ -1326,7 +1326,7 @@ th {
         );
 
         fs::write(output_dir.join(file_name), type_html)
-            .with_context(|| "[E0302] Failed to write type HTML documentation")?;
+            .with_context(|| "[E0352] Failed to write type HTML documentation")?;
     }
 
     Ok(())

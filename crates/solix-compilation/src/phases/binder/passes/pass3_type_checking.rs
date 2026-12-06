@@ -1276,6 +1276,12 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 if !visited_class_identifiers.insert(current_class_id) {
                                     break;
                                 }
+                                let mut matched_candidates: Vec<(
+                                    SymbolId,
+                                    Vec<Type>,
+                                    Type,
+                                    usize,
+                                )> = Vec::new();
                                 for &child_id in &class_entry.members {
                                     if let Some(child_entry) =
                                         self.symbol_table.get_symbol(child_id)
@@ -1311,27 +1317,63 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                             &evaluated_arg_types,
                                             arguments,
                                         ) {
-                                            for (expected_param, argument_expr) in
-                                                effective_params.iter().zip(arguments.iter())
-                                            {
-                                                if is_literal_compatible_with_type(
-                                                    argument_expr,
-                                                    expected_param,
-                                                ) {
-                                                    coerce_literal_node_type(
-                                                        self.node_types,
-                                                        argument_expr,
-                                                        expected_param,
-                                                    );
-                                                }
-                                            }
-                                            found_method = Some((child_id, matched_return));
-                                            break;
+                                            let exact_count = effective_params
+                                                .iter()
+                                                .zip(&evaluated_arg_types)
+                                                .filter(|(expected, actual)| expected == actual)
+                                                .count();
+                                            matched_candidates.push((
+                                                child_id,
+                                                effective_params,
+                                                matched_return,
+                                                exact_count,
+                                            ));
                                         }
                                     }
                                 }
-                                if found_method.is_some() {
-                                    break;
+                                if !matched_candidates.is_empty() {
+                                    let best_exact = matched_candidates
+                                        .iter()
+                                        .map(|(_, _, _, exact_count)| *exact_count)
+                                        .max()
+                                        .unwrap_or(0);
+                                    let mut best_candidates: Vec<_> = matched_candidates
+                                        .into_iter()
+                                        .filter(|(_, _, _, exact_count)| *exact_count == best_exact)
+                                        .collect();
+                                    if best_candidates.len() > 1 {
+                                        let arg_str = evaluated_arg_types
+                                            .iter()
+                                            .map(|arg_type| arg_type.to_string())
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        self.errors.push(BindingError::OverloadAmbiguity {
+                                            method_name: format!("{symbol_name}.{member_name}"),
+                                            argument_types: arg_str,
+                                            span: member_span.to_source_span(),
+                                        });
+                                        return Type::Error;
+                                    }
+                                    if let Some((child_id, effective_params, matched_return, _)) =
+                                        best_candidates.pop()
+                                    {
+                                        for (expected_param, argument_expr) in
+                                            effective_params.iter().zip(arguments.iter())
+                                        {
+                                            if is_literal_compatible_with_type(
+                                                argument_expr,
+                                                expected_param,
+                                            ) {
+                                                coerce_literal_node_type(
+                                                    self.node_types,
+                                                    argument_expr,
+                                                    expected_param,
+                                                );
+                                            }
+                                        }
+                                        found_method = Some((child_id, matched_return));
+                                        break;
+                                    }
                                 }
                                 current_class_id = match class_entry.parent_symbol {
                                     Some(parent) => parent,
@@ -1617,6 +1659,27 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     }
                 }
 
+                let is_non_callable = match &callee_type {
+                    Type::Primitive(_)
+                    | Type::Array { .. }
+                    | Type::Tuple(_)
+                    | Type::Enum { .. }
+                    | Type::Interface { .. }
+                    | Type::Null => true,
+                    Type::Class { symbol_name, .. } => self
+                        .symbol_table
+                        .resolve_symbol(self.source_id, symbol_name)
+                        .and_then(|sym_id| self.symbol_table.get_symbol(sym_id))
+                        .is_some_and(|entry| matches!(entry.symbol_type, Type::Class { .. })),
+                    _ => false,
+                };
+                if is_non_callable {
+                    self.errors.push(BindingError::NonCallableType {
+                        found: callee_type.to_string(),
+                        span: callee.span().to_source_span(),
+                    });
+                    return Type::Error;
+                }
                 Type::Primitive(PrimitiveKind::Void)
             }
             Expression::NewInstance {

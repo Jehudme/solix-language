@@ -116,13 +116,6 @@ pub enum EmissionError {
     )]
     MissingEntryPoint { entry_symbol: String },
 
-    #[error("Duplicate function symbol '{symbol}' detected in binary module")]
-    #[diagnostic(
-        code(solix::emitter::duplicate_symbol),
-        help("Rename one of the conflicting function symbols.")
-    )]
-    DuplicateSymbol { symbol: String },
-
     #[error("Symbol '{symbol}' not found in binary unit symbol table")]
     #[diagnostic(
         code(solix::emitter::symbol_not_found),
@@ -170,7 +163,6 @@ impl EmissionError {
             Self::InvalidOpcode { .. } => "E0308",
             Self::CorruptBinaryContainer { .. } => "E0309",
             Self::MissingEntryPoint { .. } => "E0310",
-            Self::DuplicateSymbol { .. } => "E0311",
             Self::SymbolNotFound { .. } => "E0312",
             Self::MalformedExportManifest { .. } => "E0313",
             Self::ContainerSerializationFailed { .. } => "E0314",
