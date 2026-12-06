@@ -719,20 +719,7 @@ impl<'ctx> Emitter<'ctx> {
                 let expr_type = self.query_type(expression.span());
                 let result_type = self.query_type(*span);
 
-                let is_src_int = expr_type.is_signed_integer() || expr_type.is_unsigned_integer();
-                let is_res_int =
-                    result_type.is_signed_integer() || result_type.is_unsigned_integer();
-
-                if expr_type.is_floating_point() && is_res_int {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvFToI, 0, dst, src, 0),
-                        Some(*span),
-                    );
-                } else if is_src_int && result_type.is_floating_point() {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvIToF, 0, dst, src, 0),
-                        Some(*span),
-                    );
+                if self.emit_numeric_conversion(dst, src, &expr_type, &result_type, *span)? {
                 } else if let Type::Class {
                     ref symbol_name, ..
                 }
@@ -2560,31 +2547,69 @@ impl<'ctx> Emitter<'ctx> {
 
         let left_type = self.query_type(left.span());
         let right_type = self.query_type(right.span());
-        let operand_type = if left_type.is_floating_point() || right_type.is_floating_point() {
-            Type::Primitive(solix_common::types::PrimitiveKind::Float64)
+        let operand_type = if left_type.is_numeric() && right_type.is_numeric() {
+            if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float64)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float64)
+            ) {
+                Type::Primitive(PrimitiveKind::Float64)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float32)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float32)
+            ) {
+                Type::Primitive(PrimitiveKind::Float32)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Int64)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Int64)
+            ) {
+                Type::Primitive(PrimitiveKind::Int64)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt64)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt64)
+            ) {
+                Type::Primitive(PrimitiveKind::UInt64)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt32)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt32)
+            ) {
+                Type::Primitive(PrimitiveKind::UInt32)
+            } else {
+                Type::Primitive(PrimitiveKind::Int32)
+            }
         } else if left_type == Type::Null {
             right_type.clone()
         } else {
             left_type.clone()
         };
 
-        if operand_type.is_floating_point() && !left_type.is_floating_point() {
-            let converted_reg = self.allocator.alloc_temp()?;
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, register_left, 0),
-                Some(span),
-            );
-            self.allocator.free_temp(register_left);
-            register_left = converted_reg;
-        }
-        if operand_type.is_floating_point() && !right_type.is_floating_point() {
-            let converted_reg = self.allocator.alloc_temp()?;
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, register_right, 0),
-                Some(span),
-            );
-            self.allocator.free_temp(register_right);
-            register_right = converted_reg;
+        if operand_type.is_numeric() && left_type.is_numeric() && right_type.is_numeric() {
+            register_left = self.convert_temp_if_numeric_differs(
+                register_left,
+                &left_type,
+                &operand_type,
+                span,
+            )?;
+            register_right = self.convert_temp_if_numeric_differs(
+                register_right,
+                &right_type,
+                &operand_type,
+                span,
+            )?;
         }
         let opcode = if is_null_comparison {
             match operator {
@@ -3463,16 +3488,16 @@ impl<'ctx> Emitter<'ctx> {
                 } else {
                     let mut r_val = self.emit_expression(value, None)?;
                     let value_type = self.query_type(value.span());
-                    if target_type.is_floating_point()
-                        && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                    if target_type.is_numeric()
+                        && value_type.is_numeric()
+                        && value_type != target_type
                     {
-                        let converted_reg = self.allocator.alloc_temp()?;
-                        self.emit_instruction(
-                            Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                            Some(span),
-                        );
-                        self.allocator.free_temp(r_val);
-                        r_val = converted_reg;
+                        r_val = self.convert_temp_if_numeric_differs(
+                            r_val,
+                            &value_type,
+                            &target_type,
+                            span,
+                        )?;
                     }
                     let op = self.select_compound_opcode(operator, &target_type);
                     self.emit_instruction(
@@ -3496,16 +3521,14 @@ impl<'ctx> Emitter<'ctx> {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
-                if target_type.is_floating_point()
-                    && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
                 {
-                    let converted_reg = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                        Some(span),
-                    );
-                    self.allocator.free_temp(r_val);
-                    r_val = converted_reg;
+                    r_val = self.convert_temp_if_numeric_differs(
+                        r_val,
+                        &value_type,
+                        &target_type,
+                        span,
+                    )?;
                 }
                 let weak_flag = if is_weak {
                     solix_common::bytecode::instruction::FLAG_WEAK
@@ -3552,16 +3575,14 @@ impl<'ctx> Emitter<'ctx> {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
-                if target_type.is_floating_point()
-                    && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
                 {
-                    let converted_reg = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                        Some(span),
-                    );
-                    self.allocator.free_temp(r_val);
-                    r_val = converted_reg;
+                    r_val = self.convert_temp_if_numeric_differs(
+                        r_val,
+                        &value_type,
+                        &target_type,
+                        span,
+                    )?;
                 }
                 if !matches!(operator, TokenKind::OperatorAssign) {
                     let r_cur = self.allocator.alloc_temp()?;
@@ -3599,16 +3620,14 @@ impl<'ctx> Emitter<'ctx> {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
-                if target_type.is_floating_point()
-                    && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
                 {
-                    let converted_reg = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                        Some(span),
-                    );
-                    self.allocator.free_temp(r_val);
-                    r_val = converted_reg;
+                    r_val = self.convert_temp_if_numeric_differs(
+                        r_val,
+                        &value_type,
+                        &target_type,
+                        span,
+                    )?;
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStaticGlobal, 0, r_val, const_idx as u32),
@@ -3690,16 +3709,9 @@ impl<'ctx> Emitter<'ctx> {
             let mut r_val = self.emit_expression(value, None)?;
             let value_type = self.query_type(value.span());
             let target_type = self.query_type(target.span());
-            if target_type.is_floating_point()
-                && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
-            {
-                let converted_reg = self.allocator.alloc_temp()?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                    Some(span),
-                );
-                self.allocator.free_temp(r_val);
-                r_val = converted_reg;
+            if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type {
+                r_val =
+                    self.convert_temp_if_numeric_differs(r_val, &value_type, &target_type, span)?;
             }
             let member_name = self.get_lexeme(*member_span);
             let offset = self.resolve_field_offset(object.span(), member_name);
@@ -3782,16 +3794,9 @@ impl<'ctx> Emitter<'ctx> {
             let mut r_val = self.emit_expression(value, None)?;
             let value_type = self.query_type(value.span());
             let target_type = self.query_type(target.span());
-            if target_type.is_floating_point()
-                && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
-            {
-                let converted_reg = self.allocator.alloc_temp()?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                    Some(span),
-                );
-                self.allocator.free_temp(r_val);
-                r_val = converted_reg;
+            if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type {
+                r_val =
+                    self.convert_temp_if_numeric_differs(r_val, &value_type, &target_type, span)?;
             }
 
             if !matches!(operator, TokenKind::OperatorAssign) {
@@ -4362,6 +4367,118 @@ impl<'ctx> Emitter<'ctx> {
             }
         }
         substitutions
+    }
+
+    pub(super) fn is_numeric_or_char(ty: &Type) -> bool {
+        matches!(
+            ty.unwrap_alias(),
+            Type::Primitive(
+                PrimitiveKind::Int8
+                    | PrimitiveKind::Int16
+                    | PrimitiveKind::Int32
+                    | PrimitiveKind::Int64
+                    | PrimitiveKind::UInt8
+                    | PrimitiveKind::UInt16
+                    | PrimitiveKind::UInt32
+                    | PrimitiveKind::UInt64
+                    | PrimitiveKind::Float32
+                    | PrimitiveKind::Float64
+                    | PrimitiveKind::Char
+            )
+        )
+    }
+
+    pub(super) fn emit_numeric_conversion(
+        &mut self,
+        dst: u16,
+        src: u16,
+        src_type: &Type,
+        target_type: &Type,
+        span: Span,
+    ) -> Result<bool, EmissionError> {
+        let src_unwrapped = src_type.unwrap_alias();
+        let target_unwrapped = target_type.unwrap_alias();
+        if !Self::is_numeric_or_char(src_unwrapped) || !Self::is_numeric_or_char(target_unwrapped) {
+            return Ok(false);
+        }
+        if src_unwrapped == target_unwrapped {
+            if dst != src {
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
+                    Some(span),
+                );
+            }
+            return Ok(true);
+        }
+        if src_unwrapped.is_floating_point()
+            && matches!(target_unwrapped, Type::Primitive(PrimitiveKind::Int64))
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvFToI, 0, dst, src, 0),
+                Some(span),
+            );
+        } else if src_unwrapped.is_signed_integer()
+            && !matches!(src_unwrapped, Type::Primitive(PrimitiveKind::Int64))
+            && matches!(target_unwrapped, Type::Primitive(PrimitiveKind::Float64))
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvIToF, 0, dst, src, 0),
+                Some(span),
+            );
+        } else {
+            let type_tag = self.resolve_type_tag_for_type(target_unwrapped);
+            let src_is_unsigned = if src_unwrapped.is_unsigned_integer()
+                || matches!(src_unwrapped, Type::Primitive(PrimitiveKind::Char))
+            {
+                1
+            } else {
+                0
+            };
+            self.emit_instruction(
+                Instruction::format_a(OpCode::CastCheck, type_tag, dst, src, src_is_unsigned),
+                Some(span),
+            );
+        }
+        Ok(true)
+    }
+
+    pub(super) fn convert_temp_if_numeric_differs(
+        &mut self,
+        reg: u16,
+        src_type: &Type,
+        target_type: &Type,
+        span: Span,
+    ) -> Result<u16, EmissionError> {
+        let src_unwrapped = src_type.unwrap_alias();
+        let target_unwrapped = target_type.unwrap_alias();
+        if src_unwrapped == target_unwrapped
+            || !Self::is_numeric_or_char(src_unwrapped)
+            || !Self::is_numeric_or_char(target_unwrapped)
+        {
+            return Ok(reg);
+        }
+        let same_vm_rep = matches!(
+            (src_unwrapped, target_unwrapped),
+            (
+                Type::Primitive(PrimitiveKind::Int8 | PrimitiveKind::Int16 | PrimitiveKind::Int32),
+                Type::Primitive(PrimitiveKind::Int32)
+            ) | (
+                Type::Primitive(
+                    PrimitiveKind::UInt8 | PrimitiveKind::UInt16 | PrimitiveKind::UInt32
+                ),
+                Type::Primitive(PrimitiveKind::UInt32)
+            ) | (
+                Type::Primitive(PrimitiveKind::Float32),
+                Type::Primitive(PrimitiveKind::Float64)
+            )
+        );
+        if same_vm_rep {
+            return Ok(reg);
+        }
+        let converted_reg = self.allocator.alloc_temp()?;
+        self.emit_numeric_conversion(converted_reg, reg, src_unwrapped, target_unwrapped, span)?;
+        self.allocator.free_temp(reg);
+        Ok(converted_reg)
     }
 
     fn resolve_type_tag_for_type(&self, ty: &Type) -> u8 {

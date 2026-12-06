@@ -882,23 +882,13 @@ impl<'ctx> Emitter<'ctx> {
             let mut evaluated_return_register =
                 self.emit_expression(return_value_expression, None)?;
             let expression_type = self.query_type(return_value_expression.span());
-            if self.function.return_type.is_floating_point()
-                && (expression_type.is_signed_integer() || expression_type.is_unsigned_integer())
-            {
-                let converted_register = self.allocator.alloc_temp()?;
-                self.emit_instruction(
-                    Instruction::format_a(
-                        OpCode::ConvIToF,
-                        0,
-                        converted_register,
-                        evaluated_return_register,
-                        0,
-                    ),
-                    Some(return_stmt.span),
-                );
-                self.allocator.free_temp(evaluated_return_register);
-                evaluated_return_register = converted_register;
-            }
+            let target_return_type = self.function.return_type.clone();
+            evaluated_return_register = self.convert_temp_if_numeric_differs(
+                evaluated_return_register,
+                &expression_type,
+                &target_return_type,
+                return_stmt.span,
+            )?;
             let aliases_local = matches!(
                 return_value_expression,
                 Expression::Identifier { span }
@@ -1036,15 +1026,24 @@ impl<'ctx> Emitter<'ctx> {
 
         if let Some(init) = &var_decl.initializer {
             let init_type = self.query_type(init.span());
-            if var_type.is_floating_point()
-                && (init_type.is_signed_integer() || init_type.is_unsigned_integer())
+            if Self::is_numeric_or_char(&var_type)
+                && Self::is_numeric_or_char(&init_type)
+                && var_type.unwrap_alias() != init_type.unwrap_alias()
             {
                 let temp_reg = self.emit_expression(init, None)?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::ConvIToF, 0, local_reg, temp_reg, 0),
-                    Some(var_decl.span),
-                );
-                self.allocator.free_temp(temp_reg);
+                let converted_reg = self.convert_temp_if_numeric_differs(
+                    temp_reg,
+                    &init_type,
+                    &var_type,
+                    var_decl.span,
+                )?;
+                if converted_reg != local_reg {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::Mov, 0, local_reg, converted_reg, 0),
+                        Some(var_decl.span),
+                    );
+                }
+                self.allocator.free_temp(converted_reg);
             } else {
                 self.emit_expression(init, Some(local_reg))?;
             }

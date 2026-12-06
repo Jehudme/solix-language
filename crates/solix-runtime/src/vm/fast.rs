@@ -3160,9 +3160,10 @@ impl VirtualMachine {
         target_vtable_id: u32,
     ) -> Result<Value, VmTrap> {
         if tag != 0 {
+            let src_is_unsigned = target_vtable_id == 1;
             let is_match = match tag {
-                1..=8 | 12 => matches!(val, Value::I32(_) | Value::I64(_)),
-                9..=10 => matches!(val, Value::F64(_)),
+                1..=8 | 12 => matches!(val, Value::I32(_) | Value::I64(_) | Value::F64(_)),
+                9..=10 => matches!(val, Value::F64(_) | Value::I32(_) | Value::I64(_)),
                 11 => matches!(val, Value::Bool(_)),
                 13 => {
                     if let Value::Ref(target_addr) = val {
@@ -3179,16 +3180,63 @@ impl VirtualMachine {
                 return Err(VmTrap::from_error(invalid_cast_tag_error(val, tag)));
             }
             let converted_value = match (tag, val) {
-                (4 | 8, Value::I32(primitive_number)) => Value::I64(primitive_number as i64),
                 (1, Value::I32(primitive_number)) => Value::I32(primitive_number as i8 as i32),
                 (2, Value::I32(primitive_number)) => Value::I32(primitive_number as i16 as i32),
+                (3, Value::I32(primitive_number)) => Value::I32(primitive_number),
+                (4, Value::I32(primitive_number)) => Value::I64(if src_is_unsigned {
+                    primitive_number as u32 as i64
+                } else {
+                    primitive_number as i64
+                }),
                 (5, Value::I32(primitive_number)) => Value::I32(primitive_number as u8 as i32),
                 (6, Value::I32(primitive_number)) => Value::I32(primitive_number as u16 as i32),
+                (7, Value::I32(primitive_number)) => Value::I32(primitive_number),
+                (8, Value::I32(primitive_number)) => Value::I64(if src_is_unsigned {
+                    primitive_number as u32 as u64 as i64
+                } else {
+                    primitive_number as i64
+                }),
+                (9, Value::I32(primitive_number)) => Value::F64(if src_is_unsigned {
+                    (primitive_number as u32 as f32) as f64
+                } else {
+                    (primitive_number as f32) as f64
+                }),
+                (10, Value::I32(primitive_number)) => Value::F64(if src_is_unsigned {
+                    primitive_number as u32 as f64
+                } else {
+                    primitive_number as f64
+                }),
+                (12, Value::I32(primitive_number)) => Value::I32(primitive_number),
                 (1, Value::I64(primitive_number)) => Value::I32(primitive_number as i8 as i32),
                 (2, Value::I64(primitive_number)) => Value::I32(primitive_number as i16 as i32),
+                (3, Value::I64(primitive_number)) => Value::I32(primitive_number as i32),
+                (4, Value::I64(primitive_number)) => Value::I64(primitive_number),
                 (5, Value::I64(primitive_number)) => Value::I32(primitive_number as u8 as i32),
                 (6, Value::I64(primitive_number)) => Value::I32(primitive_number as u16 as i32),
-                (3 | 7 | 12, Value::I64(primitive_number)) => Value::I32(primitive_number as i32),
+                (7, Value::I64(primitive_number)) => Value::I32(primitive_number as u32 as i32),
+                (8, Value::I64(primitive_number)) => Value::I64(primitive_number),
+                (9, Value::I64(primitive_number)) => Value::F64(if src_is_unsigned {
+                    (primitive_number as u64 as f32) as f64
+                } else {
+                    (primitive_number as f32) as f64
+                }),
+                (10, Value::I64(primitive_number)) => Value::F64(if src_is_unsigned {
+                    primitive_number as u64 as f64
+                } else {
+                    primitive_number as f64
+                }),
+                (12, Value::I64(primitive_number)) => Value::I32(primitive_number as u32 as i32),
+                (1, Value::F64(float_number)) => Value::I32(float_number as i8 as i32),
+                (2, Value::F64(float_number)) => Value::I32(float_number as i16 as i32),
+                (3, Value::F64(float_number)) => Value::I32(float_number as i32),
+                (4, Value::F64(float_number)) => Value::I64(float_number as i64),
+                (5, Value::F64(float_number)) => Value::I32(float_number as u8 as i32),
+                (6, Value::F64(float_number)) => Value::I32(float_number as u16 as i32),
+                (7, Value::F64(float_number)) => Value::I32(float_number as u32 as i32),
+                (8, Value::F64(float_number)) => Value::I64(float_number as u64 as i64),
+                (9, Value::F64(float_number)) => Value::F64((float_number as f32) as f64),
+                (10, Value::F64(float_number)) => Value::F64(float_number),
+                (12, Value::F64(float_number)) => Value::I32(float_number as u32 as i32),
                 _ => val,
             };
             return Ok(converted_value);

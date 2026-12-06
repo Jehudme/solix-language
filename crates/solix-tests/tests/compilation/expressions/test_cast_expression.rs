@@ -100,3 +100,108 @@ fn test_case_4_4_cast_expression_with_non_type_identifier() {
     "#;
     assert_compile_error(code, "E0193");
 }
+
+#[test]
+fn test_issue_464_full_10x10_numeric_cast_and_widening_matrix() {
+    let types = [
+        ("int8", "i8"),
+        ("int16", "i16"),
+        ("int32", "i32"),
+        ("int64", "i64"),
+        ("uint8", "u8"),
+        ("uint16", "u16"),
+        ("uint32", "u32"),
+        ("uint64", "u64"),
+        ("float32", "f32"),
+        ("float64", "f64"),
+    ];
+
+    let mut body = String::from(
+        "
+        int8 src_i8 = 7;
+        int16 src_i16 = 7;
+        int32 src_i32 = 7;
+        int64 src_i64 = 7;
+        uint8 src_u8 = 7;
+        uint16 src_u16 = 7;
+        uint32 src_u32 = 7;
+        uint64 src_u64 = 7;
+        float32 src_f32 = 7.0;
+        float64 src_f64 = 7.0;
+        ",
+    );
+
+    for (src_ty, src_tag) in &types {
+        for (dst_ty, dst_tag) in &types {
+            let var_name = format!("cast_{src_tag}_to_{dst_tag}");
+            body.push_str(&format!(
+                "        {dst_ty} {var_name} = ({dst_ty})src_{src_tag};\n"
+            ));
+            if dst_ty.starts_with("float") {
+                body.push_str(&format!("        if ({var_name} != 7.0) return 1;\n"));
+            } else {
+                body.push_str(&format!("        if ({var_name} != 7) return 1;\n"));
+            }
+            let _ = src_ty;
+        }
+    }
+
+    // Also verify automatic lossless widening without explicit casts + float->int runtime casts
+    body.push_str(
+        r#"
+        int16 w_i8_i16 = src_i8;
+        int32 w_i8_i32 = src_i8;
+        int64 w_i8_i64 = src_i8;
+        float32 w_i8_f32 = src_i8;
+        float64 w_i8_f64 = src_i8;
+        int32 w_i16_i32 = src_i16;
+        int64 w_i16_i64 = src_i16;
+        float32 w_i16_f32 = src_i16;
+        float64 w_i16_f64 = src_i16;
+        int64 w_i32_i64 = src_i32;
+        float64 w_i32_f64 = src_i32;
+        uint16 w_u8_u16 = src_u8;
+        uint32 w_u8_u32 = src_u8;
+        uint64 w_u8_u64 = src_u8;
+        int16 w_u8_i16 = src_u8;
+        int32 w_u8_i32 = src_u8;
+        int64 w_u8_i64 = src_u8;
+        float32 w_u8_f32 = src_u8;
+        float64 w_u8_f64 = src_u8;
+        uint32 w_u16_u32 = src_u16;
+        uint64 w_u16_u64 = src_u16;
+        int32 w_u16_i32 = src_u16;
+        int64 w_u16_i64 = src_u16;
+        float32 w_u16_f32 = src_u16;
+        float64 w_u16_f64 = src_u16;
+        uint64 w_u32_u64 = src_u32;
+        int64 w_u32_i64 = src_u32;
+        float64 w_u32_f64 = src_u32;
+        float64 w_f32_f64 = src_f32;
+        int64 sum_wide = w_i8_i16 + w_i8_i32 + w_i8_i64 + w_i16_i32 + w_i16_i64 + w_i32_i64
+            + w_u8_u16 + w_u8_u32 + w_u8_u64 + w_u8_i16 + w_u8_i32 + w_u8_i64
+            + w_u16_u32 + w_u16_u64 + w_u16_i32 + w_u16_i64 + w_u32_u64 + w_u32_i64;
+        if (sum_wide != 126) return 2;
+        if (w_i8_f32 + w_i8_f64 + w_i16_f32 + w_i16_f64 + w_i32_f64 + w_u8_f32 + w_u8_f64 + w_u16_f32 + w_u16_f64 + w_u32_f64 + w_f32_f64 != 77.0) return 3;
+
+        uint32 u32_from_f64 = (uint32)16.0;
+        int32 i32_from_f64 = (int32)16.7;
+        if (u32_from_f64 != 16 || i32_from_f64 != 16) return 4;
+        return 0;
+        "#,
+    );
+
+    let program = format!("int32 main() {{\n{body}\n}}");
+    let (res, _) = compile_and_run(&program);
+    assert_eq!(res, Value::I32(0));
+}
+
+#[test]
+fn test_issue_464_lossy_narrowing_without_cast_rejected() {
+    let code = r#"
+        void test(float64 big_val) {
+            int32 narrowed = big_val;
+        }
+    "#;
+    assert_compile_error(code, "E0203");
+}
