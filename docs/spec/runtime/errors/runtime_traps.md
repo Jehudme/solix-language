@@ -66,15 +66,15 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0003` — `DivideByZero`
 
-`RuntimeError::DivideByZero` (exit code `3`) is raised by integer division and modulo instructions when the right-hand divisor operand evaluates to `0`. If enclosed in a `try` block, the exception is catchable through [Stack Unwinding](../memory/unwinding.md); otherwise it terminates execution. Guard divisors against zero before dividing.
+`RuntimeError::DivideByZero` (exit code `3`) is raised by integer division and modulo instructions when the right-hand divisor operand evaluates to `0`. If enclosed in a matching `try` block, `try_catch_trap` converts it into a thrown `solix.core.ArithmeticException` through [Stack Unwinding](../memory/unwinding.md); otherwise it terminates execution with `R0003`. Guard divisors against zero before dividing.
 
 ### `R0004` — `IndexOutOfBounds`
 
-`RuntimeError::IndexOutOfBounds { index, length }` (exit code `4`) triggers when an array, string, or tuple element access—or host register inspection via `VirtualMachine::get_reg` / `set_reg`—attempts to read or write an index `< 0` or `>= length`. Catchable in `try`/`catch`; recover by validating collection bounds against `.length` prior to indexing.
+`RuntimeError::IndexOutOfBounds { index, length }` (exit code `4`) triggers when an array, string, or tuple element access—or host register inspection via `VirtualMachine::get_reg` / `set_reg`—attempts to read or write an index `< 0` or `>= length`. Catchable in `try`/`catch` as `solix.core.IndexOutOfBoundsException`; recover by validating collection bounds against `.length` prior to indexing.
 
 ### `R0005` — `NullReferenceAccess`
 
-`RuntimeError::NullReferenceAccess` (exit code `5`) is raised when bytecode attempts to read/write a field, invoke a virtual/interface method, or index an array/tuple on a `Value::Null` (or address `0`) reference, or when `VirtualMachine::current_frame` / `pop_frame` is called on an empty call stack. Catchable in guest `try`/`catch`; recover by performing null checks before dereferencing nullable references.
+`RuntimeError::NullReferenceAccess` (exit code `5`) is raised when bytecode attempts to read/write a field, invoke a virtual/interface method, or index an array/tuple on a `Value::Null` (or address `0`) reference, or when `VirtualMachine::current_frame` / `pop_frame` is called on an empty call stack. Catchable in guest `try`/`catch` as `solix.core.NullPointerException`; recover by performing null checks before dereferencing nullable references.
 
 ### `R0006` — `InvalidCast`
 
@@ -162,7 +162,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0027` — `ArrayStoreMismatch`
 
-`RuntimeError::ArrayStoreMismatch { assigned_class, array_element_class }` (exit code `27`) triggers during array element store checks when guest code attempts to store an object instance of class `assigned_class` into an `ArrayRef` whose covariant element class `array_element_class` is not a supertype or implemented interface of `assigned_class`. Ensure stored elements are compatible with the array's runtime element type.
+`RuntimeError::ArrayStoreMismatch { assigned_class, array_element_class }` (exit code `27`) triggers during array element store checks when guest code attempts to store an object instance of class `assigned_class` into an `ArrayRef` whose covariant element class `array_element_class` is not a supertype or implemented interface of `assigned_class`. Catchable in `try`/`catch` as `solix.core.ArrayStoreException`; ensure stored elements are compatible with the array's runtime element type.
 
 ---
 
