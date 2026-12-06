@@ -489,14 +489,26 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 type_arguments: Vec::new(),
                             }
                         } else if left_type.is_numeric() && right_type.is_numeric() {
-                            if left_type == Type::Primitive(PrimitiveKind::Float64)
+                            let float32_ty = Type::Primitive(PrimitiveKind::Float32);
+                            let left_is_float_compat_literal =
+                                is_literal_compatible_with_type(left, &float32_ty);
+                            let right_is_float_compat_literal =
+                                is_literal_compatible_with_type(right, &float32_ty);
+                            if (left_type == float32_ty && right_is_float_compat_literal)
+                                || (right_type == float32_ty && left_is_float_compat_literal)
+                            {
+                                if left_type == float32_ty {
+                                    coerce_literal_node_type(self.node_types, right, &float32_ty);
+                                } else {
+                                    coerce_literal_node_type(self.node_types, left, &float32_ty);
+                                }
+                                float32_ty
+                            } else if left_type == Type::Primitive(PrimitiveKind::Float64)
                                 || right_type == Type::Primitive(PrimitiveKind::Float64)
                             {
                                 Type::Primitive(PrimitiveKind::Float64)
-                            } else if left_type == Type::Primitive(PrimitiveKind::Float32)
-                                || right_type == Type::Primitive(PrimitiveKind::Float32)
-                            {
-                                Type::Primitive(PrimitiveKind::Float32)
+                            } else if left_type == float32_ty || right_type == float32_ty {
+                                float32_ty
                             } else if left_type == Type::Primitive(PrimitiveKind::Int64)
                                 || right_type == Type::Primitive(PrimitiveKind::Int64)
                             {
@@ -4573,6 +4585,23 @@ fn is_literal_compatible_with_type(expression: &Expression, target_type: &Type) 
             ),
             _ => false,
         },
+        (
+            Expression::Binary {
+                left,
+                operator:
+                    TokenKind::OperatorPlus
+                    | TokenKind::OperatorMinus
+                    | TokenKind::OperatorMultiply
+                    | TokenKind::OperatorDivide
+                    | TokenKind::OperatorModulo,
+                right,
+                ..
+            },
+            Type::Primitive(PrimitiveKind::Float32 | PrimitiveKind::Float64),
+        ) => {
+            is_literal_compatible_with_type(left, unwrapped_target)
+                && is_literal_compatible_with_type(right, unwrapped_target)
+        }
         (
             Expression::ArrayLiteral { elements, .. },
             Type::Array {

@@ -223,6 +223,7 @@ Control-flow opcodes (`0x50`–`0x53`) manage intra-function jumps and switch di
 | `0xEC` | `SetFieldF64` | `SET_FIELD_F64` | A | Fast-path `float64` store `dst` to `src1 + src2`. |
 | `0xED` | `CallVirtualDirect` | `CALL_VIRTUAL_DIRECT` | Call | Quickened monomorphic virtual call guarded by `MonomorphicCallSite`. |
 | `0xEE` | `GteU64` | `GTE_U64` | A | `dst = Bool(src1 >= src2)` (unsigned 64-bit). |
+| `0xEF` | `ModF64` | `MOD_F64` | A | IEEE-754 `float64` remainder (`src1 % src2`). |
 
 ---
 

@@ -325,6 +325,7 @@ struct IntermediateInstruction {
 fn is_unsigned_comparison_opcode(raw_opcode_value: u8) -> bool {
     (raw_opcode_value >= OpCode::LtU32 as u8 && raw_opcode_value <= OpCode::GtU64 as u8)
         || raw_opcode_value == OpCode::GteU64 as u8
+        || raw_opcode_value == OpCode::ModF64 as u8
 }
 
 /// Optimizes a single compiled function by running scalar replacement, ARC elision,
@@ -482,6 +483,7 @@ fn is_guaranteed_non_heap_write(inst: Instruction, immortal_arrays: &HashSet<u16
             | OpCode::DivI32
             | OpCode::DivI64
             | OpCode::DivF64
+            | OpCode::ModF64
             | OpCode::ModI32
             | OpCode::ModI64
             | OpCode::NegI32
@@ -1685,6 +1687,7 @@ fn cse_expr_for_instruction(
     if raw == OpCode::SubI32 as u8
         || raw == OpCode::SubF64 as u8
         || raw == OpCode::DivF64 as u8
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::Shl as u8
         || raw == OpCode::Shr as u8
     {
@@ -2012,6 +2015,7 @@ fn is_pure_leaf_arith_inst(inst: Instruction, param_count: u16) -> bool {
             | OpCode::LteU64
             | OpCode::GtU64
             | OpCode::GteU64
+            | OpCode::ModF64
             | OpCode::Not
             | OpCode::AddI32Imm
             | OpCode::SubI32Imm

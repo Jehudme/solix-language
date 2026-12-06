@@ -268,6 +268,7 @@ fn decode_branch_target(
 fn is_unsigned_comparison_opcode(raw_opcode_value: u8) -> bool {
     (raw_opcode_value >= OpCode::LtU32 as u8 && raw_opcode_value <= OpCode::GtU64 as u8)
         || raw_opcode_value == OpCode::GteU64 as u8
+        || raw_opcode_value == OpCode::ModF64 as u8
 }
 
 /// Returns `Some(reg)` if `instruction` overwrites a single destination register `reg`.

@@ -655,7 +655,11 @@ fn infer_signature_and_types(
                             return None;
                         }
                     }
-                    OpCode::AddF64 | OpCode::SubF64 | OpCode::MulF64 | OpCode::DivF64 => {
+                    OpCode::AddF64
+                    | OpCode::SubF64
+                    | OpCode::MulF64
+                    | OpCode::DivF64
+                    | OpCode::ModF64 => {
                         if !mark_read(
                             inst.src1(),
                             RegType::F64,
@@ -1563,6 +1567,7 @@ fn infer_next_consumer_type(
             | OpCode::SubF64
             | OpCode::MulF64
             | OpCode::DivF64
+            | OpCode::ModF64
             | OpCode::EqF64
             | OpCode::NeqF64
             | OpCode::LtF64
@@ -1689,6 +1694,7 @@ fn infer_next_consumer_type(
             | OpCode::SubF64
             | OpCode::MulF64
             | OpCode::DivF64
+            | OpCode::ModF64
             | OpCode::NegF64
             | OpCode::AddF64Imm
             | OpCode::SubF64Imm
@@ -2234,6 +2240,15 @@ fn translate_function(
                 let lhs = builder.use_var(vars.get(inst.src1(), RegType::F64));
                 let rhs = builder.use_var(vars.get(inst.src2(), RegType::F64));
                 let res = builder.ins().fdiv(lhs, rhs);
+                builder.def_var(vars.get(inst.dst(), RegType::F64), res);
+            }
+            OpCode::ModF64 => {
+                let lhs = builder.use_var(vars.get(inst.src1(), RegType::F64));
+                let rhs = builder.use_var(vars.get(inst.src2(), RegType::F64));
+                let quotient = builder.ins().fdiv(lhs, rhs);
+                let truncated = builder.ins().trunc(quotient);
+                let product = builder.ins().fmul(truncated, rhs);
+                let res = builder.ins().fsub(lhs, product);
                 builder.def_var(vars.get(inst.dst(), RegType::F64), res);
             }
             OpCode::NegF64 => {
@@ -3815,6 +3830,7 @@ fn is_reg_used_after(
             | OpCode::SubF64
             | OpCode::MulF64
             | OpCode::DivF64
+            | OpCode::ModF64
             | OpCode::EqI32
             | OpCode::NeqI32
             | OpCode::LtI32

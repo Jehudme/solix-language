@@ -758,6 +758,7 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
     const OP_SUB_F64: u8 = OpCode::SubF64 as u8;
     const OP_MUL_F64: u8 = OpCode::MulF64 as u8;
     const OP_DIV_F64: u8 = OpCode::DivF64 as u8;
+    const OP_MOD_F64: u8 = OpCode::ModF64 as u8;
     const OP_NEG_F64: u8 = OpCode::NegF64 as u8;
     const OP_MUL_ADD_F64: u8 = OpCode::MulAddF64 as u8;
 
@@ -1475,6 +1476,17 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
                     if let (Value::F64(lhs), Value::F64(rhs)) = (*left_ref, *right_ref) {
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::F64(lhs / rhs);
+                        }
+                    } else {
+                        return Err(f64_pair_type_mismatch_error(left_ref, right_ref));
+                    }
+                }
+                OP_MOD_F64 => {
+                    let left_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
+                    let right_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
+                    if let (Value::F64(lhs), Value::F64(rhs)) = (*left_ref, *right_ref) {
+                        unsafe {
+                            *reg_base.add(inst.dst() as usize) = Value::F64(lhs % rhs);
                         }
                     } else {
                         return Err(f64_pair_type_mismatch_error(left_ref, right_ref));
@@ -4306,6 +4318,21 @@ impl VirtualMachine {
                             unsafe {
                                 *reg_base.add(inst.dst() as usize) =
                                     Value::F64(left_val / right_val);
+                            }
+                        } else {
+                            return Err(f64_pair_type_mismatch_error(left_ref, right_ref));
+                        }
+                    }
+
+                    OpCode::ModF64 => {
+                        let left_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
+                        let right_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
+                        if let (Value::F64(left_val), Value::F64(right_val)) =
+                            (*left_ref, *right_ref)
+                        {
+                            unsafe {
+                                *reg_base.add(inst.dst() as usize) =
+                                    Value::F64(left_val % right_val);
                             }
                         } else {
                             return Err(f64_pair_type_mismatch_error(left_ref, right_ref));

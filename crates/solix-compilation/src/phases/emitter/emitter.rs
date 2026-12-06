@@ -2663,7 +2663,9 @@ impl<'ctx> Emitter<'ctx> {
                 }
             }
             TokenKind::OperatorModuloAssign => {
-                if is_i64 {
+                if is_floating {
+                    OpCode::ModF64
+                } else if is_i64 {
                     OpCode::ModI64
                 } else {
                     OpCode::ModI32
@@ -2680,6 +2682,7 @@ impl<'ctx> Emitter<'ctx> {
                 TokenKind::OperatorMinus => OpCode::SubF64,
                 TokenKind::OperatorMultiply => OpCode::MulF64,
                 TokenKind::OperatorDivide => OpCode::DivF64,
+                TokenKind::OperatorModulo => OpCode::ModF64,
                 TokenKind::OperatorEqual => OpCode::EqF64,
                 TokenKind::OperatorNotEqual => OpCode::NeqF64,
                 TokenKind::OperatorLessThan => OpCode::LtF64,
@@ -2809,6 +2812,9 @@ impl<'ctx> Emitter<'ctx> {
                     Some(span),
                 );
                 self.allocator.free_temp(r_op);
+            }
+            TokenKind::OperatorPlus => {
+                self.emit_expression(operand, Some(dst))?;
             }
             TokenKind::OperatorMinus => {
                 let negated_literal_int = match operand {

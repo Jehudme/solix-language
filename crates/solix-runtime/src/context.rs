@@ -1903,6 +1903,7 @@ fn mark_scalar_for_loops(instructions: &mut [Instruction]) {
                 || raw == OpCode::SubF64 as u8
                 || raw == OpCode::MulF64 as u8
                 || raw == OpCode::DivF64 as u8
+                || raw == OpCode::ModF64 as u8
                 || raw == OpCode::NegF64 as u8
                 || raw == OpCode::MulAddF64 as u8;
             if is_pure_alu {
