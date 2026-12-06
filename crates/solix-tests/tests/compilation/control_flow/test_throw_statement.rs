@@ -132,3 +132,48 @@ fn test_throw_null_wrapped_in_null_reference_exception_at_runtime() {
     let (execution_result, _) = compile_and_run(source_code);
     assert_eq!(execution_result, Value::I32(42));
 }
+
+#[test]
+fn test_issue_468_builtin_prelude_exceptions_without_solixlib() {
+    let source_code = r#"
+        int32 main() {
+            int32 score = 0;
+
+            try {
+                throw new Exception("base error");
+            } catch (Exception exc) {
+                if (exc.get_message() == "base error") {
+                    score += 1;
+                }
+            }
+
+            try {
+                throw new ArithmeticException("div zero");
+            } catch (ArithmeticException arith) {
+                if (arith.get_message() == "div zero") {
+                    score += 10;
+                }
+            }
+
+            try {
+                throw new NullPointerException("null ref");
+            } catch (RuntimeException rt) {
+                if (rt.get_message() == "null ref") {
+                    score += 100;
+                }
+            }
+
+            try {
+                throw new IndexOutOfBoundsException("oob", 5, 0, 3);
+            } catch (IndexOutOfBoundsException oob) {
+                if (oob.requested_index == 5 && oob.upper_bound == 3) {
+                    score += 1000;
+                }
+            }
+
+            return score;
+        }
+    "#;
+    let (execution_result, _) = compile_and_run(source_code);
+    assert_eq!(execution_result, Value::I32(1111));
+}

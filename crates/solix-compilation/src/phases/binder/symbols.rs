@@ -430,6 +430,24 @@ impl SymbolTable {
             }
         }
 
+        // 7. Built-in compiler prelude fallback for core exception types
+        if matches!(
+            identifier,
+            "Exception"
+                | "RuntimeException"
+                | "ArithmeticException"
+                | "NullPointerException"
+                | "IndexOutOfBoundsException"
+                | "InvalidCastException"
+                | "ArrayStoreException"
+                | "OutOfMemoryException"
+                | "StackOverflowError"
+                | "AssertionError"
+        ) && let Some(symbol_id) = self.lookup_global(&format!("solix::core::{identifier}"))
+        {
+            return Some(symbol_id);
+        }
+
         None
     }
 
