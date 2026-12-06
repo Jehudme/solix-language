@@ -614,6 +614,21 @@ impl<'ctx> Emitter<'ctx> {
                     } else {
                         Ok(local_reg)
                     }
+                } else if let Some(r_this) = self.allocator.lookup_local("this")
+                    && let Some((offset, field_tag, is_weak)) = self.resolve_this_field_info(&name)
+                {
+                    let weak_flag = if is_weak {
+                        solix_common::bytecode::instruction::FLAG_WEAK
+                    } else {
+                        0
+                    };
+                    let flags = (field_tag << 1) | weak_flag;
+                    let dst = self.resolve_dst(target_reg)?;
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::GetField, flags, dst, r_this, offset),
+                        Some(*span),
+                    );
+                    Ok(dst)
                 } else if let Some(&func_id) = self.function_ids.and_then(|ids| ids.get(&name)) {
                     // Top-level or static function referenced as a first-class function pointer
                     let dst = self.resolve_dst(target_reg)?;
@@ -622,10 +637,7 @@ impl<'ctx> Emitter<'ctx> {
                         Some(*span),
                     );
                     Ok(dst)
-                } else if let Some(slot) = self
-                    .static_layout
-                    .and_then(|layout| layout.lookup_slot(&name))
-                {
+                } else if let Some(slot) = self.resolve_static_slot(&name) {
                     let dst = self.resolve_dst(target_reg)?;
                     self.emit_instruction(
                         Instruction::format_b(OpCode::GetStatic, 0, dst, slot),
@@ -3472,9 +3484,8 @@ impl<'ctx> Emitter<'ctx> {
                         Some(span),
                     );
                 }
-            } else if let Some(slot) = self
-                .static_layout
-                .and_then(|layout| layout.lookup_slot(&name))
+            } else if let Some(r_this) = self.allocator.lookup_local("this")
+                && let Some((offset, field_tag, is_weak)) = self.resolve_this_field_info(&name)
             {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
@@ -3489,6 +3500,78 @@ impl<'ctx> Emitter<'ctx> {
                     );
                     self.allocator.free_temp(r_val);
                     r_val = converted_reg;
+                }
+                let weak_flag = if is_weak {
+                    solix_common::bytecode::instruction::FLAG_WEAK
+                } else {
+                    0
+                };
+                let flags = (field_tag << 1) | weak_flag;
+                if !matches!(operator, TokenKind::OperatorAssign) {
+                    let r_cur = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::GetField, flags, r_cur, r_this, offset),
+                        Some(span),
+                    );
+                    let op = self.select_compound_opcode(operator, &target_type);
+                    let r_calc = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_cur);
+                    self.allocator.free_temp(r_val);
+                    r_val = r_calc;
+                }
+                let set_flags = if is_weak {
+                    solix_common::bytecode::instruction::FLAG_WEAK
+                } else {
+                    0
+                };
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::SetField, set_flags, r_val, r_this, offset),
+                    Some(span),
+                );
+                if let Some(dst_reg) = dst
+                    && dst_reg != r_val
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                        Some(span),
+                    );
+                }
+                self.allocator.free_temp(r_val);
+                return Ok(());
+            } else if let Some(slot) = self.resolve_static_slot(&name) {
+                let mut r_val = self.emit_expression(value, None)?;
+                let value_type = self.query_type(value.span());
+                let target_type = self.query_type(target.span());
+                if target_type.is_floating_point()
+                    && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                {
+                    let converted_reg = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_val);
+                    r_val = converted_reg;
+                }
+                if !matches!(operator, TokenKind::OperatorAssign) {
+                    let r_cur = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_b(OpCode::GetStatic, 0, r_cur, slot),
+                        Some(span),
+                    );
+                    let op = self.select_compound_opcode(operator, &target_type);
+                    let r_calc = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_cur);
+                    self.allocator.free_temp(r_val);
+                    r_val = r_calc;
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStatic, 0, r_val, slot),
@@ -3920,6 +4003,48 @@ impl<'ctx> Emitter<'ctx> {
             }
         }
         8
+    }
+
+    fn resolve_this_field_info(&self, field_name: &str) -> Option<(u16, u8, bool)> {
+        let cls = self.enclosing_class.as_ref()?;
+        let base_cls = cls.split('<').next().unwrap_or(cls);
+        let simple = base_cls.rsplit(['.', ':']).next().unwrap_or(base_cls);
+        let layouts = self.class_layouts?;
+        let layout = layouts
+            .get(cls)
+            .or_else(|| layouts.get(base_cls))
+            .or_else(|| layouts.get(simple))?;
+        let &offset = layout.field_offsets.get(field_name)?;
+        let tag = layout.field_types.get(&offset).copied().unwrap_or(8);
+        let is_weak = layout.weak_field_offsets.contains(&offset);
+        Some((offset as u16, tag, is_weak))
+    }
+
+    fn resolve_static_slot(&self, name: &str) -> Option<u32> {
+        let layout = self.static_layout?;
+        if let Some(ref cls) = self.enclosing_class {
+            let base_cls = cls.split('<').next().unwrap_or(cls);
+            let simple = base_cls.rsplit(['.', ':']).next().unwrap_or(base_cls);
+            if let Some(slot) = layout
+                .lookup_slot(&format!("{cls}::{name}"))
+                .or_else(|| layout.lookup_slot(&format!("{base_cls}::{name}")))
+                .or_else(|| layout.lookup_slot(&format!("{simple}::{name}")))
+            {
+                return Some(slot);
+            }
+        }
+        if let Some(ref pkg) = self.package_prefix
+            && !pkg.is_empty()
+            && let Some(slot) = layout.lookup_slot(&format!("{pkg}::{name}"))
+        {
+            return Some(slot);
+        }
+        if let Some(aliased) = self.import_aliases.and_then(|aliases| aliases.get(name))
+            && let Some(slot) = layout.lookup_slot(aliased)
+        {
+            return Some(slot);
+        }
+        layout.lookup_slot(name)
     }
 
     fn is_weak_field(&self, object_span: Span, member_name: &str) -> bool {

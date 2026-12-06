@@ -358,3 +358,44 @@ fn test_issue_392_missing_entrypoint_fails_with_entry_point_not_found_r0008() {
         "Expected EntryPointNotFound for Main::main, got: {err:?}"
     );
 }
+
+#[test]
+fn test_issue_459_unresolved_get_static_global_reports_symbol_name() {
+    use solix_runtime::exceptions::RuntimeErrorCode;
+
+    let mut binary = BinaryProgram::new();
+    let idx = u32::from(
+        binary
+            .constant_pool
+            .add_string("missing::global::var")
+            .expect("add string"),
+    );
+    let mut main_fn = CompiledFunction::new("Main::main", 0, 0, 2);
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::GetStaticGlobal, 0, 0, idx));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    binary.functions.push(main_fn);
+    binary.entry_point_id = Some(0);
+
+    let options = RuntimeOptions::new().with_binary(binary);
+    let context = RuntimeContext::new(options).expect("RuntimeContext loads binary");
+    let mut vm = VirtualMachine::new(context);
+
+    let err = vm
+        .run()
+        .expect_err("Unresolved GetStaticGlobal must fail cleanly");
+    assert_eq!(err.error_code(), RuntimeErrorCode::InvalidStaticOffset);
+    assert_eq!(err.error_code().code_str(), "R0012");
+    let message = err.to_string();
+    assert!(
+        message.contains("missing::global::var"),
+        "Expected unresolved symbol name in error message, got: {message}"
+    );
+    assert!(
+        !message.contains("invalid static slot offset"),
+        "Must not report constant-pool index as static slot offset: {message}"
+    );
+}

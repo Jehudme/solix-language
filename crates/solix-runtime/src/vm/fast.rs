@@ -64,6 +64,14 @@ impl VmTrap {
 
     #[cold]
     #[inline(never)]
+    pub(crate) fn unresolved_static_symbol(symbol: &str) -> Self {
+        Self(Box::new(RuntimeError::UnresolvedStaticSymbol {
+            symbol: symbol.to_string(),
+        }))
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(crate) fn index_out_of_bounds(index: i64, length: usize) -> Self {
         Self(Box::new(RuntimeError::IndexOutOfBounds { index, length }))
     }
@@ -2922,9 +2930,9 @@ impl VirtualMachine {
         let pool_idx = inst.imm32() as usize;
         let resolved_slot = {
             let sym_str = self.resolve_constant_pool_symbol(binary_id, pool_idx)?;
-            self.context.resolve_static_slot(sym_str).ok_or_else(|| {
-                VmTrap::invalid_static_offset(pool_idx as u32, self.static_slots.len() as u32)
-            })?
+            self.context
+                .resolve_static_slot(sym_str)
+                .ok_or_else(|| VmTrap::unresolved_static_symbol(sym_str))?
         };
         let quickened =
             Instruction::format_b(OpCode::GetStaticDirect, 0, inst.dst(), resolved_slot);
@@ -2948,9 +2956,9 @@ impl VirtualMachine {
         let pool_idx = inst.imm32() as usize;
         let resolved_slot = {
             let sym_str = self.resolve_constant_pool_symbol(binary_id, pool_idx)?;
-            self.context.resolve_static_slot(sym_str).ok_or_else(|| {
-                VmTrap::invalid_static_offset(pool_idx as u32, self.static_slots.len() as u32)
-            })?
+            self.context
+                .resolve_static_slot(sym_str)
+                .ok_or_else(|| VmTrap::unresolved_static_symbol(sym_str))?
         };
         let quickened =
             Instruction::format_b(OpCode::SetStaticDirect, 0, inst.dst(), resolved_slot);

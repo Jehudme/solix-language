@@ -102,7 +102,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0012` — `InvalidStaticOffset`
 
-`RuntimeError::InvalidStaticOffset { offset, total_static }` (exit code `12`) is raised by `GetStatic`, `SetStatic`, or `VirtualMachine::get_static` / `set_static` when `offset >= total_static`. Ensure all modules are linked into the same `RuntimeContext` so static slot relocation assigns valid global offsets.
+`RuntimeError::InvalidStaticOffset { offset, total_static }` (exit code `12`) is raised by `GetStatic`, `SetStatic`, or `VirtualMachine::get_static` / `set_static` when `offset >= total_static`. When dynamic static resolution (`GetStaticGlobal` / `SetStaticGlobal`) cannot find a symbol in `RuntimeContext`, `RuntimeError::UnresolvedStaticSymbol { symbol }` (also exit code `12`) is raised with the unresolved symbol name. Ensure all modules are linked into the same `RuntimeContext` so static slot relocation assigns valid global offsets.
 
 ### `R0013` — `BinaryLoadError`
 

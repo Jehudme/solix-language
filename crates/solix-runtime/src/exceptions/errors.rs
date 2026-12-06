@@ -64,6 +64,10 @@ pub enum RuntimeError {
     #[error("invalid static slot offset {offset} (total static partition size {total_static})")]
     InvalidStaticOffset { offset: u32, total_static: u32 },
 
+    /// Global static symbol could not be resolved in loaded binaries.
+    #[error("unresolved static symbol '{symbol}' in loaded binaries")]
+    UnresolvedStaticSymbol { symbol: String },
+
     /// Binary parsing or loading failure.
     #[error("binary load error: {reason}")]
     BinaryLoadError { reason: String },
@@ -287,7 +291,9 @@ impl RuntimeError {
             Self::InvalidOpCode { .. } => RuntimeErrorCode::InvalidOpCode,
             Self::InvalidFieldOffset { .. } => RuntimeErrorCode::InvalidFieldOffset,
             Self::InvalidVTableAccess { .. } => RuntimeErrorCode::InvalidCast,
-            Self::InvalidStaticOffset { .. } => RuntimeErrorCode::InvalidStaticOffset,
+            Self::InvalidStaticOffset { .. } | Self::UnresolvedStaticSymbol { .. } => {
+                RuntimeErrorCode::InvalidStaticOffset
+            }
             Self::BinaryLoadError { .. } => RuntimeErrorCode::BinaryLoadError,
             Self::Exit { code } => {
                 if *code == 0 {

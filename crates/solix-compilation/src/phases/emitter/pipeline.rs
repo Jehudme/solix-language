@@ -357,6 +357,9 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 let parts: Vec<&str> = decl.symbol.split("::").collect();
                 let class_field = format!("{}::{}", parts[parts.len() - 2], parts[parts.len() - 1]);
                 static_layout.alias_slot(class_field, slot);
+                if decl.is_top_level {
+                    static_layout.alias_slot(short_suffix, slot);
+                }
             } else {
                 static_layout.alias_slot(short_suffix, slot);
             }
@@ -1455,6 +1458,7 @@ fn collect_static_declarations(
                             symbol: full_sym,
                             span: field.span,
                             initializer: field.initializer.clone(),
+                            is_top_level: false,
                         });
                     }
                 }
@@ -1469,6 +1473,7 @@ fn collect_static_declarations(
                     symbol: full_sym,
                     span: field.span,
                     initializer: field.initializer.clone(),
+                    is_top_level: true,
                 });
             }
             _ => {}

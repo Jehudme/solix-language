@@ -33,6 +33,7 @@ fn test_synthesize_module_init_sequence() {
             span: make_span(10, 13),
             value: LiteralValue::Int(100),
         }),
+        is_top_level: false,
     };
 
     // 2. limit = 200
@@ -43,6 +44,7 @@ fn test_synthesize_module_init_sequence() {
             span: make_span(35, 38),
             value: LiteralValue::Int(200),
         }),
+        is_top_level: false,
     };
 
     let variables = vec![decl_count, decl_limit];
