@@ -243,3 +243,64 @@ fn test_case_48_12_unbound_type_parameter_identifier() {
     "#;
     assert_compile_error(code, "E0201");
 }
+
+#[test]
+fn test_issue_461_unparameterized_generic_static_call_return_inference() {
+    let code = r#"
+        package app::demo;
+
+        public class Entity {
+            public int32 id;
+            public Entity(int32 id) {
+                this.id = id;
+            }
+        }
+
+        public class MiniOptional<T> {
+            private T value;
+            private bool present;
+
+            private MiniOptional(T value, bool present) {
+                this.value = value;
+                this.present = present;
+            }
+
+            public static MiniOptional<T> empty() {
+                return new MiniOptional<T>(null, false);
+            }
+
+            public static MiniOptional<T> of(T value) {
+                return new MiniOptional<T>(value, true);
+            }
+
+            public bool is_present() {
+                return this.present;
+            }
+        }
+
+        public class MiniList<T> {
+            private T[] items;
+
+            public MiniList() {
+                this.items = new T[0];
+            }
+
+            public MiniOptional<T> first() {
+                if (this.items.length == 0) {
+                    return MiniOptional::empty();
+                }
+                return MiniOptional::of(this.items[0]);
+            }
+        }
+
+        public class Main {
+            public static int32 main() {
+                MiniList<Entity> entities = new MiniList<Entity>();
+                MiniOptional<Entity> opt = entities.first();
+                return opt.is_present() ? 1 : 42;
+            }
+        }
+    "#;
+    let (execution_result, _) = compile_and_run(code);
+    assert_eq!(execution_result, Value::I32(42));
+}

@@ -289,7 +289,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
         {
             return target_type.clone();
         }
-        let evaluated_type = match expression {
+        let mut evaluated_type = match expression {
             Expression::Lambda {
                 captures,
                 parameters,
@@ -301,6 +301,18 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             }
             _ => self.evaluate_expression_type_internal(expression),
         };
+        if let Some(target_type) = expected_type {
+            let mut unbound_generics = Vec::new();
+            Self::collect_generic_params(&evaluated_type, &mut unbound_generics);
+            if !unbound_generics.is_empty() {
+                let mut substitutions = HashMap::new();
+                if Self::deduce_template_argument(&evaluated_type, target_type, &mut substitutions)
+                    && !substitutions.is_empty()
+                {
+                    evaluated_type = Self::substitute_type(&evaluated_type, &substitutions);
+                }
+            }
+        }
         self.node_types.insert(span, evaluated_type.clone());
         evaluated_type
     }
@@ -2597,9 +2609,13 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     type_arguments: concrete_type_arguments,
                 } = concrete_type
                 {
-                    if pattern_symbol_name.replace('.', "::")
-                        != concrete_symbol_name.replace('.', "::")
-                        || pattern_type_arguments.len() != concrete_type_arguments.len()
+                    let pattern_norm = pattern_symbol_name.replace('.', "::");
+                    let concrete_norm = concrete_symbol_name.replace('.', "::");
+                    let names_match = pattern_norm == concrete_norm
+                        || ((!pattern_norm.contains("::") || !concrete_norm.contains("::"))
+                            && pattern_norm.rsplit("::").next()
+                                == concrete_norm.rsplit("::").next());
+                    if !names_match || pattern_type_arguments.len() != concrete_type_arguments.len()
                     {
                         return false;
                     }
@@ -2628,9 +2644,13 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     type_arguments: concrete_type_arguments,
                 } = concrete_type
                 {
-                    if pattern_symbol_name.replace('.', "::")
-                        != concrete_symbol_name.replace('.', "::")
-                        || pattern_type_arguments.len() != concrete_type_arguments.len()
+                    let pattern_norm = pattern_symbol_name.replace('.', "::");
+                    let concrete_norm = concrete_symbol_name.replace('.', "::");
+                    let names_match = pattern_norm == concrete_norm
+                        || ((!pattern_norm.contains("::") || !concrete_norm.contains("::"))
+                            && pattern_norm.rsplit("::").next()
+                                == concrete_norm.rsplit("::").next());
+                    if !names_match || pattern_type_arguments.len() != concrete_type_arguments.len()
                     {
                         return false;
                     }
