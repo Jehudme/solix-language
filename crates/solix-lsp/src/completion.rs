@@ -275,6 +275,7 @@ pub fn completions(
                     snapshot,
                     &receiver_expr,
                     &partial_member_prefix,
+                    offset,
                     &mut items,
                 );
             }
@@ -566,11 +567,18 @@ fn handle_dot_completion(
                     },
                 };
 
+                let cursor_offset = position_to_byte_offset(&snapshot.source_text, position);
                 for member_id in &symbol.members {
                     if let Some(member) = semantic_snapshot.symbol_table.get_symbol(*member_id)
                         && (member.is_static || member.is_const)
-                        && member.name != "constructor"
-                        && !member.name.starts_with('~')
+                        && !is_internal_compiler_symbol(&member.name)
+                        && is_member_accessible(
+                            snapshot,
+                            &semantic_snapshot.symbol_table,
+                            symbol,
+                            member,
+                            cursor_offset,
+                        )
                     {
                         let mut item = make_symbol_completion_item(snapshot, member);
                         item.additional_text_edits = Some(vec![TextEdit {
@@ -612,11 +620,18 @@ fn handle_dot_completion(
                         || symbol.fully_qualified_name == *class_target)
                 {
                     // Direct class members
+                    let cursor_offset = position_to_byte_offset(&snapshot.source_text, position);
                     for member_id in &symbol.members {
                         if let Some(member) = semantic_snapshot.symbol_table.get_symbol(*member_id)
                             && !member.is_static
-                            && member.name != "constructor"
-                            && !member.name.starts_with('~')
+                            && !is_internal_compiler_symbol(&member.name)
+                            && is_member_accessible(
+                                snapshot,
+                                &semantic_snapshot.symbol_table,
+                                symbol,
+                                member,
+                                cursor_offset,
+                            )
                         {
                             let mut item = make_symbol_completion_item(snapshot, member);
                             item.sort_text = Some(format!("0_{}", member.name));
@@ -641,9 +656,15 @@ fn handle_dot_completion(
                                 if let Some(member) =
                                     semantic_snapshot.symbol_table.get_symbol(*member_id)
                                     && !member.is_static
-                                    && member.name != "constructor"
-                                    && !member.name.starts_with('~')
+                                    && !is_internal_compiler_symbol(&member.name)
                                     && !direct_member_names.contains(&member.name)
+                                    && is_member_accessible(
+                                        snapshot,
+                                        &semantic_snapshot.symbol_table,
+                                        parent_class_entry,
+                                        member,
+                                        cursor_offset,
+                                    )
                                 {
                                     let mut item = make_symbol_completion_item(snapshot, member);
                                     item.sort_text = Some(format!("1_{}", member.name));
@@ -708,6 +729,7 @@ fn handle_scope_resolution_completion(
     snapshot: &AnalysisSnapshot,
     receiver_expr: &str,
     partial_member_prefix: &str,
+    cursor_offset: usize,
     items: &mut Vec<CompletionItem>,
 ) {
     let semantic = match snapshot.last_good_semantic.as_ref() {
@@ -724,8 +746,14 @@ fn handle_scope_resolution_completion(
             for member_id in &symbol.members {
                 if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
                     && (member.is_static || member.is_const)
-                    && member.name != "constructor"
-                    && !member.name.starts_with('~')
+                    && !is_internal_compiler_symbol(&member.name)
+                    && is_member_accessible(
+                        snapshot,
+                        &semantic.symbol_table,
+                        symbol,
+                        member,
+                        cursor_offset,
+                    )
                 {
                     let mut item = make_symbol_completion_item(snapshot, member);
                     item.sort_text = Some(format!("0_{}", member.name));
@@ -826,17 +854,144 @@ fn handle_scope_resolution_completion(
     }
 }
 
+fn is_internal_compiler_symbol(symbol_name: &str) -> bool {
+    symbol_name == "constructor"
+        || symbol_name.starts_with('~')
+        || symbol_name.starts_with('@')
+        || symbol_name.starts_with("operator")
+}
+
+fn is_member_accessible(
+    snapshot: &AnalysisSnapshot,
+    symbol_table: &solix_compilation::phases::binder::symbols::SymbolTable,
+    owner_class: &SymbolEntry,
+    member: &SymbolEntry,
+    cursor_offset: usize,
+) -> bool {
+    if member.is_public() {
+        return true;
+    }
+
+    let cursor_u32 = cursor_offset as u32;
+    let in_owner_class = owner_class.source_id == snapshot.source_id
+        && owner_class.span.end > owner_class.span.start
+        && cursor_u32 >= owner_class.span.start
+        && cursor_u32 <= owner_class.span.end;
+
+    if member.is_private() {
+        return in_owner_class;
+    }
+
+    if member.is_protected() {
+        if in_owner_class {
+            return true;
+        }
+        for candidate in &symbol_table.symbols {
+            if candidate.source_id == snapshot.source_id
+                && matches!(candidate.symbol_type, Type::Class { .. })
+                && candidate.span.end > candidate.span.start
+                && cursor_u32 >= candidate.span.start
+                && cursor_u32 <= candidate.span.end
+            {
+                let mut parent_cursor = candidate.parent_symbol;
+                let mut visited = std::collections::HashSet::new();
+                while let Some(parent_id) = parent_cursor {
+                    if parent_id == owner_class.id {
+                        return true;
+                    }
+                    if !visited.insert(parent_id) {
+                        break;
+                    }
+                    parent_cursor = symbol_table
+                        .get_symbol(parent_id)
+                        .and_then(|entry| entry.parent_symbol);
+                }
+            }
+        }
+        return false;
+    }
+
+    owner_class.source_id == snapshot.source_id
+}
+
+fn find_enclosing_callable_span(
+    program_ast: &solix_compilation::phases::parser::statements::ProgramAst,
+    target_offset: u32,
+) -> Option<solix_common::Span> {
+    let mut best_span: Option<solix_common::Span> = None;
+
+    let mut consider_span = |candidate: solix_common::Span| {
+        if candidate.end > candidate.start
+            && target_offset >= candidate.start
+            && target_offset <= candidate.end
+        {
+            let is_narrower = best_span.is_none_or(|current| {
+                (candidate.end - candidate.start) < (current.end - current.start)
+            });
+            if is_narrower {
+                best_span = Some(candidate);
+            }
+        }
+    };
+
+    for declaration in &program_ast.declarations {
+        match declaration {
+            Declaration::Method(method_decl) => consider_span(method_decl.span),
+            Declaration::Constructor(ctor_decl) => consider_span(ctor_decl.span),
+            Declaration::Destructor(dtor_decl) => consider_span(dtor_decl.span),
+            Declaration::Operator(op_decl) => consider_span(op_decl.span),
+            Declaration::Class(class_decl) => {
+                for member in &class_decl.members {
+                    match member {
+                        solix_compilation::phases::parser::statements::declarations::ClassMember::Method(method_decl) => {
+                            consider_span(method_decl.span);
+                        }
+                        solix_compilation::phases::parser::statements::declarations::ClassMember::Constructor(ctor_decl) => {
+                            consider_span(ctor_decl.span);
+                        }
+                        solix_compilation::phases::parser::statements::declarations::ClassMember::Destructor(dtor_decl) => {
+                            consider_span(dtor_decl.span);
+                        }
+                        solix_compilation::phases::parser::statements::declarations::ClassMember::Operator(op_decl) => {
+                            consider_span(op_decl.span);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    best_span
+}
+
 fn is_symbol_valid_in_bare_completion(
     symbol: &SymbolEntry,
     snapshot: &AnalysisSnapshot,
     symbol_table: &solix_compilation::phases::binder::symbols::SymbolTable,
     cursor_offset: usize,
 ) -> bool {
-    if symbol.name == "constructor"
-        || symbol.name.starts_with('~')
-        || symbol.name.starts_with("operator")
-    {
+    if is_internal_compiler_symbol(&symbol.name) {
         return false;
+    }
+
+    if symbol.source_id == snapshot.source_id
+        && let Some(program_ast) = &snapshot.ast
+        && let Some(symbol_callable) = find_enclosing_callable_span(program_ast, symbol.span.start)
+    {
+        let is_class_member = symbol
+            .parent_symbol
+            .and_then(|parent_id| symbol_table.get_symbol(parent_id))
+            .is_some_and(|parent_entry| parent_entry.members.contains(&symbol.id));
+        let is_callable_decl = symbol.span.start == symbol_callable.start;
+
+        if symbol.slot_index.is_some() || (!is_class_member && !is_callable_decl) {
+            let cursor_callable = find_enclosing_callable_span(program_ast, cursor_offset as u32);
+            if Some(symbol_callable) != cursor_callable {
+                return false;
+            }
+        }
     }
 
     if let Some(parent_id) = symbol.parent_symbol {

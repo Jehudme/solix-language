@@ -1179,26 +1179,24 @@ fn test_breakout_real_inlay_hints() {
         .unwrap_or_else(|| PathBuf::from("."));
     let breakout_dir = repo_root.join("examples").join("breakout");
     let breakout_main = breakout_dir.join("src").join("main.slx");
-    if !breakout_main.exists() {
-        return;
-    }
+    assert!(
+        breakout_main.exists(),
+        "Expected breakout example at {}",
+        breakout_main.display()
+    );
 
     let canonical_main =
         solix_common::canonicalize_host_path(&breakout_main).unwrap_or(breakout_main);
-    let Ok(uri) = Url::from_file_path(&canonical_main) else {
-        return;
-    };
-    let Ok(source) = std::fs::read_to_string(&canonical_main) else {
-        return;
-    };
+    let uri = Url::from_file_path(&canonical_main)
+        .unwrap_or_else(|()| panic!("Expected file URI for {}", canonical_main.display()));
+    let source = std::fs::read_to_string(&canonical_main)
+        .unwrap_or_else(|err| panic!("Failed to read {}: {err}", canonical_main.display()));
 
     let (_temp_store, solver) = create_hermetic_bundled_solver(&repo_root);
-    if solver.list_packages().is_empty() {
-        eprintln!(
-            "[test] Skipping test_breakout_real_inlay_hints: bundled packages not staged in assets/packages."
-        );
-        return;
-    }
+    assert!(
+        !solver.list_packages().is_empty(),
+        "Expected bundled packages to be staged in crates/solix-toolchain/assets/packages"
+    );
     let workspace = WorkspaceManager::new(Some(breakout_dir), Some(solver));
     let snapshot = workspace.did_open(uri, 1, source);
     let hints = inlay_hints(
@@ -1257,26 +1255,24 @@ fn test_breakout_semantic_tokens_clear_background() {
         .unwrap_or_else(|| PathBuf::from("."));
     let breakout_dir = repo_root.join("examples").join("breakout");
     let breakout_main = breakout_dir.join("src").join("main.slx");
-    if !breakout_main.exists() {
-        return;
-    }
+    assert!(
+        breakout_main.exists(),
+        "Expected breakout example at {}",
+        breakout_main.display()
+    );
 
     let canonical_main =
         solix_common::canonicalize_host_path(&breakout_main).unwrap_or(breakout_main);
-    let Ok(uri) = Url::from_file_path(&canonical_main) else {
-        return;
-    };
-    let Ok(source) = std::fs::read_to_string(&canonical_main) else {
-        return;
-    };
+    let uri = Url::from_file_path(&canonical_main)
+        .unwrap_or_else(|()| panic!("Expected file URI for {}", canonical_main.display()));
+    let source = std::fs::read_to_string(&canonical_main)
+        .unwrap_or_else(|err| panic!("Failed to read {}: {err}", canonical_main.display()));
 
     let (_temp_store, solver) = create_hermetic_bundled_solver(&repo_root);
-    if solver.list_packages().is_empty() {
-        eprintln!(
-            "[test] Skipping test_breakout_semantic_tokens_clear_background: bundled packages not staged in assets/packages."
-        );
-        return;
-    }
+    assert!(
+        !solver.list_packages().is_empty(),
+        "Expected bundled packages to be staged in crates/solix-toolchain/assets/packages"
+    );
     let workspace = WorkspaceManager::new(Some(breakout_dir), Some(solver));
     let snapshot = workspace.did_open(uri, 1, source);
     let result = semantic_tokens_full(&snapshot).expect("Expected full semantic tokens");
@@ -1394,25 +1390,25 @@ fn test_breakout_unimported_solix_collections_list_produces_diagnostic() {
         .unwrap_or_else(|| PathBuf::from("."));
     let breakout_dir = repo_root.join("examples").join("breakout");
     let breakout_main = breakout_dir.join("src").join("main.slx");
-    if !breakout_main.exists() {
-        return;
-    }
+    assert!(
+        breakout_main.exists(),
+        "Expected breakout example at {}",
+        breakout_main.display()
+    );
 
     let canonical_main =
         solix_common::canonicalize_host_path(&breakout_main).unwrap_or(breakout_main);
-    let Ok(uri) = Url::from_file_path(&canonical_main) else {
-        return;
-    };
-    let mut source = std::fs::read_to_string(&canonical_main).unwrap();
+    let uri = Url::from_file_path(&canonical_main)
+        .unwrap_or_else(|()| panic!("Expected file URI for {}", canonical_main.display()));
+    let mut source = std::fs::read_to_string(&canonical_main)
+        .unwrap_or_else(|err| panic!("Failed to read {}: {err}", canonical_main.display()));
     source = format!("import solix.collections.List;\n{source}");
 
     let (_temp_store, solver) = create_hermetic_bundled_solver(&repo_root);
-    if solver.list_packages().is_empty() {
-        eprintln!(
-            "[test] Skipping test_breakout_unimported_solix_collections_list_produces_diagnostic: bundled packages not staged in assets/packages."
-        );
-        return;
-    }
+    assert!(
+        !solver.list_packages().is_empty(),
+        "Expected bundled packages to be staged in crates/solix-toolchain/assets/packages"
+    );
     let workspace = WorkspaceManager::new(Some(breakout_dir), Some(solver));
     let snapshot = workspace.did_open(uri, 1, source);
     let has_cannot_resolve = snapshot.diagnostics.iter().any(|diagnostic| {

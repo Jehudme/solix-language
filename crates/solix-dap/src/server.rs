@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dap::events::{BreakpointEventBody, Event, ExitedEventBody, OutputEventBody, StoppedEventBody};
-use dap::requests::{Command, LaunchRequestArguments, SetBreakpointsArguments};
+use dap::requests::{Command, LaunchRequestArguments, Request, SetBreakpointsArguments};
 use dap::responses::{
     ContinueResponse, DisassembleResponse, EvaluateResponse, ModulesResponse, ResponseBody,
     ScopesResponse, SetBreakpointsResponse, SetExceptionBreakpointsResponse,
@@ -55,39 +55,99 @@ pub fn run_dap_server_blocking(
         tracing::info!("Solix DAP listening on 127.0.0.1:{}", port);
         for stream_result in listener.incoming() {
             let socket_stream = stream_result?;
-            let reader = BufReader::new(socket_stream.try_clone()?);
+            let mut reader = BufReader::new(socket_stream.try_clone()?);
             let writer = BufWriter::new(socket_stream);
-            let mut dap_server = Server::new(reader, writer);
-            handle_client_session(&mut dap_server, is_tcp_terminal_mode)?;
+            let mut dap_server = Server::new(BufReader::new(io::empty()), writer);
+            handle_client_session(&mut reader, &mut dap_server, is_tcp_terminal_mode)?;
         }
     } else {
         let stdin_stream = io::stdin();
-        let reader = BufReader::new(stdin_stream.lock());
+        let mut reader = BufReader::new(stdin_stream.lock());
         let writer = BufWriter::new(io::stdout());
-        let mut dap_server = Server::new(reader, writer);
-        handle_client_session(&mut dap_server, is_tcp_terminal_mode)?;
+        let mut dap_server = Server::new(BufReader::new(io::empty()), writer);
+        handle_client_session(&mut reader, &mut dap_server, is_tcp_terminal_mode)?;
     }
 
     Ok(())
 }
 
-/// Handles a complete DAP client session.
-fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
-    server: &mut Server<ReaderType, WriterType>,
-    is_tcp_terminal_mode: bool,
-) -> anyhow::Result<()> {
-    let async_pause_requested = Arc::new(AtomicBool::new(false));
-    let mut controller = DapController::new(async_pause_requested.clone());
-    let mut reference_manager = VariableReferenceManager::new();
-    let pending_console_outputs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+/// Stateful Debug Adapter Protocol session handler.
+pub struct DapServer {
+    /// Shared flag set by `pause` requests to interrupt VM execution.
+    pub async_pause_requested: Arc<AtomicBool>,
+    /// Execution controller managing breakpoints, stepping, and exception filters.
+    pub controller: DapController,
+    /// Manager for transient variable/scope/object reference IDs.
+    pub reference_manager: VariableReferenceManager,
+    /// Queue of stdout and logpoint messages pending emission as DAP output events.
+    pub pending_console_outputs: Arc<Mutex<Vec<String>>>,
+    /// Active virtual machine instance once `launch` succeeds.
+    pub virtual_machine: Option<VirtualMachine>,
+    /// Whether execution should pause on entry during `configurationDone`.
+    pub stop_on_entry_flag: bool,
+    /// Whether a target program has been successfully launched.
+    pub execution_launched: bool,
+    /// Enclosing project root directory for canonicalizing source paths.
+    pub launch_project_root: Option<PathBuf>,
+    /// Whether the server is running in TCP terminal mode.
+    pub is_tcp_terminal_mode: bool,
+    session_temp_dir: Option<tempfile::TempDir>,
+}
 
-    let mut virtual_machine: Option<VirtualMachine> = None;
-    let mut stop_on_entry_flag = false;
-    let mut execution_launched = false;
-    let mut launch_project_root: Option<PathBuf> = None;
-    let mut _session_temp_dir: Option<tempfile::TempDir> = None;
+impl DapServer {
+    /// Constructs a new `DapServer` session handler.
+    #[must_use]
+    pub fn new(is_tcp_terminal_mode: bool) -> Self {
+        let async_pause_requested = Arc::new(AtomicBool::new(false));
+        let mut controller = DapController::new(async_pause_requested.clone());
+        let pending_console_outputs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_output_queue = pending_console_outputs.clone();
+        controller.logpoint_output_callback = Some(Arc::new(move |message: String| {
+            if let Ok(mut output_guard) = log_output_queue.lock() {
+                output_guard.push(format!("{message}\n"));
+            }
+        }));
 
-    while let Some(request) = server.poll_request()? {
+        Self {
+            async_pause_requested,
+            controller,
+            reference_manager: VariableReferenceManager::new(),
+            pending_console_outputs,
+            virtual_machine: None,
+            stop_on_entry_flag: false,
+            execution_launched: false,
+            launch_project_root: None,
+            is_tcp_terminal_mode,
+            session_temp_dir: None,
+        }
+    }
+
+    /// Dispatches a single DAP request and writes responses/events to `server`.
+    ///
+    /// Returns `Ok(true)` to keep the session active, or `Ok(false)` when `disconnect`
+    /// or `terminate` ends the session.
+    ///
+    /// # Errors
+    /// Returns an error if writing responses/events or executing the VM fails.
+    pub fn handle_request<ReaderType: io::Read, WriterType: io::Write>(
+        &mut self,
+        request: Request,
+        server: &mut Server<ReaderType, WriterType>,
+    ) -> anyhow::Result<bool> {
+        let Self {
+            async_pause_requested,
+            controller,
+            reference_manager,
+            pending_console_outputs,
+            virtual_machine,
+            stop_on_entry_flag,
+            execution_launched,
+            launch_project_root,
+            is_tcp_terminal_mode,
+            session_temp_dir,
+        } = self;
+        let is_tcp_terminal_mode = *is_tcp_terminal_mode;
+
         match request.command {
             Command::Initialize(_) => {
                 let capabilities = Capabilities {
@@ -112,17 +172,17 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                 let parsed_program_path = extract_launch_string(launch_arguments, "program");
                 let parsed_cwd = extract_launch_string(launch_arguments, "cwd");
                 if let Some(configured_cwd) = parsed_cwd {
-                    launch_project_root = Some(PathBuf::from(configured_cwd));
+                    *launch_project_root = Some(PathBuf::from(configured_cwd));
                 }
 
                 let stop_on_entry =
                     extract_launch_boolean(launch_arguments, "stopOnEntry").unwrap_or(false);
-                stop_on_entry_flag = stop_on_entry;
+                *stop_on_entry_flag = stop_on_entry;
 
                 if let Some(target_program) = parsed_program_path {
                     let target_path = PathBuf::from(&target_program);
                     if launch_project_root.is_none() {
-                        launch_project_root = find_enclosing_project_root(&target_path);
+                        *launch_project_root = find_enclosing_project_root(&target_path);
                     }
 
                     let (runtime_options, extracted_temp_dir) = match setup_runtime_for_target(
@@ -133,16 +193,16 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                         Ok(result) => result,
                         Err(setup_error) => {
                             server.respond(request.error(&setup_error.to_string()))?;
-                            continue;
+                            return Ok(true);
                         }
                     };
-                    _session_temp_dir = extracted_temp_dir;
+                    *session_temp_dir = extracted_temp_dir;
 
                     let runtime_context = match RuntimeContext::new(runtime_options) {
                         Ok(context) => context,
                         Err(context_error) => {
                             server.respond(request.error(&context_error.to_string()))?;
-                            continue;
+                            return Ok(true);
                         }
                     };
                     let mut created_vm = match VirtualMachine::try_new(runtime_context) {
@@ -151,7 +211,7 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                             server.respond(request.error(&format!(
                                 "Virtual machine initialization failed: {init_error}"
                             )))?;
-                            continue;
+                            return Ok(true);
                         }
                     };
 
@@ -160,7 +220,7 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                         server.respond(
                             request.error(&format!("Static initialization failed: {init_error}")),
                         )?;
-                        continue;
+                        return Ok(true);
                     }
 
                     // Prepare entry point
@@ -178,7 +238,7 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                             "Launch failed: [{}] {err}",
                             err.error_code().code_str()
                         )))?;
-                        continue;
+                        return Ok(true);
                     };
                     let entry_args: Vec<Value> = if created_vm
                         .context
@@ -248,8 +308,8 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                         }
                     }
 
-                    virtual_machine = Some(created_vm);
-                    execution_launched = true;
+                    *virtual_machine = Some(created_vm);
+                    *execution_launched = true;
                 }
 
                 server.respond(request.success(ResponseBody::Launch))?;
@@ -258,8 +318,8 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
             Command::ConfigurationDone => {
                 server.respond(request.success(ResponseBody::ConfigurationDone))?;
 
-                if execution_launched {
-                    if stop_on_entry_flag {
+                if *execution_launched {
+                    if *stop_on_entry_flag {
                         server.send_event(Event::Stopped(StoppedEventBody {
                             reason: StoppedEventReason::Entry,
                             description: Some("Paused on program entry point".to_string()),
@@ -272,9 +332,9 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                     } else if let Some(vm_ref) = virtual_machine.as_mut() {
                         run_until_stop(
                             vm_ref,
-                            &mut controller,
-                            &mut reference_manager,
-                            &pending_console_outputs,
+                            controller,
+                            reference_manager,
+                            pending_console_outputs,
                             server,
                         )?;
                     }
@@ -921,9 +981,9 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                     controller.stepping_state = SteppingState::None;
                     run_until_stop(
                         vm_ref,
-                        &mut controller,
-                        &mut reference_manager,
-                        &pending_console_outputs,
+                        controller,
+                        reference_manager,
+                        pending_console_outputs,
                         server,
                     )?;
                 }
@@ -953,9 +1013,9 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                     };
                     run_until_stop(
                         vm_ref,
-                        &mut controller,
-                        &mut reference_manager,
-                        &pending_console_outputs,
+                        controller,
+                        reference_manager,
+                        pending_console_outputs,
                         server,
                     )?;
                 }
@@ -983,9 +1043,9 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                     };
                     run_until_stop(
                         vm_ref,
-                        &mut controller,
-                        &mut reference_manager,
-                        &pending_console_outputs,
+                        controller,
+                        reference_manager,
+                        pending_console_outputs,
                         server,
                     )?;
                 }
@@ -1001,9 +1061,9 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
                     };
                     run_until_stop(
                         vm_ref,
-                        &mut controller,
-                        &mut reference_manager,
-                        &pending_console_outputs,
+                        controller,
+                        reference_manager,
+                        pending_console_outputs,
                         server,
                     )?;
                 }
@@ -1096,22 +1156,103 @@ fn handle_client_session<ReaderType: io::Read, WriterType: io::Write>(
 
             Command::Disconnect(_) => {
                 server.respond(request.success(ResponseBody::Disconnect))?;
-                break;
+                return Ok(false);
             }
 
             Command::Terminate(_) => {
                 server.respond(request.success(ResponseBody::Terminate))?;
                 server.send_event(Event::Terminated(None))?;
                 server.send_event(Event::Exited(ExitedEventBody { exit_code: 0 }))?;
-                break;
+                return Ok(false);
             }
 
             _ => {
                 server.respond(request.error("Unsupported DAP command"))?;
             }
         }
+
+        Ok(true)
+    }
+}
+
+/// Deserializes a DAP request JSON payload while normalizing camelCase breakpoint
+/// fields (`hitCondition`, `logMessage`) omitted by `dap 0.4.1-alpha1`.
+///
+/// # Errors
+/// Returns an error if the JSON payload does not match the DAP request schema.
+pub fn deserialize_dap_request(
+    mut raw_request: serde_json::Value,
+) -> Result<Request, serde_json::Error> {
+    if let Some(breakpoints) = raw_request
+        .get_mut("arguments")
+        .and_then(|args| args.get_mut("breakpoints"))
+        .and_then(|bps| bps.as_array_mut())
+    {
+        for bp_obj in breakpoints {
+            if let Some(map) = bp_obj.as_object_mut() {
+                if let Some(hit_cond) = map.remove("hitCondition") {
+                    map.entry("hit_condition").or_insert(hit_cond);
+                }
+                if let Some(log_msg) = map.remove("logMessage") {
+                    map.entry("log_message").or_insert(log_msg);
+                }
+            }
+        }
+    }
+    serde_json::from_value(raw_request)
+}
+
+fn read_next_dap_request<ReaderType: io::BufRead>(
+    reader: &mut ReaderType,
+) -> anyhow::Result<Option<Request>> {
+    let mut header_line = String::new();
+    let mut content_length: Option<usize> = None;
+
+    loop {
+        header_line.clear();
+        let bytes_read = reader.read_line(&mut header_line)?;
+        if bytes_read == 0 {
+            return Ok(None);
+        }
+        let trimmed = header_line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            if content_length.is_some() {
+                break;
+            }
+            continue;
+        }
+        if let Some((header_name, header_value)) = trimmed.split_once(':') {
+            if header_name.trim().eq_ignore_ascii_case("Content-Length") {
+                content_length = Some(header_value.trim().parse::<usize>()?);
+            }
+        }
     }
 
+    let payload_len =
+        content_length.ok_or_else(|| anyhow::anyhow!("Missing Content-Length header"))?;
+    let mut payload_bytes = vec![0u8; payload_len];
+    reader.read_exact(&mut payload_bytes)?;
+    let raw_json: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
+    let parsed_request = deserialize_dap_request(raw_json)?;
+    Ok(Some(parsed_request))
+}
+
+/// Handles a complete DAP client session.
+fn handle_client_session<
+    InputReaderType: io::BufRead,
+    DummyReaderType: io::Read,
+    WriterType: io::Write,
+>(
+    input_reader: &mut InputReaderType,
+    server: &mut Server<DummyReaderType, WriterType>,
+    is_tcp_terminal_mode: bool,
+) -> anyhow::Result<()> {
+    let mut dap_server = DapServer::new(is_tcp_terminal_mode);
+    while let Some(request) = read_next_dap_request(input_reader)? {
+        if !dap_server.handle_request(request, server)? {
+            break;
+        }
+    }
     Ok(())
 }
 
@@ -1156,6 +1297,7 @@ fn run_until_stop<ReaderType: io::Read, WriterType: io::Write>(
         DebugSignal::Pause => {
             let pause_reason = match controller.last_pause_reason.as_str() {
                 "breakpoint" => StoppedEventReason::Breakpoint,
+                "function breakpoint" => StoppedEventReason::Function,
                 "step" => StoppedEventReason::Step,
                 "pause" => StoppedEventReason::Pause,
                 "exception" => StoppedEventReason::Exception,

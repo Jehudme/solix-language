@@ -17,7 +17,7 @@ During activation, the extension discovers the local `solix` executable across u
 > [!NOTE]
 > Protocol-level semantics for editor intelligence and debugging live in the sibling service specifications: inspect the [LSP Index](../lsp/README.md) for JSON-RPC 3.17 capabilities and the [DAP Index](../dap/README.md) for breakpoint and VM inspection contracts. For project configuration schemas consumed during workspace discovery, see [Manifest Schema](../../../compilation/project_config/manifest_schema.md).
 
-Distribution and installation are handled directly by the toolchain CLI via [`solix install --vscode`](../../commands/install.md), which locates the packaged `solix-language.vsix` archive and installs it into `code`, `codium`, or `cursor`.
+Distribution and installation are handled directly by the toolchain CLI via [`solix install --vscode`](../../commands/install.md), which locates the packaged `solix-language.vsix` archive and installs it into `code`, `codium`, or `cursor`. Automated verification spans unit/contract/grammar checks, live JSON-RPC stdio wire suites (`npm test`), and headless VS Code Extension Host E2E tests via `@vscode/test-electron` (`npm run test:e2e`).
 
 ## Extension Modules
 

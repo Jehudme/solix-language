@@ -35,7 +35,7 @@ pub fn code_actions(
         add_undefined_symbol_actions(workspace, snapshot, diagnostic, code_str, &mut actions);
         add_override_and_visibility_actions(snapshot, diagnostic, code_str, &mut actions);
         add_missing_return_action(snapshot, diagnostic, code_str, &mut actions);
-        add_missing_method_stub_action(snapshot, diagnostic, code_str, &mut actions);
+        add_missing_method_stub_action(workspace, snapshot, diagnostic, code_str, &mut actions);
         add_switch_exhaustiveness_action(snapshot, diagnostic, code_str, &mut actions);
         add_syntax_and_cleanup_actions(snapshot, diagnostic, code_str, &mut actions);
     }
@@ -85,6 +85,30 @@ fn build_single_edit_quickfix(
     })
 }
 
+fn find_preceding_delimiter_range(
+    source_text: &str,
+    diagnostic_range: Range,
+    delimiter: &str,
+) -> Range {
+    let range_text = get_range_text(source_text, diagnostic_range);
+    if range_text == delimiter {
+        return diagnostic_range;
+    }
+
+    let start_offset = position_to_byte_offset(source_text, diagnostic_range.start);
+    let prefix = &source_text[..start_offset];
+    let trimmed_end = prefix.trim_end_matches(char::is_whitespace).len();
+    if trimmed_end >= delimiter.len() && source_text[..trimmed_end].ends_with(delimiter) {
+        let delim_start = trimmed_end - delimiter.len();
+        return Range::new(
+            byte_offset_to_position(source_text, delim_start),
+            byte_offset_to_position(source_text, trimmed_end),
+        );
+    }
+
+    diagnostic_range
+}
+
 fn add_access_delimiter_actions(
     snapshot: &AnalysisSnapshot,
     diagnostic: &Diagnostic,
@@ -94,11 +118,13 @@ fn add_access_delimiter_actions(
     if code_str == "E0226"
         || (diagnostic.message.contains("static") && diagnostic.message.contains("via '.'"))
     {
+        let dot_range =
+            find_preceding_delimiter_range(&snapshot.source_text, diagnostic.range, ".");
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
             diagnostic,
             "Replace '.' with '::'".to_string(),
-            diagnostic.range,
+            dot_range,
             "::".to_string(),
             true,
         ));
@@ -107,11 +133,13 @@ fn add_access_delimiter_actions(
     if code_str == "E0227"
         || (diagnostic.message.contains("instance") && diagnostic.message.contains("via '::'"))
     {
+        let scope_range =
+            find_preceding_delimiter_range(&snapshot.source_text, diagnostic.range, "::");
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
             diagnostic,
             "Replace '::' with '.'".to_string(),
-            diagnostic.range,
+            scope_range,
             ".".to_string(),
             true,
         ));
@@ -297,7 +325,96 @@ fn add_missing_return_action(
     }
 }
 
+fn extract_all_quoted_names(message: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut remainder = message;
+    while let Some(start_quote) = remainder.find('\'') {
+        let after_start = &remainder[start_quote + 1..];
+        if let Some(end_quote) = after_start.find('\'') {
+            names.push(&after_start[..end_quote]);
+            remainder = &after_start[end_quote + 1..];
+        } else {
+            break;
+        }
+    }
+    names
+}
+
+fn find_method_signature_in_workspace(
+    workspace: &WorkspaceManager,
+    owner_name: Option<&str>,
+    method_name: &str,
+) -> Option<(String, String)> {
+    let mut snapshots = workspace.all_snapshots();
+    snapshots.sort_by(|left, right| left.uri.as_str().cmp(right.uri.as_str()));
+
+    for candidate_snap in snapshots {
+        let Some(ast) = &candidate_snap.ast else {
+            continue;
+        };
+        let source_text = &candidate_snap.source_text;
+        for decl in &ast.declarations {
+            match decl {
+                Declaration::Interface(iface_decl) => {
+                    let iface_name = get_span_text(source_text, iface_decl.name_span);
+                    if owner_name.is_some_and(|target| target != iface_name) {
+                        continue;
+                    }
+                    for method_decl in &iface_decl.methods {
+                        if get_span_text(source_text, method_decl.name_span) == method_name {
+                            return Some(format_method_return_and_params(source_text, method_decl));
+                        }
+                    }
+                }
+                Declaration::Class(class_decl) => {
+                    let class_name = get_span_text(source_text, class_decl.name_span);
+                    if owner_name.is_some_and(|target| target != class_name) {
+                        continue;
+                    }
+                    for member in &class_decl.members {
+                        if let solix_compilation::phases::parser::statements::declarations::ClassMember::Method(method_decl) = member
+                            && get_span_text(source_text, method_decl.name_span) == method_name
+                        {
+                            return Some(format_method_return_and_params(source_text, method_decl));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn format_method_return_and_params(
+    source_text: &str,
+    method_decl: &solix_compilation::phases::parser::statements::declarations::MethodDeclaration,
+) -> (String, String) {
+    let ret_text = get_span_text(source_text, method_decl.return_type.span()).trim();
+    let return_type = if ret_text.is_empty() {
+        "void".to_string()
+    } else {
+        ret_text.to_string()
+    };
+
+    let after_name_start = (method_decl.name_span.end as usize).min(source_text.len());
+    let decl_end = (method_decl.span.end as usize).min(source_text.len());
+    let tail = &source_text[after_name_start..decl_end];
+    let params = if let Some(open_paren) = tail.find('(')
+        && let Some(close_paren) = tail[open_paren..].find(')')
+    {
+        tail[open_paren + 1..open_paren + close_paren]
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
+
+    (return_type, params)
+}
+
 fn add_missing_method_stub_action(
+    workspace: &WorkspaceManager,
     snapshot: &AnalysisSnapshot,
     diagnostic: &Diagnostic,
     code_str: &str,
@@ -307,16 +424,35 @@ fn add_missing_method_stub_action(
         return;
     }
 
-    let method_name = extract_symbol_name_from_message(&diagnostic.message);
+    let quoted = extract_all_quoted_names(&diagnostic.message);
+    let (method_name, owner_name) = if quoted.len() >= 2 {
+        (quoted[1], quoted.get(2).copied())
+    } else if let Some(first) = quoted.first() {
+        (*first, None)
+    } else {
+        return;
+    };
     if method_name.is_empty() {
         return;
     }
+
+    let is_interface_method = diagnostic.message.contains("interface method");
+    let override_prefix = if is_interface_method { "" } else { "override " };
+    let (return_type, params) =
+        find_method_signature_in_workspace(workspace, owner_name, method_name)
+            .unwrap_or_else(|| ("void".to_string(), String::new()));
+
+    let body_line = if return_type == "void" {
+        "// TODO: implement".to_string()
+    } else {
+        format!("return default({return_type});")
+    };
 
     let diag_offset = position_to_byte_offset(&snapshot.source_text, diagnostic.range.start);
     if let Some(class_end_offset) = find_enclosing_class_end(snapshot, diag_offset) {
         let insert_pos = byte_offset_to_position(&snapshot.source_text, class_end_offset);
         let stub = format!(
-            "\n    public override void {method_name}() {{\n        // TODO: implement\n    }}\n"
+            "\n    public {override_prefix}{return_type} {method_name}({params}) {{\n        {body_line}\n    }}\n"
         );
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
@@ -335,7 +471,7 @@ fn add_switch_exhaustiveness_action(
     code_str: &str,
     actions: &mut Vec<CodeActionOrCommand>,
 ) {
-    if code_str != "E0306" {
+    if code_str != "E0322" {
         return;
     }
 
@@ -361,11 +497,20 @@ fn add_syntax_and_cleanup_actions(
     actions: &mut Vec<CodeActionOrCommand>,
 ) {
     if code_str == "E0101" {
+        let diag_start = position_to_byte_offset(&snapshot.source_text, diagnostic.range.start);
+        let prev_token_end = snapshot.source_text[..diag_start]
+            .trim_end_matches(char::is_whitespace)
+            .len();
+        let insert_pos = if prev_token_end > 0 {
+            byte_offset_to_position(&snapshot.source_text, prev_token_end)
+        } else {
+            diagnostic.range.end
+        };
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
             diagnostic,
             "Insert missing ';'".to_string(),
-            Range::new(diagnostic.range.end, diagnostic.range.end),
+            Range::new(insert_pos, insert_pos),
             ";".to_string(),
             true,
         ));

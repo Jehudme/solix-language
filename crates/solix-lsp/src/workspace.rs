@@ -785,6 +785,15 @@ impl WorkspaceManager {
         }
     }
 
+    /// Returns all currently open document URIs.
+    #[must_use]
+    pub fn open_document_uris(&self) -> Vec<Url> {
+        self.documents
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect()
+    }
+
     /// Returns all currently cached analysis snapshots across the workspace.
     #[must_use]
     pub fn all_snapshots(&self) -> Vec<AnalysisSnapshot> {
@@ -832,6 +841,42 @@ impl WorkspaceManager {
         sources
     }
 
+    fn discover_project_sources_for_manifest(
+        project_root: &Path,
+        project_manifest: Option<&solix_common::project::ProjectManifest>,
+    ) -> Vec<PathBuf> {
+        let mut sources = Self::discover_project_sources(project_root);
+        let mut seen: std::collections::HashSet<PathBuf> = sources.iter().cloned().collect();
+
+        if let Some(manifest) = project_manifest {
+            let configured_sources = manifest
+                .resolve_profile("debug")
+                .or_else(|_| manifest.resolve_profile("release"))
+                .map(|profile| profile.sources)
+                .unwrap_or_default();
+
+            for rel_source in configured_sources {
+                let candidate = project_root.join(rel_source);
+                if candidate.is_dir() {
+                    let mut collected = Vec::new();
+                    collect_slx_files_recursive(&candidate, &mut collected);
+                    for file_path in collected {
+                        if seen.insert(file_path.clone()) {
+                            sources.push(file_path);
+                        }
+                    }
+                } else if candidate.is_file()
+                    && candidate.extension().is_some_and(|ext| ext == "slx")
+                    && seen.insert(candidate.clone())
+                {
+                    sources.push(candidate);
+                }
+            }
+        }
+
+        sources
+    }
+
     /// Compiles and analyzes a document, supporting both single-file and multi-file project modes.
     fn analyze_document(
         &self,
@@ -847,10 +892,14 @@ impl WorkspaceManager {
                 self.workspace_root()
                     .and_then(|root| Self::find_project_manifest(&root))
             });
+        let parsed_manifest = manifest_path
+            .as_ref()
+            .and_then(|path| solix_common::project::ProjectManifest::from_file(path).ok());
 
         let (sources_map, target_source_name) = if let Some(ref manifest) = manifest_path {
             let project_root = manifest.parent().unwrap_or_else(|| Path::new("."));
-            let discovered_files = Self::discover_project_sources(project_root);
+            let discovered_files =
+                Self::discover_project_sources_for_manifest(project_root, parsed_manifest.as_ref());
             let mut map = HashMap::new();
 
             let normalized_target_path = target_path
@@ -903,10 +952,7 @@ impl WorkspaceManager {
         let mut dependency_specs = Vec::new();
         let mut manifest_package_name = String::new();
         let mut manifest_target_kind = solix_common::TargetKind::default();
-        if let Some(ref manifest_file_path) = manifest_path
-            && let Ok(project_manifest) =
-                solix_common::project::ProjectManifest::from_file(manifest_file_path)
-        {
+        if let Some(ref project_manifest) = parsed_manifest {
             manifest_package_name.clone_from(&project_manifest.configuration.name);
             let profile_deps = if let Ok(debug_profile) = project_manifest.resolve_profile("debug")
             {

@@ -62,6 +62,33 @@ impl SolixLanguageServer {
     }
 }
 
+async fn publish_dependent_open_diagnostics(
+    client: &Client,
+    workspace: &Arc<WorkspaceManager>,
+    changed_uri: &Url,
+) {
+    let open_uris = workspace.open_document_uris();
+    for other_uri in open_uris {
+        if &other_uri == changed_uri {
+            continue;
+        }
+        let workspace_clone = workspace.clone();
+        let target_uri = other_uri.clone();
+        if let Ok(Some(dep_snapshot)) =
+            tokio::task::spawn_blocking(move || workspace_clone.recompile_document(&target_uri))
+                .await
+        {
+            client
+                .publish_diagnostics(
+                    other_uri,
+                    dep_snapshot.diagnostics,
+                    Some(dep_snapshot.version),
+                )
+                .await;
+        }
+    }
+}
+
 #[tower_lsp::async_trait]
 impl LanguageServer for SolixLanguageServer {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
@@ -206,16 +233,22 @@ impl LanguageServer for SolixLanguageServer {
             let debounce_handle = tokio::spawn(async move {
                 tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
                 let analysis_uri = target_uri.clone();
+                let workspace_for_analysis = workspace.clone();
                 let snapshot_opt = tokio::task::spawn_blocking(move || {
-                    workspace.analyze_document_change(&analysis_uri, version, &content)
+                    workspace_for_analysis.analyze_document_change(&analysis_uri, version, &content)
                 })
                 .await
                 .ok();
 
                 if let Some(snapshot) = snapshot_opt {
                     client
-                        .publish_diagnostics(target_uri, snapshot.diagnostics, Some(version))
+                        .publish_diagnostics(
+                            target_uri.clone(),
+                            snapshot.diagnostics,
+                            Some(version),
+                        )
                         .await;
+                    publish_dependent_open_diagnostics(&client, &workspace, &target_uri).await;
                 }
             });
 
@@ -248,8 +281,9 @@ impl LanguageServer for SolixLanguageServer {
             .ok();
             if let Some(snapshot) = snapshot_opt {
                 self.client
-                    .publish_diagnostics(uri, snapshot.diagnostics, Some(doc_version))
+                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(doc_version))
                     .await;
+                publish_dependent_open_diagnostics(&self.client, &self.workspace, &uri).await;
             }
         } else {
             let snapshot_opt =
@@ -259,8 +293,9 @@ impl LanguageServer for SolixLanguageServer {
                     .flatten();
             if let Some(snapshot) = snapshot_opt {
                 self.client
-                    .publish_diagnostics(uri, snapshot.diagnostics, Some(snapshot.version))
+                    .publish_diagnostics(uri.clone(), snapshot.diagnostics, Some(snapshot.version))
                     .await;
+                publish_dependent_open_diagnostics(&self.client, &self.workspace, &uri).await;
             }
         }
     }
