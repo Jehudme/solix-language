@@ -35,7 +35,7 @@ Whenever a dependency function is imported by `import_dep_function`, its instruc
 
 ## Instruction Rewriting, Pruning, and VTable Compaction
 
-Once `work_queue` drains, `StaticLinker::rewrite_external_instructions` converts every recorded external call and allocation site in-place: `OpCode::CallExtern` becomes `OpCode::CallDirect` targeting the imported function index, `OpCode::AllocObjectExtern` becomes `OpCode::AllocObject` encoding the resolved `vtable_id` in `src1`, `instance_size` in `src2`, and `FLAG_POD` when `class_item.is_pod()` is `true`, and `OpCode::AllocArray` sites recorded in `extern_array_elem_symbols` (for consumer arrays/generics of external dependency classes) are patched with the resolved dependency `vtable_id`.
+Once `work_queue` drains, `StaticLinker::rewrite_external_instructions` converts every recorded external call and allocation site in-place: `OpCode::CallExtern` becomes `OpCode::CallDirect` targeting the imported function index, `OpCode::AllocObjectExtern` becomes `OpCode::AllocObject` encoding the resolved `vtable_id` in `src1`, `instance_size` in `src2`, and `FLAG_POD` when `class_item.is_pod()` is `true`, and `OpCode::AllocArray` sites recorded in `extern_array_elem_symbols` (resolving consumer-monomorphized dependency generics against `program.classes` by stripped symbol before falling back to `dependency_programs`) are patched with the resolved `vtable_id`.
 
 `StaticLinker::prune_and_remap` then removes all unreachable functions from `program.functions`, constructs an `old_idx -> new_idx` remap table, and updates `entry_point_id`, every `CallDirect` and `LoadFnPtr` instruction, and every `vtable` / `itable` method index across `program.classes`.
 

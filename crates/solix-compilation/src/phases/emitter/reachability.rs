@@ -1169,18 +1169,16 @@ impl<'program> StaticLinker<'program> {
                         .cloned()
                     {
                         let _ = self.find_hash_matched_dep(&class_symbol)?;
-                        let existing_vt =
-                            if solix_common::parse_hashed_symbol_prefix(&class_symbol).is_some() {
-                                None
-                            } else {
-                                self.program
-                                    .classes
-                                    .iter()
-                                    .find(|candidate| {
-                                        class_symbol_matches(&candidate.symbol, &class_symbol)
-                                    })
-                                    .map(|candidate| candidate.vtable_id)
-                            };
+                        let stripped_symbol =
+                            solix_common::strip_hashed_symbol_prefixes(&class_symbol);
+                        let existing_vt = self
+                            .program
+                            .classes
+                            .iter()
+                            .find(|candidate| {
+                                class_symbol_matches(&candidate.symbol, &stripped_symbol)
+                            })
+                            .map(|candidate| candidate.vtable_id);
                         let target_vt = if let Some(vt) = existing_vt {
                             Some(vt)
                         } else if let Some((dep_idx, dep_vt)) = self.find_dep_class(&class_symbol) {
