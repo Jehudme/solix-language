@@ -1759,7 +1759,6 @@ fn resolve_breakpoint_location(
     virtual_machine: &VirtualMachine,
 ) -> Option<(u32, u32, u32)> {
     let mut best_candidate: Option<(u32, u32, u32)> = None;
-    let normalized_req_path = source_path.replace('\\', "/");
 
     for (function_index, compiled_function) in
         virtual_machine.context.all_functions.iter().enumerate()
@@ -1788,15 +1787,7 @@ fn resolve_breakpoint_location(
             None => continue,
         };
 
-        let normalized_func_path = function_source_file.replace('\\', "/");
-        let matches_file = normalized_func_path == normalized_req_path
-            || normalized_req_path.ends_with(&format!(
-                "/{}",
-                normalized_func_path.trim_start_matches('/')
-            ))
-            || normalized_func_path
-                .ends_with(&format!("/{}", normalized_req_path.trim_start_matches('/')));
-        if !matches_file {
+        if !crate::state::source_paths_match(function_source_file, source_path) {
             continue;
         }
 

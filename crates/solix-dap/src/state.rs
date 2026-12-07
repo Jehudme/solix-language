@@ -4,6 +4,32 @@
 
 use std::collections::HashMap;
 
+/// Normalizes a source file path for cross-platform breakpoint matching (resolving
+/// symlinks and Windows 8.3 short paths when present on disk).
+pub(crate) fn normalize_source_path(path_str: &str) -> String {
+    let resolved = if let Ok(canonical) = std::fs::canonicalize(path_str) {
+        canonical.to_string_lossy().to_string()
+    } else {
+        path_str.to_string()
+    };
+    let forward = resolved.replace('\\', "/");
+    let stripped = forward.strip_prefix("//?/").unwrap_or(&forward);
+    if cfg!(windows) {
+        stripped.to_ascii_lowercase()
+    } else {
+        stripped.to_string()
+    }
+}
+
+/// Returns true when two source paths refer to the same file (exact or suffix match).
+pub(crate) fn source_paths_match(left: &str, right: &str) -> bool {
+    let norm_left = normalize_source_path(left);
+    let norm_right = normalize_source_path(right);
+    norm_left == norm_right
+        || norm_left.ends_with(&format!("/{}", norm_right.trim_start_matches('/')))
+        || norm_right.ends_with(&format!("/{}", norm_left.trim_start_matches('/')))
+}
+
 /// Source line breakpoint descriptor with conditions and execution counters.
 #[derive(Debug, Clone)]
 pub struct BreakpointEntry {

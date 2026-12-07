@@ -229,7 +229,7 @@ export async function runSuite(): Promise<void> {
                 'vscode.executeCodeActionProvider',
                 mainUri,
                 e0212Diagnostic.range,
-                vscode.CodeActionKind.QuickFix
+                vscode.CodeActionKind.QuickFix.value
             );
             if (!actions || actions.length === 0) {
                 return undefined;
