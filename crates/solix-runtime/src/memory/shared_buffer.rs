@@ -110,9 +110,7 @@ impl SharedHeapBuffer {
 
         // SAFETY: `header_word_offset` is 4-byte aligned and within `0..self.length - 4`.
         // The backing `Box<[u8]>` is fixed-address for the lifetime of `self`.
-        let atomic_word = unsafe {
-            &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>())
-        };
+        let atomic_word = unsafe { &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>()) };
 
         let mut current = atomic_word.load(Ordering::Relaxed);
         loop {
@@ -170,12 +168,8 @@ impl SharedHeapBuffer {
         // SAFETY: `header_offset..header_offset + 8` is within `0..self.length` and 4-byte aligned.
         let (payload_size, atomic_word) = unsafe {
             let size_bytes = std::slice::from_raw_parts(self.as_ptr().add(header_offset), 4);
-            let decoded_size = u32::from_le_bytes([
-                size_bytes[0],
-                size_bytes[1],
-                size_bytes[2],
-                size_bytes[3],
-            ]);
+            let decoded_size =
+                u32::from_le_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]]);
             let word_ref = &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>());
             (decoded_size, word_ref)
         };
@@ -268,8 +262,9 @@ mod tests {
             handle.join().expect("join");
         }
 
-        let (final_rc, payload_size, tag, _purple) =
-            buffer.atomic_dec_ref(payload_addr, false).expect("final dec");
+        let (final_rc, payload_size, tag, _purple) = buffer
+            .atomic_dec_ref(payload_addr, false)
+            .expect("final dec");
         assert_eq!(final_rc, 0);
         assert_eq!(payload_size, 24);
         assert_eq!(tag, BlockTag::Object);

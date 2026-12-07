@@ -259,7 +259,11 @@ impl VirtualMachine {
         let max_threads = context
             .options
             .max_threads
-            .unwrap_or(if context.options.sandboxed { 64 } else { usize::MAX });
+            .unwrap_or(if context.options.sandboxed {
+                64
+            } else {
+                usize::MAX
+            });
         let thread_stop_timeout_ms = context.options.thread_stop_timeout_ms;
         let thread_stop_budget = context.options.thread_stop_budget;
         let thread_manager = Arc::new(ThreadManager::new(
@@ -269,11 +273,12 @@ impl VirtualMachine {
             max_threads,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
         ));
-        let main_thread_handle = thread_manager
-            .main_thread_handle()
-            .ok_or_else(|| RuntimeError::ThreadStateError {
-                reason: "Failed to initialize main VM thread handle".to_string(),
-            })?;
+        let main_thread_handle =
+            thread_manager
+                .main_thread_handle()
+                .ok_or_else(|| RuntimeError::ThreadStateError {
+                    reason: "Failed to initialize main VM thread handle".to_string(),
+                })?;
 
         Ok(Self {
             context: Arc::new(context),
@@ -782,7 +787,8 @@ impl VirtualMachine {
             let _ = self.collect_cycles();
         }
         self.heap.flush_thread_local_state();
-        self.thread_manager.mark_thread_finished(&self.thread_handle);
+        self.thread_manager
+            .mark_thread_finished(&self.thread_handle);
     }
 
     /// Waits for non-daemon threads (or stops all threads if halting/errored), stops remaining
@@ -796,7 +802,10 @@ impl VirtualMachine {
         } else {
             // Wait for all non-daemon worker threads to exit naturally (main is counted as 1).
             while self.thread_manager.non_daemon_count.load(Ordering::Acquire) > 1 {
-                if self.thread_manager.global_shutdown_stage.load(Ordering::Acquire)
+                if self
+                    .thread_manager
+                    .global_shutdown_stage
+                    .load(Ordering::Acquire)
                     != VmShutdownStage::Running as u8
                 {
                     break;
@@ -881,11 +890,7 @@ impl VirtualMachine {
                 .has_shared_exit_code
                 .load(Ordering::Acquire)
         {
-            self.exit_code = Some(
-                self.thread_manager
-                    .shared_exit_code
-                    .load(Ordering::Acquire),
-            );
+            self.exit_code = Some(self.thread_manager.shared_exit_code.load(Ordering::Acquire));
         }
     }
 

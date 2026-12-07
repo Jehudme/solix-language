@@ -2303,13 +2303,17 @@ fn translate_function(
                         .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
                 let has_work = builder.ins().icmp_imm_s(IntCC::NotEqual, flags_word, 0);
                 let poll_blk = builder.create_block();
-                builder.ins().brif(has_work, poll_blk, &[], $target_blk, &[]);
+                builder
+                    .ins()
+                    .brif(has_work, poll_blk, &[], $target_blk, &[]);
                 builder.switch_to_block(poll_blk);
                 let poll_call = builder.ins().call(rt_safepoint_poll_ref, &[ctx_ptr]);
                 let poll_ret = builder.inst_results(poll_call)[0];
                 let trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, poll_ret, 0);
                 let abort_blk = builder.create_block();
-                builder.ins().brif(trapped, abort_blk, &[], $target_blk, &[]);
+                builder
+                    .ins()
+                    .brif(trapped, abort_blk, &[], $target_blk, &[]);
                 builder.switch_to_block(abort_blk);
                 let zero_ret = builder.ins().iconst(types::I64, 0);
                 builder.ins().return_(&[zero_ret]);

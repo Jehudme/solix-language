@@ -1103,20 +1103,14 @@ fn install_vm_signal_watcher(
                 let mut escalation_deadline: Option<tokio::time::Instant> = None;
 
                 #[cfg(unix)]
-                let mut sigint = tokio::signal::unix::signal(
-                    tokio::signal::unix::SignalKind::interrupt(),
-                )
-                .ok();
+                let mut sigint =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
                 #[cfg(unix)]
-                let mut sigterm = tokio::signal::unix::signal(
-                    tokio::signal::unix::SignalKind::terminate(),
-                )
-                .ok();
+                let mut sigterm =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
                 #[cfg(unix)]
-                let mut sighup = tokio::signal::unix::signal(
-                    tokio::signal::unix::SignalKind::hangup(),
-                )
-                .ok();
+                let mut sighup =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
 
                 while !done_clone.load(std::sync::atomic::Ordering::Acquire) {
                     let wait_for_signal = async {

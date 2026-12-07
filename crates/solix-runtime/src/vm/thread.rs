@@ -8,7 +8,9 @@ use crate::vm::engine::VmTelemetry;
 use crate::vm::platform_thread::{PlatformThreadHandle, current_platform_thread_handle};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -237,14 +239,13 @@ impl VmThreadHandle {
             .park_mutex
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = self
-            .park_condvar
-            .wait_timeout(guard, timeout);
+        let _ = self.park_condvar.wait_timeout(guard, timeout);
     }
 
     /// Marks this handle as terminated and wakes all joiners.
     pub fn mark_terminated(&self) {
-        self.state.store(ThreadState::Terminated as u8, Ordering::Release);
+        self.state
+            .store(ThreadState::Terminated as u8, Ordering::Release);
         let mut guard = self
             .park_mutex
             .lock()
@@ -344,7 +345,9 @@ impl ThreadManager {
         }
 
         let main_handle = Arc::new(VmThreadHandle::new(1, "main".to_string()));
-        main_handle.state.store(ThreadState::Running as u8, Ordering::Release);
+        main_handle
+            .state
+            .store(ThreadState::Running as u8, Ordering::Release);
         *main_handle
             .os_thread_handle
             .lock()
@@ -514,7 +517,9 @@ impl ThreadManager {
             let deadline_ns = self
                 .now_ns()
                 .saturating_add(eff_timeout_ms.saturating_mul(1_000_000));
-            target.abort_deadline_ns.store(deadline_ns, Ordering::Release);
+            target
+                .abort_deadline_ns
+                .store(deadline_ns, Ordering::Release);
         }
         target
             .safepoint_flags
@@ -607,9 +612,9 @@ impl ThreadManager {
                     ),
                 });
             }
-            cursor = threads_guard
-                .get(&cursor)
-                .map_or(0, |handle| handle.waiting_on_thread_id.load(Ordering::Acquire));
+            cursor = threads_guard.get(&cursor).map_or(0, |handle| {
+                handle.waiting_on_thread_id.load(Ordering::Acquire)
+            });
             visited_count += 1;
         }
         if let Some(waiter) = threads_guard.get(&waiter_id) {
@@ -757,7 +762,9 @@ impl ThreadManager {
             if guard.finished || target.get_state() == ThreadState::Terminated {
                 break;
             }
-            let _ = target.park_condvar.wait_timeout(guard, Duration::from_millis(10));
+            let _ = target
+                .park_condvar
+                .wait_timeout(guard, Duration::from_millis(10));
         }
         let maybe_os_join = target
             .join_handle
@@ -936,6 +943,9 @@ mod tests {
             .begin_join_wait(thread_b.thread_id, thread_c.thread_id)
             .expect("B -> C ok");
         let cycle_res = manager.begin_join_wait(thread_c.thread_id, thread_a.thread_id);
-        assert!(matches!(cycle_res, Err(RuntimeError::ThreadDeadlock { .. })));
+        assert!(matches!(
+            cycle_res,
+            Err(RuntimeError::ThreadDeadlock { .. })
+        ));
     }
 }

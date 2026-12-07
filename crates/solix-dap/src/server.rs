@@ -461,10 +461,10 @@ impl DapServer {
                     } else {
                         ids.into_iter()
                             .map(|tid| {
-                                let name = vm_ref
-                                    .thread_manager
-                                    .get_thread(tid)
-                                    .map_or_else(|| format!("Thread-{tid}"), |handle| handle.get_name());
+                                let name = vm_ref.thread_manager.get_thread(tid).map_or_else(
+                                    || format!("Thread-{tid}"),
+                                    |handle| handle.get_name(),
+                                );
                                 Thread {
                                     id: tid as i64,
                                     name,

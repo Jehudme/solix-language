@@ -217,10 +217,7 @@ fn allocate_runtime_exception_object(
     let Some(class_meta) = found else {
         return Value::Null;
     };
-    let Ok(obj_addr) = vm
-        .heap
-        .allocate(class_meta.instance_size, BlockTag::Object)
-    else {
+    let Ok(obj_addr) = vm.heap.allocate(class_meta.instance_size, BlockTag::Object) else {
         return Value::Null;
     };
     let _ = vm.heap.write_u32(obj_addr, class_meta.vtable_id);
@@ -415,12 +412,8 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
                 apply_os_thread_priority(Some(platform_handle), configured_prio);
             }
 
-            let exec_result = invoke_thread_entry(
-                &mut worker_vm,
-                entry_no_args,
-                entry_with_args,
-                entry_args,
-            );
+            let exec_result =
+                invoke_thread_entry(&mut worker_vm, entry_no_args, entry_with_args, entry_args);
             if let Err(error) = exec_result {
                 handle_worker_failure(&mut worker_vm, &handle_clone, uncaught_handler, error);
             }
@@ -487,7 +480,9 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
     vm.abort_budget_remaining = saved_budget;
     vm.pending_abort = saved_pending_abort;
 
-    handle.cpu_time_ns.store(current_os_thread_cpu_time_ns(), Ordering::Release);
+    handle
+        .cpu_time_ns
+        .store(current_os_thread_cpu_time_ns(), Ordering::Release);
     if let Err(error) = exec_result {
         handle_worker_failure(vm, &handle, uncaught_handler, error.clone());
         vm.thread_manager.mark_thread_finished(&handle);
@@ -511,9 +506,7 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
     waiter
         .state
         .store(ThreadState::Waiting as u8, Ordering::Release);
-    let join_res = vm
-        .thread_manager
-        .join_thread(Some(&waiter), &target, None);
+    let join_res = vm.thread_manager.join_thread(Some(&waiter), &target, None);
     let _ = waiter.state.compare_exchange(
         ThreadState::Waiting as u8,
         ThreadState::Running as u8,
@@ -550,9 +543,9 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
     waiter
         .state
         .store(ThreadState::Waiting as u8, Ordering::Release);
-    let join_res =
-        vm.thread_manager
-            .join_thread(Some(&waiter), &target, Some(timeout_ms.max(0)));
+    let join_res = vm
+        .thread_manager
+        .join_thread(Some(&waiter), &target, Some(timeout_ms.max(0)));
     let _ = waiter.state.compare_exchange(
         ThreadState::Waiting as u8,
         ThreadState::Running as u8,
@@ -606,7 +599,10 @@ fn native_stop(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
     Ok(Value::Null)
 }
 
-fn native_is_stop_requested(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+fn native_is_stop_requested(
+    vm: &mut VirtualMachine,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     let handle_id = read_i64_arg(args, 0, "Thread::native_is_stop_requested")?;
     let target = get_thread_handle(vm, handle_id, "Thread::native_is_stop_requested")?;
     let flags = target.safepoint_flags.load(Ordering::Acquire);
@@ -646,7 +642,9 @@ fn native_set_name(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Run
 fn native_get_priority(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let handle_id = read_i64_arg(args, 0, "Thread::native_get_priority")?;
     let target = get_thread_handle(vm, handle_id, "Thread::native_get_priority")?;
-    Ok(Value::I32(i32::from(target.priority.load(Ordering::Acquire))))
+    Ok(Value::I32(i32::from(
+        target.priority.load(Ordering::Acquire),
+    )))
 }
 
 fn native_set_priority(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -961,7 +959,8 @@ fn native_active_count(vm: &mut VirtualMachine, _args: &[Value]) -> Result<Value
 
 fn native_all_thread_ids(vm: &mut VirtualMachine, _args: &[Value]) -> Result<Value, RuntimeError> {
     let ids = vm.thread_manager.all_thread_ids();
-    let arr_addr = alloc_array_trap(&mut vm.heap, ids.len(), 8, 7, 0).map_err(|trap| trap.into_inner())?;
+    let arr_addr =
+        alloc_array_trap(&mut vm.heap, ids.len(), 8, 7, 0).map_err(|trap| trap.into_inner())?;
     for (index, tid) in ids.iter().enumerate() {
         let elem_addr = arr_addr + 8 + (index * 8) as u32;
         vm.heap.write_u64(elem_addr, *tid)?;
@@ -996,7 +995,7 @@ fn native_set_default_uncaught_handler(
     vm: &mut VirtualMachine,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let handler = args.get(0).copied().unwrap_or(Value::Null);
+    let handler = args.first().copied().unwrap_or(Value::Null);
     retain_value_if_ref(vm, handler);
     let prev = vm
         .thread_manager

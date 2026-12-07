@@ -167,18 +167,21 @@ pub fn bind_context(
     context: &mut CompilationContext,
 ) -> Result<BindingMetaData, Vec<BindingError>> {
     let start_time = Instant::now();
-    let has_user_source_exception = context.sources.iter().enumerate().any(
-        |(source_index, source_text)| {
-            let is_external = u16::try_from(source_index)
-                .is_ok_and(|source_id| context.is_external_source(source_id));
-            !is_external
-                && context
-                    .source_names
-                    .get(source_index)
-                    .is_none_or(|name| name != crate::phases::standard::BUILTIN_PRELUDE_NAME)
-                && source_text.contains("class Exception")
-        },
-    );
+    let has_user_source_exception =
+        context
+            .sources
+            .iter()
+            .enumerate()
+            .any(|(source_index, source_text)| {
+                let is_external = u16::try_from(source_index)
+                    .is_ok_and(|source_id| context.is_external_source(source_id));
+                !is_external
+                    && context
+                        .source_names
+                        .get(source_index)
+                        .is_none_or(|name| name != crate::phases::standard::BUILTIN_PRELUDE_NAME)
+                    && source_text.contains("class Exception")
+            });
     if has_user_source_exception {
         for (source_index, source_name) in context.source_names.iter().enumerate() {
             if source_name == crate::phases::standard::BUILTIN_PRELUDE_NAME

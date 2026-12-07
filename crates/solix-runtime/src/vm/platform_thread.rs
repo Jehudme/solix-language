@@ -70,7 +70,8 @@ pub fn apply_os_thread_name(handle: Option<PlatformThreadHandle>, thread_name: &
             return false;
         };
         // SAFETY: `platform_handle.pthread_handle` is live while the thread is registered, and `c_name` is NUL-terminated.
-        let status = unsafe { libc::pthread_setname_np(platform_handle.pthread_handle, c_name.as_ptr()) };
+        let status =
+            unsafe { libc::pthread_setname_np(platform_handle.pthread_handle, c_name.as_ptr()) };
         status == 0
     }
     #[cfg(target_os = "macos")]
@@ -120,7 +121,11 @@ pub fn apply_os_thread_priority(
         };
         // SAFETY: `setpriority(PRIO_PROCESS, tid, nice_val)` adjusts the Linux thread's nice value.
         let result = unsafe {
-            libc::setpriority(libc::PRIO_PROCESS, platform_handle.kernel_tid as libc::id_t, nice_val)
+            libc::setpriority(
+                libc::PRIO_PROCESS,
+                platform_handle.kernel_tid as libc::id_t,
+                nice_val,
+            )
         };
         result == 0
     }
@@ -199,7 +204,8 @@ pub fn apply_os_thread_affinity(handle: Option<PlatformThreadHandle>, cpu_cores:
         }
         // SAFETY: Opens, sets affinity mask on, and closes the Win32 thread handle.
         unsafe {
-            let raw_handle = windows_ffi::OpenThread(0x0020 | 0x0040, 0, platform_handle.win_thread_id);
+            let raw_handle =
+                windows_ffi::OpenThread(0x0020 | 0x0040, 0, platform_handle.win_thread_id);
             if raw_handle.is_null() {
                 return false;
             }
@@ -242,9 +248,16 @@ mod windows_ffi {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         pub fn GetCurrentThreadId() -> u32;
-        pub fn OpenThread(desired_access: u32, inherit_handle: i32, thread_id: u32) -> *mut core::ffi::c_void;
+        pub fn OpenThread(
+            desired_access: u32,
+            inherit_handle: i32,
+            thread_id: u32,
+        ) -> *mut core::ffi::c_void;
         pub fn SetThreadPriority(thread_handle: *mut core::ffi::c_void, priority: i32) -> i32;
-        pub fn SetThreadAffinityMask(thread_handle: *mut core::ffi::c_void, affinity_mask: usize) -> usize;
+        pub fn SetThreadAffinityMask(
+            thread_handle: *mut core::ffi::c_void,
+            affinity_mask: usize,
+        ) -> usize;
         pub fn CloseHandle(object_handle: *mut core::ffi::c_void) -> i32;
     }
 }

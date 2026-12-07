@@ -89,7 +89,10 @@ impl VmTrap {
     #[cold]
     #[inline(never)]
     pub(crate) fn thread_interrupted(thread_id: u64, reason: String) -> Self {
-        Self(Box::new(RuntimeError::ThreadInterrupted { thread_id, reason }))
+        Self(Box::new(RuntimeError::ThreadInterrupted {
+            thread_id,
+            reason,
+        }))
     }
 
     #[cold]
@@ -3601,16 +3604,14 @@ impl VirtualMachine {
                     "array store mismatch: class {assigned_class} incompatible with element class {array_element_class}"
                 ),
             ),
-            RuntimeError::ThreadInterrupted { reason, .. } => (
-                "ThreadInterruptedException",
-                reason.clone(),
-            ),
+            RuntimeError::ThreadInterrupted { reason, .. } => {
+                ("ThreadInterruptedException", reason.clone())
+            }
             RuntimeError::ThreadStateError { reason }
             | RuntimeError::ThreadDeadlock { reason }
-            | RuntimeError::ThreadSpawnFailed { reason } => (
-                "ThreadStateException",
-                reason.clone(),
-            ),
+            | RuntimeError::ThreadSpawnFailed { reason } => {
+                ("ThreadStateException", reason.clone())
+            }
             RuntimeError::ThreadAborted { .. } => {
                 self.pending_abort = true;
                 self.unwind_all_frames_for_abort(target_depth);
@@ -3765,108 +3766,114 @@ impl VirtualMachine {
             let mut matched_is_typed = false;
 
             if !is_uncatchable_abort {
-            for handler in &func.exception_handlers {
-                if cur_pc >= handler.try_start_pc && cur_pc < handler.try_end_pc {
-                    let span_len = handler.try_end_pc.saturating_sub(handler.try_start_pc);
-                    let (is_match, is_typed) = match &handler.catch_type_symbol {
-                        None => (true, false),
-                        Some(type_symbol) => {
-                            let typed_match = if let Value::Ref(object_address) = exc_val
-                                && object_address > 0
-                            {
-                                let object_header = self.heap.read_header(object_address).ok();
-                                if let Some(header) = object_header
-                                    && header.tag == BlockTag::String
+                for handler in &func.exception_handlers {
+                    if cur_pc >= handler.try_start_pc && cur_pc < handler.try_end_pc {
+                        let span_len = handler.try_end_pc.saturating_sub(handler.try_start_pc);
+                        let (is_match, is_typed) = match &handler.catch_type_symbol {
+                            None => (true, false),
+                            Some(type_symbol) => {
+                                let typed_match = if let Value::Ref(object_address) = exc_val
+                                    && object_address > 0
                                 {
-                                    if let Ok(string_content) =
-                                        self.heap.read_string(object_address)
+                                    let object_header = self.heap.read_header(object_address).ok();
+                                    if let Some(header) = object_header
+                                        && header.tag == BlockTag::String
                                     {
-                                        const NATIVE_EXCEPTION_PREFIXES: &[(&str, &str)] = &[
-                                            ("AssertionError:", "AssertionError"),
-                                            ("JsonException:", "JsonException"),
-                                            ("NetworkException:", "NetworkException"),
-                                            ("CompressionException:", "CompressionException"),
-                                            ("IOException:", "IOException"),
-                                            ("FormatException:", "FormatException"),
-                                        ];
-                                        if let Some((_, exc_name)) = NATIVE_EXCEPTION_PREFIXES
-                                            .iter()
-                                            .find(|(prefix, _)| string_content.starts_with(prefix))
+                                        if let Ok(string_content) =
+                                            self.heap.read_string(object_address)
                                         {
-                                            type_symbol == *exc_name
-                                                || type_symbol == "Exception"
-                                                || type_symbol == "RuntimeException"
-                                                || type_symbol.ends_with(&format!(".{exc_name}"))
-                                                || type_symbol.ends_with(&format!("::{exc_name}"))
-                                                || type_symbol.ends_with(".Exception")
-                                                || type_symbol.ends_with("::Exception")
-                                                || type_symbol.ends_with(".RuntimeException")
-                                                || type_symbol.ends_with("::RuntimeException")
-                                                || type_symbol == "string"
-                                                || type_symbol == "std::string"
-                                                || type_symbol == "std.string"
+                                            const NATIVE_EXCEPTION_PREFIXES: &[(&str, &str)] = &[
+                                                ("AssertionError:", "AssertionError"),
+                                                ("JsonException:", "JsonException"),
+                                                ("NetworkException:", "NetworkException"),
+                                                ("CompressionException:", "CompressionException"),
+                                                ("IOException:", "IOException"),
+                                                ("FormatException:", "FormatException"),
+                                            ];
+                                            if let Some((_, exc_name)) = NATIVE_EXCEPTION_PREFIXES
+                                                .iter()
+                                                .find(|(prefix, _)| {
+                                                    string_content.starts_with(prefix)
+                                                })
+                                            {
+                                                type_symbol == *exc_name
+                                                    || type_symbol == "Exception"
+                                                    || type_symbol == "RuntimeException"
+                                                    || type_symbol
+                                                        .ends_with(&format!(".{exc_name}"))
+                                                    || type_symbol
+                                                        .ends_with(&format!("::{exc_name}"))
+                                                    || type_symbol.ends_with(".Exception")
+                                                    || type_symbol.ends_with("::Exception")
+                                                    || type_symbol.ends_with(".RuntimeException")
+                                                    || type_symbol.ends_with("::RuntimeException")
+                                                    || type_symbol == "string"
+                                                    || type_symbol == "std::string"
+                                                    || type_symbol == "std.string"
+                                            } else {
+                                                type_symbol == "string"
+                                                    || type_symbol == "std::string"
+                                                    || type_symbol == "std.string"
+                                                    || type_symbol == "solix.core.String"
+                                            }
                                         } else {
-                                            type_symbol == "string"
-                                                || type_symbol == "std::string"
-                                                || type_symbol == "std.string"
-                                                || type_symbol == "solix.core.String"
+                                            false
                                         }
-                                    } else {
-                                        false
-                                    }
-                                } else if object_header.is_some_and(|header| {
-                                    header.tag == BlockTag::Object
-                                        || header.tag == BlockTag::ObjectPod
-                                }) {
-                                    let object_vtable_id =
-                                        self.heap.read_u32(object_address).unwrap_or(0);
-                                    if let Some((target_vtable_id, _)) =
-                                        self.context.resolve_vtable_info(type_symbol)
-                                    {
-                                        self.is_instance_of(object_vtable_id, target_vtable_id)
-                                    } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
-                                        .is_none()
-                                        && let Some(target_class) =
-                                            self.context.all_classes.iter().find(|candidate| {
-                                                candidate.symbol == *type_symbol
-                                                    || candidate
-                                                        .symbol
-                                                        .ends_with(&format!(".{type_symbol}"))
-                                                    || candidate
-                                                        .symbol
-                                                        .ends_with(&format!("::{type_symbol}"))
-                                            })
-                                    {
-                                        self.is_instance_of(
-                                            object_vtable_id,
-                                            target_class.vtable_id,
+                                    } else if object_header.is_some_and(|header| {
+                                        header.tag == BlockTag::Object
+                                            || header.tag == BlockTag::ObjectPod
+                                    }) {
+                                        let object_vtable_id =
+                                            self.heap.read_u32(object_address).unwrap_or(0);
+                                        if let Some((target_vtable_id, _)) =
+                                            self.context.resolve_vtable_info(type_symbol)
+                                        {
+                                            self.is_instance_of(object_vtable_id, target_vtable_id)
+                                        } else if solix_common::parse_hashed_symbol_prefix(
+                                            type_symbol,
                                         )
+                                        .is_none()
+                                            && let Some(target_class) =
+                                                self.context.all_classes.iter().find(|candidate| {
+                                                    candidate.symbol == *type_symbol
+                                                        || candidate
+                                                            .symbol
+                                                            .ends_with(&format!(".{type_symbol}"))
+                                                        || candidate
+                                                            .symbol
+                                                            .ends_with(&format!("::{type_symbol}"))
+                                                })
+                                        {
+                                            self.is_instance_of(
+                                                object_vtable_id,
+                                                target_class.vtable_id,
+                                            )
+                                        } else {
+                                            false
+                                        }
                                     } else {
                                         false
                                     }
                                 } else {
                                     false
-                                }
-                            } else {
-                                false
-                            };
-                            (typed_match, true)
-                        }
-                    };
-                    if is_match {
-                        // Always pick the innermost (narrowest) enclosing handler scope first;
-                        // within the same scope span, prefer an explicit typed `catch` over `<any>` finally.
-                        let is_better = matched_handler.is_none()
-                            || span_len < matched_span_len
-                            || (span_len == matched_span_len && is_typed && !matched_is_typed);
-                        if is_better {
-                            matched_handler = Some(handler.clone());
-                            matched_span_len = span_len;
-                            matched_is_typed = is_typed;
+                                };
+                                (typed_match, true)
+                            }
+                        };
+                        if is_match {
+                            // Always pick the innermost (narrowest) enclosing handler scope first;
+                            // within the same scope span, prefer an explicit typed `catch` over `<any>` finally.
+                            let is_better = matched_handler.is_none()
+                                || span_len < matched_span_len
+                                || (span_len == matched_span_len && is_typed && !matched_is_typed);
+                            if is_better {
+                                matched_handler = Some(handler.clone());
+                                matched_span_len = span_len;
+                                matched_is_typed = is_typed;
+                            }
                         }
                     }
                 }
-            }
             }
 
             if let Some(handler) = matched_handler {
@@ -4784,7 +4791,8 @@ impl VirtualMachine {
             .load(Ordering::Acquire);
         if global_stage == VmShutdownStage::Aborting as u8 {
             flags |= BIT_STOP_ABORT;
-        } else if global_stage == VmShutdownStage::Stopping as u8 && (flags & BIT_STOP_INTERRUPT) == 0
+        } else if global_stage == VmShutdownStage::Stopping as u8
+            && (flags & BIT_STOP_INTERRUPT) == 0
         {
             self.thread_manager
                 .request_stop(&self.thread_handle, -1, -1);
@@ -4823,9 +4831,8 @@ impl VirtualMachine {
             let budget_expired = if self.abort_budget_remaining == u64::MAX {
                 false
             } else {
-                self.abort_budget_remaining = self
-                    .abort_budget_remaining
-                    .saturating_sub(budget_step);
+                self.abort_budget_remaining =
+                    self.abort_budget_remaining.saturating_sub(budget_step);
                 self.abort_budget_remaining == 0
             };
             let deadline_ns = self.thread_handle.abort_deadline_ns.load(Ordering::Acquire);

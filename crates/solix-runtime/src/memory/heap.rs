@@ -239,7 +239,8 @@ impl VirtualHeap {
             let remaining = self.tlab_limit - self.bump_cursor;
             if remaining >= HEADER_SIZE {
                 let block_abs_addr = self.static_size + self.bump_cursor;
-                let dead_header = BlockHeader::new((remaining - HEADER_SIZE) as u32, BlockTag::Raw, 0);
+                let dead_header =
+                    BlockHeader::new((remaining - HEADER_SIZE) as u32, BlockTag::Raw, 0);
                 self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
                     .copy_from_slice(&dead_header.to_bytes());
                 meta.free_list.deallocate(self.bump_cursor, remaining);
@@ -270,7 +271,9 @@ impl VirtualHeap {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             self.retire_tlab_into(&mut meta);
             self.flush_local_deltas_into(&mut meta);
-            let remaining_global = self.dynamic_capacity.saturating_sub(meta.global_bump_cursor);
+            let remaining_global = self
+                .dynamic_capacity
+                .saturating_sub(meta.global_bump_cursor);
             let slab = remaining_global.min(TLAB_SLAB_BYTES);
             if slab > 0 {
                 let start = meta.global_bump_cursor;
@@ -522,7 +525,9 @@ impl VirtualHeap {
         self.retire_tlab_into(&mut meta);
         self.flush_local_deltas_into(&mut meta);
 
-        let remaining_global = self.dynamic_capacity.saturating_sub(meta.global_bump_cursor);
+        let remaining_global = self
+            .dynamic_capacity
+            .saturating_sub(meta.global_bump_cursor);
         if required_block_size <= TLAB_SLAB_BYTES && remaining_global >= required_block_size {
             let slab_size = remaining_global.min(TLAB_SLAB_BYTES);
             let slab_start = meta.global_bump_cursor;

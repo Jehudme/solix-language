@@ -1876,8 +1876,7 @@ pub unsafe extern "C" fn solix_vm_is_stop_requested(vm_context: *mut c_void) -> 
         .thread_handle
         .safepoint_flags
         .load(std::sync::atomic::Ordering::Acquire);
-    let stop_bits =
-        crate::vm::thread::BIT_STOP_INTERRUPT | crate::vm::thread::BIT_STOP_ABORT;
+    let stop_bits = crate::vm::thread::BIT_STOP_INTERRUPT | crate::vm::thread::BIT_STOP_ABORT;
     i32::from((flags & stop_bits) != 0)
 }
 

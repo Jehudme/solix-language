@@ -6,7 +6,11 @@ use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn create_temp_script(dir: &tempfile::TempDir, file_name: &str, content: &str) -> std::path::PathBuf {
+fn create_temp_script(
+    dir: &tempfile::TempDir,
+    file_name: &str,
+    content: &str,
+) -> std::path::PathBuf {
     let path = dir.path().join(file_name);
     std::fs::write(&path, content).expect("write test solix script");
     path
@@ -83,7 +87,9 @@ public class Main {
     let status = child.wait().expect("wait for solix run");
     assert!(saw_ready, "did not observe READY_FOR_SIGINT in {lines:?}");
     assert!(
-        lines.iter().any(|entry| entry.contains("STAGE1_CLEANUP_DONE")),
+        lines
+            .iter()
+            .any(|entry| entry.contains("STAGE1_CLEANUP_DONE")),
         "expected STAGE1_CLEANUP_DONE in {lines:?}"
     );
     assert!(
