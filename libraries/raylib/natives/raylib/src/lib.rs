@@ -20795,6 +20795,76 @@ pub unsafe extern "C-unwind" fn Raylib_MatrixDecompose(
     SolixCValue::null()
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn Raylib_UploadMeshQuads(
+    vm_context: *mut c_void,
+    args: *const SolixCValue,
+    arg_count: u32,
+    out_error: *mut SolixCValue,
+) -> SolixCValue {
+    if args.is_null() || (arg_count as usize) < 5 {
+        if let Some(ctx) = SolixVmContext::validate(vm_context) {
+            ctx.set_error(out_error, "UploadMeshQuads expected 5 arguments");
+        }
+        return SolixCValue::null();
+    }
+    let Some(ctx) = SolixVmContext::validate(vm_context) else {
+        return SolixCValue::null();
+    };
+    let mesh_addr = (*args.add(0)).as_ref();
+    let verts_arr = (*args.add(1)).as_ref();
+    let uvs_arr = (*args.add(2)).as_ref();
+    let cols_arr = (*args.add(3)).as_ref();
+    let vertex_count = (*args.add(4)).as_i32();
+    if mesh_addr == 0 || vertex_count <= 0 {
+        return SolixCValue::null();
+    }
+    let v_cnt = vertex_count as usize;
+    let quad_count = v_cnt / 4;
+    let tri_count = quad_count * 2;
+    let idx_count = quad_count * 6;
+    let verts_len = ctx.array_len(verts_arr) as usize;
+    let uvs_len = ctx.array_len(uvs_arr) as usize;
+    let cols_len = ctx.array_len(cols_arr) as usize;
+    if verts_len < v_cnt * 3 || uvs_len < v_cnt * 2 || cols_len < v_cnt * 4 {
+        ctx.set_error(out_error, "UploadMeshQuads array length smaller than vertexCount");
+        return SolixCValue::null();
+    }
+    let verts_ptr = MemAlloc((v_cnt * 3 * std::mem::size_of::<f32>()) as c_uint) as *mut f32;
+    let uvs_ptr = MemAlloc((v_cnt * 2 * std::mem::size_of::<f32>()) as c_uint) as *mut f32;
+    let cols_ptr = MemAlloc((v_cnt * 4 * std::mem::size_of::<u8>()) as c_uint) as *mut u8;
+    let indices_ptr = MemAlloc((idx_count * std::mem::size_of::<c_ushort>()) as c_uint) as *mut c_ushort;
+    for i in 0..(v_cnt * 3) {
+        *verts_ptr.add(i) = f64::from_bits(ctx.array_get_u64(verts_arr, i as u32)) as f32;
+    }
+    for i in 0..(v_cnt * 2) {
+        *uvs_ptr.add(i) = f64::from_bits(ctx.array_get_u64(uvs_arr, i as u32)) as f32;
+    }
+    for i in 0..(v_cnt * 4) {
+        *cols_ptr.add(i) = ctx.array_get_u64(cols_arr, i as u32) as u8;
+    }
+    for q in 0..quad_count {
+        let base_v = (q * 4) as c_ushort;
+        let base_i = q * 6;
+        *indices_ptr.add(base_i) = base_v;
+        *indices_ptr.add(base_i + 1) = base_v + 1;
+        *indices_ptr.add(base_i + 2) = base_v + 2;
+        *indices_ptr.add(base_i + 3) = base_v;
+        *indices_ptr.add(base_i + 4) = base_v + 2;
+        *indices_ptr.add(base_i + 5) = base_v + 3;
+    }
+    let mut c_mesh = C_Mesh::default();
+    c_mesh.vertexCount = vertex_count as c_int;
+    c_mesh.triangleCount = tri_count as c_int;
+    c_mesh.vertices = verts_ptr;
+    c_mesh.texcoords = uvs_ptr;
+    c_mesh.colors = cols_ptr;
+    c_mesh.indices = indices_ptr;
+    UploadMesh(&mut c_mesh, false);
+    writeback_mesh(vm_context, mesh_addr, &c_mesh);
+    SolixCValue::null()
+}
+
 // ===========================================================================
 // Native Symbol Dynamic Registration Hook
 // ===========================================================================
@@ -22655,5 +22725,7 @@ solix_export! {
     "MatrixCompose" => Raylib_MatrixCompose,
     "raylib::MatrixDecompose" => Raylib_MatrixDecompose,
     "MatrixDecompose" => Raylib_MatrixDecompose,
+    "raylib::UploadMeshQuads" => Raylib_UploadMeshQuads,
+    "UploadMeshQuads" => Raylib_UploadMeshQuads,
 }
 
