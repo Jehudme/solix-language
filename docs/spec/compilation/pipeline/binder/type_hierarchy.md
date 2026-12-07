@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs`](../../../../../crates/solix-compilation/src/phases/binder/passes/pass2_type_hierarchy.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-07` |
 
 ## Summary
 
@@ -19,7 +19,7 @@ Because Solix enforces single-inheritance classes with multiple-interface implem
 
 ## Phase Ordering Within Pass 2
 
-Pass 2 executes in deterministic sub-stages across `source_asts`. In the first sub-stage, it iterates over all top-level `Interface`, `Method` (free functions), `Field` (global variables), `Enum`, and `Class` declarations. For interfaces, it validates that `native` (`E0278`) and `abstract` (`E0274`) are not applied to the interface itself, checks that all `super_interfaces` resolve to `Type::Interface` (`E0237`), assigns sequential `vtable_id` values and `ClassLayout::method_slots` indices to interface methods, and validates parameter and return types (`E0254` for `void` parameters, `E0255` for unknown types, `E0275` for invalid interface method modifiers). For free functions, global fields, and enums, Pass 2 validates modifiers, resolves types, and evaluates integer constant initializers for enum variants (`E0246`, `E0245`).
+Pass 2 executes in deterministic sub-stages across `source_asts`. In the first sub-stage, it iterates over all top-level `Interface`, `Method` (free functions), `Field` (global variables), `Enum`, and `Class` declarations. For interfaces, it validates that `native` (`E0278`) and `abstract` (`E0274`) are not applied to the interface itself, checks that all `super_interfaces` resolve to `Type::Interface` (`E0237`), assigns sequential `vtable_id` values and `ClassLayout::method_slots` indices to interface methods, and validates parameter and return types (`E0254` for `void` parameters, `E0255` for unknown types, `E0275` for invalid interface method modifiers). For free functions, global fields, and enums, Pass 2 validates modifiers, resolves types (updating each `SymbolEntry::symbol_type` in `SymbolTable` so imported class/enum types on top-level fields and free functions are resolved before Pass 3), and evaluates integer constant initializers for enum variants (`E0246`, `E0245`).
 
 For each `Class` declaration, the first sub-stage resolves `super_class` if present. If `super_class` resolves to a `Type::Class` marked `Modifier::Final`, Pass 2 emits `BindingError::CannotInheritFromFinalClass` (`E0235`); if it resolves to an interface, enum, or non-class type, it emits `BindingError::InvalidBaseClass` (`E0205`); if unresolved, it emits `UndefinedSymbol` (`E0201`). Valid class-to-superclass edges are recorded in `class_inheritance_edges`.
 
