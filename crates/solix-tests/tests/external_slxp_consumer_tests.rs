@@ -229,8 +229,19 @@ public class PipelineService {{
             return 17;
         }}
 
-        // Note: HashMap<K, V> cross-package instantiation hits `Primitives::hash_any<K>(K)`
-        // un-monomorphized generic static method call at runtime.
+        List<int32> mapped_ids = entity_list.map<int32>((SceneEntity item) => {{
+            return item.entity_id * 10;
+        }});
+        if (mapped_ids.size() != 3 || mapped_ids.get(0) != 10) {{
+            return 18;
+        }}
+
+        HashMap<string, int32> score_map = new HashMap<string, int32>();
+        score_map.put("Alpha", 10);
+        score_map.put("Beta", 25);
+        if (!score_map.contains_key("Alpha") || score_map.get("Beta") != 25) {{
+            return 19;
+        }}
 
         String greeting = new String("solix-external-slxp");
         String upper_greeting = greeting.to_upper();
@@ -261,7 +272,7 @@ public class PipelineService {{
             return 25;
         }}
 
-        Optional<SceneEntity> present_opt = new Optional<SceneEntity>(entity_list.get(0));
+        Optional<SceneEntity> present_opt = Optional::of<SceneEntity>(entity_list.get(0));
         Optional<SceneEntity> empty_opt = new Optional<SceneEntity>();
         if (!present_opt.is_present() || empty_opt.is_present()) {{
             return 26;

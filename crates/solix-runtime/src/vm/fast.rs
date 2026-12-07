@@ -6196,7 +6196,19 @@ impl VirtualMachine {
                     // =============================================================
                     OpCode::Instanceof => {
                         let obj_val = unsafe { *reg_base.add(inst.src1() as usize) };
-                        let is_instance = self.execute_instanceof(obj_val, inst.src2() as u32)?;
+                        let is_instance = if inst.flags() == 13 {
+                            if let Value::Ref(addr) = obj_val
+                                && addr > 0
+                            {
+                                self.heap
+                                    .read_header(addr)
+                                    .is_ok_and(|header| header.tag == BlockTag::String)
+                            } else {
+                                false
+                            }
+                        } else {
+                            self.execute_instanceof(obj_val, inst.src2() as u32)?
+                        };
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::Bool(is_instance);
                         }

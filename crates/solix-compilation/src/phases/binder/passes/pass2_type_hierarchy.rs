@@ -151,6 +151,7 @@ pub fn execute_pass2_type_hierarchy(
     source_texts: &[String],
     source_asts: &[Option<ProgramAst>],
     symbol_table: &mut SymbolTable,
+    blueprint_registry: &mut crate::phases::binder::monomorphizer::GenericBlueprintRegistry,
     layouts: &mut HashMap<SymbolId, ClassLayout>,
     next_vtable_id: &mut u32,
 ) -> Result<(), Vec<(u16, BindingError)>> {
@@ -840,10 +841,45 @@ pub fn execute_pass2_type_hierarchy(
                     );
 
                     match resolved_super {
-                        Type::Class { symbol_name, .. } => {
-                            if let Some(super_symbol_id) =
+                        Type::Class {
+                            symbol_name,
+                            type_arguments,
+                        } => {
+                            let resolved_super_id = if !type_arguments.is_empty()
+                                && type_arguments.iter().all(|arg| {
+                                    !matches!(
+                                        arg,
+                                        Type::GenericParameter { .. } | Type::Unresolved(_)
+                                    )
+                                }) {
+                                if let Err(mono_errors) = blueprint_registry.monomorphize_class(
+                                    &symbol_name,
+                                    &type_arguments,
+                                    symbol_table,
+                                    layouts,
+                                    source_texts,
+                                    next_vtable_id,
+                                ) {
+                                    for err in mono_errors {
+                                        accumulated_errors.push(err);
+                                    }
+                                }
+                                let mangled = crate::phases::binder::monomorphizer::GenericBlueprintRegistry::mangle_name(
+                                    &symbol_name,
+                                    &type_arguments,
+                                );
+                                blueprint_registry
+                                    .instantiated_classes
+                                    .get(&mangled)
+                                    .copied()
+                                    .or_else(|| symbol_table.resolve_symbol(source_id, &mangled))
+                                    .or_else(|| {
+                                        symbol_table.resolve_symbol(source_id, &symbol_name)
+                                    })
+                            } else {
                                 symbol_table.resolve_symbol(source_id, &symbol_name)
-                            {
+                            };
+                            if let Some(super_symbol_id) = resolved_super_id {
                                 if let Some(super_symbol_entry) =
                                     symbol_table.get_symbol(super_symbol_id)
                                     && super_symbol_entry.modifiers.contains(&Modifier::Final)

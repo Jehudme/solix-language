@@ -214,6 +214,7 @@ pub fn bind_context(
         &context.sources,
         &context.ast,
         &mut symbol_table,
+        &mut blueprint_registry,
         &mut layouts,
         &mut next_vtable_id,
     ) {
@@ -255,6 +256,7 @@ pub fn bind_context(
                 current_class: None,
                 current_class_generic_names: std::collections::HashSet::new(),
                 current_method_generic_names: std::collections::HashSet::new(),
+                current_generic_bounds: std::collections::HashMap::new(),
                 current_method_return_type: None,
                 is_static_method: false,
                 is_inside_destructor: false,
@@ -303,6 +305,7 @@ pub fn bind_context(
             current_class: None,
             current_class_generic_names: std::collections::HashSet::new(),
             current_method_generic_names: std::collections::HashSet::new(),
+            current_generic_bounds: std::collections::HashMap::new(),
             current_method_return_type: None,
             is_static_method: false,
             is_inside_destructor: false,

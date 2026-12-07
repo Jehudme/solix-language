@@ -167,6 +167,7 @@ pub struct TypeCheckingVisitor<'ctx> {
     pub current_class: Option<SymbolId>,
     pub current_class_generic_names: std::collections::HashSet<String>,
     pub current_method_generic_names: std::collections::HashSet<String>,
+    pub current_generic_bounds: HashMap<String, Vec<Type>>,
     pub current_method_return_type: Option<Type>,
     pub is_static_method: bool,
     pub is_inside_destructor: bool,
@@ -1212,16 +1213,59 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         });
                         return Type::Error;
                     }
-                    let obj_type = self
+                    let raw_obj_type = self
                         .node_types
                         .get(&object.span())
                         .cloned()
                         .unwrap_or(Type::Primitive(PrimitiveKind::Void));
+                    let obj_type = match &raw_obj_type {
+                        Type::GenericParameter { name, .. } | Type::Unresolved(name) => self
+                            .current_generic_bounds
+                            .get(name)
+                            .and_then(|bounds| bounds.first().cloned())
+                            .unwrap_or(raw_obj_type),
+                        _ => raw_obj_type,
+                    };
                     if let Type::Class {
                         ref symbol_name,
                         ref type_arguments,
                     } = obj_type
                     {
+                        if type_arguments.is_empty() && !generic_arguments.is_empty() && {
+                            let clean_name = symbol_name.replace("::", ".");
+                            let short_name = symbol_name.rsplit("::").next().unwrap_or(symbol_name);
+                            self.blueprint_registry
+                                .blueprints
+                                .get(symbol_name)
+                                .or_else(|| self.blueprint_registry.blueprints.get(&clean_name))
+                                .or_else(|| self.blueprint_registry.blueprints.get(short_name))
+                                .is_some_and(|blueprint| {
+                                    blueprint.parameter_names.len() == generic_arguments.len()
+                                })
+                        } {
+                            let resolved_args: Vec<Type> = generic_arguments
+                                .iter()
+                                .map(|arg| {
+                                    resolve_type_annotation(
+                                        self.source_id,
+                                        self.source_text,
+                                        arg,
+                                        self.symbol_table,
+                                    )
+                                })
+                                .collect();
+                            if let Err(errors) = self.blueprint_registry.monomorphize_class(
+                                symbol_name,
+                                &resolved_args,
+                                self.symbol_table,
+                                self.layouts,
+                                self.source_texts,
+                                self.next_vtable_id,
+                            ) {
+                                self.errors.extend(errors);
+                            }
+                        }
+
                         let mut class_substitutions = HashMap::new();
                         if !type_arguments.is_empty() {
                             let clean_name = symbol_name.replace("::", ".");
@@ -3040,6 +3084,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
         let previous_class = self.current_class;
         let previous_generic_names = self.current_class_generic_names.clone();
+        let previous_generic_bounds = self.current_generic_bounds.clone();
         self.current_class = node
             .resolved_symbol_id
             .map(SymbolId)
@@ -3051,7 +3096,24 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             .filter_map(|param| {
                 let span = param.name_span;
                 if span.end as usize <= self.source_text.len() {
-                    Some(self.source_text[span.start as usize..span.end as usize].to_string())
+                    let name = self.source_text[span.start as usize..span.end as usize].to_string();
+                    if !param.bounds.is_empty() {
+                        let resolved_bounds: Vec<Type> = param
+                            .bounds
+                            .iter()
+                            .map(|bound_annot| {
+                                resolve_type_annotation(
+                                    self.source_id,
+                                    self.source_text,
+                                    bound_annot,
+                                    self.symbol_table,
+                                )
+                            })
+                            .collect();
+                        self.current_generic_bounds
+                            .insert(name.clone(), resolved_bounds);
+                    }
+                    Some(name)
                 } else {
                     None
                 }
@@ -3102,6 +3164,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         self.symbol_table.active_package = previous_active_package;
         self.current_class = previous_class;
         self.current_class_generic_names = previous_generic_names;
+        self.current_generic_bounds = previous_generic_bounds;
     }
 
     fn visit_interface_declaration(&mut self, node: &InterfaceDeclaration) {

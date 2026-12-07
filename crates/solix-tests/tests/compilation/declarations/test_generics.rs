@@ -304,3 +304,108 @@ fn test_issue_461_unparameterized_generic_static_call_return_inference() {
     let (execution_result, _) = compile_and_run(code);
     assert_eq!(execution_result, Value::I32(42));
 }
+
+#[test]
+fn test_issue_471_class_based_generic_bound() {
+    let code = r#"
+        class BaseItem {
+            public int32 weight;
+            public BaseItem(int32 weight) {
+                this.weight = weight;
+            }
+            public virtual int32 score() {
+                return this.weight;
+            }
+        }
+
+        class BonusItem extends BaseItem {
+            public int32 bonus;
+            public BonusItem(int32 weight, int32 bonus) : super(weight) {
+                this.bonus = bonus;
+            }
+            public override int32 score() {
+                return this.weight + this.bonus;
+            }
+        }
+
+        class Holder<T : BaseItem> {
+            public T item;
+            public Holder(T item) {
+                this.item = item;
+            }
+            public int32 read_score() {
+                return this.item.score();
+            }
+        }
+
+        int32 main() {
+            Holder<BonusItem> holder = new Holder<BonusItem>(new BonusItem(30, 12));
+            return holder.read_score();
+        }
+    "#;
+    let (execution_result, _) = compile_and_run(code);
+    assert_eq!(execution_result, Value::I32(42));
+}
+
+#[test]
+fn test_issue_471_generic_interface_dispatch() {
+    let code = r#"
+        interface IBox<T> {
+            T get_value();
+        }
+
+        class IntBox implements IBox<int32> {
+            private int32 val;
+            public IntBox(int32 val) {
+                this.val = val;
+            }
+            public int32 get_value() {
+                return this.val;
+            }
+        }
+
+        int32 main() {
+            IBox<int32> iface_ref = new IntBox(42);
+            return iface_ref.get_value();
+        }
+    "#;
+    let (execution_result, _) = compile_and_run(code);
+    assert_eq!(execution_result, Value::I32(42));
+}
+
+#[test]
+fn test_issue_471_inherit_from_generic_base_concrete_and_parameterized() {
+    let code = r#"
+        class Box<T> {
+            public T value;
+            public Box(T value) {
+                this.value = value;
+            }
+            public virtual T get_value() {
+                return this.value;
+            }
+        }
+
+        class IntBox extends Box<int32> {
+            public int32 extra;
+            public IntBox(int32 value, int32 extra) : super(value) {
+                this.extra = extra;
+            }
+            public override int32 get_value() {
+                return this.value + this.extra;
+            }
+        }
+
+        class ChildBox<T> extends Box<T> {
+            public ChildBox(T value) : super(value) {}
+        }
+
+        int32 main() {
+            IntBox concrete_sub = new IntBox(30, 5);
+            ChildBox<int32> generic_sub = new ChildBox<int32>(7);
+            return concrete_sub.get_value() + generic_sub.get_value();
+        }
+    "#;
+    let (execution_result, _) = compile_and_run(code);
+    assert_eq!(execution_result, Value::I32(42));
+}

@@ -735,7 +735,12 @@ impl<'ctx> Emitter<'ctx> {
                         false
                     };
 
-                if has_known_expr_type
+                if self.get_lexeme(target_type.span()) == "string" {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::CastCheck, 13, dst, src, 0),
+                        Some(*span),
+                    );
+                } else if has_known_expr_type
                     && !is_dynamic_tuple_access
                     && self.emit_numeric_conversion(dst, src, &expr_type, &result_type, *span)?
                 {
@@ -1395,9 +1400,13 @@ impl<'ctx> Emitter<'ctx> {
                     let object_name = self.get_lexeme(object.span()).to_string();
                     let method_name = self.get_lexeme(*member_span).to_string();
                     let generic_suffix = if !generic_arguments.is_empty() {
+                        let enclosing_subs = self.get_enclosing_generic_substitutions();
                         let args_str: Vec<String> = generic_arguments
                             .iter()
-                            .map(|argument| self.get_lexeme(argument.span()).to_string())
+                            .map(|argument| {
+                                let raw = self.get_lexeme(argument.span()).to_string();
+                                enclosing_subs.get(&raw).cloned().unwrap_or(raw)
+                            })
                             .collect();
                         format!("<{}>", args_str.join(", "))
                     } else {
@@ -1510,20 +1519,34 @@ impl<'ctx> Emitter<'ctx> {
                     if is_static_fn {
                         // Static method call Type::method(args) or Type.method(args)
                         let method_key = format!("{method_name}{generic_suffix}");
-                        let mut candidate_bases = vec![object_name.as_str(), simple_object];
-                        let generic_object = (!generic_arguments.is_empty())
-                            .then(|| format!("{object_name}{generic_suffix}"));
-                        let generic_simple_object = (!generic_arguments.is_empty())
-                            .then(|| format!("{simple_object}{generic_suffix}"));
-                        if let Some(ref gen_obj) = generic_object {
-                            candidate_bases.push(gen_obj.as_str());
+                        let mut candidate_bases =
+                            vec![object_name.clone(), simple_object.to_string()];
+                        if !generic_arguments.is_empty() {
+                            let enclosing_subs = self.get_enclosing_generic_substitutions();
+                            let qualified_args: Vec<String> = generic_arguments
+                                .iter()
+                                .map(|argument| {
+                                    let raw = self.get_lexeme(argument.span()).to_string();
+                                    let subbed = enclosing_subs.get(&raw).cloned().unwrap_or(raw);
+                                    self.class_layouts
+                                        .and_then(|layouts| layouts.get(&subbed))
+                                        .map(|layout| layout.class_name.clone())
+                                        .unwrap_or(subbed)
+                                })
+                                .collect();
+                            let qualified_suffix = format!("<{}>", qualified_args.join(", "));
+                            candidate_bases.push(format!("{object_name}{generic_suffix}"));
+                            candidate_bases.push(format!("{simple_object}{generic_suffix}"));
+                            if qualified_suffix != generic_suffix {
+                                candidate_bases.push(format!("{object_name}{qualified_suffix}"));
+                                candidate_bases.push(format!("{simple_object}{qualified_suffix}"));
+                            }
                         }
-                        if let Some(ref gen_simple) = generic_simple_object {
-                            candidate_bases.push(gen_simple.as_str());
-                        }
+                        let candidate_base_refs: Vec<&str> =
+                            candidate_bases.iter().map(|s| s.as_str()).collect();
                         let func_id_opt = self
                             .resolve_typed_function_id(
-                                &candidate_bases,
+                                &candidate_base_refs,
                                 &method_key,
                                 arguments,
                                 *member_span,
@@ -1532,7 +1555,7 @@ impl<'ctx> Emitter<'ctx> {
                             .or_else(|| {
                                 if !generic_arguments.is_empty() {
                                     self.resolve_typed_function_id(
-                                        &candidate_bases,
+                                        &candidate_base_refs,
                                         &method_name,
                                         arguments,
                                         *member_span,
@@ -1658,16 +1681,64 @@ impl<'ctx> Emitter<'ctx> {
                         let (slot, is_interface) =
                             self.resolve_method_dispatch(object.span(), &method_name, &arg_types);
 
-                        let direct_func_id = if !is_interface
-                            && self.is_guaranteed_non_null(object)
-                            && let Some(vtable_id) = self.resolve_receiver_vtable_id(object.span())
-                        {
-                            self.direct_method_targets
-                                .and_then(|targets| targets.get(&(vtable_id, slot as usize)))
-                                .copied()
+                        let instance_generic_func_id = if !generic_arguments.is_empty() {
+                            let obj_type = self.query_type(object.span());
+                            let receiver_name = match &obj_type {
+                                Type::Class {
+                                    symbol_name,
+                                    type_arguments,
+                                } => {
+                                    if type_arguments.is_empty() {
+                                        Some(symbol_name.clone())
+                                    } else {
+                                        let args_joined = type_arguments
+                                            .iter()
+                                            .map(|arg| arg.to_string())
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        Some(format!("{symbol_name}<{args_joined}>"))
+                                    }
+                                }
+                                _ => self.enclosing_class.clone(),
+                            };
+                            receiver_name.and_then(|recv| {
+                                let simple_recv = match recv.split_once('<') {
+                                    Some((base, rest)) => {
+                                        let short_base =
+                                            base.rsplit(['.', ':']).next().unwrap_or(base);
+                                        format!("{short_base}<{rest}")
+                                    }
+                                    None => {
+                                        recv.rsplit(['.', ':']).next().unwrap_or(&recv).to_string()
+                                    }
+                                };
+                                let specialized_method = format!("{method_name}{generic_suffix}");
+                                let cand_full = format!("{recv}::{specialized_method}");
+                                let cand_simple = format!("{simple_recv}::{specialized_method}");
+                                self.function_ids.and_then(|ids| {
+                                    ids.get(&cand_full)
+                                        .or_else(|| ids.get(&cand_simple))
+                                        .or_else(|| ids.get(&specialized_method))
+                                        .copied()
+                                })
+                            })
                         } else {
                             None
                         };
+
+                        let direct_func_id = instance_generic_func_id.or_else(|| {
+                            if !is_interface
+                                && self.is_guaranteed_non_null(object)
+                                && let Some(vtable_id) =
+                                    self.resolve_receiver_vtable_id(object.span())
+                            {
+                                self.direct_method_targets
+                                    .and_then(|targets| targets.get(&(vtable_id, slot as usize)))
+                                    .copied()
+                            } else {
+                                None
+                            }
+                        });
 
                         let total_args = 1 + arguments.len();
                         let arg_base = self.allocator.alloc_window(total_args)?;
@@ -1727,9 +1798,13 @@ impl<'ctx> Emitter<'ctx> {
                     let func_name = self.get_lexeme(*id_span).to_string();
                     let is_local = self.allocator.lookup_local(&func_name).is_some();
                     let generic_suffix = if !generic_arguments.is_empty() {
+                        let enclosing_subs = self.get_enclosing_generic_substitutions();
                         let args_str: Vec<String> = generic_arguments
                             .iter()
-                            .map(|argument| self.get_lexeme(argument.span()).to_string())
+                            .map(|argument| {
+                                let raw = self.get_lexeme(argument.span()).to_string();
+                                enclosing_subs.get(&raw).cloned().unwrap_or(raw)
+                            })
                             .collect();
                         format!("<{}>", args_str.join(", "))
                     } else {
@@ -2014,9 +2089,16 @@ impl<'ctx> Emitter<'ctx> {
                     .map(|layout| layout.vtable_id)
                     .unwrap_or(0);
 
+                let flags = if vtable_id == 0 {
+                    let type_tag = self.resolve_type_tag(&type_name);
+                    if type_tag == 13 { 13 } else { 0 }
+                } else {
+                    0
+                };
+
                 let r_obj = self.emit_expression(expression, None)?;
                 self.emit_instruction(
-                    Instruction::format_a(OpCode::Instanceof, 0, dst, r_obj, vtable_id as u16),
+                    Instruction::format_a(OpCode::Instanceof, flags, dst, r_obj, vtable_id as u16),
                     Some(*span),
                 );
                 self.allocator.free_temp(r_obj);
@@ -4386,6 +4468,25 @@ impl<'ctx> Emitter<'ctx> {
                 substitutions.insert("V".to_string(), concrete_arguments[2].to_string());
                 substitutions.insert("K".to_string(), concrete_arguments[0].to_string());
                 substitutions.insert("E".to_string(), concrete_arguments[2].to_string());
+            }
+        }
+        if let Some(method_part) = self.function.symbol.rsplit("::").next()
+            && let Some((_method_name, args_part)) = method_part.split_once('<')
+            && let Some(args_string) = args_part
+                .split('(')
+                .next()
+                .and_then(|s| s.strip_suffix('>'))
+        {
+            let concrete_arguments = split_top_level_generic_arguments(args_string);
+            if concrete_arguments.len() == 1 {
+                if !substitutions.contains_key("T") {
+                    substitutions.insert("T".to_string(), concrete_arguments[0].to_string());
+                }
+                substitutions.insert("U".to_string(), concrete_arguments[0].to_string());
+                substitutions.insert("R".to_string(), concrete_arguments[0].to_string());
+            } else if concrete_arguments.len() >= 2 {
+                substitutions.insert("U".to_string(), concrete_arguments[0].to_string());
+                substitutions.insert("R".to_string(), concrete_arguments[1].to_string());
             }
         }
         substitutions
