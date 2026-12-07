@@ -230,6 +230,18 @@ impl VmThreadHandle {
         self.park_condvar.notify_all();
     }
 
+    /// Parks the calling thread on this handle's condvar for up to `timeout`, waking immediately
+    /// if `notify_park()` or `mark_terminated()` is invoked.
+    pub fn wait_park_timeout(&self, timeout: Duration) {
+        let guard = self
+            .park_mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = self
+            .park_condvar
+            .wait_timeout(guard, timeout);
+    }
+
     /// Marks this handle as terminated and wakes all joiners.
     pub fn mark_terminated(&self) {
         self.state.store(ThreadState::Terminated as u8, Ordering::Release);

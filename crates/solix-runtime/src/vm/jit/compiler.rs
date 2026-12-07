@@ -2285,6 +2285,52 @@ fn translate_function(
     let rt_trap_neg_shift_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_neg_shift, builder.func);
+    let rt_safepoint_poll_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
+    let safepoint_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
+    let safepoint_ptr_val =
+        builder
+            .ins()
+            .load(ptr_ty, MemFlagsData::new(), ctx_ptr, safepoint_ptr_off);
+
+    macro_rules! emit_backedge_jump {
+        ($cur_pc:expr, $target_pc:expr, $target_blk:expr) => {
+            if $target_pc <= $cur_pc {
+                let flags_word =
+                    builder
+                        .ins()
+                        .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
+                let has_work = builder.ins().icmp_imm_s(IntCC::NotEqual, flags_word, 0);
+                let poll_blk = builder.create_block();
+                builder.ins().brif(has_work, poll_blk, &[], $target_blk, &[]);
+                builder.switch_to_block(poll_blk);
+                let poll_call = builder.ins().call(rt_safepoint_poll_ref, &[ctx_ptr]);
+                let poll_ret = builder.inst_results(poll_call)[0];
+                let trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, poll_ret, 0);
+                let abort_blk = builder.create_block();
+                builder.ins().brif(trapped, abort_blk, &[], $target_blk, &[]);
+                builder.switch_to_block(abort_blk);
+                let zero_ret = builder.ins().iconst(types::I64, 0);
+                builder.ins().return_(&[zero_ret]);
+            } else {
+                builder.ins().jump($target_blk, &[]);
+            }
+        };
+    }
+
+    macro_rules! emit_cond_branch {
+        ($cur_pc:expr, $taken:expr, $target_pc:expr, $target_blk:expr, $next_blk:expr) => {
+            if $target_pc <= $cur_pc {
+                let check_blk = builder.create_block();
+                builder.ins().brif($taken, check_blk, &[], $next_blk, &[]);
+                builder.switch_to_block(check_blk);
+                emit_backedge_jump!($cur_pc, $target_pc, $target_blk);
+            } else {
+                builder.ins().brif($taken, $target_blk, &[], $next_blk, &[]);
+            }
+        };
+    }
 
     let mut block_terminated = false;
     let can_realloc = function_can_reallocate_heap(&compiled_fn.instructions, types_info);
@@ -2902,7 +2948,7 @@ fn translate_function(
             OpCode::Jump => {
                 let target_pc = ((pc as i32) + inst.jump_offset()) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
-                builder.ins().jump(target_blk, &[]);
+                emit_backedge_jump!(pc, target_pc, target_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfTrue | OpCode::JumpIfFalse => {
@@ -2927,7 +2973,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + inst.jump_offset()) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfI32Imm => {
@@ -2945,7 +2991,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfLtI32
@@ -2968,7 +3014,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfLtI64 | OpCode::JumpIfLteI64 => {
@@ -2983,7 +3029,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfLtF64 | OpCode::JumpIfLteF64 => {
@@ -2998,7 +3044,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::ForLoopI32 => {
@@ -3025,9 +3071,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder
-                    .ins()
-                    .brif(keep_going, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, keep_going, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::AllocObject => {
