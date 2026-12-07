@@ -2064,8 +2064,6 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                         actual_arg.is_assignable_to(expected_param, &|src, tgt| {
                                             self.check_is_subtype(src, tgt)
                                         }) || actual_arg == expected_param
-                                            || (actual_arg.is_numeric()
-                                                && expected_param.is_numeric())
                                             || is_literal_compatible_with_type(
                                                 argument_expr,
                                                 expected_param,

@@ -679,9 +679,20 @@ pub fn execute_pass2_type_hierarchy(
             }
 
             if let Declaration::Field(field_declaration) = declaration {
+                let field_name = if field_declaration.name_span.end as usize <= source_text.len() {
+                    &source_text[field_declaration.name_span.start as usize
+                        ..field_declaration.name_span.end as usize]
+                } else {
+                    "global"
+                };
                 let decl_namespace =
                     extract_namespace_path(&field_declaration.namespace_path, source_text);
                 let effective_package = compute_effective_package(&file_package, &decl_namespace);
+                let fqn = if effective_package.is_empty() {
+                    field_name.to_string()
+                } else {
+                    format!("{effective_package}::{field_name}")
+                };
                 let previous_active_package = symbol_table.active_package.clone();
                 if !effective_package.is_empty() {
                     symbol_table.active_package = Some(effective_package);
@@ -719,6 +730,15 @@ pub fn execute_pass2_type_hierarchy(
                             span: field_declaration.span.to_source_span(),
                         });
                     }
+                }
+
+                let field_symbol_id_opt = symbol_table
+                    .lookup_global(&fqn)
+                    .or_else(|| symbol_table.resolve_symbol(source_id, field_name));
+                if let Some(sym_id) = field_symbol_id_opt
+                    && let Some(entry) = symbol_table.get_symbol_mut(sym_id)
+                {
+                    entry.symbol_type = field_type;
                 }
 
                 symbol_table.active_package = previous_active_package;

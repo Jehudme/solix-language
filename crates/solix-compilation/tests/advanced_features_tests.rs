@@ -1008,3 +1008,67 @@ class Worker implements IWorker {
         "Interface method with mismatched parameter type must be rejected"
     );
 }
+
+#[test]
+fn test_top_level_imported_class_field_member_access() {
+    let math_pkg = r#"
+package geom;
+public class Vec3 {
+    public float32 x;
+    public float32 y;
+    public float32 z;
+    public Vec3(float32 x, float32 y, float32 z) {
+        this.x = x;
+        this.y = y;
+        this.z = z;
+    }
+}
+"#;
+    let consumer = r#"
+package app;
+import geom.*;
+Vec3 BLOCK_SIZE = new Vec3(1.0f, 1.0f, 1.0f);
+Vec3 CHUNK_SIZE = new Vec3(16.0f, 16.0f, 16.0f);
+Vec3 CHUNK_DIMENSION = new Vec3(
+    CHUNK_SIZE.x * BLOCK_SIZE.x,
+    CHUNK_SIZE.y * BLOCK_SIZE.y,
+    CHUNK_SIZE.z * BLOCK_SIZE.z
+);
+void main() {}
+"#;
+    let mut ctx = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("geom.slx", math_pkg)
+            .with_source("app.slx", consumer),
+    );
+    ctx.lex_source(0).expect("lex geom");
+    ctx.lex_source(1).expect("lex app");
+    ctx.parse_source(0).expect("parse geom");
+    ctx.parse_source(1).expect("parse app");
+    solix_compilation::phases::binder::bind(&mut ctx)
+        .expect("Top-level imported class field member access must bind cleanly");
+}
+
+#[test]
+fn test_negative_constructor_narrowing_numeric_rejected() {
+    let source = r#"
+class Bucket {
+    public int32 capacity;
+    public Bucket(int32 capacity) {
+        this.capacity = capacity;
+    }
+}
+void main() {
+    float32 raw = 16.5f;
+    Bucket b = new Bucket(raw);
+}
+"#;
+    let mut ctx =
+        CompilationContext::new(CompilationOptions::new().with_source("bad_ctor.slx", source));
+    ctx.lex_source(0).expect("lex");
+    ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut ctx).is_err(),
+        "Passing float32 to int32 constructor without explicit cast must be rejected at compile time"
+    );
+}
