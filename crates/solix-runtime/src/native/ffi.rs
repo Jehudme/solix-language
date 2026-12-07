@@ -225,6 +225,8 @@ pub struct SolixVmContext {
     /// Writes a 64-bit field to an object by explicit byte offset.
     pub write_field_u64_by_offset:
         unsafe extern "C" fn(vm_ptr: *mut c_void, obj_addr: u32, byte_offset: u32, raw_val: u64),
+    /// Returns `1` if the calling VM thread has a pending stop/abort request, else `0`.
+    pub is_stop_requested: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
 }
 
 /// Stable C-ABI native function pointer signature.
@@ -322,9 +324,13 @@ pub fn invoke_c_native(
         write_field_u64_by_index: solix_vm_write_field_u64_by_index,
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
+        is_stop_requested: solix_vm_is_stop_requested,
     };
     let context_wrapper_ptr = &mut context_wrapper as *mut SolixVmContext as *mut c_void;
 
+    vm.thread_handle
+        .in_native_call
+        .store(true, std::sync::atomic::Ordering::Release);
     let execution_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         function_ptr(
             context_wrapper_ptr,
@@ -333,6 +339,9 @@ pub fn invoke_c_native(
             &mut out_error,
         )
     }));
+    vm.thread_handle
+        .in_native_call
+        .store(false, std::sync::atomic::Ordering::Release);
 
     let result = match execution_result {
         Ok(call_result) => call_result,
@@ -1854,6 +1863,23 @@ pub unsafe extern "C" fn solix_vm_get_class_vtable_id(
 
 /// Queries a runtime metric by identifier.
 ///
+/// Returns `1` if the calling VM thread has a pending stop/abort request, else `0`.
+///
+/// # Safety
+/// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_is_stop_requested(vm_context: *mut c_void) -> i32 {
+    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+        return 0;
+    };
+    let flags = vm_instance
+        .thread_handle
+        .safepoint_flags
+        .load(std::sync::atomic::Ordering::Acquire);
+    let stop_bits = crate::vm::thread::BIT_STOP_INTERRUPT | crate::vm::thread::BIT_STOP_ABORT;
+    i32::from((flags & stop_bits) != 0)
+}
+
 /// # Safety
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
 #[unsafe(no_mangle)]

@@ -1244,7 +1244,13 @@ impl<'ctx> Emitter<'ctx> {
                         );
                         self.allocator.free_temp(val_reg);
                         val_reg = conv_reg;
-                    } else if block_type.is_reference_type() && self.is_borrowed_reference(res) {
+                    } else if block_type.is_reference_type()
+                        && self.is_borrowed_reference(res)
+                        && !self
+                            .allocator
+                            .current_scope_allocated()
+                            .is_some_and(|allocated| allocated.contains(&val_reg))
+                    {
                         self.emit_instruction(
                             Instruction::format_a(OpCode::IncRef, 0, val_reg, 0, 0),
                             Some(*span),

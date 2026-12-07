@@ -79,6 +79,7 @@ pub struct JitContext {
     pub heap_ptr: *mut u8,
     pub heap_len: usize,
     pub vm_ptr: *mut VirtualMachine,
+    pub safepoint_ptr: *const u32,
     pub static_size: usize,
     pub bump_cursor: usize,
     pub bump_limit: usize,
@@ -92,10 +93,12 @@ pub struct JitContext {
 impl JitContext {
     #[inline(always)]
     fn from_vm(vm: &mut VirtualMachine) -> Self {
+        let safepoint_ptr = vm.thread_handle.safepoint_flags.as_ptr();
         let mut ctx = Self {
             heap_ptr: std::ptr::null_mut(),
             heap_len: 0,
             vm_ptr: vm as *mut VirtualMachine,
+            safepoint_ptr,
             static_size: 0,
             bump_cursor: 0,
             bump_limit: 0,
@@ -123,14 +126,9 @@ impl JitContext {
         self.heap_len = vm.heap.buffer.len();
         let static_size = vm.heap.static_size();
         self.static_size = static_size;
-        self.bump_cursor = vm.heap.bump_cursor;
-        // Only expose committed zeroed tail above high_water_zeroed so inline bump alloc
-        // never skips zero-initialization on reused/dirty buffer regions.
-        self.bump_limit = if static_size + vm.heap.bump_cursor >= vm.heap.high_water_zeroed() {
-            vm.heap.buffer.len().saturating_sub(static_size)
-        } else {
-            vm.heap.bump_cursor
-        };
+        let (tlab_cursor, tlab_limit) = vm.heap.ensure_tlab_for_jit();
+        self.bump_cursor = tlab_cursor;
+        self.bump_limit = tlab_limit;
     }
 
     #[inline(never)]
@@ -166,6 +164,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_div_zero: FuncId,
     pub rt_trap_oob: FuncId,
     pub rt_trap_neg_shift: FuncId,
+    pub rt_safepoint_poll: FuncId,
 }
 
 /// Self-contained Cranelift JIT module and per-function compilation state.
@@ -237,6 +236,7 @@ impl JitEngine {
         builder.symbol("solix_rt_trap_div_zero", rt_trap_div_zero as *const u8);
         builder.symbol("solix_rt_trap_oob", rt_trap_oob as *const u8);
         builder.symbol("solix_rt_trap_neg_shift", rt_trap_neg_shift as *const u8);
+        builder.symbol("solix_rt_safepoint_poll", rt_safepoint_poll as *const u8);
 
         let mut module = JITModule::new(builder);
         let rt_symbols = declare_runtime_symbols(&mut module).ok()?;
@@ -452,6 +452,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_div_zero: declare("solix_rt_trap_div_zero", &[ptr_ty], None)?,
         rt_trap_oob: declare("solix_rt_trap_oob", &[ptr_ty, types::I64, types::I64], None)?,
         rt_trap_neg_shift: declare("solix_rt_trap_neg_shift", &[ptr_ty], None)?,
+        rt_safepoint_poll: declare("solix_rt_safepoint_poll", &[ptr_ty], Some(types::I64))?,
     })
 }
 
@@ -518,13 +519,23 @@ pub(crate) fn try_invoke_jit(
         return None;
     }
     let idx = func_id as usize;
-    if vm.jit_engine.is_none() {
-        let engine = JitEngine::try_new(vm)?;
-        vm.jit_engine = Some(Box::new(engine));
+    {
+        let mut engine_guard = vm
+            .jit_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if engine_guard.is_none() {
+            let engine = JitEngine::try_new(vm)?;
+            *engine_guard = Some(Box::new(engine));
+        }
     }
 
     let (should_compile, slot_ptr, sig_opt) = {
-        let engine = vm.jit_engine.as_mut()?;
+        let mut engine_guard = vm
+            .jit_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let engine = engine_guard.as_mut()?;
         let slot = engine.slots.get_mut(idx)?;
         if slot.state == JitCompileState::Unsupported {
             return None;
@@ -570,7 +581,11 @@ pub(crate) fn try_invoke_jit(
         match value_to_jit_bits(val, reg_ty) {
             Ok(bits) => raw_args[arg_idx] = bits,
             Err(_) => {
-                if let Some(engine) = vm.jit_engine.as_mut()
+                let mut engine_guard = vm
+                    .jit_engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(engine) = engine_guard.as_mut()
                     && let Some(slot) = engine.slots.get_mut(idx)
                 {
                     slot.state = JitCompileState::Unsupported;
@@ -1049,7 +1064,11 @@ fn resolve_jit_target_ptr(
     let idx = func_id as usize;
     let func_jit_mode = vm.effective_jit_mode(func_id);
     let should_compile = {
-        let Some(engine) = vm.jit_engine.as_mut() else {
+        let mut engine_guard = vm
+            .jit_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(engine) = engine_guard.as_mut() else {
             return std::ptr::null();
         };
         let Some(slot) = engine.slots.get_mut(idx) else {
@@ -1243,4 +1262,20 @@ unsafe extern "C" fn rt_trap_neg_shift(ctx_ptr: *mut JitContext) {
             reason: "negative shift count is invalid".to_string(),
         },
     ));
+}
+
+unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext) -> u64 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    match vm.handle_safepoint_slow(0, 1) {
+        Ok(()) => {
+            ctx.refresh_heap(vm);
+            0
+        }
+        Err(trap) => {
+            ctx.set_trap(trap);
+            1
+        }
+    }
 }

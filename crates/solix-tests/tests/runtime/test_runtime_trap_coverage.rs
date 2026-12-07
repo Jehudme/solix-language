@@ -376,7 +376,7 @@ fn test_trap_r0016_security_violation_sandboxed() {
     .expect("valid sandboxed context");
     let mut vm = VirtualMachine::new(context);
     let c_ptr: NativeCFunctionPtr = dummy_c_abi_callback;
-    vm.native_registry.register_c("c_ext_fn", c_ptr);
+    std::sync::Arc::make_mut(&mut vm.native_registry).register_c("c_ext_fn", c_ptr);
 
     let err = vm
         .run()
@@ -635,4 +635,34 @@ fn test_trap_r0027_array_store_mismatch() {
     let err = vm.run().expect_err("expected ArrayStoreMismatch");
     assert!(matches!(err, RuntimeError::ArrayStoreMismatch { .. }));
     assert_eq!(err.error_code().code_str(), "R0027");
+}
+
+#[test]
+fn test_r0028_through_r0032_thread_error_codes() {
+    let interrupted = RuntimeError::ThreadInterrupted {
+        thread_id: 1,
+        reason: "stop requested".to_string(),
+    };
+    assert_eq!(interrupted.error_code().code_str(), "R0028");
+
+    let aborted = RuntimeError::ThreadAborted {
+        thread_id: 1,
+        reason: "budget expired".to_string(),
+    };
+    assert_eq!(aborted.error_code().code_str(), "R0029");
+
+    let state_err = RuntimeError::ThreadStateError {
+        reason: "invalid state".to_string(),
+    };
+    assert_eq!(state_err.error_code().code_str(), "R0030");
+
+    let spawn_err = RuntimeError::ThreadSpawnFailed {
+        reason: "os error".to_string(),
+    };
+    assert_eq!(spawn_err.error_code().code_str(), "R0031");
+
+    let deadlock_err = RuntimeError::ThreadDeadlock {
+        reason: "cycle detected".to_string(),
+    };
+    assert_eq!(deadlock_err.error_code().code_str(), "R0032");
 }

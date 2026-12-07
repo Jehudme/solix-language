@@ -46,6 +46,11 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 | [`R0025`](#r0025--nativelibrarychecksummismatch) | `NativeLibraryChecksumMismatch` | `25` | No | SHA-256 Native Library Verification |
 | [`R0026`](#r0026--invalidoperand) | `InvalidOperand` | `26` | No | Instruction & Native Operand Validation |
 | [`R0027`](#r0027--arraystoremismatch) | `ArrayStoreMismatch` | `27` | No | Covariant Reference Array Store Check |
+| [`R0028`](#r0028--threadinterrupted) | `ThreadInterrupted` | `28` | Yes (`ThreadInterruptedException`) | Cooperative Stage 1 Thread Stop / Sleep / Join |
+| [`R0029`](#r0029--threadaborted) | `ThreadAborted` | `29` | No (Uncatchable) | Stage 2 Forced Thread Abort (Budget or Timeout) |
+| [`R0030`](#r0030--threadstateerror) | `ThreadStateError` | `30` | Yes (`ThreadStateException`) | Invalid `Thread` Lifecycle State / Self-Join |
+| [`R0031`](#r0031--threadspawnfailed) | `ThreadSpawnFailed` | `31` | Yes (`ThreadStateException`) | OS Thread Creation Failure |
+| [`R0032`](#r0032--threaddeadlock) | `ThreadDeadlock` | `32` | Yes (`ThreadStateException`) | Wait-For Cycle Detected in `Thread::join` |
 
 ## Execution & Termination Codes (`R0000`–`R0027`)
 
@@ -148,6 +153,26 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 ### `R0027` — `ArrayStoreMismatch`
 
 `RuntimeError::ArrayStoreMismatch { assigned_class, array_element_class }` (exit code `27`) triggers during array element store checks when guest code attempts to store an object instance of class `assigned_class` into an `ArrayRef` whose covariant element class `array_element_class` is not a supertype or implemented interface of `assigned_class`. Catchable in `try`/`catch` as `solix.core.ArrayStoreException`; ensure stored elements are compatible with the array's runtime element type.
+
+### `R0028` — `ThreadInterrupted`
+
+`RuntimeError::ThreadInterrupted { thread_id, reason }` (exit code `28`) triggers when a thread receives a cooperative Stage 1 stop/interrupt signal at a safepoint poll or while parked in `Thread::sleep`, `Thread::sleep_until`, or `Thread::join`. Catchable in `try`/`catch` as `solix.core.ThreadInterruptedException`.
+
+### `R0029` — `ThreadAborted`
+
+`RuntimeError::ThreadAborted { thread_id, reason }` (exit code `29`) triggers when Stage 2 cancellation escalates after the safepoint opcode budget (`--thread-stop-budget` / `set_stop_budget`) or wall-clock fallback (`--thread-stop-timeout-ms` / `set_stop_timeout`) expires, or upon a second `SIGINT`/`SIGTERM` or `Thread::force_abort`. Bypasses all `catch` and `finally` blocks to unwind the thread cleanly.
+
+### `R0030` — `ThreadStateError`
+
+`RuntimeError::ThreadStateError { reason }` (exit code `30`) triggers on invalid `Thread` lifecycle transitions such as double `start()`/`run()`, `join()` on a detached or unstarted thread, or self-join (`Thread::current().join()`). Catchable as `solix.core.ThreadStateException`.
+
+### `R0031` — `ThreadSpawnFailed`
+
+`RuntimeError::ThreadSpawnFailed { reason }` (exit code `31`) triggers when the underlying OS thread cannot be spawned (for example, due to OS thread limits or invalid stack size). Catchable as `solix.core.ThreadStateException`.
+
+### `R0032` — `ThreadDeadlock`
+
+`RuntimeError::ThreadDeadlock { reason }` (exit code `32`) triggers when `Thread::join` detects a wait-for cycle (`A -> B -> ... -> A`) in the VM `ThreadManager` wait-for graph. Catchable as `solix.core.ThreadStateException`.
 
 ---
 

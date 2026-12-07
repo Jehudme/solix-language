@@ -201,6 +201,7 @@ typedef struct SolixVmContext {
         uint32_t byte_offset,
         uint64_t raw_value
     );
+    int32_t (*is_stop_requested)(void* vm_ptr);
 } SolixVmContext;
 
 /* ------------------------------------------------------------------------- */

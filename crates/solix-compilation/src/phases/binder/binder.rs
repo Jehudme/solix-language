@@ -47,9 +47,7 @@ pub struct BindingArtifacts {
     pub monomorphized_classes: Vec<ClassDeclaration>,
 }
 
-/// Returns `true` when `qualified_name` is one of the compiler-injected `solix::core` exception
-/// classes from `<builtin::prelude>`.
-fn is_builtin_prelude_class(qualified_name: &str) -> bool {
+fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
     matches!(
         qualified_name,
         "solix::core::Exception"
@@ -62,19 +60,29 @@ fn is_builtin_prelude_class(qualified_name: &str) -> bool {
             | "solix::core::OutOfMemoryException"
             | "solix::core::StackOverflowError"
             | "solix::core::AssertionError"
+            | "solix::core::ThreadState"
+            | "solix::core::ThreadPriority"
+            | "solix::core::ThreadInterruptedException"
+            | "solix::core::ThreadAbortError"
+            | "solix::core::ThreadStateException"
+            | "solix::core::Thread"
     )
 }
 
-/// Strips duplicate `<builtin::prelude>` exception declarations across multiple external API
-/// sources so independent `--no-std` libraries can be linked together without `DuplicateSymbol`.
-fn deduplicate_external_prelude_classes(context: &mut CompilationContext) {
-    let mut seen_prelude_classes: std::collections::HashSet<String> =
+/// Strips duplicate `<builtin::prelude>` declarations across external API sources and
+/// `<builtin::prelude>` itself so independent `--no-std` or older libraries link cleanly.
+fn deduplicate_external_prelude_declarations(context: &mut CompilationContext) {
+    let mut seen_prelude_symbols: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     for source_index in 0..context.ast.len() {
         let Ok(source_id) = u16::try_from(source_index) else {
             break;
         };
-        if !context.is_external_source(source_id) {
+        let is_prelude_source = context
+            .source_names
+            .get(source_index)
+            .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME);
+        if !context.is_external_source(source_id) && !is_prelude_source {
             continue;
         }
         let source_text = context
@@ -99,28 +107,33 @@ fn deduplicate_external_prelude_classes(context: &mut CompilationContext) {
             .unwrap_or_default();
 
         program_ast.declarations.retain(|declaration| {
-            let crate::phases::parser::Declaration::Class(class_decl) = declaration else {
-                return true;
+            let (name_span, namespace_path) = match declaration {
+                crate::phases::parser::Declaration::Class(class_decl) => {
+                    (class_decl.name_span, &class_decl.namespace_path)
+                }
+                crate::phases::parser::Declaration::Enum(enum_decl) => {
+                    (enum_decl.name_span, &enum_decl.namespace_path)
+                }
+                _ => return true,
             };
-            let class_name = source_text
-                .get(class_decl.name_span.start as usize..class_decl.name_span.end as usize)
+            let symbol_name = source_text
+                .get(name_span.start as usize..name_span.end as usize)
                 .unwrap_or("");
-            let namespace_prefix = class_decl
-                .namespace_path
+            let namespace_prefix = namespace_path
                 .iter()
                 .filter_map(|span| source_text.get(span.start as usize..span.end as usize))
                 .filter(|seg| !seg.is_empty())
                 .collect::<Vec<_>>()
                 .join("::");
             let qualified_name = if !namespace_prefix.is_empty() {
-                format!("{namespace_prefix}::{class_name}")
+                format!("{namespace_prefix}::{symbol_name}")
             } else if !file_package.is_empty() {
-                format!("{file_package}::{class_name}")
+                format!("{file_package}::{symbol_name}")
             } else {
-                class_name.to_string()
+                symbol_name.to_string()
             };
-            if is_builtin_prelude_class(&qualified_name) {
-                seen_prelude_classes.insert(qualified_name)
+            if is_builtin_prelude_symbol(&qualified_name) {
+                seen_prelude_symbols.insert(qualified_name)
             } else {
                 true
             }
@@ -137,21 +150,22 @@ pub fn bind_context(
     context: &mut CompilationContext,
 ) -> Result<BindingMetaData, Vec<BindingError>> {
     let start_time = Instant::now();
-    let has_external_exception = context.options.dependency_binaries.iter().any(|binary| {
-        binary
-            .classes
+    let has_user_source_exception =
+        context
+            .sources
             .iter()
-            .any(|class_meta| class_meta.symbol == "solix::core::Exception")
-    }) || context.sources.iter().enumerate().any(
-        |(source_index, source_text)| {
-            context
-                .source_names
-                .get(source_index)
-                .is_none_or(|name| name != crate::phases::standard::BUILTIN_PRELUDE_NAME)
-                && source_text.contains("class Exception")
-        },
-    );
-    if has_external_exception {
+            .enumerate()
+            .any(|(source_index, source_text)| {
+                let is_external = u16::try_from(source_index)
+                    .is_ok_and(|source_id| context.is_external_source(source_id));
+                !is_external
+                    && context
+                        .source_names
+                        .get(source_index)
+                        .is_none_or(|name| name != crate::phases::standard::BUILTIN_PRELUDE_NAME)
+                    && source_text.contains("class Exception")
+            });
+    if has_user_source_exception {
         for (source_index, source_name) in context.source_names.iter().enumerate() {
             if source_name == crate::phases::standard::BUILTIN_PRELUDE_NAME
                 && let Some(ast_slot) = context.ast.get_mut(source_index)
@@ -160,7 +174,7 @@ pub fn bind_context(
             }
         }
     }
-    deduplicate_external_prelude_classes(context);
+    deduplicate_external_prelude_declarations(context);
     let sources_count = context.sources.len();
 
     let mut symbol_table = SymbolTable::with_sources_count(sources_count);

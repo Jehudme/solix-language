@@ -56,6 +56,8 @@ When executing packaged containers (`.slxpac`, `.slxarc`, or `.slxb`), the host 
 | `cycle_collector` | `bool` | `true` | `with_cycle_collector` |
 | `cycle_threshold` | `usize` | `1024` | `with_cycle_threshold` |
 | `cycle_budget_us` | `Option<u64>` | `None` | `with_cycle_budget_us` |
+| `thread_stop_timeout_ms` | `u64` | `5000` | `with_thread_stop_timeout_ms` |
+| `thread_stop_budget` | `u64` | `10_000` | `with_thread_stop_budget` |
 | `verify_checksums` | `bool` | `true` | `with_verify_checksums` |
 | `native_functions` | `HashMap<String, NativeFunction>` | `HashMap::new()` | `with_native_function` |
 | `solver` | `Option<Arc<dyn ModuleSolver>>` | `None` | `with_solver` |

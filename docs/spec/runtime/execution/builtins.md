@@ -62,6 +62,10 @@ Both `builtin_print` and `builtin_println` format every argument in `args` and j
 
 Unlike I/O and heap-allocating helpers in `builtins.rs`, scalar floating-point math intrinsics such as `Math::sqrt` (or unqualified `sqrt`) are intercepted directly in [Cranelift Codegen](jit/codegen.md) when a `CallSymbol` instruction has `arg_count == 1`, an inferred `RegType::F64` argument, and a `RegType::F64` destination. In that case, the JIT emits Cranelift's native `sqrt` IR instruction without entering `NativeRegistry` or `JitContext` trampolines. Outside JIT-compiled code—or when argument types are not statically `F64`—math calls resolve through `NativeRegistry` and standard library bindings.
 
+## `solix.core.Thread` Native Builtins
+
+All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered by `register_thread_builtins` in `crates/solix-runtime/src/native/thread_builtins.rs` (invoked from `register_all_builtins`). They bridge guest `Thread` instances and static queries (`Thread::start`, `Thread::run`, `Thread::join`, `Thread::stop`, `Thread::sleep`, `Thread::set_priority`, `Thread::set_affinity`, `Thread::all_threads`, `Thread::stop_all`, etc.) to `VirtualMachine::thread_manager`, per-thread OS handles, and wait-for deadlock detection.
+
 ---
 
 ## References

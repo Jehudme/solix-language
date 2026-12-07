@@ -85,6 +85,21 @@ impl VmTrap {
             available,
         }))
     }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn thread_interrupted(thread_id: u64, reason: String) -> Self {
+        Self(Box::new(RuntimeError::ThreadInterrupted {
+            thread_id,
+            reason,
+        }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn thread_abort(thread_id: u64, reason: String) -> Self {
+        Self(Box::new(RuntimeError::ThreadAborted { thread_id, reason }))
+    }
 }
 
 impl From<RuntimeError> for VmTrap {
@@ -3589,6 +3604,19 @@ impl VirtualMachine {
                     "array store mismatch: class {assigned_class} incompatible with element class {array_element_class}"
                 ),
             ),
+            RuntimeError::ThreadInterrupted { reason, .. } => {
+                ("ThreadInterruptedException", reason.clone())
+            }
+            RuntimeError::ThreadStateError { reason }
+            | RuntimeError::ThreadDeadlock { reason }
+            | RuntimeError::ThreadSpawnFailed { reason } => {
+                ("ThreadStateException", reason.clone())
+            }
+            RuntimeError::ThreadAborted { .. } => {
+                self.pending_abort = true;
+                self.unwind_all_frames_for_abort(target_depth);
+                return Err(trap);
+            }
             _ => return Err(trap),
         };
 
@@ -3624,7 +3652,14 @@ impl VirtualMachine {
             && let Ok(str_addr) = self.heap.allocate(message.len(), BlockTag::String)
             && self.heap.write_bytes(str_addr, message.as_bytes()).is_ok()
         {
-            self.interned_string_addrs.push(str_addr);
+            if self.heap.is_multithreaded() {
+                self.shared_interned_string_addrs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(str_addr);
+            } else {
+                self.interned_string_addrs.push(str_addr);
+            }
             let _ = self
                 .heap
                 .write_u64(exc_addr + 8, Value::Ref(str_addr).to_raw_u64());
@@ -3688,12 +3723,30 @@ impl VirtualMachine {
             exc_val.as_ref().ok().filter(|addr| *addr > 0)
         };
 
+        let mut is_uncatchable_abort = self.pending_abort;
+        if !is_uncatchable_abort
+            && let Value::Ref(object_address) = exc_val
+            && object_address > 0
+            && let Ok(object_vtable_id) = self.heap.read_u32(object_address)
+            && let Some((abort_vtable_id, _)) = self
+                .context
+                .resolve_vtable_info("solix::core::ThreadAbortError")
+                .or_else(|| self.context.resolve_vtable_info("ThreadAbortError"))
+            && self.is_instance_of(object_vtable_id, abort_vtable_id)
+        {
+            is_uncatchable_abort = true;
+            self.pending_abort = true;
+        }
+
         let mut is_throwing_frame = true;
         loop {
             if self.call_frames.is_empty() {
                 let message = self.format_exception_message(exc_val);
                 if let Some(exc_addr) = exc_flight_addr {
                     let _ = self.release_reference(exc_addr);
+                }
+                if is_uncatchable_abort {
+                    return Err(VmTrap::thread_abort(self.thread_handle.thread_id, message));
                 }
                 return Err(VmTrap::from_error(RuntimeError::UserException { message }));
             }
@@ -3712,104 +3765,112 @@ impl VirtualMachine {
             let mut matched_span_len: u32 = u32::MAX;
             let mut matched_is_typed = false;
 
-            for handler in &func.exception_handlers {
-                if cur_pc >= handler.try_start_pc && cur_pc < handler.try_end_pc {
-                    let span_len = handler.try_end_pc.saturating_sub(handler.try_start_pc);
-                    let (is_match, is_typed) = match &handler.catch_type_symbol {
-                        None => (true, false),
-                        Some(type_symbol) => {
-                            let typed_match = if let Value::Ref(object_address) = exc_val
-                                && object_address > 0
-                            {
-                                let object_header = self.heap.read_header(object_address).ok();
-                                if let Some(header) = object_header
-                                    && header.tag == BlockTag::String
+            if !is_uncatchable_abort {
+                for handler in &func.exception_handlers {
+                    if cur_pc >= handler.try_start_pc && cur_pc < handler.try_end_pc {
+                        let span_len = handler.try_end_pc.saturating_sub(handler.try_start_pc);
+                        let (is_match, is_typed) = match &handler.catch_type_symbol {
+                            None => (true, false),
+                            Some(type_symbol) => {
+                                let typed_match = if let Value::Ref(object_address) = exc_val
+                                    && object_address > 0
                                 {
-                                    if let Ok(string_content) =
-                                        self.heap.read_string(object_address)
+                                    let object_header = self.heap.read_header(object_address).ok();
+                                    if let Some(header) = object_header
+                                        && header.tag == BlockTag::String
                                     {
-                                        const NATIVE_EXCEPTION_PREFIXES: &[(&str, &str)] = &[
-                                            ("AssertionError:", "AssertionError"),
-                                            ("JsonException:", "JsonException"),
-                                            ("NetworkException:", "NetworkException"),
-                                            ("CompressionException:", "CompressionException"),
-                                            ("IOException:", "IOException"),
-                                            ("FormatException:", "FormatException"),
-                                        ];
-                                        if let Some((_, exc_name)) = NATIVE_EXCEPTION_PREFIXES
-                                            .iter()
-                                            .find(|(prefix, _)| string_content.starts_with(prefix))
+                                        if let Ok(string_content) =
+                                            self.heap.read_string(object_address)
                                         {
-                                            type_symbol == *exc_name
-                                                || type_symbol == "Exception"
-                                                || type_symbol == "RuntimeException"
-                                                || type_symbol.ends_with(&format!(".{exc_name}"))
-                                                || type_symbol.ends_with(&format!("::{exc_name}"))
-                                                || type_symbol.ends_with(".Exception")
-                                                || type_symbol.ends_with("::Exception")
-                                                || type_symbol.ends_with(".RuntimeException")
-                                                || type_symbol.ends_with("::RuntimeException")
-                                                || type_symbol == "string"
-                                                || type_symbol == "std::string"
-                                                || type_symbol == "std.string"
+                                            const NATIVE_EXCEPTION_PREFIXES: &[(&str, &str)] = &[
+                                                ("AssertionError:", "AssertionError"),
+                                                ("JsonException:", "JsonException"),
+                                                ("NetworkException:", "NetworkException"),
+                                                ("CompressionException:", "CompressionException"),
+                                                ("IOException:", "IOException"),
+                                                ("FormatException:", "FormatException"),
+                                            ];
+                                            if let Some((_, exc_name)) = NATIVE_EXCEPTION_PREFIXES
+                                                .iter()
+                                                .find(|(prefix, _)| {
+                                                    string_content.starts_with(prefix)
+                                                })
+                                            {
+                                                type_symbol == *exc_name
+                                                    || type_symbol == "Exception"
+                                                    || type_symbol == "RuntimeException"
+                                                    || type_symbol
+                                                        .ends_with(&format!(".{exc_name}"))
+                                                    || type_symbol
+                                                        .ends_with(&format!("::{exc_name}"))
+                                                    || type_symbol.ends_with(".Exception")
+                                                    || type_symbol.ends_with("::Exception")
+                                                    || type_symbol.ends_with(".RuntimeException")
+                                                    || type_symbol.ends_with("::RuntimeException")
+                                                    || type_symbol == "string"
+                                                    || type_symbol == "std::string"
+                                                    || type_symbol == "std.string"
+                                            } else {
+                                                type_symbol == "string"
+                                                    || type_symbol == "std::string"
+                                                    || type_symbol == "std.string"
+                                                    || type_symbol == "solix.core.String"
+                                            }
                                         } else {
-                                            type_symbol == "string"
-                                                || type_symbol == "std::string"
-                                                || type_symbol == "std.string"
-                                                || type_symbol == "solix.core.String"
+                                            false
                                         }
-                                    } else {
-                                        false
-                                    }
-                                } else if object_header.is_some_and(|header| {
-                                    header.tag == BlockTag::Object
-                                        || header.tag == BlockTag::ObjectPod
-                                }) {
-                                    let object_vtable_id =
-                                        self.heap.read_u32(object_address).unwrap_or(0);
-                                    if let Some((target_vtable_id, _)) =
-                                        self.context.resolve_vtable_info(type_symbol)
-                                    {
-                                        self.is_instance_of(object_vtable_id, target_vtable_id)
-                                    } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
-                                        .is_none()
-                                        && let Some(target_class) =
-                                            self.context.all_classes.iter().find(|candidate| {
-                                                candidate.symbol == *type_symbol
-                                                    || candidate
-                                                        .symbol
-                                                        .ends_with(&format!(".{type_symbol}"))
-                                                    || candidate
-                                                        .symbol
-                                                        .ends_with(&format!("::{type_symbol}"))
-                                            })
-                                    {
-                                        self.is_instance_of(
-                                            object_vtable_id,
-                                            target_class.vtable_id,
+                                    } else if object_header.is_some_and(|header| {
+                                        header.tag == BlockTag::Object
+                                            || header.tag == BlockTag::ObjectPod
+                                    }) {
+                                        let object_vtable_id =
+                                            self.heap.read_u32(object_address).unwrap_or(0);
+                                        if let Some((target_vtable_id, _)) =
+                                            self.context.resolve_vtable_info(type_symbol)
+                                        {
+                                            self.is_instance_of(object_vtable_id, target_vtable_id)
+                                        } else if solix_common::parse_hashed_symbol_prefix(
+                                            type_symbol,
                                         )
+                                        .is_none()
+                                            && let Some(target_class) =
+                                                self.context.all_classes.iter().find(|candidate| {
+                                                    candidate.symbol == *type_symbol
+                                                        || candidate
+                                                            .symbol
+                                                            .ends_with(&format!(".{type_symbol}"))
+                                                        || candidate
+                                                            .symbol
+                                                            .ends_with(&format!("::{type_symbol}"))
+                                                })
+                                        {
+                                            self.is_instance_of(
+                                                object_vtable_id,
+                                                target_class.vtable_id,
+                                            )
+                                        } else {
+                                            false
+                                        }
                                     } else {
                                         false
                                     }
                                 } else {
                                     false
-                                }
-                            } else {
-                                false
-                            };
-                            (typed_match, true)
-                        }
-                    };
-                    if is_match {
-                        // Always pick the innermost (narrowest) enclosing handler scope first;
-                        // within the same scope span, prefer an explicit typed `catch` over `<any>` finally.
-                        let is_better = matched_handler.is_none()
-                            || span_len < matched_span_len
-                            || (span_len == matched_span_len && is_typed && !matched_is_typed);
-                        if is_better {
-                            matched_handler = Some(handler.clone());
-                            matched_span_len = span_len;
-                            matched_is_typed = is_typed;
+                                };
+                                (typed_match, true)
+                            }
+                        };
+                        if is_match {
+                            // Always pick the innermost (narrowest) enclosing handler scope first;
+                            // within the same scope span, prefer an explicit typed `catch` over `<any>` finally.
+                            let is_better = matched_handler.is_none()
+                                || span_len < matched_span_len
+                                || (span_len == matched_span_len && is_typed && !matched_is_typed);
+                            if is_better {
+                                matched_handler = Some(handler.clone());
+                                matched_span_len = span_len;
+                                matched_is_typed = is_typed;
+                            }
                         }
                     }
                 }
@@ -3932,7 +3993,7 @@ impl VirtualMachine {
             let exception_address = exc_val.as_ref().ok().unwrap_or(0);
             let curr_frame = self.current_frame_fast()?;
             let curr_reg_base = curr_frame.register_base as usize;
-            let ref_regs: Vec<u16> = func
+            let mut ref_regs: Vec<u16> = func
                 .reference_registers
                 .iter()
                 .copied()
@@ -3950,6 +4011,11 @@ impl VirtualMachine {
                         })
                 })
                 .collect();
+            for handler in &func.exception_handlers {
+                if cur_pc >= handler.handler_pc && !ref_regs.contains(&handler.catch_reg) {
+                    ref_regs.push(handler.catch_reg);
+                }
+            }
             for ref_reg in ref_regs {
                 let reg_val = self.register_stack[curr_reg_base + ref_reg as usize];
                 if let Value::Ref(addr) = reg_val
@@ -3988,7 +4054,70 @@ impl VirtualMachine {
 
     #[cold]
     #[inline(never)]
+    fn unwind_all_frames_for_abort(&mut self, target_depth: usize) {
+        while self.call_frames.len() > target_depth {
+            let Some(frame) = self.call_frames.pop() else {
+                break;
+            };
+            let Some(func) = self.context.get_function(frame.function_id) else {
+                continue;
+            };
+            let reg_base = frame.register_base as usize;
+            let cur_pc = frame.pc.saturating_sub(1);
+            let mut ref_regs: Vec<u16> = func
+                .reference_registers
+                .iter()
+                .copied()
+                .filter(|&ref_reg| {
+                    let has_local_info = func
+                        .local_variables
+                        .iter()
+                        .any(|var| var.register == ref_reg && !var.is_parameter);
+                    !has_local_info
+                        || func.local_variables.iter().any(|var| {
+                            var.register == ref_reg
+                                && !var.is_parameter
+                                && var.start_pc <= cur_pc
+                                && cur_pc <= var.end_pc
+                        })
+                })
+                .collect();
+            for handler in &func.exception_handlers {
+                if cur_pc >= handler.handler_pc && !ref_regs.contains(&handler.catch_reg) {
+                    ref_regs.push(handler.catch_reg);
+                }
+            }
+            let mut addrs_to_release = Vec::new();
+            for ref_reg in ref_regs {
+                let reg_idx = reg_base + ref_reg as usize;
+                if let Some(&Value::Ref(addr)) = self.register_stack.get(reg_idx)
+                    && addr > 0
+                {
+                    self.register_stack[reg_idx] = Value::Null;
+                    addrs_to_release.push(addr);
+                }
+            }
+            self.register_stack.truncate(reg_base);
+            for addr in addrs_to_release {
+                let _ = self.release_reference(addr);
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     fn try_throw_native_error(&mut self, trap: VmTrap, target_depth: usize) -> Result<(), VmTrap> {
+        if matches!(
+            *trap.0,
+            RuntimeError::ThreadInterrupted { .. }
+                | RuntimeError::ThreadAborted { .. }
+                | RuntimeError::ThreadStateError { .. }
+                | RuntimeError::ThreadDeadlock { .. }
+                | RuntimeError::ThreadSpawnFailed { .. }
+        ) {
+            let current_pc = self.call_frames.last().map_or(0, |frame| frame.pc as usize);
+            return self.try_catch_trap(trap, current_pc, target_depth);
+        }
         let RuntimeError::NativeFunctionError { ref reason, .. } = *trap.0 else {
             return Err(trap);
         };
@@ -4622,6 +4751,105 @@ impl VirtualMachine {
         }
     }
 
+    /// Fast inline check for any pending thread safepoint work (stop, abort, or STW pause).
+    #[inline(always)]
+    pub(crate) fn has_pending_safepoint_work(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.pending_abort
+            || self.thread_handle.safepoint_flags.load(Ordering::Relaxed) != 0
+            || self
+                .thread_manager
+                .global_shutdown_stage
+                .load(Ordering::Relaxed)
+                != 0
+    }
+
+    /// Cold safepoint handler executed at loop back-edges and call boundaries when
+    /// `safepoint_flags` or `global_shutdown_stage` is non-zero.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn handle_safepoint_slow(
+        &mut self,
+        _target_depth: usize,
+        budget_step: u64,
+    ) -> Result<(), VmTrap> {
+        use crate::vm::thread::{
+            BIT_INTERRUPT_DELIVERED, BIT_STOP_ABORT, BIT_STOP_INTERRUPT, BIT_STW_PAUSE,
+            VmShutdownStage,
+        };
+        use std::sync::atomic::Ordering;
+
+        let mut flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
+        if (flags & BIT_STW_PAUSE) != 0 {
+            self.thread_manager.wait_if_stw_paused();
+            flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
+        }
+
+        let global_stage = self
+            .thread_manager
+            .global_shutdown_stage
+            .load(Ordering::Acquire);
+        if global_stage == VmShutdownStage::Aborting as u8 {
+            flags |= BIT_STOP_ABORT;
+        } else if global_stage == VmShutdownStage::Stopping as u8
+            && (flags & BIT_STOP_INTERRUPT) == 0
+        {
+            self.thread_manager
+                .request_stop(&self.thread_handle, -1, -1);
+            flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
+        }
+
+        if self.pending_abort || (flags & BIT_STOP_ABORT) != 0 {
+            self.pending_abort = true;
+            return Err(VmTrap::thread_abort(
+                self.thread_handle.thread_id,
+                "Thread forcefully aborted after stop timeout or budget expired".to_string(),
+            ));
+        }
+
+        if (flags & BIT_STOP_INTERRUPT) != 0 {
+            let prev_flags = self
+                .thread_handle
+                .safepoint_flags
+                .fetch_or(BIT_INTERRUPT_DELIVERED, Ordering::AcqRel);
+            if (prev_flags & BIT_INTERRUPT_DELIVERED) == 0 {
+                let (_, budget_ticks) =
+                    self.thread_manager
+                        .effective_stop_limits(&self.thread_handle, -1, -1);
+                self.abort_budget_remaining = if budget_ticks == 0 {
+                    u64::MAX
+                } else {
+                    budget_ticks
+                };
+                return Err(VmTrap::thread_interrupted(
+                    self.thread_handle.thread_id,
+                    "Thread stop requested".to_string(),
+                ));
+            }
+
+            // Stage 1 was already delivered and caught: check safepoint budget & wall-clock fallback.
+            let budget_expired = if self.abort_budget_remaining == u64::MAX {
+                false
+            } else {
+                self.abort_budget_remaining =
+                    self.abort_budget_remaining.saturating_sub(budget_step);
+                self.abort_budget_remaining == 0
+            };
+            let deadline_ns = self.thread_handle.abort_deadline_ns.load(Ordering::Acquire);
+            let deadline_expired = deadline_ns > 0 && self.thread_manager.now_ns() >= deadline_ns;
+            if budget_expired || deadline_expired {
+                self.thread_manager.force_abort(&self.thread_handle);
+                self.pending_abort = true;
+                return Err(VmTrap::thread_abort(
+                    self.thread_handle.thread_id,
+                    "Thread forcefully aborted after stop timeout or budget expired".to_string(),
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
     pub(crate) fn run_fast_trap<const SINGLE_STEP: bool, const TRACK_METRICS: bool>(
         &mut self,
         target_depth: usize,
@@ -4654,6 +4882,36 @@ impl VirtualMachine {
                 let curr_reg_base = curr.register_base as usize;
                 // SAFETY: curr.register_base is guaranteed within register_stack bounds
                 reg_base = unsafe { self.register_stack.as_mut_ptr().add(curr_reg_base) };
+            };
+        }
+
+        macro_rules! poll_safepoint_tick {
+            ($loop_label:lifetime, $pc_ident:ident, $target_depth_ident:ident) => {
+                if !SINGLE_STEP {
+                    self.safepoint_countdown = self.safepoint_countdown.wrapping_sub(1);
+                    if self.safepoint_countdown == 0 {
+                        self.safepoint_countdown =
+                            crate::vm::thread::DEFAULT_SAFEPOINT_POLL_INTERVAL;
+                        if self.has_pending_safepoint_work() {
+                            let depth_before = self.call_frames.len();
+                            let pc_before = $pc_ident as u32;
+                            self.current_frame_mut_fast()?.pc = pc_before;
+                            trap_try!(
+                                self.handle_safepoint_slow(
+                                    $target_depth_ident,
+                                    u64::from(crate::vm::thread::DEFAULT_SAFEPOINT_POLL_INTERVAL),
+                                ),
+                                $loop_label
+                            );
+                            if self.call_frames.len() != depth_before
+                                || self.current_frame_fast()?.pc != pc_before
+                            {
+                                reload_frame!();
+                                continue $loop_label;
+                            }
+                        }
+                    }
+                }
             };
         }
 
@@ -5627,6 +5885,9 @@ impl VirtualMachine {
                     // =============================================================
                     OpCode::Jump => {
                         let offset = inst.jump_offset();
+                        if offset <= 0 {
+                            poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                        }
                         pc = ((pc as i32 - 1) + offset) as usize;
                     }
 
@@ -5640,6 +5901,9 @@ impl VirtualMachine {
                             read_truthy_fast(unsafe { &*reg_base.add(inst.cond_reg() as usize) });
                         if cond {
                             let offset = inst.jump_offset();
+                            if offset <= 0 {
+                                poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                            }
                             pc = ((pc as i32 - 1) + offset) as usize;
                         }
                     }
@@ -5649,6 +5913,9 @@ impl VirtualMachine {
                             read_truthy_fast(unsafe { &*reg_base.add(inst.cond_reg() as usize) });
                         if !cond {
                             let offset = inst.jump_offset();
+                            if offset <= 0 {
+                                poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                            }
                             pc = ((pc as i32 - 1) + offset) as usize;
                         }
                     }
@@ -5948,6 +6215,20 @@ impl VirtualMachine {
                         let code = read_i32_fast(unsafe { &*reg_base.add(inst.dst() as usize) })?;
                         self.exit_code = Some(code);
                         self.halted = true;
+                        if self.heap.is_multithreaded() {
+                            use std::sync::atomic::Ordering;
+                            if self
+                                .thread_manager
+                                .has_shared_exit_code
+                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                                .is_ok()
+                            {
+                                self.thread_manager
+                                    .shared_exit_code
+                                    .store(code, Ordering::Release);
+                            }
+                            self.thread_manager.request_shutdown_all(-1, -1);
+                        }
                         break 'dispatch_loop;
                     }
 
@@ -6140,14 +6421,16 @@ impl VirtualMachine {
 
                     OpCode::GetStaticDirect => {
                         let slot = inst.imm32() as usize;
-                        if slot >= self.static_slots.len() {
-                            return Err(VmTrap::invalid_static_offset(
-                                slot as u32,
-                                self.static_slots.len() as u32,
-                            ));
-                        }
-                        // SAFETY: Slot is verified in bounds
-                        let static_val = unsafe { *self.static_slots.get_unchecked(slot) };
+                        let static_val = if let Some(val) = self.read_static_slot(slot) {
+                            val
+                        } else {
+                            let total = if self.heap.is_multithreaded() {
+                                self.thread_manager.shared_static_slots.len()
+                            } else {
+                                self.static_slots.len()
+                            };
+                            return Err(VmTrap::invalid_static_offset(slot as u32, total as u32));
+                        };
                         // SAFETY: Destination register is within frame window
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = static_val;
@@ -6156,14 +6439,16 @@ impl VirtualMachine {
 
                     OpCode::GetStatic => {
                         let slot = (current_static_base + inst.imm32()) as usize;
-                        if slot >= self.static_slots.len() {
-                            return Err(VmTrap::invalid_static_offset(
-                                slot as u32,
-                                self.static_slots.len() as u32,
-                            ));
-                        }
-                        // SAFETY: Slot is verified in bounds
-                        let static_val = unsafe { *self.static_slots.get_unchecked(slot) };
+                        let static_val = if let Some(val) = self.read_static_slot(slot) {
+                            val
+                        } else {
+                            let total = if self.heap.is_multithreaded() {
+                                self.thread_manager.shared_static_slots.len()
+                            } else {
+                                self.static_slots.len()
+                            };
+                            return Err(VmTrap::invalid_static_offset(slot as u32, total as u32));
+                        };
                         // SAFETY: Destination register is within frame window
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = static_val;
@@ -6912,6 +7197,9 @@ impl VirtualMachine {
                                 }
                             } else {
                                 let offset = inst.src2() as i16 as i32;
+                                if offset <= 0 {
+                                    poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                                }
                                 pc = ((pc as i32 - 1) + offset) as usize;
                             }
                         }
@@ -7319,6 +7607,8 @@ impl VirtualMachine {
                 finish_instruction!();
                 continue 'dispatch_loop;
             };
+
+            poll_safepoint_tick!('dispatch_loop, pc, target_depth);
 
             let call_dst = inst.call_dst();
             let call_arg_base = inst.arg_base() as usize;

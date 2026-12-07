@@ -68,6 +68,12 @@ pub struct RuntimeOptions {
     pub verify_checksums: bool,
     /// Optional thread-safe output sink for capturing guest standard output.
     pub output_sink: Option<OutputSink>,
+    /// Wall-clock grace period (ms) between Stage 1 interrupt and Stage 2 forced abort (default: 5000).
+    pub thread_stop_timeout_ms: i64,
+    /// Safepoint tick budget (back-edges/calls) allowed after Stage 1 interrupt before Stage 2 forced abort (default: 10000).
+    pub thread_stop_budget: i64,
+    /// Optional maximum concurrent VM threads cap (defaults to 64 in sandboxed mode).
+    pub max_threads: Option<usize>,
 }
 
 /// Callback type for capturing guest standard output streams.
@@ -105,6 +111,9 @@ impl PartialEq for RuntimeOptions {
             && self.sandboxed == other.sandboxed
             && self.native_functions == other.native_functions
             && self.verify_checksums == other.verify_checksums
+            && self.thread_stop_timeout_ms == other.thread_stop_timeout_ms
+            && self.thread_stop_budget == other.thread_stop_budget
+            && self.max_threads == other.max_threads
             && match (&self.solver, &other.solver) {
                 (Some(solver_a), Some(solver_b)) => Arc::ptr_eq(solver_a, solver_b),
                 (None, None) => true,
@@ -139,6 +148,9 @@ impl Default for RuntimeOptions {
             solver: None,
             verify_checksums: true,
             output_sink: None,
+            thread_stop_timeout_ms: 5000,
+            thread_stop_budget: 10_000,
+            max_threads: None,
         }
     }
 }
@@ -154,6 +166,27 @@ impl RuntimeOptions {
     #[must_use]
     pub fn with_native_function(mut self, name: impl Into<String>, func: NativeFunction) -> Self {
         self.native_functions.insert(name.into(), func);
+        self
+    }
+
+    /// Sets the wall-clock grace period (ms) between Stage 1 interrupt and Stage 2 forced abort.
+    #[must_use]
+    pub fn with_thread_stop_timeout_ms(mut self, timeout_ms: i64) -> Self {
+        self.thread_stop_timeout_ms = timeout_ms;
+        self
+    }
+
+    /// Sets the safepoint tick budget allowed after Stage 1 interrupt before Stage 2 forced abort.
+    #[must_use]
+    pub fn with_thread_stop_budget(mut self, budget_ticks: i64) -> Self {
+        self.thread_stop_budget = budget_ticks;
+        self
+    }
+
+    /// Sets the maximum concurrent VM threads limit.
+    #[must_use]
+    pub fn with_max_threads(mut self, max_threads: usize) -> Self {
+        self.max_threads = Some(max_threads);
         self
     }
 

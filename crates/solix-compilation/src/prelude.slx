@@ -99,3 +99,451 @@ public class AssertionError extends RuntimeException {
     public AssertionError(string message) : super(message) {}
     public AssertionError(string message, Exception cause) : super(message, cause) {}
 }
+
+public enum ThreadState {
+    New,
+    Running,
+    Sleeping,
+    Waiting,
+    Stopping,
+    Aborting,
+    Terminated
+}
+
+public enum ThreadPriority {
+    Idle,
+    Lowest,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    Highest,
+    TimeCritical
+}
+
+public class ThreadInterruptedException extends RuntimeException {
+    public int64 thread_id;
+    public string reason;
+
+    public ThreadInterruptedException() : super("Thread execution was interrupted.") {
+        this.thread_id = 0L;
+        this.reason = "stop requested";
+    }
+
+    public ThreadInterruptedException(string message) : super(message) {
+        this.thread_id = 0L;
+        this.reason = message;
+    }
+
+    public ThreadInterruptedException(string message, int64 thread_id) : super(message) {
+        this.thread_id = thread_id;
+        this.reason = message;
+    }
+
+    public ThreadInterruptedException(string message, Exception cause) : super(message, cause) {
+        this.thread_id = 0L;
+        this.reason = message;
+    }
+}
+
+public class ThreadAbortError extends Exception {
+    public int64 thread_id;
+    public int64 timeout_ms;
+
+    private ThreadAbortError() : super("Thread forcefully aborted after stop timeout or budget expired.") {
+        this.thread_id = 0L;
+        this.timeout_ms = 0L;
+    }
+
+    private ThreadAbortError(string message, int64 thread_id, int64 timeout_ms) : super(message) {
+        this.thread_id = thread_id;
+        this.timeout_ms = timeout_ms;
+    }
+}
+
+public class ThreadStateException extends RuntimeException {
+    public ThreadStateException() : super("Invalid thread state operation.") {}
+    public ThreadStateException(string message) : super(message) {}
+    public ThreadStateException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class Thread {
+    private int64 handle_id;
+    private bool owns_lifecycle;
+    private int64 stop_timeout_ms;
+    private int64 stop_budget_ticks;
+    private void(*)() entry_no_args;
+    private void(*)(string[]) entry_with_args;
+    private string[] entry_args;
+    private void(*)(Exception) uncaught_handler;
+
+    public Thread(void(*)() entry) {
+        this.owns_lifecycle = true;
+        this.stop_timeout_ms = -1L;
+        this.stop_budget_ticks = -1L;
+        this.entry_no_args = entry;
+        this.entry_with_args = null;
+        this.entry_args = null;
+        this.uncaught_handler = null;
+        this.handle_id = Thread::native_create("");
+    }
+
+    public Thread(string name, void(*)() entry) {
+        this.owns_lifecycle = true;
+        this.stop_timeout_ms = -1L;
+        this.stop_budget_ticks = -1L;
+        this.entry_no_args = entry;
+        this.entry_with_args = null;
+        this.entry_args = null;
+        this.uncaught_handler = null;
+        this.handle_id = Thread::native_create(name);
+    }
+
+    public Thread(void(*)(string[]) entry, string[] args) {
+        this.owns_lifecycle = true;
+        this.stop_timeout_ms = -1L;
+        this.stop_budget_ticks = -1L;
+        this.entry_no_args = null;
+        this.entry_with_args = entry;
+        this.entry_args = args;
+        this.uncaught_handler = null;
+        this.handle_id = Thread::native_create("");
+    }
+
+    public Thread(string name, void(*)(string[]) entry, string[] args) {
+        this.owns_lifecycle = true;
+        this.stop_timeout_ms = -1L;
+        this.stop_budget_ticks = -1L;
+        this.entry_no_args = null;
+        this.entry_with_args = entry;
+        this.entry_args = args;
+        this.uncaught_handler = null;
+        this.handle_id = Thread::native_create(name);
+    }
+
+    private Thread(int64 existing_handle_id) {
+        this.handle_id = existing_handle_id;
+        this.owns_lifecycle = false;
+        this.stop_timeout_ms = -1L;
+        this.stop_budget_ticks = -1L;
+        this.entry_no_args = null;
+        this.entry_with_args = null;
+        this.entry_args = null;
+        this.uncaught_handler = null;
+    }
+
+    ~Thread() {
+        Thread::native_destructor_cleanup(
+            this.handle_id,
+            this.owns_lifecycle,
+            this.stop_timeout_ms,
+            this.stop_budget_ticks
+        );
+    }
+
+    public void start() {
+        Thread::native_start(
+            this.handle_id,
+            this.entry_no_args,
+            this.entry_with_args,
+            this.entry_args,
+            this.uncaught_handler
+        );
+    }
+
+    public void run() {
+        Thread::native_run(
+            this.handle_id,
+            this.entry_no_args,
+            this.entry_with_args,
+            this.entry_args,
+            this.uncaught_handler
+        );
+    }
+
+    public void join() {
+        Thread::native_join(this.handle_id);
+    }
+
+    public bool join_timeout(int64 timeout_ms) {
+        return Thread::native_join_timeout(this.handle_id, timeout_ms);
+    }
+
+    public void detach() {
+        this.owns_lifecycle = false;
+        Thread::native_detach(this.handle_id);
+    }
+
+    public void request_stop() {
+        Thread::native_request_stop(this.handle_id);
+    }
+
+    public void request_stop_with_timeout(int64 timeout_ms) {
+        Thread::native_request_stop_with_timeout(this.handle_id, timeout_ms);
+    }
+
+    public void force_abort() {
+        Thread::native_force_abort(this.handle_id);
+    }
+
+    public void stop() {
+        Thread::native_stop(this.handle_id, this.stop_timeout_ms, this.stop_budget_ticks);
+    }
+
+    public void stop(int64 timeout_ms) {
+        Thread::native_stop(this.handle_id, timeout_ms, this.stop_budget_ticks);
+    }
+
+    public bool is_stop_requested() {
+        return Thread::native_is_stop_requested(this.handle_id);
+    }
+
+    public bool is_aborting() {
+        return Thread::native_is_aborting(this.handle_id);
+    }
+
+    public int64 get_id() {
+        return this.handle_id;
+    }
+
+    public string get_name() {
+        return Thread::native_get_name(this.handle_id);
+    }
+
+    public void set_name(string name) {
+        Thread::native_set_name(this.handle_id, name);
+    }
+
+    public ThreadPriority get_priority() {
+        return Thread::priority_from_ordinal(Thread::native_get_priority(this.handle_id));
+    }
+
+    public bool set_priority(ThreadPriority priority) {
+        return Thread::native_set_priority(this.handle_id, Thread::priority_to_ordinal(priority));
+    }
+
+    public bool set_affinity(int32[] cpu_cores) {
+        return Thread::native_set_affinity(this.handle_id, cpu_cores);
+    }
+
+    public int64 get_cpu_time_ns() {
+        return Thread::native_get_cpu_time_ns(this.handle_id);
+    }
+
+    public ThreadState get_state() {
+        return Thread::state_from_ordinal(Thread::native_get_state(this.handle_id));
+    }
+
+    public bool is_alive() {
+        return Thread::native_is_alive(this.handle_id);
+    }
+
+    public bool is_joinable() {
+        return this.owns_lifecycle && Thread::native_is_joinable(this.handle_id);
+    }
+
+    public bool is_daemon() {
+        return Thread::native_is_daemon(this.handle_id);
+    }
+
+    public void set_daemon(bool daemon) {
+        Thread::native_set_daemon(this.handle_id, daemon);
+    }
+
+    public void set_stack_size(int64 stack_bytes) {
+        Thread::native_set_stack_size(this.handle_id, stack_bytes);
+    }
+
+    public void set_stop_timeout(int64 timeout_ms) {
+        this.stop_timeout_ms = timeout_ms;
+        Thread::native_set_stop_timeout(this.handle_id, timeout_ms);
+    }
+
+    public int64 get_stop_timeout() {
+        if (this.stop_timeout_ms >= 0L) {
+            return this.stop_timeout_ms;
+        }
+        return Thread::native_get_stop_timeout(this.handle_id);
+    }
+
+    public void set_stop_budget(int64 safepoint_ticks) {
+        this.stop_budget_ticks = safepoint_ticks;
+        Thread::native_set_stop_budget(this.handle_id, safepoint_ticks);
+    }
+
+    public int64 get_stop_budget() {
+        if (this.stop_budget_ticks >= 0L) {
+            return this.stop_budget_ticks;
+        }
+        return Thread::native_get_stop_budget(this.handle_id);
+    }
+
+    public Exception get_exception() {
+        return Thread::native_get_exception(this.handle_id);
+    }
+
+    public void set_uncaught_handler(void(*)(Exception) handler) {
+        this.uncaught_handler = handler;
+        Thread::native_set_uncaught_handler(this.handle_id, handler);
+    }
+
+    public static Thread current() {
+        return new Thread(Thread::native_current_id());
+    }
+
+    public static int64 current_id() {
+        return Thread::native_current_id();
+    }
+
+    public static void sleep(int64 millis) {
+        Thread::native_sleep_ms(millis);
+    }
+
+    public static void sleep_ns(int64 nanos) {
+        Thread::native_sleep_ns(nanos);
+    }
+
+    public static void sleep_until(int64 epoch_millis) {
+        Thread::native_sleep_until(epoch_millis);
+    }
+
+    public static void yield_now() {
+        Thread::native_yield_now();
+    }
+
+    public static void check_interrupted() {
+        Thread::native_check_interrupted();
+    }
+
+    public static bool is_current_stop_requested() {
+        return Thread::native_is_current_stop_requested();
+    }
+
+    public static int32 hardware_concurrency() {
+        return Thread::native_hardware_concurrency();
+    }
+
+    public static int32 active_count() {
+        return Thread::native_active_count();
+    }
+
+    public static Thread[] all_threads() {
+        int64[] ids = Thread::native_all_thread_ids();
+        Thread[] result = new Thread[ids.length];
+        int32 index = 0;
+        while (index < ids.length) {
+            result[index] = new Thread(ids[index]);
+            index = index + 1;
+        }
+        return result;
+    }
+
+    public static Thread find_by_id(int64 thread_id) {
+        if (Thread::native_exists(thread_id)) {
+            return new Thread(thread_id);
+        }
+        return null;
+    }
+
+    public static void stop_all() {
+        Thread::native_stop_all(-1L);
+    }
+
+    public static void stop_all(int64 timeout_ms) {
+        Thread::native_stop_all(timeout_ms);
+    }
+
+    public static void set_default_uncaught_handler(void(*)(Thread, Exception) handler) {
+        Thread::native_set_default_uncaught_handler(handler);
+    }
+
+    public static void set_default_stop_timeout(int64 timeout_ms) {
+        Thread::native_set_default_stop_timeout(timeout_ms);
+    }
+
+    public static void set_default_stop_budget(int64 safepoint_ticks) {
+        Thread::native_set_default_stop_budget(safepoint_ticks);
+    }
+
+    private static ThreadState state_from_ordinal(int32 ordinal) {
+        switch (ordinal) {
+            case 0: return ThreadState::New;
+            case 1: return ThreadState::Running;
+            case 2: return ThreadState::Sleeping;
+            case 3: return ThreadState::Waiting;
+            case 4: return ThreadState::Stopping;
+            case 5: return ThreadState::Aborting;
+            default: return ThreadState::Terminated;
+        }
+    }
+
+    private static ThreadPriority priority_from_ordinal(int32 ordinal) {
+        switch (ordinal) {
+            case 0: return ThreadPriority::Idle;
+            case 1: return ThreadPriority::Lowest;
+            case 2: return ThreadPriority::BelowNormal;
+            case 3: return ThreadPriority::Normal;
+            case 4: return ThreadPriority::AboveNormal;
+            case 5: return ThreadPriority::Highest;
+            default: return ThreadPriority::TimeCritical;
+        }
+    }
+
+    private static int32 priority_to_ordinal(ThreadPriority priority) {
+        switch (priority) {
+            case ThreadPriority::Idle: return 0;
+            case ThreadPriority::Lowest: return 1;
+            case ThreadPriority::BelowNormal: return 2;
+            case ThreadPriority::Normal: return 3;
+            case ThreadPriority::AboveNormal: return 4;
+            case ThreadPriority::Highest: return 5;
+            default: return 6;
+        }
+    }
+
+    private static native int64 native_create(string name);
+    private static native void native_destructor_cleanup(int64 handle_id, bool owns_lifecycle, int64 timeout_ms, int64 budget_ticks);
+    private static native void native_start(int64 handle_id, void(*)() entry_no_args, void(*)(string[]) entry_with_args, string[] entry_args, void(*)(Exception) uncaught_handler);
+    private static native void native_run(int64 handle_id, void(*)() entry_no_args, void(*)(string[]) entry_with_args, string[] entry_args, void(*)(Exception) uncaught_handler);
+    private static native void native_join(int64 handle_id);
+    private static native bool native_join_timeout(int64 handle_id, int64 timeout_ms);
+    private static native void native_detach(int64 handle_id);
+    private static native void native_request_stop(int64 handle_id);
+    private static native void native_request_stop_with_timeout(int64 handle_id, int64 timeout_ms);
+    private static native void native_force_abort(int64 handle_id);
+    private static native void native_stop(int64 handle_id, int64 timeout_ms, int64 budget_ticks);
+    private static native bool native_is_stop_requested(int64 handle_id);
+    private static native bool native_is_aborting(int64 handle_id);
+    private static native string native_get_name(int64 handle_id);
+    private static native void native_set_name(int64 handle_id, string name);
+    private static native int32 native_get_priority(int64 handle_id);
+    private static native bool native_set_priority(int64 handle_id, int32 priority_ordinal);
+    private static native bool native_set_affinity(int64 handle_id, int32[] cpu_cores);
+    private static native int64 native_get_cpu_time_ns(int64 handle_id);
+    private static native int32 native_get_state(int64 handle_id);
+    private static native bool native_is_alive(int64 handle_id);
+    private static native bool native_is_joinable(int64 handle_id);
+    private static native bool native_is_daemon(int64 handle_id);
+    private static native void native_set_daemon(int64 handle_id, bool daemon);
+    private static native void native_set_stack_size(int64 handle_id, int64 stack_bytes);
+    private static native void native_set_stop_timeout(int64 handle_id, int64 timeout_ms);
+    private static native int64 native_get_stop_timeout(int64 handle_id);
+    private static native void native_set_stop_budget(int64 handle_id, int64 budget_ticks);
+    private static native int64 native_get_stop_budget(int64 handle_id);
+    private static native Exception native_get_exception(int64 handle_id);
+    private static native void native_set_uncaught_handler(int64 handle_id, void(*)(Exception) handler);
+    private static native int64 native_current_id();
+    private static native bool native_exists(int64 handle_id);
+    private static native void native_sleep_ms(int64 millis);
+    private static native void native_sleep_ns(int64 nanos);
+    private static native void native_sleep_until(int64 epoch_millis);
+    private static native void native_yield_now();
+    private static native void native_check_interrupted();
+    private static native bool native_is_current_stop_requested();
+    private static native int32 native_hardware_concurrency();
+    private static native int32 native_active_count();
+    private static native int64[] native_all_thread_ids();
+    private static native void native_stop_all(int64 timeout_ms);
+    private static native void native_set_default_uncaught_handler(void(*)(Thread, Exception) handler);
+    private static native void native_set_default_stop_timeout(int64 timeout_ms);
+    private static native void native_set_default_stop_budget(int64 budget_ticks);
+}

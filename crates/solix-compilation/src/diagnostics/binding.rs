@@ -864,6 +864,19 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
+    #[error("Catch clause type '{catch_type}' is an uncatchable VM error")]
+    #[diagnostic(
+        code(solix::binder::uncatchable_exception_type),
+        help(
+            "ThreadAbortError is reserved for forced Stage 2 VM termination and cannot be caught; catch ThreadInterruptedException for cooperative cleanup instead."
+        )
+    )]
+    UncatchableExceptionType {
+        catch_type: String,
+        #[label("cannot catch uncatchable error type")]
+        span: SourceSpan,
+    },
+
     #[error("Incompatible dependency version for package '{name}': {reason}")]
     #[diagnostic(
         code(solix::binder::incompatible_dependency_version),
@@ -1283,6 +1296,7 @@ impl BindingError {
             Self::PrivateDependencyTypeLeak { .. } => "E0328",
             Self::CatchTypeNotException { .. } => "E0315",
             Self::ThrowTypeNotException { .. } => "E0316",
+            Self::UncatchableExceptionType { .. } => "E0329",
         }
     }
 
@@ -1292,6 +1306,7 @@ impl BindingError {
         match self {
             Self::ThrowTypeNotException { span, .. }
             | Self::CatchTypeNotException { span, .. }
+            | Self::UncatchableExceptionType { span, .. }
             | Self::UndefinedSymbol { span, .. }
             | Self::DuplicateSymbol { span, .. }
             | Self::TypeMismatch { span, .. }
@@ -1483,6 +1498,12 @@ mod tests {
             span: dummy_span,
         };
         assert_eq!(error_private_leak.error_code(), "E0328");
+
+        let error_uncatchable = BindingError::UncatchableExceptionType {
+            catch_type: "ThreadAbortError".to_string(),
+            span: dummy_span,
+        };
+        assert_eq!(error_uncatchable.error_code(), "E0329");
     }
 
     #[test]

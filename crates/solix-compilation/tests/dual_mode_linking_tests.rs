@@ -588,7 +588,7 @@ fn test_static_linking_relocates_f64_imm_constant_pool_indices() {
     dependency_binary.set_target_kind(solix_common::TargetKind::Library);
     dependency_binary.set_has_export_ast(true);
 
-    for padding_idx in 0..40 {
+    for padding_idx in 0..200 {
         dependency_binary
             .constant_pool
             .add_string(format!("padding_const_{padding_idx}"))

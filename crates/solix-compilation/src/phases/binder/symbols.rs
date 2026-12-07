@@ -433,7 +433,7 @@ impl SymbolTable {
             }
         }
 
-        // 7. Built-in compiler prelude fallback for core exception types
+        // 7. Built-in compiler prelude fallback for core exception and thread types
         if matches!(
             identifier,
             "Exception"
@@ -446,6 +446,12 @@ impl SymbolTable {
                 | "OutOfMemoryException"
                 | "StackOverflowError"
                 | "AssertionError"
+                | "ThreadState"
+                | "ThreadPriority"
+                | "ThreadInterruptedException"
+                | "ThreadAbortError"
+                | "ThreadStateException"
+                | "Thread"
         ) && let Some(symbol_id) = self.lookup_global(&format!("solix::core::{identifier}"))
         {
             return Some(symbol_id);

@@ -30,7 +30,7 @@ Cross-cutting runtime guarantees are woven directly into the emission pass rathe
 | [Static Layout](static_layout.md) | Module `VirtualHeap` static slot assignment and `@init` (Function ID `0`) synthesis |
 | [Register Allocator](register_allocator.md) | 16-bit per-frame virtual register allocation, scratch recycling, and contiguous call windows |
 | [Constant Pool](constant_pool.md) | Deduplicated `i64`, bit-exact `f64`, and UTF-8 `String` literal pool management |
-| [ARC Insertion](arc_insertion.md) | Deterministic `IncRef` / `DecRef` placement across assignments, overwrites, and scope exits |
+| [ARC Insertion](arc_insertion.md) | Deterministic `IncRef` / `DecRef` placement across assignments, overwrites, block-expression ownership transfers, and scope exits |
 | [Exception Tables](exception_tables.md) | Sorted `[try_start, try_end) -> handler_pc` `ExceptionHandlerEntry` emission |
 | [External Mangler](external_mangler.md) | `<pkg>#<sha256_16>` content-addressed symbol mangling for dynamic dependencies |
 | [Static Linker](static_linker.md) | Reachability pruning and standalone static dependency merging into unified `.slxb` modules |

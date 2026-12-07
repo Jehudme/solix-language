@@ -5,6 +5,7 @@
 pub mod builtins;
 pub mod ffi;
 pub mod registry;
+pub mod thread_builtins;
 
 pub use ffi::{
     LoadedSharedLibrary, NativeCFunctionPtr, RegisterNativeCallback, SharedLibraryLoader,

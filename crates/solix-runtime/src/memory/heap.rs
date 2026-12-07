@@ -5,7 +5,12 @@
 use crate::exceptions::RuntimeError;
 use crate::memory::deallocator::FreeListManager;
 use crate::memory::layout::{ALIGNMENT, BlockHeader, BlockTag, HEADER_SIZE, align_up};
+use crate::memory::shared_buffer::SharedHeapBuffer;
+use std::collections::HashMap;
 use std::fmt::Write;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Allocation metadata record maintained for heap integrity and leak auditing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,52 +40,110 @@ pub struct HeapTelemetry {
     pub active_live_objects: usize,
 }
 
+/// Thread-local allocation buffer slab size (32 KB) carved from the shared heap.
+const TLAB_SLAB_BYTES: usize = 32 * 1024;
+
+/// Shared allocator metadata protected by a short mutex on TLAB refills, large allocations,
+/// and cross-thread deallocations.
+#[derive(Debug)]
+struct SharedAllocatorState {
+    free_list: FreeListManager,
+    global_bump_cursor: usize,
+    current_allocated_bytes: usize,
+    peak_allocated_bytes: usize,
+    total_allocations_count: u64,
+    total_deallocations_count: u64,
+    active_live_objects: usize,
+    weak_tracker: Option<Box<WeakTracker>>,
+    unsplit_block_sizes: HashMap<u32, usize>,
+    has_unsplit_or_weak: bool,
+}
+
+impl SharedAllocatorState {
+    fn new(dynamic_capacity: usize) -> Self {
+        Self {
+            free_list: FreeListManager::new_empty(dynamic_capacity),
+            global_bump_cursor: 0,
+            current_allocated_bytes: 0,
+            peak_allocated_bytes: 0,
+            total_allocations_count: 0,
+            total_deallocations_count: 0,
+            active_live_objects: 0,
+            weak_tracker: None,
+            unsplit_block_sizes: HashMap::new(),
+            has_unsplit_or_weak: false,
+        }
+    }
+
+    fn apply_local_deltas(
+        &mut self,
+        alloc_count: u64,
+        dealloc_count: u64,
+        live_delta: isize,
+        bytes_delta: isize,
+    ) {
+        self.total_allocations_count += alloc_count;
+        self.total_deallocations_count += dealloc_count;
+        if live_delta >= 0 {
+            self.active_live_objects = self.active_live_objects.saturating_add(live_delta as usize);
+        } else {
+            self.active_live_objects = self
+                .active_live_objects
+                .saturating_sub(live_delta.unsigned_abs());
+        }
+        if bytes_delta >= 0 {
+            self.current_allocated_bytes = self
+                .current_allocated_bytes
+                .saturating_add(bytes_delta as usize);
+        } else {
+            self.current_allocated_bytes = self
+                .current_allocated_bytes
+                .saturating_sub(bytes_delta.unsigned_abs());
+        }
+        if self.current_allocated_bytes > self.peak_allocated_bytes {
+            self.peak_allocated_bytes = self.current_allocated_bytes;
+        }
+    }
+}
+
 /// Byte-addressed virtual memory buffer partitioned into static and dynamic regions.
 #[derive(Debug, Clone)]
 pub struct VirtualHeap {
-    /// Raw byte buffer holding static variables and dynamic heap blocks.
-    pub buffer: Vec<u8>,
+    /// Fixed-address shared byte buffer holding static variables and dynamic heap blocks.
+    pub buffer: SharedHeapBuffer,
     /// Byte capacity reserved for static variables at the base of virtual memory.
     static_size: usize,
     /// Dynamic heap byte capacity following the static partition.
     dynamic_capacity: usize,
-    /// Segregated free list tracking unallocated dynamic blocks.
-    pub free_list: FreeListManager,
-    /// Currently allocated dynamic bytes.
-    current_allocated_bytes: usize,
-    /// Peak dynamic bytes allocated over the lifetime of the heap.
-    peak_allocated_bytes: usize,
-    /// Total count of allocations executed.
-    total_allocations_count: u64,
-    /// Total count of deallocations executed.
-    total_deallocations_count: u64,
     /// Legacy safe mode flag (kept for compatibility).
     pub safe_mode: bool,
-    /// Live allocation counter for O(1) allocation tracking.
-    pub active_live_objects: usize,
-    /// Monotonically advancing bump allocation cursor.
+    /// Current thread-local bump allocation cursor (dynamic offset space).
     pub bump_cursor: usize,
-    /// High-water byte address in `buffer` that has already been written past or dirtied;
-    /// bump allocations at or above this address are guaranteed zero-initialized from `Vec::resize`.
+    /// Upper bound (exclusive, dynamic offset space) of the current thread-local TLAB slab.
+    tlab_limit: usize,
+    /// High-water byte address in `buffer` guaranteed zero-initialized.
     high_water_zeroed: usize,
-    /// O(1) intrusive quick-lists for size classes 8B..256B in 8-byte increments.
+    /// Thread-local O(1) intrusive quick-lists for size classes 8B..256B in 8-byte increments.
     pub quick_lists: [u32; 32],
-    /// Lazily allocated weak-reference generation tracker; stays `None` until first weak write.
-    weak_tracker: Option<Box<WeakTracker>>,
-    /// Tracks exact allocated block sizes for free-list blocks with unsplit trailing slack.
-    unsplit_block_sizes: std::collections::HashMap<u32, usize>,
+    /// Local delta counters flushed to `shared_meta` on TLAB refill, telemetry, or drop.
+    local_alloc_count: u64,
+    local_dealloc_count: u64,
+    local_live_delta: isize,
+    local_bytes_delta: isize,
+    local_peak_delta: isize,
+    /// Shared allocator metadata across all threads sharing this heap.
+    shared_meta: Arc<Mutex<SharedAllocatorState>>,
+    /// Monotonic latch set to `true` before spawning the first worker OS thread.
+    is_multithreaded: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone)]
 struct WeakTracker {
     next_generation: u64,
-    live_targets: std::collections::HashMap<u32, u64>,
-    slot_generations: std::collections::HashMap<u32, (u32, u64)>,
-    slots_by_owner: std::collections::HashMap<u32, Vec<u32>>,
+    live_targets: HashMap<u32, u64>,
+    slot_generations: HashMap<u32, (u32, u64)>,
+    slots_by_owner: HashMap<u32, Vec<u32>>,
 }
-
-/// Initial heap buffer allocation committed upfront before growing on demand up to `dynamic_capacity`.
-const INITIAL_DYNAMIC_COMMIT: usize = 32 * 1024;
 
 impl VirtualHeap {
     /// Creates a new virtual heap with the specified static slot count and dynamic capacity.
@@ -88,26 +151,148 @@ impl VirtualHeap {
     pub fn new(static_slots: u32, dynamic_capacity: usize) -> Self {
         let static_size = align_up(static_slots as usize * 8);
         let dynamic_capacity = align_up(dynamic_capacity);
-        let initial_dynamic = dynamic_capacity.min(INITIAL_DYNAMIC_COMMIT);
-        let total_initial = static_size + initial_dynamic;
+        let total_size = static_size + dynamic_capacity;
+        let initial_tlab = dynamic_capacity.min(TLAB_SLAB_BYTES);
+        let mut shared_state = SharedAllocatorState::new(dynamic_capacity);
+        shared_state.global_bump_cursor = initial_tlab;
 
         Self {
-            buffer: vec![0u8; total_initial],
+            buffer: SharedHeapBuffer::new_zeroed(total_size),
             static_size,
             dynamic_capacity,
-            free_list: FreeListManager::new_empty(dynamic_capacity),
-            current_allocated_bytes: 0,
-            peak_allocated_bytes: 0,
-            total_allocations_count: 0,
-            total_deallocations_count: 0,
             safe_mode: false,
-            active_live_objects: 0,
             bump_cursor: 0,
-            high_water_zeroed: 0,
+            tlab_limit: initial_tlab,
+            high_water_zeroed: total_size,
             quick_lists: [0u32; 32],
-            weak_tracker: None,
-            unsplit_block_sizes: std::collections::HashMap::new(),
+            local_alloc_count: 0,
+            local_dealloc_count: 0,
+            local_live_delta: 0,
+            local_bytes_delta: 0,
+            local_peak_delta: 0,
+            shared_meta: Arc::new(Mutex::new(shared_state)),
+            is_multithreaded: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Creates a per-thread heap handle sharing the exact same underlying buffer and allocator,
+    /// initialized with an empty thread-local TLAB and empty quick-lists.
+    #[must_use]
+    pub fn clone_for_thread(&self) -> Self {
+        Self {
+            buffer: self.buffer.clone(),
+            static_size: self.static_size,
+            dynamic_capacity: self.dynamic_capacity,
+            safe_mode: self.safe_mode,
+            bump_cursor: 0,
+            tlab_limit: 0,
+            high_water_zeroed: self.high_water_zeroed,
+            quick_lists: [0u32; 32],
+            local_alloc_count: 0,
+            local_dealloc_count: 0,
+            local_live_delta: 0,
+            local_bytes_delta: 0,
+            local_peak_delta: 0,
+            shared_meta: Arc::clone(&self.shared_meta),
+            is_multithreaded: Arc::clone(&self.is_multithreaded),
+        }
+    }
+
+    /// Enables multithreaded mode (atomic ARC refcounts and shared allocator synchronization).
+    pub fn enable_multithreading(&self) {
+        self.is_multithreaded.store(true, Ordering::Release);
+    }
+
+    /// Returns `true` if multithreaded mode has been activated.
+    #[must_use]
+    #[inline(always)]
+    pub fn is_multithreaded(&self) -> bool {
+        self.is_multithreaded.load(Ordering::Relaxed)
+    }
+
+    fn lock_meta(&self) -> std::sync::MutexGuard<'_, SharedAllocatorState> {
+        self.shared_meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn flush_local_deltas_into(&mut self, meta: &mut SharedAllocatorState) {
+        if self.local_peak_delta > 0 {
+            let local_peak_abs = meta
+                .current_allocated_bytes
+                .saturating_add(self.local_peak_delta as usize);
+            meta.peak_allocated_bytes = meta.peak_allocated_bytes.max(local_peak_abs);
+            self.local_peak_delta = 0;
+        }
+        if self.local_alloc_count != 0
+            || self.local_dealloc_count != 0
+            || self.local_live_delta != 0
+            || self.local_bytes_delta != 0
+        {
+            meta.apply_local_deltas(
+                self.local_alloc_count,
+                self.local_dealloc_count,
+                self.local_live_delta,
+                self.local_bytes_delta,
+            );
+            self.local_alloc_count = 0;
+            self.local_dealloc_count = 0;
+            self.local_live_delta = 0;
+            self.local_bytes_delta = 0;
+        }
+    }
+
+    /// Returns any unused tail of the local TLAB back to `meta.free_list` and writes a dead
+    /// `BlockTag::Raw` header so linear heap walkers skip the gap cleanly.
+    fn retire_tlab_into(&mut self, meta: &mut SharedAllocatorState) {
+        if self.bump_cursor < self.tlab_limit {
+            let remaining = self.tlab_limit - self.bump_cursor;
+            if remaining >= HEADER_SIZE {
+                let block_abs_addr = self.static_size + self.bump_cursor;
+                let dead_header =
+                    BlockHeader::new((remaining - HEADER_SIZE) as u32, BlockTag::Raw, 0);
+                self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
+                    .copy_from_slice(&dead_header.to_bytes());
+                meta.free_list.deallocate(self.bump_cursor, remaining);
+            }
+        }
+        self.bump_cursor = 0;
+        self.tlab_limit = 0;
+    }
+
+    /// Flushes thread-local TLAB remainder, quick-lists, and stats back into shared heap state
+    /// (must be called when a worker thread exits so no memory is stranded).
+    pub fn flush_thread_local_state(&mut self) {
+        self.flush_quick_lists_to_free_list();
+        let shared = Arc::clone(&self.shared_meta);
+        let mut meta = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.retire_tlab_into(&mut meta);
+        self.flush_local_deltas_into(&mut meta);
+    }
+
+    /// Ensures the current thread has a non-empty TLAB (or returns current TLAB bounds) for JIT.
+    pub(crate) fn ensure_tlab_for_jit(&mut self) -> (usize, usize) {
+        if self.bump_cursor >= self.tlab_limit {
+            let shared = Arc::clone(&self.shared_meta);
+            let mut meta = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.retire_tlab_into(&mut meta);
+            self.flush_local_deltas_into(&mut meta);
+            let remaining_global = self
+                .dynamic_capacity
+                .saturating_sub(meta.global_bump_cursor);
+            let slab = remaining_global.min(TLAB_SLAB_BYTES);
+            if slab > 0 {
+                let start = meta.global_bump_cursor;
+                meta.global_bump_cursor += slab;
+                self.bump_cursor = start;
+                self.tlab_limit = start + slab;
+            }
+        }
+        (self.bump_cursor, self.tlab_limit)
     }
 
     /// Registers or clears generation-validated weak tracking for a weak field slot.
@@ -115,7 +300,8 @@ impl VirtualHeap {
     #[inline(never)]
     pub fn record_weak_slot(&mut self, owner_addr: u32, slot_addr: u32, target_addr: u32) {
         if target_addr == 0 {
-            if let Some(tracker) = self.weak_tracker.as_deref_mut() {
+            let mut meta = self.lock_meta();
+            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
                 tracker.slot_generations.remove(&slot_addr);
             }
             return;
@@ -123,12 +309,14 @@ impl VirtualHeap {
         let target_is_live = self
             .read_header(target_addr)
             .is_ok_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
-        let tracker = self.weak_tracker.get_or_insert_with(|| {
+        let mut meta = self.lock_meta();
+        meta.has_unsplit_or_weak = true;
+        let tracker = meta.weak_tracker.get_or_insert_with(|| {
             Box::new(WeakTracker {
                 next_generation: 1,
-                live_targets: std::collections::HashMap::new(),
-                slot_generations: std::collections::HashMap::new(),
-                slots_by_owner: std::collections::HashMap::new(),
+                live_targets: HashMap::new(),
+                slot_generations: HashMap::new(),
+                slots_by_owner: HashMap::new(),
             })
         });
         let owner_slots = tracker.slots_by_owner.entry(owner_addr).or_default();
@@ -155,7 +343,8 @@ impl VirtualHeap {
     #[cold]
     #[inline(never)]
     pub fn validate_weak_slot(&mut self, slot_addr: u32, raw_target_addr: u32) -> bool {
-        let Some((recorded_target, recorded_gen)) = self
+        let mut meta = self.lock_meta();
+        let Some((recorded_target, recorded_gen)) = meta
             .weak_tracker
             .as_deref()
             .and_then(|tracker| tracker.slot_generations.get(&slot_addr).copied())
@@ -163,30 +352,34 @@ impl VirtualHeap {
             return false;
         };
         if recorded_target != raw_target_addr || recorded_gen == 0 {
-            if let Some(tracker) = self.weak_tracker.as_deref_mut() {
+            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
                 tracker.slot_generations.remove(&slot_addr);
             }
             return false;
         }
-        let matching_gen = self
+        let matching_gen = meta
             .weak_tracker
             .as_deref()
             .and_then(|tracker| tracker.live_targets.get(&raw_target_addr).copied())
             == Some(recorded_gen);
+        drop(meta);
         let is_live = matching_gen
             && self
                 .read_header(raw_target_addr)
                 .is_ok_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
-        if !is_live && let Some(tracker) = self.weak_tracker.as_deref_mut() {
-            tracker.slot_generations.remove(&slot_addr);
+        if !is_live {
+            let mut meta = self.lock_meta();
+            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+                tracker.slot_generations.remove(&slot_addr);
+            }
         }
         is_live
     }
 
     #[cold]
     #[inline(never)]
-    fn invalidate_weak_on_free_cold(&mut self, freed_addr: u32) {
-        if let Some(tracker) = self.weak_tracker.as_deref_mut() {
+    fn invalidate_weak_on_free_into(meta: &mut SharedAllocatorState, freed_addr: u32) {
+        if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
             tracker.live_targets.remove(&freed_addr);
             if let Some(owned_slots) = tracker.slots_by_owner.remove(&freed_addr) {
                 for slot_addr in owned_slots {
@@ -212,15 +405,22 @@ impl VirtualHeap {
     pub fn reserve_static_partition(&mut self, static_slots: u32) {
         let new_static_size = align_up(static_slots as usize * 8);
         if new_static_size != self.static_size {
-            let initial_dynamic = self.dynamic_capacity.min(INITIAL_DYNAMIC_COMMIT);
-            let total_initial = new_static_size + initial_dynamic;
-            self.buffer = vec![0u8; total_initial];
+            let total_size = new_static_size + self.dynamic_capacity;
+            let initial_tlab = self.dynamic_capacity.min(TLAB_SLAB_BYTES);
+            self.buffer = SharedHeapBuffer::new_zeroed(total_size);
             self.static_size = new_static_size;
-            self.free_list = FreeListManager::new_empty(self.dynamic_capacity);
             self.bump_cursor = 0;
-            self.high_water_zeroed = 0;
+            self.tlab_limit = initial_tlab;
+            self.high_water_zeroed = total_size;
             self.quick_lists = [0u32; 32];
-            self.active_live_objects = 0;
+            self.local_alloc_count = 0;
+            self.local_dealloc_count = 0;
+            self.local_live_delta = 0;
+            self.local_bytes_delta = 0;
+            self.local_peak_delta = 0;
+            let mut meta = self.lock_meta();
+            *meta = SharedAllocatorState::new(self.dynamic_capacity);
+            meta.global_bump_cursor = initial_tlab;
         }
     }
 
@@ -239,7 +439,14 @@ impl VirtualHeap {
     /// Number of currently active, unfreed heap allocations.
     #[must_use]
     pub fn live_objects_count(&self) -> usize {
-        self.active_live_objects
+        let meta = self.lock_meta();
+        if self.local_live_delta >= 0 {
+            meta.active_live_objects
+                .saturating_add(self.local_live_delta as usize)
+        } else {
+            meta.active_live_objects
+                .saturating_sub(self.local_live_delta.unsigned_abs())
+        }
     }
 
     // =========================================================================
@@ -285,18 +492,8 @@ impl VirtualHeap {
                 self.buffer[cached_payload as usize..payload_end].fill(0);
 
                 (cached_payload, required_block_size)
-            } else if self.bump_cursor + required_block_size <= self.dynamic_capacity {
-                // Grow committed dynamic backing storage on demand up to configured dynamic_capacity.
-                let needed_total = self.static_size + self.bump_cursor + required_block_size;
-                if needed_total > self.buffer.len() {
-                    let current_dyn = self.buffer.len().saturating_sub(self.static_size);
-                    let target_dyn = (self.bump_cursor + required_block_size)
-                        .max(current_dyn.saturating_mul(2))
-                        .min(self.dynamic_capacity);
-                    self.buffer.resize(self.static_size + target_dyn, 0);
-                }
-
-                // O(1) Bump allocation for any block size fitting the remaining bump capacity
+            } else if self.bump_cursor + required_block_size <= self.tlab_limit {
+                // O(1) Lock-free Thread-Local Allocation Buffer (TLAB) bump
                 let block_offset = self.bump_cursor;
                 let block_abs_addr = self.static_size + block_offset;
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
@@ -311,41 +508,79 @@ impl VirtualHeap {
                 if (payload_addr as usize) < self.high_water_zeroed {
                     self.buffer[payload_addr as usize..payload_end].fill(0);
                 }
-                if payload_end > self.high_water_zeroed {
-                    self.high_water_zeroed = payload_end;
-                }
 
                 (payload_addr, required_block_size)
             } else {
-                // Ensure backing storage spans full dynamic_capacity before falling back to free_list.
-                let full_size = self.static_size + self.dynamic_capacity;
-                if self.buffer.len() < full_size {
-                    self.buffer.resize(full_size, 0);
-                }
-                // Bump pointer exhausted. Flush un-bumped remainder to free_list and flush quick lists.
-                if self.bump_cursor < self.dynamic_capacity {
-                    let remaining_size = self.dynamic_capacity - self.bump_cursor;
-                    self.free_list.deallocate(self.bump_cursor, remaining_size);
-                    self.bump_cursor = self.dynamic_capacity;
-                }
-                self.flush_quick_lists_to_free_list();
-                self.allocate_from_free_list(required_block_size, payload_size, tag)?
+                self.allocate_slow(required_block_size, payload_size, tag)?
             };
 
-        self.total_allocations_count += 1;
-        self.active_live_objects += 1;
-        self.current_allocated_bytes += allocated_bytes;
-        if self.current_allocated_bytes > self.peak_allocated_bytes {
-            self.peak_allocated_bytes = self.current_allocated_bytes;
-        }
+        self.local_alloc_count += 1;
+        self.local_live_delta += 1;
+        self.local_bytes_delta += allocated_bytes as isize;
+        self.local_peak_delta = self.local_peak_delta.max(self.local_bytes_delta);
 
         Ok(payload_abs_addr)
     }
 
-    /// Returns the high-water zeroed byte address in `buffer`.
-    #[inline(always)]
-    pub(crate) fn high_water_zeroed(&self) -> usize {
-        self.high_water_zeroed
+    #[cold]
+    #[inline(never)]
+    fn allocate_slow(
+        &mut self,
+        required_block_size: usize,
+        payload_size: usize,
+        tag: BlockTag,
+    ) -> Result<(u32, usize), RuntimeError> {
+        let shared = Arc::clone(&self.shared_meta);
+        let mut meta = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.retire_tlab_into(&mut meta);
+        self.flush_local_deltas_into(&mut meta);
+
+        let remaining_global = self
+            .dynamic_capacity
+            .saturating_sub(meta.global_bump_cursor);
+        if required_block_size <= TLAB_SLAB_BYTES && remaining_global >= required_block_size {
+            let slab_size = remaining_global.min(TLAB_SLAB_BYTES);
+            let slab_start = meta.global_bump_cursor;
+            meta.global_bump_cursor += slab_size;
+            drop(meta);
+
+            self.bump_cursor = slab_start + required_block_size;
+            self.tlab_limit = slab_start + slab_size;
+
+            let block_abs_addr = self.static_size + slab_start;
+            let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
+            let header = BlockHeader::new(payload_size as u32, tag, 1);
+            self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
+                .copy_from_slice(&header.to_bytes());
+            let payload_end = block_abs_addr + required_block_size;
+            if (payload_addr as usize) < self.high_water_zeroed {
+                self.buffer[payload_addr as usize..payload_end].fill(0);
+            }
+            return Ok((payload_addr, required_block_size));
+        }
+
+        if remaining_global >= required_block_size {
+            let block_offset = meta.global_bump_cursor;
+            meta.global_bump_cursor += required_block_size;
+            drop(meta);
+
+            let block_abs_addr = self.static_size + block_offset;
+            let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
+            let header = BlockHeader::new(payload_size as u32, tag, 1);
+            self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
+                .copy_from_slice(&header.to_bytes());
+            let payload_end = block_abs_addr + required_block_size;
+            if (payload_addr as usize) < self.high_water_zeroed {
+                self.buffer[payload_addr as usize..payload_end].fill(0);
+            }
+            return Ok((payload_addr, required_block_size));
+        }
+
+        drop(meta);
+        self.flush_quick_lists_to_free_list();
+        self.allocate_from_free_list(required_block_size, payload_size, tag)
     }
 
     /// Reconciles inline JIT bump allocations back into `VirtualHeap` accounting.
@@ -358,17 +593,12 @@ impl VirtualHeap {
     ) {
         if new_bump_cursor > self.bump_cursor {
             self.bump_cursor = new_bump_cursor;
-            self.high_water_zeroed = self
-                .high_water_zeroed
-                .max(self.static_size + new_bump_cursor);
         }
         if alloc_count > 0 {
-            self.total_allocations_count += alloc_count;
-            self.active_live_objects += alloc_count as usize;
-            self.current_allocated_bytes += alloc_bytes;
-            if self.current_allocated_bytes > self.peak_allocated_bytes {
-                self.peak_allocated_bytes = self.current_allocated_bytes;
-            }
+            self.local_alloc_count += alloc_count;
+            self.local_live_delta += alloc_count as isize;
+            self.local_bytes_delta += alloc_bytes as isize;
+            self.local_peak_delta = self.local_peak_delta.max(self.local_bytes_delta);
         }
     }
 
@@ -379,18 +609,29 @@ impl VirtualHeap {
         payload_size: usize,
         tag: BlockTag,
     ) -> Result<(u32, usize), RuntimeError> {
-        let (block_offset, allocated_block_size) = self
+        let shared = Arc::clone(&self.shared_meta);
+        let mut meta = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (block_offset, allocated_block_size) = meta
             .free_list
             .allocate(required_block_size)
             .ok_or(RuntimeError::OutOfMemory {
                 requested: required_block_size,
                 available: self
                     .dynamic_capacity
-                    .saturating_sub(self.current_allocated_bytes),
+                    .saturating_sub(meta.current_allocated_bytes),
             })?;
 
         let block_abs_addr = self.static_size + block_offset;
         let payload_abs_addr = (block_abs_addr + HEADER_SIZE) as u32;
+
+        if allocated_block_size != required_block_size {
+            meta.unsplit_block_sizes
+                .insert(payload_abs_addr, allocated_block_size);
+            meta.has_unsplit_or_weak = true;
+        }
+        drop(meta);
 
         let header = BlockHeader::new(payload_size as u32, tag, 1);
         let header_bytes = header.to_bytes();
@@ -398,11 +639,6 @@ impl VirtualHeap {
 
         let payload_end = block_abs_addr + allocated_block_size;
         self.buffer[payload_abs_addr as usize..payload_end].fill(0);
-
-        if allocated_block_size != required_block_size {
-            self.unsplit_block_sizes
-                .insert(payload_abs_addr, allocated_block_size);
-        }
 
         Ok((payload_abs_addr, allocated_block_size))
     }
@@ -421,20 +657,26 @@ impl VirtualHeap {
         }
 
         let header = self.read_header(payload_addr)?;
-        let total_block_size = self
-            .unsplit_block_sizes
-            .remove(&payload_addr)
-            .unwrap_or_else(|| HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT));
-        let block_abs_addr = addr - HEADER_SIZE;
-        let block_offset = block_abs_addr - self.static_size;
-
         if header.ref_count == 0 {
             return Err(Self::null_reference_error());
         }
+        let default_block_size = HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
+        let block_abs_addr = addr - HEADER_SIZE;
+        let block_offset = block_abs_addr - self.static_size;
 
-        if self.weak_tracker.is_some() {
-            self.invalidate_weak_on_free_cold(payload_addr);
-        }
+        let total_block_size = {
+            let mut meta = self.lock_meta();
+            if meta.has_unsplit_or_weak {
+                if meta.weak_tracker.is_some() {
+                    Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
+                }
+                meta.unsplit_block_sizes
+                    .remove(&payload_addr)
+                    .unwrap_or(default_block_size)
+            } else {
+                default_block_size
+            }
+        };
 
         // Clear payload and mark header dead
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
@@ -448,14 +690,13 @@ impl VirtualHeap {
             self.write_u32(payload_addr, current_head)?;
             self.quick_lists[class_index] = payload_addr;
         } else {
-            self.free_list.deallocate(block_offset, total_block_size);
+            let mut meta = self.lock_meta();
+            meta.free_list.deallocate(block_offset, total_block_size);
         }
 
-        self.total_deallocations_count += 1;
-        self.active_live_objects = self.active_live_objects.saturating_sub(1);
-        self.current_allocated_bytes = self
-            .current_allocated_bytes
-            .saturating_sub(total_block_size);
+        self.local_dealloc_count += 1;
+        self.local_live_delta -= 1;
+        self.local_bytes_delta -= total_block_size as isize;
 
         Ok(())
     }
@@ -479,15 +720,23 @@ impl VirtualHeap {
         if header.tag == BlockTag::Raw {
             return Ok(());
         }
-        if self.weak_tracker.is_some() {
-            self.invalidate_weak_on_free_cold(payload_addr);
-        }
-        let total_block_size = self
-            .unsplit_block_sizes
-            .remove(&payload_addr)
-            .unwrap_or_else(|| HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT));
+        let default_block_size = HEADER_SIZE + align_up(header.size as usize).max(ALIGNMENT);
         let block_abs_addr = addr - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
+
+        let total_block_size = {
+            let mut meta = self.lock_meta();
+            if meta.has_unsplit_or_weak {
+                if meta.weak_tracker.is_some() {
+                    Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
+                }
+                meta.unsplit_block_sizes
+                    .remove(&payload_addr)
+                    .unwrap_or(default_block_size)
+            } else {
+                default_block_size
+            }
+        };
 
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
@@ -499,14 +748,13 @@ impl VirtualHeap {
             self.write_u32(payload_addr, current_head)?;
             self.quick_lists[class_index] = payload_addr;
         } else {
-            self.free_list.deallocate(block_offset, total_block_size);
+            let mut meta = self.lock_meta();
+            meta.free_list.deallocate(block_offset, total_block_size);
         }
 
-        self.total_deallocations_count += 1;
-        self.active_live_objects = self.active_live_objects.saturating_sub(1);
-        self.current_allocated_bytes = self
-            .current_allocated_bytes
-            .saturating_sub(total_block_size);
+        self.local_dealloc_count += 1;
+        self.local_live_delta -= 1;
+        self.local_bytes_delta -= total_block_size as isize;
 
         Ok(())
     }
@@ -531,16 +779,23 @@ impl VirtualHeap {
             return Err(RuntimeError::NullReferenceAccess);
         }
 
-        if self.weak_tracker.is_some() {
-            self.invalidate_weak_on_free_cold(payload_addr);
-        }
-
-        let total_block_size = self
-            .unsplit_block_sizes
-            .remove(&payload_addr)
-            .unwrap_or_else(|| HEADER_SIZE + align_up(size as usize).max(ALIGNMENT));
+        let default_block_size = HEADER_SIZE + align_up(size as usize).max(ALIGNMENT);
         let block_abs_addr = addr_usize - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
+
+        let total_block_size = {
+            let mut meta = self.lock_meta();
+            if meta.has_unsplit_or_weak {
+                if meta.weak_tracker.is_some() {
+                    Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
+                }
+                meta.unsplit_block_sizes
+                    .remove(&payload_addr)
+                    .unwrap_or(default_block_size)
+            } else {
+                default_block_size
+            }
+        };
 
         // Clear payload and mark header dead
         let dead_header = BlockHeader::new(size, BlockTag::Raw, 0);
@@ -554,20 +809,23 @@ impl VirtualHeap {
             self.write_u32(payload_addr, current_head)?;
             self.quick_lists[class_index] = payload_addr;
         } else {
-            self.free_list.deallocate(block_offset, total_block_size);
+            let mut meta = self.lock_meta();
+            meta.free_list.deallocate(block_offset, total_block_size);
         }
 
-        self.total_deallocations_count += 1;
-        self.active_live_objects = self.active_live_objects.saturating_sub(1);
-        self.current_allocated_bytes = self
-            .current_allocated_bytes
-            .saturating_sub(total_block_size);
+        self.local_dealloc_count += 1;
+        self.local_live_delta -= 1;
+        self.local_bytes_delta -= total_block_size as isize;
 
         Ok(())
     }
 
     /// Flushes all entries cached in `quick_lists` into `FreeListManager`.
     pub fn flush_quick_lists_to_free_list(&mut self) {
+        let shared = Arc::clone(&self.shared_meta);
+        let mut meta = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for class_index in 0..32 {
             let mut current_payload = self.quick_lists[class_index];
             self.quick_lists[class_index] = 0;
@@ -578,7 +836,7 @@ impl VirtualHeap {
                 let block_abs_addr = current_payload as usize - HEADER_SIZE;
                 if block_abs_addr >= self.static_size {
                     let block_offset = block_abs_addr - self.static_size;
-                    self.free_list.deallocate(block_offset, block_size);
+                    meta.free_list.deallocate(block_offset, block_size);
                 }
                 current_payload = next_payload;
             }
@@ -588,12 +846,36 @@ impl VirtualHeap {
     /// Returns the live telemetry metrics of the virtual heap.
     #[must_use]
     pub fn telemetry(&self) -> HeapTelemetry {
+        let meta = self.lock_meta();
+        let current_allocated_bytes = if self.local_bytes_delta >= 0 {
+            meta.current_allocated_bytes
+                .saturating_add(self.local_bytes_delta as usize)
+        } else {
+            meta.current_allocated_bytes
+                .saturating_sub(self.local_bytes_delta.unsigned_abs())
+        };
+        let active_live_objects = if self.local_live_delta >= 0 {
+            meta.active_live_objects
+                .saturating_add(self.local_live_delta as usize)
+        } else {
+            meta.active_live_objects
+                .saturating_sub(self.local_live_delta.unsigned_abs())
+        };
+        let peak_from_local = if self.local_peak_delta > 0 {
+            meta.current_allocated_bytes
+                .saturating_add(self.local_peak_delta as usize)
+        } else {
+            0
+        };
         HeapTelemetry {
-            current_allocated_bytes: self.current_allocated_bytes,
-            peak_allocated_bytes: self.peak_allocated_bytes,
-            total_allocations_count: self.total_allocations_count,
-            total_deallocations_count: self.total_deallocations_count,
-            active_live_objects: self.live_objects_count(),
+            current_allocated_bytes,
+            peak_allocated_bytes: meta
+                .peak_allocated_bytes
+                .max(current_allocated_bytes)
+                .max(peak_from_local),
+            total_allocations_count: meta.total_allocations_count + self.local_alloc_count,
+            total_deallocations_count: meta.total_deallocations_count + self.local_dealloc_count,
+            active_live_objects,
         }
     }
 
@@ -831,13 +1113,14 @@ impl VirtualHeap {
     /// Returns the live block counts partitioned by tag: (strings, arrays, objects, closures).
     #[must_use]
     pub fn count_blocks_by_tag(&self) -> (usize, usize, usize, usize) {
+        let meta = self.lock_meta();
         let mut string_count = 0;
         let mut array_count = 0;
         let mut object_count = 0;
         let mut closure_count = 0;
         let mut current_offset = 0;
-        while current_offset < self.bump_cursor {
-            if let Some(&free_size) = self.free_list.free_by_offset.get(&current_offset) {
+        while current_offset < meta.global_bump_cursor {
+            if let Some(&free_size) = meta.free_list.free_by_offset.get(&current_offset) {
                 if free_size == 0 {
                     break;
                 }
@@ -847,7 +1130,7 @@ impl VirtualHeap {
             let block_abs_addr = self.static_size + current_offset;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             if let Ok(header) = self.read_header(payload_addr) {
-                let total_block_size = self
+                let total_block_size = meta
                     .unsplit_block_sizes
                     .get(&payload_addr)
                     .copied()
@@ -878,7 +1161,9 @@ impl VirtualHeap {
     /// Returns `RuntimeError::MemoryLeak` detailing leaked addresses and block tags
     /// if any allocations remain active or if the heap is fragmented.
     pub fn verify_clean_memory(&mut self) -> Result<(), RuntimeError> {
-        let unallocated_count = self.active_live_objects;
+        self.flush_thread_local_state();
+        let mut meta = self.lock_meta();
+        let unallocated_count = meta.active_live_objects;
 
         if unallocated_count > 0 {
             let mut report = String::new();
@@ -888,8 +1173,8 @@ impl VirtualHeap {
             );
 
             let mut current_offset = 0;
-            while current_offset < self.bump_cursor {
-                if let Some(&free_size) = self.free_list.free_by_offset.get(&current_offset) {
+            while current_offset < meta.global_bump_cursor {
+                if let Some(&free_size) = meta.free_list.free_by_offset.get(&current_offset) {
                     if free_size == 0 {
                         break;
                     }
@@ -899,7 +1184,7 @@ impl VirtualHeap {
                 let block_abs_addr = self.static_size + current_offset;
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
                 if let Ok(header) = self.read_header(payload_addr) {
-                    let total_block_size = self
+                    let total_block_size = meta
                         .unsplit_block_sizes
                         .get(&payload_addr)
                         .copied()
@@ -928,22 +1213,20 @@ impl VirtualHeap {
             });
         }
 
-        // Flush all quick-lists into FreeListManager
-        self.flush_quick_lists_to_free_list();
-
         // Flush remaining un-bumped space into FreeListManager
-        if self.bump_cursor < self.dynamic_capacity {
-            let remaining_size = self.dynamic_capacity - self.bump_cursor;
-            self.free_list.deallocate(self.bump_cursor, remaining_size);
-            self.bump_cursor = self.dynamic_capacity;
+        if meta.global_bump_cursor < self.dynamic_capacity {
+            let global_cursor = meta.global_bump_cursor;
+            let remaining_size = self.dynamic_capacity - global_cursor;
+            meta.free_list.deallocate(global_cursor, remaining_size);
+            meta.global_bump_cursor = self.dynamic_capacity;
         }
 
-        if !self.free_list.is_fully_coalesced() {
+        if !meta.free_list.is_fully_coalesced() {
             let mut report = String::new();
             let _ = writeln!(
                 report,
                 "Free-list is fragmented: {} free blocks remaining instead of 1 coalesced block.",
-                self.free_list.free_block_count()
+                meta.free_list.free_block_count()
             );
             return Err(RuntimeError::MemoryLeak {
                 unallocated_count: 0,
@@ -960,25 +1243,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_positive_lazy_heap_starts_compact_and_grows_within_limit() {
+    fn test_positive_fixed_base_heap_allocates_within_configured_capacity() {
         let configured_capacity = 2 * 1024 * 1024;
         let mut heap = VirtualHeap::new(4, configured_capacity);
-        assert!(
-            heap.buffer.len() < configured_capacity,
-            "Lazy heap should commit at most INITIAL_DYNAMIC_COMMIT initially"
-        );
-        // Allocate beyond initial 256 KB commit, within 2 MB limit.
+        let initial_ptr = heap.buffer.as_ptr();
+        assert_eq!(heap.buffer.len(), heap.static_size() + configured_capacity);
         let addr_first = heap
             .allocate(300 * 1024, BlockTag::Raw)
-            .expect("300 KB allocation must grow backing buffer seamlessly");
-        assert!(heap.buffer.len() >= 300 * 1024);
-        assert!(heap.buffer.len() <= heap.static_size() + configured_capacity);
+            .expect("300 KB allocation must succeed");
+        assert_eq!(
+            heap.buffer.as_ptr(),
+            initial_ptr,
+            "Heap base pointer must remain fixed across large allocations"
+        );
         heap.deallocate(addr_first)
             .expect("deallocate should succeed");
+        heap.verify_clean_memory()
+            .expect("clean memory verification must succeed");
     }
 
     #[test]
-    fn test_negative_lazy_heap_enforces_configured_max_capacity() {
+    fn test_negative_fixed_heap_enforces_configured_max_capacity() {
         let configured_capacity = 512 * 1024;
         let mut heap = VirtualHeap::new(0, configured_capacity);
         let first_addr = heap
@@ -991,5 +1276,34 @@ mod tests {
         );
         heap.deallocate(first_addr)
             .expect("deallocate should succeed");
+    }
+
+    #[test]
+    fn test_positive_parallel_tlab_alloc_and_dealloc_clean_memory() {
+        let mut main_heap = VirtualHeap::new(0, 4 * 1024 * 1024);
+        main_heap.enable_multithreading();
+        let mut handles = Vec::new();
+        for _worker in 0..4 {
+            let mut thread_heap = main_heap.clone_for_thread();
+            handles.push(std::thread::spawn(move || {
+                let mut addrs = Vec::with_capacity(200);
+                for _item in 0..200 {
+                    let addr = thread_heap
+                        .allocate(64, BlockTag::Object)
+                        .expect("thread TLAB allocate");
+                    addrs.push(addr);
+                }
+                for addr in addrs {
+                    thread_heap.deallocate(addr).expect("thread deallocate");
+                }
+                thread_heap.flush_thread_local_state();
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker join");
+        }
+        main_heap
+            .verify_clean_memory()
+            .expect("parallel TLAB allocations must coalesce cleanly");
     }
 }

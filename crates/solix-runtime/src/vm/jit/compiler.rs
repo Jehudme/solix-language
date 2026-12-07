@@ -19,19 +19,30 @@ pub(crate) fn ensure_compiled(
     vm: &mut VirtualMachine,
     func_id: u32,
 ) -> Option<(*const u8, JitFuncSig)> {
+    let jit_engine_arc = std::sync::Arc::clone(&vm.jit_engine);
+    let mut engine_guard = jit_engine_arc
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let engine = engine_guard.as_mut()?;
+    ensure_compiled_locked(vm, engine, func_id)
+}
+
+fn ensure_compiled_locked(
+    vm: &VirtualMachine,
+    engine: &mut crate::vm::jit::JitEngine,
+    func_id: u32,
+) -> Option<(*const u8, JitFuncSig)> {
     let idx = func_id as usize;
     if vm.effective_jit_mode(func_id) == crate::options::JitMode::Off {
-        if let Some(engine) = vm.jit_engine.as_mut()
-            && let Some(slot) = engine.slots.get_mut(idx)
-        {
+        if let Some(slot) = engine.slots.get_mut(idx) {
             slot.state = JitCompileState::Unsupported;
         }
         return None;
     }
-    let state = vm.jit_engine.as_ref()?.slots.get(idx)?.state;
+    let state = engine.slots.get(idx)?.state;
     match state {
         JitCompileState::Compiled => {
-            let slot = &vm.jit_engine.as_ref()?.slots[idx];
+            let slot = &engine.slots[idx];
             return Some((slot.ptr, slot.sig.clone()?));
         }
         JitCompileState::Unsupported => return None,
@@ -45,9 +56,7 @@ pub(crate) fn ensure_compiled(
         || compiled_fn.param_count as usize > 4
         || !compiled_fn.exception_handlers.is_empty()
     {
-        if let Some(engine) = vm.jit_engine.as_mut() {
-            engine.slots[idx].state = JitCompileState::Unsupported;
-        }
+        engine.slots[idx].state = JitCompileState::Unsupported;
         return None;
     }
 
@@ -56,14 +65,11 @@ pub(crate) fn ensure_compiled(
         &compiled_fn,
         vm.context.get_constant_pool(meta.binary_id),
     ) else {
-        if let Some(engine) = vm.jit_engine.as_mut() {
-            engine.slots[idx].state = JitCompileState::Unsupported;
-        }
+        engine.slots[idx].state = JitCompileState::Unsupported;
         return None;
     };
 
     let clif_sig = {
-        let engine = vm.jit_engine.as_ref()?;
         let ptr_ty = engine.module.target_config().pointer_type();
         let call_conv = engine.module.isa().default_call_conv();
         let mut clif_sig = Signature::new(call_conv);
@@ -76,7 +82,6 @@ pub(crate) fn ensure_compiled(
     };
 
     let clif_func_id = {
-        let engine = vm.jit_engine.as_mut()?;
         let fn_name = format!("solix_jit_fn_{func_id}");
         let id = engine
             .module
@@ -114,20 +119,16 @@ pub(crate) fn ensure_compiled(
         if vm.effective_jit_mode(target_id) == crate::options::JitMode::Off {
             continue;
         }
-        let should_precompile = vm
-            .jit_engine
-            .as_ref()
-            .and_then(|engine| engine.slots.get(target_id as usize))
+        let should_precompile = engine
+            .slots
+            .get(target_id as usize)
             .is_some_and(|slot| slot.state == JitCompileState::Pending && slot.clif_id.is_none());
         if should_precompile {
-            let _ = ensure_compiled(vm, target_id);
+            let _ = ensure_compiled_locked(vm, engine, target_id);
         }
     }
 
-    let mut clif_ctx = {
-        let engine = vm.jit_engine.as_mut()?;
-        engine.module.make_context()
-    };
+    let mut clif_ctx = engine.module.make_context();
     clif_ctx.func.signature = clif_sig;
 
     let const_pool = vm.context.get_constant_pool(meta.binary_id);
@@ -137,24 +138,20 @@ pub(crate) fn ensure_compiled(
         .get(func_id as usize)
         .map(Vec::as_slice);
     let mut fb_ctx = FunctionBuilderContext::new();
-    let build_ok = {
-        let engine = vm.jit_engine.as_mut()?;
-        translate_function(
-            &compiled_fn,
-            meta.binary_id as u32,
-            const_pool,
-            const_pool_cache,
-            monomorphic_caches,
-            &sig_info,
-            clif_func_id,
-            &mut clif_ctx.func,
-            &mut fb_ctx,
-            engine,
-        )
-    };
+    let build_ok = translate_function(
+        &compiled_fn,
+        meta.binary_id as u32,
+        const_pool,
+        const_pool_cache,
+        monomorphic_caches,
+        &sig_info,
+        clif_func_id,
+        &mut clif_ctx.func,
+        &mut fb_ctx,
+        engine,
+    );
 
     if build_ok.is_err() {
-        let engine = vm.jit_engine.as_mut()?;
         engine.slots[idx].state = JitCompileState::Unsupported;
         engine.slots[idx].clif_id = None;
         engine.slots[idx].sig = None;
@@ -163,7 +160,6 @@ pub(crate) fn ensure_compiled(
     }
 
     let compiled_ptr = {
-        let engine = vm.jit_engine.as_mut()?;
         if engine
             .module
             .define_function(clif_func_id, &mut clif_ctx)
@@ -2289,6 +2285,56 @@ fn translate_function(
     let rt_trap_neg_shift_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_neg_shift, builder.func);
+    let rt_safepoint_poll_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
+    let safepoint_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
+    let safepoint_ptr_val =
+        builder
+            .ins()
+            .load(ptr_ty, MemFlagsData::new(), ctx_ptr, safepoint_ptr_off);
+
+    macro_rules! emit_backedge_jump {
+        ($cur_pc:expr, $target_pc:expr, $target_blk:expr) => {
+            if $target_pc <= $cur_pc {
+                let flags_word =
+                    builder
+                        .ins()
+                        .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
+                let has_work = builder.ins().icmp_imm_s(IntCC::NotEqual, flags_word, 0);
+                let poll_blk = builder.create_block();
+                builder
+                    .ins()
+                    .brif(has_work, poll_blk, &[], $target_blk, &[]);
+                builder.switch_to_block(poll_blk);
+                let poll_call = builder.ins().call(rt_safepoint_poll_ref, &[ctx_ptr]);
+                let poll_ret = builder.inst_results(poll_call)[0];
+                let trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, poll_ret, 0);
+                let abort_blk = builder.create_block();
+                builder
+                    .ins()
+                    .brif(trapped, abort_blk, &[], $target_blk, &[]);
+                builder.switch_to_block(abort_blk);
+                let zero_ret = builder.ins().iconst(types::I64, 0);
+                builder.ins().return_(&[zero_ret]);
+            } else {
+                builder.ins().jump($target_blk, &[]);
+            }
+        };
+    }
+
+    macro_rules! emit_cond_branch {
+        ($cur_pc:expr, $taken:expr, $target_pc:expr, $target_blk:expr, $next_blk:expr) => {
+            if $target_pc <= $cur_pc {
+                let check_blk = builder.create_block();
+                builder.ins().brif($taken, check_blk, &[], $next_blk, &[]);
+                builder.switch_to_block(check_blk);
+                emit_backedge_jump!($cur_pc, $target_pc, $target_blk);
+            } else {
+                builder.ins().brif($taken, $target_blk, &[], $next_blk, &[]);
+            }
+        };
+    }
 
     let mut block_terminated = false;
     let can_realloc = function_can_reallocate_heap(&compiled_fn.instructions, types_info);
@@ -2906,7 +2952,7 @@ fn translate_function(
             OpCode::Jump => {
                 let target_pc = ((pc as i32) + inst.jump_offset()) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
-                builder.ins().jump(target_blk, &[]);
+                emit_backedge_jump!(pc, target_pc, target_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfTrue | OpCode::JumpIfFalse => {
@@ -2931,7 +2977,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + inst.jump_offset()) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfI32Imm => {
@@ -2949,7 +2995,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfLtI32
@@ -2972,7 +3018,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfLtI64 | OpCode::JumpIfLteI64 => {
@@ -2987,7 +3033,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::JumpIfLtF64 | OpCode::JumpIfLteF64 => {
@@ -3002,7 +3048,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::ForLoopI32 => {
@@ -3029,9 +3075,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder
-                    .ins()
-                    .brif(keep_going, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, keep_going, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::AllocObject => {

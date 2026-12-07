@@ -139,6 +139,7 @@ All 29 `static inline` helpers declared in `ffi/c/include/solix_ffi.h` follow ex
 | `uint64_t solix_vm_get_metric(const SolixVmContext* ctx, uint32_t metric_id)` | Exported + Inline | Evaluates a runtime execution or environment metric (`0..=55`). |
 | `uint64_t solix_vm_collect_cycles(const SolixVmContext* ctx)` | Exported + Inline | Triggers synchronous Bacon & Rajan cycle collection and returns reclaimed count. |
 | `void solix_vm_set_cycle_threshold(const SolixVmContext* ctx, uint32_t threshold)` | Exported + Inline | Sets the cycle collector candidate threshold (clamped to `>= 1`). |
+| `bool solix_vm_is_stop_requested(const SolixVmContext* ctx)` | Exported | Returns `true` when the active Solix thread has a pending Stage 1 stop or Stage 2 abort request. |
 | `void solix_vm_set_error(void* raw_vm_context, SolixCValue* out_error, const char* message)` | Header Inline | Allocates a guest error string into `*out_error` (falls back to `false` bool tag). |
 
 ---

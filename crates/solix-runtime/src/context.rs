@@ -217,6 +217,12 @@ impl RuntimeContext {
                     "solix::core::OutOfMemoryException",
                     "solix::core::StackOverflowError",
                     "solix::core::AssertionError",
+                    "solix::core::ThreadState",
+                    "solix::core::ThreadPriority",
+                    "solix::core::ThreadInterruptedException",
+                    "solix::core::ThreadAbortError",
+                    "solix::core::ThreadStateException",
+                    "solix::core::Thread",
                 ]
                 .iter()
                 .any(|prefix| {

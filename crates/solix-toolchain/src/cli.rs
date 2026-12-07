@@ -715,6 +715,18 @@ pub struct RunPackageArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Wall-clock grace period (ms) before escalating Stage 1 interrupt to Stage 2 forced abort [default: 5000]
+    #[arg(long, default_value_t = 5000)]
+    pub thread_stop_timeout_ms: i64,
+
+    /// Safepoint tick budget (back-edges/calls) allowed after Stage 1 interrupt before Stage 2 forced abort [default: 10000]
+    #[arg(long, default_value_t = 10000)]
+    pub thread_stop_budget: i64,
+
+    /// Disable CLI OS termination signal handlers (SIGINT/SIGTERM/Ctrl+C)
+    #[arg(long)]
+    pub no_signal_handlers: bool,
 }
 
 impl RunPackageArgs {
@@ -821,6 +833,18 @@ pub struct RunSourceArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Wall-clock grace period (ms) before escalating Stage 1 interrupt to Stage 2 forced abort [default: 5000]
+    #[arg(long, default_value_t = 5000)]
+    pub thread_stop_timeout_ms: i64,
+
+    /// Safepoint tick budget (back-edges/calls) allowed after Stage 1 interrupt before Stage 2 forced abort [default: 10000]
+    #[arg(long, default_value_t = 10000)]
+    pub thread_stop_budget: i64,
+
+    /// Disable CLI OS termination signal handlers (SIGINT/SIGTERM/Ctrl+C)
+    #[arg(long)]
+    pub no_signal_handlers: bool,
 }
 
 impl RunSourceArgs {
@@ -932,6 +956,18 @@ pub struct RunArgs {
     /// Bypass dependency and native library cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Wall-clock grace period (ms) before escalating Stage 1 interrupt to Stage 2 forced abort [default: 5000]
+    #[arg(long, default_value_t = 5000)]
+    pub thread_stop_timeout_ms: i64,
+
+    /// Safepoint tick budget (back-edges/calls) allowed after Stage 1 interrupt before Stage 2 forced abort [default: 10000]
+    #[arg(long, default_value_t = 10000)]
+    pub thread_stop_budget: i64,
+
+    /// Disable CLI OS termination signal handlers (SIGINT/SIGTERM/Ctrl+C)
+    #[arg(long)]
+    pub no_signal_handlers: bool,
 }
 
 impl RunArgs {
