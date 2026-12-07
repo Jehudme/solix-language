@@ -143,6 +143,26 @@ pub enum RuntimeError {
         assigned_class: u32,
         array_element_class: u32,
     },
+
+    /// Cooperative Stage 1 thread interruption escaped the thread entry point.
+    #[error("Thread {thread_id} was interrupted: {reason}")]
+    ThreadInterrupted { thread_id: u64, reason: String },
+
+    /// Forced Stage 2 thread abort terminated the thread.
+    #[error("Thread {thread_id} was forcefully aborted: {reason}")]
+    ThreadAborted { thread_id: u64, reason: String },
+
+    /// Invalid thread lifecycle state transition or configuration.
+    #[error("Invalid thread state operation: {reason}")]
+    ThreadStateError { reason: String },
+
+    /// Operating system failed to spawn a new native thread.
+    #[error("Failed to spawn OS thread: {reason}")]
+    ThreadSpawnFailed { reason: String },
+
+    /// Thread join deadlock detected (self-join or circular join cycle).
+    #[error("Thread join deadlock detected: {reason}")]
+    ThreadDeadlock { reason: String },
 }
 
 /// Canonical numerical error codes emitted on abnormal VM termination.
@@ -199,6 +219,16 @@ pub enum RuntimeErrorCode {
     InvalidOperand = 26,
     /// Array store check failure.
     ArrayStoreMismatch = 27,
+    /// Unhandled Stage 1 cooperative thread interruption.
+    ThreadInterrupted = 28,
+    /// Forced Stage 2 thread abort.
+    ThreadAborted = 29,
+    /// Invalid thread lifecycle state operation.
+    ThreadStateError = 30,
+    /// OS thread spawn failure.
+    ThreadSpawnFailed = 31,
+    /// Thread join deadlock detected.
+    ThreadDeadlock = 32,
 }
 
 impl RuntimeErrorCode {
@@ -237,6 +267,11 @@ impl RuntimeErrorCode {
             Self::NativeLibraryChecksumMismatch => "R0025",
             Self::InvalidOperand => "R0026",
             Self::ArrayStoreMismatch => "R0027",
+            Self::ThreadInterrupted => "R0028",
+            Self::ThreadAborted => "R0029",
+            Self::ThreadStateError => "R0030",
+            Self::ThreadSpawnFailed => "R0031",
+            Self::ThreadDeadlock => "R0032",
         }
     }
 }
@@ -287,6 +322,11 @@ impl RuntimeError {
             }
             Self::InvalidOperand { .. } => RuntimeErrorCode::InvalidOperand,
             Self::ArrayStoreMismatch { .. } => RuntimeErrorCode::ArrayStoreMismatch,
+            Self::ThreadInterrupted { .. } => RuntimeErrorCode::ThreadInterrupted,
+            Self::ThreadAborted { .. } => RuntimeErrorCode::ThreadAborted,
+            Self::ThreadStateError { .. } => RuntimeErrorCode::ThreadStateError,
+            Self::ThreadSpawnFailed { .. } => RuntimeErrorCode::ThreadSpawnFailed,
+            Self::ThreadDeadlock { .. } => RuntimeErrorCode::ThreadDeadlock,
         }
     }
 }

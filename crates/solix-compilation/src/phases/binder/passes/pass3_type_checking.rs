@@ -4933,6 +4933,18 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                         catch_type: catch_type.to_string(),
                         span: catch_clause.exception_type.span().to_source_span(),
                     });
+                } else if self
+                    .symbol_table
+                    .get_symbol(resolved_symbol_identifier)
+                    .is_some_and(|entry| {
+                        entry.fully_qualified_name == "solix::core::ThreadAbortError"
+                            || entry.name == "ThreadAbortError"
+                    })
+                {
+                    self.errors.push(BindingError::UncatchableExceptionType {
+                        catch_type: catch_type.to_string(),
+                        span: catch_clause.exception_type.span().to_source_span(),
+                    });
                 } else if caught_symbols.contains(&resolved_symbol_identifier) {
                     self.errors.push(BindingError::DuplicateSymbol {
                         symbol_name: format!("duplicate catch clause for type '{catch_type}'"),
