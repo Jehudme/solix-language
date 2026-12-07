@@ -74,23 +74,6 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
 fn deduplicate_external_prelude_declarations(context: &mut CompilationContext) {
     let mut seen_prelude_symbols: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    for binary in &context.options.dependency_binaries {
-        for class_meta in &binary.classes {
-            if is_builtin_prelude_symbol(&class_meta.symbol) {
-                seen_prelude_symbols.insert(class_meta.symbol.clone());
-            }
-        }
-        for enum_meta in &binary.export_manifest.exported_enums {
-            let enum_symbol = if enum_meta.name.contains("::") {
-                enum_meta.name.clone()
-            } else {
-                format!("solix::core::{}", enum_meta.name)
-            };
-            if is_builtin_prelude_symbol(&enum_symbol) {
-                seen_prelude_symbols.insert(enum_symbol);
-            }
-        }
-    }
     for source_index in 0..context.ast.len() {
         let Ok(source_id) = u16::try_from(source_index) else {
             break;
