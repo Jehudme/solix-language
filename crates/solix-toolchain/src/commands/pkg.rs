@@ -871,6 +871,7 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
                     entries.flatten().any(|item| {
                         item.path().extension().is_some_and(|ext| {
                             ext.eq_ignore_ascii_case("slxp")
+                                || ext.eq_ignore_ascii_case("slxb")
                                 || ext.eq_ignore_ascii_case("slxarc")
                                 || ext.eq_ignore_ascii_case("slxpac")
                         })
@@ -1030,6 +1031,7 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
                     entries.flatten().any(|item| {
                         item.path().extension().is_some_and(|ext| {
                             ext.eq_ignore_ascii_case("slxp")
+                                || ext.eq_ignore_ascii_case("slxb")
                                 || ext.eq_ignore_ascii_case("slxarc")
                                 || ext.eq_ignore_ascii_case("slxpac")
                         })

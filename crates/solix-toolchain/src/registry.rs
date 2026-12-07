@@ -676,11 +676,16 @@ pub fn parse_package_spec(specification: &str) -> (String, Option<String>, Optio
 
     // No colon present: check for '@' (version delimiter)
     if let Some((left_part, right_part)) = trimmed_spec.split_once('@') {
-        (
-            left_part.trim().to_string(),
-            None,
-            Some(right_part.trim().to_string()),
-        )
+        let left_trimmed = left_part.trim();
+        let version = Some(right_part.trim().to_string());
+        for profile in ["debug", "release", "test"] {
+            if let Some(base) = left_trimmed.strip_suffix(&format!("-{profile}"))
+                && !base.is_empty()
+            {
+                return (base.to_string(), Some(profile.to_string()), version);
+            }
+        }
+        (left_trimmed.to_string(), None, version)
     } else {
         (trimmed_spec.to_string(), None, None)
     }
