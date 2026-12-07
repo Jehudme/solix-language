@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "solix-common"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "miette",
  "serde",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "solix-compilation"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "bincode",
  "miette",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "solix-dap"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "dap",
@@ -1567,11 +1567,11 @@ dependencies = [
 
 [[package]]
 name = "solix-ffi"
-version = "3.4.1"
+version = "3.5.0"
 
 [[package]]
 name = "solix-lsp"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "dashmap 6.2.1",
  "serde",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "solix-runtime"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "solix-tests"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "clap",
  "proptest",
@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "solix-toolchain"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "clap",

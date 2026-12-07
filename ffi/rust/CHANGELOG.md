@@ -2,6 +2,84 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [3.5.0] - 2026-12-07
+
+### Bug Fixes
+
+- *(binder)* Reject narrowing numeric arguments in NewInstance constructor resolution
+- *(binder)* Update symbol_table symbol_type for top-level Declaration::Field in Pass 2
+- *(vscode)* Declare taskDefinitions args property in package.json
+- *(dap,vscode)* Canonicalize breakpoint paths for Windows 8.3 short paths and pass CodeActionKind.value
+- *(dap,vscode)* Fix macOS canonical path matching, Windows documentLink workspace, and logpoint assertion
+- *(ci)* Handle Windows virtual file URI in documentLink and increase macOS DAP event timeout
+- *(ci)* Fix virtual workspace documentLink and non-Linux slxp consumer test guard
+- *(jit)* Add CastCheck and int64/uint32/uint64 JIT translations, fix ARC unwind scopes and non-Linux LSP test guard
+- Preserve ARC rethrow ownership in VM and add fallback solix stub for cross-OS oracle tests
+- Resolve try/catch ARC, char[] sizing, enum overload, and raylib bindgen issues
+- *(toolchain)* Check non-zero/false return value in solix test runner
+- Align post-merge dependency wildcard resolution, lambda generic substitution, and C-unwind ABI
+- *(toolchain)* Support legacy <name>-<profile>@<version> spec and .slxb folder cleanup on uninstall
+- *(syntax,ffi)* Implement : this(...) delegation, unary/index/bitwise/inherited operators, and raylib TextJoin/Unload fixes (#472)
+- *(generics)* Support cross-package HashMap/Optional/List::map, generic inheritance, and class bounds (fixes #471)
+- *(jit)* Reload reg_base after try_invoke_jit (fixes #470)
+- *(tests)* Align baseline tests and tuple/prelude edge cases with #453-#468
+- *(toolchain,lsp)* Fix CLI bugs across run, test, new, build, compile, pkg, fmt, doc, and clean (closes #453)
+- *(compiler,runtime)* Enforce compile-time cast invariants and LoadF64 AOT verifier bounds (#466)
+- *(compiler,runtime)* Support full 10x10 numeric casts and automatic lossless widening (#464)
+- *(compiler,runtime)* Support float32 unsuffixed literals, ModF64, and unary plus (#463)
+- *(binder)* Deduce unbound generic return types from expected type in monomorphized calls (#461)
+- *(compiler)* Implicitly chain zero-arg super() in explicit subclass constructors (#460)
+- *(compiler)* Emit inline instance field initializers in explicit constructors (#462)
+- *(compiler,runtime)* Resolve bare instance fields and unqualified statics without GetStaticGlobal (#459)
+- *(ffi)* Avoid MSVC C4130 warning in SOLIX_EXPORT_NATIVE macro
+- *(compiler)* Allow unexported package-private types on extern internal methods
+- *(compiler,tests)* Fix generic ArrayCreation type tag and update cycle-collector/solixlib test assertions
+- *(runtime,compiler)* Allow ForLoopI32 0x20 fill flag and extern private field types
+- *(dap)* Fix evaluator precedence/indexing/strings, exception hooks, SetVariable, and Launch routing
+- *(lsp,vscode)* Fix Ctrl+Click go-to-definition, cross-file rename/codelens/hierarchy, and VS Code extension bugs
+- *(lsp)* Fix Quick Fixes (E0206/E0265/E0226/E0227/E0322/E0101/E0207) and cross-file diagnostics parity
+- *(lsp)* Filter synthetic @-symbols, fix local/subclass/generic completions, and repair hover/sig/inlay/symbols/folding
+- *(raylib)* Harden C-ABI marshalling, lifetime keepalives, and math/RAII bindings
+- *(solixlib)* Fix native ABI unwinds, UTF-8/math/stream/process/json/collection bugs, and generic monomorphization
+- *(ffi)* Fix ARC/WeakTracker/BlockTag/ArrayStoreMismatch, UB in resolve_vm, error string leak, and FFI bounds
+- *(jit)* Fix Cranelift JIT crashes (SIGFPE, UAF, try/catch bypass) and interpreter divergences
+- *(runtime)* Fix VM execution, ARC/cycle-collector UAFs, verifier bypasses, NaN-boxing, and sandbox mode
+- *(compiler)* Fix inheritance checks, parser lookahead, binder soundness, and optimizer/common bugs
+- *(compiler)* Enforce generic arity, deduce initializers, and fix external generics
+- *(compiler)* Fix cross-package constructors, generic checks, and raylib defaults
+- *(compiler)* Implement operator[] indexing and fix operator overloads
+
+### Documentation
+
+- *(binder)* Document Pass 2 SymbolEntry::symbol_type update for global fields
+
+### Features
+
+- *(runtime,compiler)* Make catchable VM traps unwind as Solix exceptions through try/catch (#467)
+- *(compiler,solixlib)* Embed built-in exception prelude and deduplicate Exceptions.slx (#468)
+- *(runtime,cli)* Format real type names and debug source locations on runtime errors (#465)
+
+### Miscellaneous Tasks
+
+- *(deps)* Update serde_json to 1.0.157 for RUSTSEC-2026-0650
+
+### Style
+
+- Rename single-letter closure params for min_ident_chars
+- *(dap,lsp)* Satisfy clippy::min_ident_chars across DAP and LSP
+
+### Testing
+
+- *(solix-tests)* Extend Exception in FaultError for builtin prelude compliance
+- *(compilation)* Account for injected builtin prelude AST in pipeline_tests
+- *(compilation)* Update optimizer tests for builtin prelude Exception and constant-pool baseline
+- *(compilation)* Measure ARC telemetry relative to constant-pool baseline in golden snapshots
+- *(lsp,dap,vscode,ci)* Add IntelliSense/Quick-Fix oracle, 38/38 LSP & 21/21 DAP wire tests, Electron E2E & example canaries (closes #457)
+- *(libraries,ci)* Execute library tests in CI, achieve 100% solixlib API coverage, add raylib headless & external .slxp suites (closes #456)
+- *(solix-tests)* Add 4-way JIT/profile matrix, operator/feature E2E, and cross-package E2E suites (closes #455)
+- *(diagnostics,runtime)* Achieve 100% E0xxx/R0xxx error-code coverage, remove mocks, and add CI gate (closes #454)
+- *(runtime)* Import generic_pkg.Container in cross-binary generic test
+
 ## [3.4.1] - 2026-12-05
 
 ### Bug Fixes

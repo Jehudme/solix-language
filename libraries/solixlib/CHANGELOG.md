@@ -2,6 +2,25 @@
 
 All notable changes to this Solix package are documented in this file.
 
+## [2.4.0] - 2026-12-07
+
+### Bug Fixes
+
+- Resolve try/catch ARC, char[] sizing, enum overload, and raylib bindgen issues
+- Align post-merge dependency wildcard resolution, lambda generic substitution, and C-unwind ABI
+- *(generics)* Support cross-package HashMap/Optional/List::map, generic inheritance, and class bounds (fixes #471)
+- *(solixlib)* Fix native ABI unwinds, UTF-8/math/stream/process/json/collection bugs, and generic monomorphization
+- *(compiler)* Implement operator[] indexing and fix operator overloads
+
+### Features
+
+- *(compiler,solixlib)* Embed built-in exception prelude and deduplicate Exceptions.slx (#468)
+
+### Testing
+
+- *(libraries,ci)* Execute library tests in CI, achieve 100% solixlib API coverage, add raylib headless & external .slxp suites (closes #456)
+- *(diagnostics,runtime)* Achieve 100% E0xxx/R0xxx error-code coverage, remove mocks, and add CI gate (closes #454)
+
 ## [2.3.0] - 2026-12-03
 
 ### Bug Fixes
