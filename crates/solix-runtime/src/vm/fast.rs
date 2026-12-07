@@ -3688,10 +3688,18 @@ impl VirtualMachine {
             exc_val.as_ref().ok().filter(|addr| *addr > 0)
         };
 
+        // Snapshot active call frames before unwinding so unhandled exceptions retain a full stack trace.
+        let saved_frames: Vec<(u32, u16, u32)> = self
+            .call_frames
+            .iter()
+            .map(|frame| (frame.function_id, frame.binary_id, frame.pc))
+            .collect();
+
         let mut is_throwing_frame = true;
         loop {
             if self.call_frames.is_empty() {
-                let message = self.format_exception_message(exc_val);
+                let mut message = self.format_exception_message(exc_val);
+                message.push_str(&self.format_call_stack_from_frames(&saved_frames));
                 if let Some(exc_addr) = exc_flight_addr {
                     let _ = self.release_reference(exc_addr);
                 }
@@ -3971,7 +3979,8 @@ impl VirtualMachine {
             let _frame = self.call_frames.pop().ok_or_else(VmTrap::null_reference)?;
 
             if self.call_frames.len() <= target_depth {
-                let message = self.format_exception_message(exc_val);
+                let mut message = self.format_exception_message(exc_val);
+                message.push_str(&self.format_call_stack_from_frames(&saved_frames));
                 if target_depth > 0 && self.jit_mode != Some(crate::options::JitMode::Off) {
                     if let Some(Value::Ref(old_addr)) = self.pending_jit_exception.replace(exc_val)
                         && old_addr > 0

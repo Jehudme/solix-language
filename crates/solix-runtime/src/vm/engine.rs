@@ -1155,16 +1155,15 @@ impl VirtualMachine {
         res
     }
 
-    /// Formats a [`RuntimeError`] with the active call stack, function symbols, and source
-    /// file/line coordinates when debug source-map metadata is present in the loaded binaries.
+    /// Formats a slice of `(function_id, binary_id, pc)` call frames into `at <symbol> (<file>:<line>:<col>)` lines.
     #[must_use]
-    pub fn format_runtime_error(&self, error: &RuntimeError) -> String {
-        let mut output = error.to_string();
-        for frame in self.call_frames.iter().rev() {
-            let Some(func_meta) = self.context.get_function(frame.function_id) else {
+    pub(crate) fn format_call_stack_from_frames(&self, frames: &[(u32, u16, u32)]) -> String {
+        let mut output = String::new();
+        for &(function_id, binary_id, pc) in frames.iter().rev() {
+            let Some(func_meta) = self.context.get_function(function_id) else {
                 continue;
             };
-            let lookup_pc = frame.pc.saturating_sub(1);
+            let lookup_pc = pc.saturating_sub(1);
             let source_entry = func_meta
                 .source_map
                 .iter()
@@ -1173,7 +1172,7 @@ impl VirtualMachine {
             let source_file = self
                 .context
                 .loaded_binaries
-                .get(frame.binary_id as usize)
+                .get(binary_id as usize)
                 .and_then(|binary| {
                     let file_idx = source_entry
                         .map(|entry| entry.span.id as usize)
@@ -1208,6 +1207,20 @@ impl VirtualMachine {
                 }
             }
         }
+        output
+    }
+
+    /// Formats a [`RuntimeError`] with the active call stack, function symbols, and source
+    /// file/line coordinates when debug source-map metadata is present in the loaded binaries.
+    #[must_use]
+    pub fn format_runtime_error(&self, error: &RuntimeError) -> String {
+        let mut output = error.to_string();
+        let frames: Vec<(u32, u16, u32)> = self
+            .call_frames
+            .iter()
+            .map(|frame| (frame.function_id, frame.binary_id, frame.pc))
+            .collect();
+        output.push_str(&self.format_call_stack_from_frames(&frames));
         output
     }
 

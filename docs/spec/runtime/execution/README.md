@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/`](../../../../crates/solix-runtime/src/vm/), [`crates/solix-common/src/bytecode/`](../../../../crates/solix-common/src/bytecode/) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-07` |
 
 ## Summary
 
