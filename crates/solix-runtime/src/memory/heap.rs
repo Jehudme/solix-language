@@ -130,6 +130,7 @@ pub struct VirtualHeap {
     local_dealloc_count: u64,
     local_live_delta: isize,
     local_bytes_delta: isize,
+    local_peak_delta: isize,
     /// Shared allocator metadata across all threads sharing this heap.
     shared_meta: Arc<Mutex<SharedAllocatorState>>,
     /// Monotonic latch set to `true` before spawning the first worker OS thread.
@@ -168,6 +169,7 @@ impl VirtualHeap {
             local_dealloc_count: 0,
             local_live_delta: 0,
             local_bytes_delta: 0,
+            local_peak_delta: 0,
             shared_meta: Arc::new(Mutex::new(shared_state)),
             is_multithreaded: Arc::new(AtomicBool::new(false)),
         }
@@ -190,6 +192,7 @@ impl VirtualHeap {
             local_dealloc_count: 0,
             local_live_delta: 0,
             local_bytes_delta: 0,
+            local_peak_delta: 0,
             shared_meta: Arc::clone(&self.shared_meta),
             is_multithreaded: Arc::clone(&self.is_multithreaded),
         }
@@ -214,6 +217,13 @@ impl VirtualHeap {
     }
 
     fn flush_local_deltas_into(&mut self, meta: &mut SharedAllocatorState) {
+        if self.local_peak_delta > 0 {
+            let local_peak_abs = meta
+                .current_allocated_bytes
+                .saturating_add(self.local_peak_delta as usize);
+            meta.peak_allocated_bytes = meta.peak_allocated_bytes.max(local_peak_abs);
+            self.local_peak_delta = 0;
+        }
         if self.local_alloc_count != 0
             || self.local_dealloc_count != 0
             || self.local_live_delta != 0
@@ -407,6 +417,7 @@ impl VirtualHeap {
             self.local_dealloc_count = 0;
             self.local_live_delta = 0;
             self.local_bytes_delta = 0;
+            self.local_peak_delta = 0;
             let mut meta = self.lock_meta();
             *meta = SharedAllocatorState::new(self.dynamic_capacity);
             meta.global_bump_cursor = initial_tlab;
@@ -506,6 +517,7 @@ impl VirtualHeap {
         self.local_alloc_count += 1;
         self.local_live_delta += 1;
         self.local_bytes_delta += allocated_bytes as isize;
+        self.local_peak_delta = self.local_peak_delta.max(self.local_bytes_delta);
 
         Ok(payload_abs_addr)
     }
@@ -586,6 +598,7 @@ impl VirtualHeap {
             self.local_alloc_count += alloc_count;
             self.local_live_delta += alloc_count as isize;
             self.local_bytes_delta += alloc_bytes as isize;
+            self.local_peak_delta = self.local_peak_delta.max(self.local_bytes_delta);
         }
     }
 
@@ -848,9 +861,18 @@ impl VirtualHeap {
             meta.active_live_objects
                 .saturating_sub(self.local_live_delta.unsigned_abs())
         };
+        let peak_from_local = if self.local_peak_delta > 0 {
+            meta.current_allocated_bytes
+                .saturating_add(self.local_peak_delta as usize)
+        } else {
+            0
+        };
         HeapTelemetry {
             current_allocated_bytes,
-            peak_allocated_bytes: meta.peak_allocated_bytes.max(current_allocated_bytes),
+            peak_allocated_bytes: meta
+                .peak_allocated_bytes
+                .max(current_allocated_bytes)
+                .max(peak_from_local),
             total_allocations_count: meta.total_allocations_count + self.local_alloc_count,
             total_deallocations_count: meta.total_deallocations_count + self.local_dealloc_count,
             active_live_objects,
