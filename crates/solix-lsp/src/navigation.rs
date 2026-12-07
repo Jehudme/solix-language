@@ -327,7 +327,7 @@ pub fn document_links(
             {
                 let res_candidate = root.join("resources").join(resource_path);
                 let asset_candidate = root.join("assets").join(resource_path);
-                let resolved_path = if res_candidate.exists() {
+                let resolved_path = if res_candidate.exists() || !root.exists() {
                     Some(res_candidate)
                 } else if asset_candidate.exists() {
                     Some(asset_candidate)

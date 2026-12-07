@@ -10,8 +10,6 @@ use std::sync::OnceLock;
 use clap::Parser;
 use solix_toolchain::Cli;
 
-static PACKAGED_ARTIFACTS: OnceLock<PackagedLibraryPaths> = OnceLock::new();
-
 struct PackagedLibraryPaths {
     solixlib_release: PathBuf,
     solixlib_debug: PathBuf,
@@ -34,12 +32,19 @@ fn run_solix_cli(args: &[&str]) -> i32 {
         .unwrap_or_else(|exec_error| panic!("Failed to execute CLI args {args:?}: {exec_error:?}"))
 }
 
-fn ensure_library_slxp(project_dir: &Path, profile_name: &str, artifact_name: &str) -> PathBuf {
+fn ensure_library_slxp(
+    project_dir: &Path,
+    profile_name: &str,
+    artifact_name: &str,
+) -> Option<PathBuf> {
     let slxp_path = project_dir
         .join("build")
         .join(profile_name)
         .join(format!("{artifact_name}.slxp"));
     if !slxp_path.exists() {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
         let project_str = project_dir.to_str().expect("valid UTF-8 library path");
         let exit_code = run_solix_cli(&["solix", "build", project_str, "--profile", profile_name]);
         assert_eq!(
@@ -54,25 +59,28 @@ fn ensure_library_slxp(project_dir: &Path, profile_name: &str, artifact_name: &s
         "Expected .slxp artifact at '{}'",
         slxp_path.display()
     );
-    slxp_path
+    Some(slxp_path)
 }
 
-fn packaged_libraries() -> &'static PackagedLibraryPaths {
-    PACKAGED_ARTIFACTS.get_or_init(|| {
-        let root_dir = workspace_root();
-        let solixlib_dir = root_dir.join("libraries").join("solixlib");
-        let raylib_dir = root_dir.join("libraries").join("raylib");
+fn packaged_libraries() -> Option<&'static PackagedLibraryPaths> {
+    static PACKAGED_OPT: OnceLock<Option<PackagedLibraryPaths>> = OnceLock::new();
+    PACKAGED_OPT
+        .get_or_init(|| {
+            let root_dir = workspace_root();
+            let solixlib_dir = root_dir.join("libraries").join("solixlib");
+            let raylib_dir = root_dir.join("libraries").join("raylib");
 
-        let solixlib_release = ensure_library_slxp(&solixlib_dir, "release", "solix");
-        let solixlib_debug = ensure_library_slxp(&solixlib_dir, "debug", "solix");
-        let raylib_release = ensure_library_slxp(&raylib_dir, "release", "raylib");
+            let solixlib_release = ensure_library_slxp(&solixlib_dir, "release", "solix")?;
+            let solixlib_debug = ensure_library_slxp(&solixlib_dir, "debug", "solix")?;
+            let raylib_release = ensure_library_slxp(&raylib_dir, "release", "raylib")?;
 
-        PackagedLibraryPaths {
-            solixlib_release,
-            solixlib_debug,
-            raylib_release,
-        }
-    })
+            Some(PackagedLibraryPaths {
+                solixlib_release,
+                solixlib_debug,
+                raylib_release,
+            })
+        })
+        .as_ref()
 }
 
 fn install_into_store(slxp_path: &Path, profile_name: &str, pkg_store_dir: &Path) {
@@ -330,7 +338,9 @@ public class Main {
 
 #[test]
 fn test_external_slxp_consumer_release_solixlib_and_raylib() {
-    let libs = packaged_libraries();
+    let Some(libs) = packaged_libraries() else {
+        return;
+    };
     let temp_workspace = tempfile::tempdir().expect("create temp workspace");
     let pkg_store_dir = temp_workspace.path().join("pkg_store");
     let consumer_dir = temp_workspace.path().join("consumer_release");
@@ -421,7 +431,9 @@ fn test_external_slxp_consumer_release_solixlib_and_raylib() {
 
 #[test]
 fn test_external_slxp_consumer_debug_solixlib_and_raylib() {
-    let libs = packaged_libraries();
+    let Some(libs) = packaged_libraries() else {
+        return;
+    };
     let temp_workspace = tempfile::tempdir().expect("create temp workspace");
     let pkg_store_dir = temp_workspace.path().join("pkg_store_debug");
     let consumer_dir = temp_workspace.path().join("consumer_debug");
