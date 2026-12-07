@@ -2189,7 +2189,10 @@ fn collect_generic_calls_in_monomorphized_class(
     if let Some((_, args_part)) = mangled_name.split_once('<')
         && let Some(args_str) = args_part.strip_suffix('>')
     {
-        let args: Vec<&str> = args_str.split(',').map(|s| s.trim()).collect();
+        let args: Vec<&str> = args_str
+            .split(',')
+            .map(|arg_text| arg_text.trim())
+            .collect();
         if args.len() == 1 {
             substitutions.insert("T".to_string(), args[0].to_string());
             substitutions.insert("K".to_string(), args[0].to_string());

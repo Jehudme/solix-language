@@ -1625,8 +1625,10 @@ impl<'ctx> Emitter<'ctx> {
                                 candidate_bases.push(format!("{simple_object}{qualified_suffix}"));
                             }
                         }
-                        let candidate_base_refs: Vec<&str> =
-                            candidate_bases.iter().map(|s| s.as_str()).collect();
+                        let candidate_base_refs: Vec<&str> = candidate_bases
+                            .iter()
+                            .map(|candidate_base| candidate_base.as_str())
+                            .collect();
                         let func_id_opt = self
                             .resolve_typed_function_id(
                                 &candidate_base_refs,
@@ -4613,7 +4615,7 @@ impl<'ctx> Emitter<'ctx> {
             && let Some(args_string) = args_part
                 .split('(')
                 .next()
-                .and_then(|s| s.strip_suffix('>'))
+                .and_then(|args_text| args_text.strip_suffix('>'))
         {
             let concrete_arguments = split_top_level_generic_arguments(args_string);
             if concrete_arguments.len() == 1 {
