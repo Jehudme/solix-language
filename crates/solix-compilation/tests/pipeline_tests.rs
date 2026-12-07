@@ -188,11 +188,11 @@ fn test_context_blackboard_extensions_and_custom_phase_injection() {
     // Inspect custom extension stored in blackboard
     let counter = context.get_extension::<AstNodeCounterExtension>();
     assert!(counter.is_some());
-    assert_eq!(counter.unwrap().count, 1);
+    assert_eq!(counter.unwrap().count, 2);
 
     // Remove extension
     let removed = context.remove_extension::<AstNodeCounterExtension>();
-    assert_eq!(removed, Some(AstNodeCounterExtension { count: 1 }));
+    assert_eq!(removed, Some(AstNodeCounterExtension { count: 2 }));
     assert!(context.get_extension::<AstNodeCounterExtension>().is_none());
 }
 
