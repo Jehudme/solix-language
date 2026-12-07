@@ -3816,63 +3816,78 @@ impl VirtualMachine {
             }
 
             if let Some(handler) = matched_handler {
-                let exc_reg_is_tracked = exc_reg.is_some_and(|reg_idx| {
-                    func.reference_registers.contains(&reg_idx)
-                        && func
-                            .instructions
-                            .iter()
-                            .skip(handler.handler_pc as usize)
-                            .find_map(|inst| {
-                                let raw = inst.raw_opcode();
-                                if raw == solix_common::bytecode::OpCode::DecRef as u8
-                                    && inst.dst() == reg_idx
-                                {
-                                    Some(true)
-                                } else {
-                                    let is_non_write = raw
-                                        == solix_common::bytecode::OpCode::IncRef as u8
-                                        || raw == solix_common::bytecode::OpCode::DecRef as u8
-                                        || raw == solix_common::bytecode::OpCode::SetField as u8
-                                        || raw == solix_common::bytecode::OpCode::SetFieldI32 as u8
-                                        || raw == solix_common::bytecode::OpCode::SetFieldF64 as u8
-                                        || raw == solix_common::bytecode::OpCode::SetArray as u8
-                                        || raw == solix_common::bytecode::OpCode::SetStatic as u8
-                                        || raw
-                                            == solix_common::bytecode::OpCode::SetStaticDirect
-                                                as u8
-                                        || raw
-                                            == solix_common::bytecode::OpCode::SetStaticGlobal
-                                                as u8
-                                        || raw == solix_common::bytecode::OpCode::Throw as u8
-                                        || raw == solix_common::bytecode::OpCode::Return as u8
-                                        || raw == solix_common::bytecode::OpCode::ReturnValue as u8
-                                        || raw == solix_common::bytecode::OpCode::Exit as u8
-                                        || raw == solix_common::bytecode::OpCode::Jump as u8
-                                        || raw == solix_common::bytecode::OpCode::JumpIfTrue as u8
-                                        || raw == solix_common::bytecode::OpCode::JumpIfFalse as u8
-                                        || raw
-                                            == solix_common::bytecode::OpCode::JumpIfI32Imm as u8
-                                        || raw == solix_common::bytecode::OpCode::ForLoopI32 as u8
-                                        || raw == solix_common::bytecode::OpCode::Switch as u8
-                                        || (raw
-                                            >= solix_common::bytecode::OpCode::JumpIfLtI32 as u8
-                                            && raw
-                                                <= solix_common::bytecode::OpCode::JumpIfNeqI32
-                                                    as u8);
-                                    if !is_non_write && inst.dst() == reg_idx {
-                                        Some(false)
-                                    } else {
-                                        None
-                                    }
-                                }
-                            })
-                            .unwrap_or(false)
-                });
                 let exception_address = if let Value::Ref(target_addr) = exc_val {
                     target_addr
                 } else {
                     0
                 };
+                let exc_reg_is_tracked =
+                    is_throwing_frame
+                        && !retained_flight_ref
+                        && !already_owned
+                        && exception_address > 0
+                        && exc_reg != Some(handler.catch_reg)
+                        && handler.catch_type_symbol.is_some()
+                        && exc_reg.is_some_and(|reg_idx| {
+                            func.reference_registers.contains(&reg_idx)
+                                && func
+                                    .instructions
+                                    .iter()
+                                    .skip(handler.handler_pc as usize)
+                                    .find_map(|inst| {
+                                        let raw = inst.raw_opcode();
+                                        if raw == solix_common::bytecode::OpCode::DecRef as u8
+                                            && inst.dst() == reg_idx
+                                        {
+                                            Some(true)
+                                        } else {
+                                            let is_non_write = raw
+                                            == solix_common::bytecode::OpCode::IncRef as u8
+                                            || raw == solix_common::bytecode::OpCode::DecRef as u8
+                                            || raw == solix_common::bytecode::OpCode::SetField as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetFieldI32 as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetFieldF64 as u8
+                                            || raw == solix_common::bytecode::OpCode::SetArray as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetStatic as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetStaticDirect
+                                                    as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetStaticGlobal
+                                                    as u8
+                                            || raw == solix_common::bytecode::OpCode::Throw as u8
+                                            || raw == solix_common::bytecode::OpCode::Return as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::ReturnValue as u8
+                                            || raw == solix_common::bytecode::OpCode::Exit as u8
+                                            || raw == solix_common::bytecode::OpCode::Jump as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::JumpIfTrue as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::JumpIfFalse as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::JumpIfI32Imm
+                                                    as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::ForLoopI32 as u8
+                                            || raw == solix_common::bytecode::OpCode::Switch as u8
+                                            || (raw
+                                                >= solix_common::bytecode::OpCode::JumpIfLtI32 as u8
+                                                && raw
+                                                    <= solix_common::bytecode::OpCode::JumpIfNeqI32
+                                                        as u8);
+                                            if !is_non_write && inst.dst() == reg_idx {
+                                                Some(false)
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                    })
+                                    .unwrap_or(false)
+                        });
                 let curr_frame = self.current_frame_fast()?;
                 let curr_reg_base = curr_frame.register_base as usize;
                 for &register_index in &handler.try_ref_regs {
@@ -3917,7 +3932,24 @@ impl VirtualMachine {
             let exception_address = exc_val.as_ref().ok().unwrap_or(0);
             let curr_frame = self.current_frame_fast()?;
             let curr_reg_base = curr_frame.register_base as usize;
-            let ref_regs = func.reference_registers.clone();
+            let ref_regs: Vec<u16> = func
+                .reference_registers
+                .iter()
+                .copied()
+                .filter(|&ref_reg| {
+                    let has_local_info = func
+                        .local_variables
+                        .iter()
+                        .any(|var| var.register == ref_reg && !var.is_parameter);
+                    !has_local_info
+                        || func.local_variables.iter().any(|var| {
+                            var.register == ref_reg
+                                && !var.is_parameter
+                                && var.start_pc <= cur_pc
+                                && cur_pc <= var.end_pc
+                        })
+                })
+                .collect();
             for ref_reg in ref_regs {
                 let reg_val = self.register_stack[curr_reg_base + ref_reg as usize];
                 if let Value::Ref(addr) = reg_val
@@ -6640,9 +6672,6 @@ impl VirtualMachine {
                             let addr_usize = addr as usize;
                             if addr_usize < 8 || addr_usize > self.heap.buffer.len() {
                                 return Err(VmTrap::null_reference());
-                            }
-                            unsafe {
-                                *reg_base.add(inst.dst() as usize) = Value::Null;
                             }
                             // SAFETY: addr_usize >= 8 && addr_usize <= heap.buffer.len().
                             let word_ptr = unsafe {
