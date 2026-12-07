@@ -2,6 +2,20 @@
 
 All notable changes to this Solix package are documented in this file.
 
+## [6.2.1] - 2026-12-07
+
+### Bug Fixes
+
+- Resolve try/catch ARC, char[] sizing, enum overload, and raylib bindgen issues
+- Align post-merge dependency wildcard resolution, lambda generic substitution, and C-unwind ABI
+- *(syntax,ffi)* Implement : this(...) delegation, unary/index/bitwise/inherited operators, and raylib TextJoin/Unload fixes (#472)
+- *(raylib)* Harden C-ABI marshalling, lifetime keepalives, and math/RAII bindings
+- *(compiler)* Fix cross-package constructors, generic checks, and raylib defaults
+
+### Testing
+
+- *(libraries,ci)* Execute library tests in CI, achieve 100% solixlib API coverage, add raylib headless & external .slxp suites (closes #456)
+
 ## [6.2.0] - 2026-12-03
 
 ### Bug Fixes
