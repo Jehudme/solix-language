@@ -188,7 +188,7 @@ fn test_loop_invariant_constant_hoisting() {
 #[test]
 fn test_exception_handler_table_accuracy_after_optimization() {
     let source_code = r#"
-        class CustomError {}
+        class CustomError extends Exception {}
 
         int32 main() {
             int32 status_flag = 0;
@@ -909,13 +909,18 @@ fn test_positive_owned_local_return_transfers_without_arc_leak() {
         RuntimeContext::new(RuntimeOptions::new().with_binary(artifacts.program.clone()))
             .expect("RuntimeContext should build");
     let mut vm = VirtualMachine::new(runtime_context);
+    let baseline_allocs = vm.heap.telemetry().total_allocations_count;
     let res = vm.run().expect("Execution should succeed");
     // Depth 4 complete binary tree labeled heap-style from 1..=31 has sum 31*32/2 = 496.
     assert_eq!(res, Value::I32(496));
     let heap_telemetry = vm.heap.telemetry();
-    assert_eq!(heap_telemetry.total_allocations_count, 31);
     assert_eq!(
-        heap_telemetry.total_deallocations_count, heap_telemetry.total_allocations_count,
+        heap_telemetry.total_allocations_count - baseline_allocs,
+        31
+    );
+    assert_eq!(
+        heap_telemetry.total_deallocations_count,
+        heap_telemetry.total_allocations_count - baseline_allocs,
         "Returned tree must deallocate all 31 nodes with zero ARC leaks"
     );
 }
@@ -966,11 +971,13 @@ fn test_negative_borrowed_parameter_return_retains_inc_ref() {
         RuntimeContext::new(RuntimeOptions::new().with_binary(artifacts.program.clone()))
             .expect("RuntimeContext should build");
     let mut vm = VirtualMachine::new(runtime_context);
+    let baseline_allocs = vm.heap.telemetry().total_allocations_count;
     let res = vm.run().expect("Execution should succeed");
     assert_eq!(res, Value::I32(82));
     let heap_telemetry = vm.heap.telemetry();
     assert_eq!(
-        heap_telemetry.total_deallocations_count, heap_telemetry.total_allocations_count,
+        heap_telemetry.total_deallocations_count,
+        heap_telemetry.total_allocations_count - baseline_allocs,
         "Both aliases must release cleanly with zero leaks or double-free"
     );
 }
@@ -1039,12 +1046,13 @@ fn test_positive_borrowed_array_element_and_immortal_closure_arc_elision() {
         RuntimeContext::new(RuntimeOptions::new().with_binary(artifacts.program.clone()))
             .expect("RuntimeContext should build");
     let mut vm = VirtualMachine::new(runtime_context);
+    let baseline_allocs = vm.heap.telemetry().total_allocations_count;
     let res = vm.run().expect("Execution should succeed");
     assert!(matches!(res, Value::I32(_)));
     let heap_telemetry = vm.heap.telemetry();
     assert_eq!(
         heap_telemetry.total_deallocations_count,
-        heap_telemetry.total_allocations_count
+        heap_telemetry.total_allocations_count - baseline_allocs
     );
 }
 
@@ -1869,7 +1877,7 @@ fn test_escape_analysis_instruction_read_write_coverage() {
 #[test]
 fn test_optimizer_relocation_exactness_with_dead_code_and_fused_superinstructions() {
     let source_code = r#"
-        class SpecialError {}
+        class SpecialError extends Exception {}
 
         class RelocationRunner {
             public static int32 run_test(int32 mode_selector, int32 input_value) {
