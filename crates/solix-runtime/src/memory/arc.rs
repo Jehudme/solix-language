@@ -16,6 +16,9 @@ pub fn inc_ref(heap: &mut VirtualHeap, payload_addr: u32) -> Result<u32, Runtime
     if payload_addr == 0 {
         return Ok(0);
     }
+    if heap.is_multithreaded() {
+        return heap.buffer.atomic_inc_ref(payload_addr);
+    }
     let mut header = heap.read_header(payload_addr)?;
     let new_rc = header.inc_ref()?;
     heap.write_header(payload_addr, header)?;
@@ -32,6 +35,10 @@ pub fn inc_ref(heap: &mut VirtualHeap, payload_addr: u32) -> Result<u32, Runtime
 pub fn dec_ref(heap: &mut VirtualHeap, payload_addr: u32) -> Result<u32, RuntimeError> {
     if payload_addr == 0 {
         return Ok(0);
+    }
+    if heap.is_multithreaded() {
+        let (new_rc, _size, _tag, _purple) = heap.buffer.atomic_dec_ref(payload_addr, false)?;
+        return Ok(new_rc);
     }
     let mut header = heap.read_header(payload_addr)?;
     let new_rc = header.dec_ref();

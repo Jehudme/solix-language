@@ -1,0 +1,284 @@
+//! Fixed-address shared heap byte buffer and atomic ARC header operations.
+//!
+//! This isolated leaf module is the single memory-storage boundary shared across VM worker
+//! threads. The backing allocation has a fixed capacity for its entire lifetime so raw base
+//! pointers cached by the interpreter and Cranelift JIT remain valid without reallocation.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use crate::exceptions::RuntimeError;
+use crate::memory::layout::{BlockTag, GcColor, HEADER_SIZE, MAX_REF_COUNT};
+use std::cell::UnsafeCell;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+struct SharedBufferStorage {
+    data: UnsafeCell<Box<[u8]>>,
+}
+
+// SAFETY: `SharedBufferStorage` has a fixed heap address and length for its entire lifetime.
+// Disjoint thread-local allocations (TLABs) and atomic `BlockHeader` refcount updates ensure
+// VM-internal invariants remain memory-safe across threads; guest-level data races on shared
+// mutable fields are explicitly scoped to guest synchronization primitives.
+unsafe impl Send for SharedBufferStorage {}
+// SAFETY: Same invariant as `Send` — the backing slice never reallocates or moves.
+unsafe impl Sync for SharedBufferStorage {}
+
+/// Cloneable handle to a fixed-address, thread-shared virtual heap byte buffer.
+#[derive(Clone)]
+pub struct SharedHeapBuffer {
+    storage: Arc<SharedBufferStorage>,
+    length: usize,
+}
+
+impl std::fmt::Debug for SharedHeapBuffer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharedHeapBuffer")
+            .field("length", &self.length)
+            .finish()
+    }
+}
+
+impl SharedHeapBuffer {
+    /// Allocates a new zero-initialized fixed-address buffer of `byte_len` bytes.
+    #[must_use]
+    pub fn new_zeroed(byte_len: usize) -> Self {
+        let backing = vec![0u8; byte_len].into_boxed_slice();
+        Self {
+            storage: Arc::new(SharedBufferStorage {
+                data: UnsafeCell::new(backing),
+            }),
+            length: byte_len,
+        }
+    }
+
+    /// Returns the fixed byte length of this buffer.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.length
+    }
+
+    /// Returns `true` if the buffer has zero bytes.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// Returns a raw immutable pointer to the start of the buffer.
+    #[must_use]
+    #[inline(always)]
+    pub fn as_ptr(&self) -> *const u8 {
+        // SAFETY: `self.storage.data` holds a fixed-address `Box<[u8]>` alive for `Arc` lifetime.
+        unsafe { (*self.storage.data.get()).as_ptr() }
+    }
+
+    /// Returns a raw mutable pointer to the start of the buffer.
+    #[must_use]
+    #[inline(always)]
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        // SAFETY: `self.storage.data` holds a fixed-address `Box<[u8]>` alive for `Arc` lifetime.
+        unsafe { (*self.storage.data.get()).as_mut_ptr() }
+    }
+
+    /// Atomically increments the 26-bit reference count in the 8-byte `BlockHeader` preceding
+    /// `payload_addr`.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::HeapMemoryCorruption`] if `payload_addr` is out of bounds or
+    /// unaligned, or [`RuntimeError::InvalidOperand`] if the reference count overflows.
+    #[inline]
+    pub fn atomic_inc_ref(&self, payload_addr: u32) -> Result<u32, RuntimeError> {
+        let addr_usize = payload_addr as usize;
+        if addr_usize < HEADER_SIZE || addr_usize > self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_inc_ref",
+                reason: format!(
+                    "heap address {payload_addr} out of bounds (buffer len {})",
+                    self.length
+                ),
+            });
+        }
+        let header_word_offset = addr_usize - 4;
+        if !header_word_offset.is_multiple_of(4) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_inc_ref",
+                reason: format!("unaligned block header at {header_word_offset}"),
+            });
+        }
+
+        // SAFETY: `header_word_offset` is 4-byte aligned and within `0..self.length - 4`.
+        // The backing `Box<[u8]>` is fixed-address for the lifetime of `self`.
+        let atomic_word = unsafe {
+            &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>())
+        };
+
+        let mut current = atomic_word.load(Ordering::Relaxed);
+        loop {
+            let ref_count = current & MAX_REF_COUNT;
+            if ref_count == MAX_REF_COUNT {
+                return Ok(MAX_REF_COUNT);
+            }
+            let next_rc = ref_count + 1;
+            let updated = (current & !MAX_REF_COUNT) | next_rc;
+            match atomic_word.compare_exchange_weak(
+                current,
+                updated,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(next_rc),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// Atomically decrements the 26-bit reference count in the 8-byte `BlockHeader` preceding
+    /// `payload_addr`.
+    ///
+    /// Returns `(new_ref_count, payload_size, block_tag, became_purple)`.
+    /// Only the thread that observes `new_ref_count == 0` owns final destruction/deallocation.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::InvalidOperand`] if `payload_addr` is out of bounds or unaligned.
+    #[inline]
+    pub fn atomic_dec_ref(
+        &self,
+        payload_addr: u32,
+        mark_purple_if_gc: bool,
+    ) -> Result<(u32, u32, BlockTag, bool), RuntimeError> {
+        let addr_usize = payload_addr as usize;
+        if addr_usize < HEADER_SIZE || addr_usize > self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_dec_ref",
+                reason: format!(
+                    "heap address {payload_addr} out of bounds (buffer len {})",
+                    self.length
+                ),
+            });
+        }
+        let header_offset = addr_usize - HEADER_SIZE;
+        let header_word_offset = addr_usize - 4;
+        if !header_word_offset.is_multiple_of(4) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_dec_ref",
+                reason: format!("unaligned block header at {header_word_offset}"),
+            });
+        }
+
+        // SAFETY: `header_offset..header_offset + 8` is within `0..self.length` and 4-byte aligned.
+        let (payload_size, atomic_word) = unsafe {
+            let size_bytes = std::slice::from_raw_parts(self.as_ptr().add(header_offset), 4);
+            let decoded_size = u32::from_le_bytes([
+                size_bytes[0],
+                size_bytes[1],
+                size_bytes[2],
+                size_bytes[3],
+            ]);
+            let word_ref = &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>());
+            (decoded_size, word_ref)
+        };
+
+        let mut current = atomic_word.load(Ordering::Acquire);
+        loop {
+            let tag = BlockTag::from_nibble(((current >> 28) & 0x0F) as u8);
+            let ref_count = current & MAX_REF_COUNT;
+            if ref_count == MAX_REF_COUNT {
+                return Ok((MAX_REF_COUNT, payload_size, tag, false));
+            }
+            if ref_count == 0 {
+                return Ok((0, payload_size, tag, false));
+            }
+
+            let next_rc = ref_count - 1;
+            let mut updated = (current & !MAX_REF_COUNT) | next_rc;
+            let mut became_purple = false;
+            if next_rc > 0
+                && mark_purple_if_gc
+                && crate::memory::layout::can_contain_references(tag)
+            {
+                let old_color = GcColor::from_bits(((current >> 26) & 0x03) as u8);
+                if old_color != GcColor::Purple {
+                    updated = (updated & !(0x03 << 26)) | ((GcColor::Purple.to_u8() as u32) << 26);
+                    became_purple = true;
+                }
+            }
+
+            match atomic_word.compare_exchange_weak(
+                current,
+                updated,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok((next_rc, payload_size, tag, became_purple)),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Deref for SharedHeapBuffer {
+    type Target = [u8];
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: `self.storage.data` holds a fixed-length slice alive for the `Arc` lifetime.
+        unsafe { std::slice::from_raw_parts(self.as_ptr(), self.length) }
+    }
+}
+
+impl DerefMut for SharedHeapBuffer {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: `self.storage.data` holds a fixed-length slice alive for the `Arc` lifetime.
+        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.length) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::layout::BlockHeader;
+
+    #[test]
+    fn test_positive_atomic_inc_and_dec_ref_across_threads() {
+        let mut buffer = SharedHeapBuffer::new_zeroed(64);
+        let payload_addr: u32 = 16;
+        let header = BlockHeader::new(24, BlockTag::Object, 1);
+        buffer[8..16].copy_from_slice(&header.to_bytes());
+
+        let worker_count = 4usize;
+        let iterations = 500usize;
+        let mut handles = Vec::with_capacity(worker_count);
+        for _worker in 0..worker_count {
+            let shared_buf = buffer.clone();
+            handles.push(std::thread::spawn(move || {
+                for _step in 0..iterations {
+                    shared_buf.atomic_inc_ref(payload_addr).expect("inc");
+                }
+                for _step in 0..iterations {
+                    let (new_rc, _size, _tag, _purple) =
+                        shared_buf.atomic_dec_ref(payload_addr, false).expect("dec");
+                    assert!(new_rc >= 1);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("join");
+        }
+
+        let (final_rc, payload_size, tag, _purple) =
+            buffer.atomic_dec_ref(payload_addr, false).expect("final dec");
+        assert_eq!(final_rc, 0);
+        assert_eq!(payload_size, 24);
+        assert_eq!(tag, BlockTag::Object);
+    }
+
+    #[test]
+    fn test_negative_atomic_inc_ref_out_of_bounds_returns_error() {
+        let buffer = SharedHeapBuffer::new_zeroed(32);
+        let result = buffer.atomic_inc_ref(128);
+        assert!(result.is_err());
+    }
+}

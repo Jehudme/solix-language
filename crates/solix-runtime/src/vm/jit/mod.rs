@@ -123,14 +123,9 @@ impl JitContext {
         self.heap_len = vm.heap.buffer.len();
         let static_size = vm.heap.static_size();
         self.static_size = static_size;
-        self.bump_cursor = vm.heap.bump_cursor;
-        // Only expose committed zeroed tail above high_water_zeroed so inline bump alloc
-        // never skips zero-initialization on reused/dirty buffer regions.
-        self.bump_limit = if static_size + vm.heap.bump_cursor >= vm.heap.high_water_zeroed() {
-            vm.heap.buffer.len().saturating_sub(static_size)
-        } else {
-            vm.heap.bump_cursor
-        };
+        let (tlab_cursor, tlab_limit) = vm.heap.ensure_tlab_for_jit();
+        self.bump_cursor = tlab_cursor;
+        self.bump_limit = tlab_limit;
     }
 
     #[inline(never)]
