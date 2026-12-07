@@ -2,6 +2,46 @@
 
 All notable changes to the Solix C/C++ FFI SDK (`solix::ffi`) will be documented in this file.
 
+## [3.4.1] - 2026-12-05
+
+### Bug Fixes
+
+- *(specs)* Replace single-letter identifiers in compilation error examples
+- *(specs)* Resolve factual contradictions across architecture and specs
+- *(docs)* Fix broken solixlib and guide code examples
+
+### Continuous Integration
+
+- *(ci)* Tune verify_docs.py structure gates and add regression tests
+
+### Documentation
+
+- *(docs)* Sync guidelines table and verification commands in CONTRIBUTING.md
+- *(specs)* Standardize all 19 CLI command specs with flag tables and examples
+- *(specs)* Add solixlib signatures, method tables, and collapse stubs
+- *(specs)* Add lookup matrices and deduplicate integer primitives
+- *(specs)* Add Mermaid DAGs, flag tables, and CLI examples across cicd specs
+- *(specs)* Add diagrams, wire tables, examples, and overhaul compilation error catalogs
+- *(specs)* Add C11 FFI/Rust embedding examples and matrices to runtime specs
+- *(docs)* Calibrate GL-0005, GL-0010, GL-0012 and fix guideline drift
+- *(guide)* Remove accidental duplicate 05_classes_and_oop.md
+- *(guide)* Polish tutorials and enforce summary depth in verify_docs
+- *(spec)* Rewrite all 32 cicd specs with multi-paragraph prose
+- *(spec)* Rewrite all 76 solixlib specs with multi-paragraph prose
+- *(spec)* Rewrite all 68 toolchain specs with multi-paragraph prose
+- *(spec)* Rewrite all 40 runtime specs with multi-paragraph prose
+- *(spec)* Rewrite all 68 compilation specs with multi-paragraph prose
+- *(spec)* Rewrite all 91 language specs with multi-paragraph prose
+- *(architecture)* Fix source links in toolchain monograph
+- *(architecture)* Link follow-up spec rewrite
+- *(architecture)* Write comprehensive domain architecture monographs
+- *(guidelines)* Require multi-paragraph prose summaries and deep architecture monographs
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump @types/node (#416)
+- *(deps)* Bump clap from 4.6.9 to 4.6.10 in the clap group (#415)
+
 ## [3.4.0] - 2026-12-03
 
 ### Bug Fixes
