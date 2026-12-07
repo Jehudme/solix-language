@@ -6979,6 +6979,7 @@ impl VirtualMachine {
                     call_arg_count,
                 )
             {
+                reg_base = unsafe { self.register_stack.as_mut_ptr().add(caller_reg_base) };
                 trap_try!(jit_ok, 'dispatch_loop);
                 if TRACK_METRICS {
                     self.peak_call_stack_depth =

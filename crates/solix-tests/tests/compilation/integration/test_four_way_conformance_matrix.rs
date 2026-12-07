@@ -261,7 +261,6 @@ fn test_four_way_arrays_and_tuples() {
 }
 
 #[test]
-#[ignore = "Real bug discovered by 4-way matrix: JitMode::Eager SIGSEGV in solix-runtime vm/jit on vtable/ARC destructors"]
 fn test_four_way_objects_inheritance_vtable_and_arc_destructors() {
     let source = r#"
         class Tracker {
