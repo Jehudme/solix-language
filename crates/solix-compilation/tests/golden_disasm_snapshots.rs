@@ -41,15 +41,24 @@ fn compile_o3_and_find(
     let runtime = RuntimeContext::new(RuntimeOptions::new().with_binary(artifacts.program.clone()))
         .expect("RuntimeContext build failed");
     let mut vm = VirtualMachine::new(runtime);
+    let baseline_live_objects = vm.heap.telemetry().active_live_objects;
     let execution_value = vm.run().expect("VM execution failed");
     let _ = vm.collect_cycles();
     let telemetry = vm.heap.telemetry();
-    assert_eq!(
-        telemetry.active_live_objects, 0,
-        "Expected zero active live objects for {source_name}, got {telemetry:?}"
+    assert!(
+        vm.verify_clean_memory().is_ok(),
+        "Expected clean memory (zero leaks) for {source_name}: {:?}",
+        vm.verify_clean_memory()
     );
     assert_eq!(
-        telemetry.total_allocations_count, telemetry.total_deallocations_count,
+        telemetry.active_live_objects, baseline_live_objects,
+        "Expected zero leaked live objects beyond constant-pool baseline ({baseline_live_objects}) for {source_name}, got {telemetry:?}"
+    );
+    assert_eq!(
+        telemetry
+            .total_allocations_count
+            .saturating_sub(telemetry.total_deallocations_count),
+        baseline_live_objects as u64,
         "Expected balanced ARC alloc/dealloc counts for {source_name}, got {telemetry:?}"
     );
 

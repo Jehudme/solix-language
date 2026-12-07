@@ -13,6 +13,12 @@ pub use super::optimizer::{AstInlinerPhase, BytecodeOptimizerPhase};
 /// Minimum pending source file count before engaging `rayon` parallelism in lexing/parsing.
 const PARALLEL_FRONTEND_THRESHOLD: usize = 4;
 
+/// Synthetic source name for the embedded built-in compiler prelude.
+pub const BUILTIN_PRELUDE_NAME: &str = "<builtin::prelude>";
+
+/// Embedded built-in compiler prelude providing base `Exception` and VM runtime exceptions.
+pub const BUILTIN_PRELUDE_SOURCE: &str = include_str!("../prelude.slx");
+
 /// Lexical analysis phase tokenizing all registered sources in the context.
 #[derive(Debug, Default, Clone)]
 pub struct LexerPhase;
@@ -31,6 +37,20 @@ impl CompilationPhase for LexerPhase {
     }
 
     fn run(&mut self, context: &mut CompilationContext) -> Result<(), Vec<CompilationDiagnostic>> {
+        let has_prelude_or_exception = context
+            .source_names
+            .iter()
+            .any(|name| name == BUILTIN_PRELUDE_NAME)
+            || context
+                .sources
+                .iter()
+                .any(|src| src.contains("class Exception"));
+        if !has_prelude_or_exception && !context.sources.is_empty() {
+            context
+                .add_source(BUILTIN_PRELUDE_NAME, BUILTIN_PRELUDE_SOURCE)
+                .map_err(|diag| vec![diag])?;
+        }
+
         let sources_count = context.sources.len();
         if context.tokens.len() < sources_count {
             context.tokens.resize_with(sources_count, Vec::new);

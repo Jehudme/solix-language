@@ -15,7 +15,7 @@ The Pre-Execution Bytecode Verifier (`crates/solix-runtime/src/verifier.rs`) is 
 `RuntimeContext::new` invokes `verify_program_with_classes(&loaded_binaries, &all_functions, &all_classes, current_static_offset)` immediately after multi-binary relocation and `FLAG_POD` annotation, and strictly *before* sentinel `OpCode::Return` insertion. Passing the relocated `all_classes` slice (rather than relying on `verify_program`, which flattens un-relocated `LoadedBinary::classes`) ensures that `ClassVerificationIndex` reflects the exact post-relocation `vtable_id` keys, `max_instance_size`, `max_vtable_len`, and `max_iface_slots` seen at runtime.
 
 > [!IMPORTANT]
-> Any verification failure—whether an unrecognized opcode, out-of-range register, invalid branch offset, or misaligned field access—aborts `RuntimeContext::new` with `RuntimeError::BinaryLoadError` (`R0013`) before a `VirtualMachine` can be constructed. Corresponding runtime-equivalent trap codes (`R0009`–`R0012`) are documented in [Runtime Traps](../errors/runtime_traps.md).
+> Any verification failure—whether an unrecognized opcode, out-of-range register, invalid branch offset, or misaligned field access—aborts `RuntimeContext::new` with `RuntimeError::BinaryLoadError` (`R0013`) before a `VirtualMachine` can be constructed. Corresponding runtime-equivalent trap codes (`R0010`, `R0012`) are documented in [Runtime Traps](../errors/runtime_traps.md).
 
 Because verification runs once per `RuntimeContext` load, the hot `run_fast_trap` interpreter loop can execute without per-instruction `pc < inst_len` checks once the loader appends sentinel `OpCode::Return` instructions to functions that could otherwise fall through to `instructions.len()`.
 
@@ -37,7 +37,7 @@ For every 8-byte instruction word at `instruction_index`, `verify_instruction` d
 
 Control-flow instructions (`Jump`, `Switch`, `JumpIfTrue`, `JumpIfFalse`, `GetArrayJumpIfFalse`, `GetArrayJumpIfTrue`, `ForLoopI32`, `JumpIfI32Imm`, and typed `JumpIf*` superinstructions) compute `target_signed = instruction_index + offset` using checked signed arithmetic and require `0 <= target_signed <= instruction_count`. Allowing `target_signed == instruction_count` permits structured loops and branches that exit at the logical end of a function, which the loader subsequently terminates with a sentinel `Return`.
 
-Windowed call and closure instructions (`CallDirect`, `TailCallDirect`, `CallNativeDirect`, `CallSymbol`, `CallExtern`, `CallCallable`, `CallVirtual`, `CallInterface`, `CallVirtualDirect`, `PackClosure`, and `UnpackCaptures`) verify that when `arg_count > 0`, `arg_base.saturating_add(arg_count) <= register_count`. Direct call opcodes (`CallDirect`, `TailCallDirect`, `CallNativeDirect`, `PackClosure`) additionally prove `call_target() < total_functions`, while symbol-based calls (`CallSymbol`, `CallExtern`) and `LoadConst`, `AllocObjectExtern`, `GetStaticGlobal`, `SetStaticGlobal`, and `AddF64Imm`/`SubF64Imm`/`MulF64Imm` prove their constant-pool index is strictly less than `constant_pool_len`. Static slot opcodes (`GetStatic`, `SetStatic`, `GetStaticDirect`, `SetStaticDirect`) require `imm32() < total_static_space`.
+Windowed call and closure instructions (`CallDirect`, `TailCallDirect`, `CallNativeDirect`, `CallSymbol`, `CallExtern`, `CallCallable`, `CallVirtual`, `CallInterface`, `CallVirtualDirect`, `PackClosure`, and `UnpackCaptures`) verify that when `arg_count > 0`, `arg_base.saturating_add(arg_count) <= register_count`. Direct call opcodes (`CallDirect`, `TailCallDirect`, `CallNativeDirect`, `PackClosure`) additionally prove `call_target() < total_functions`, while symbol-based calls (`CallSymbol`, `CallExtern`) and `LoadConst`, `LoadF64`, `AllocObjectExtern`, `GetStaticGlobal`, `SetStaticGlobal`, and `AddF64Imm`/`SubF64Imm`/`MulF64Imm` prove their constant-pool index is strictly less than `constant_pool_len`. Static slot opcodes (`GetStatic`, `SetStatic`, `GetStaticDirect`, `SetStaticDirect`) require `imm32() < total_static_space`.
 
 Object, tuple, and field opcodes enforce structural heap safety when `class_index.has_class_metadata` is true:
 
@@ -61,7 +61,7 @@ Because `FunctionRuntimeMeta::logical_inst_len` retains the pre-sentinel instruc
 - [Binary Container Loader](binary_loader.md) — Relocates functions and classes before invoking `verify_program_with_classes`, and inserts sentinel `Return` instructions afterward.
 - [Execution ISA](../execution/isa.md) — Defines the instruction formats (`format_a`, `format_b`, `format_call`), opcode tags, and flag bitfields validated by the verifier.
 - [Interpreter](../execution/interpreter.md) — Documents how `run_fast_trap` relies on verified register windows and sentinel `Return` insertion to elide bounds checks.
-- [Runtime Traps](../errors/runtime_traps.md) — Documents `R0009`–`R0013` covering invalid instructions, opcodes, field offsets, static slots, and binary load errors.
+- [Runtime Traps](../errors/runtime_traps.md) — Documents `R0010`, `R0012`, and `R0013` covering invalid opcodes, static slots, and binary load errors.
 
 ### Used By / Referenced From
 - [Loader Index](README.md) — Indexes this specification as Stage 3 of the loader pipeline.

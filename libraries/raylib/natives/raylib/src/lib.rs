@@ -5564,21 +5564,14 @@ pub unsafe extern "C-unwind" fn Raylib_DirectoryExists(
     arg_count: u32,
     out_error: *mut SolixCValue,
 ) -> SolixCValue {
-    if args.is_null() || (arg_count as usize) < 1 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            ctx.set_error(out_error, "DirectoryExists expected 1 arguments");
-        }
-        return SolixCValue::null();
-    }
+    if args.is_null() || (arg_count as usize) < 1 { return SolixCValue::from_bool(false); }
     let str_addr_0 = (*args.add(0)).as_ref();
-    let str_keepalive_0: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_0).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
-    let call_result = DirectoryExists(str_ptr_0);
-    SolixCValue::from_bool(call_result)
+    if str_addr_0 == 0 { return SolixCValue::from_bool(false); }
+    let str_keepalive_0: Option<CString> = SolixVmContext::validate(vm_context)
+        .and_then(|ctx| ctx.read_string(str_addr_0))
+        .and_then(|decoded_str| CString::new(decoded_str).ok());
+    let Some(c_str) = str_keepalive_0.as_ref() else { return SolixCValue::from_bool(false); };
+    SolixCValue::from_bool(DirectoryExists(c_str.as_ptr()))
 }
 
 #[unsafe(no_mangle)]

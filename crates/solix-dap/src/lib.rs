@@ -11,7 +11,7 @@ pub mod state;
 use std::path::PathBuf;
 
 pub use controller::DapController;
-pub use server::run_dap_server_blocking;
+pub use server::{DapServer, deserialize_dap_request, run_dap_server_blocking};
 
 /// Starts the Solix Debug Adapter Protocol server over stdio or a TCP port.
 ///

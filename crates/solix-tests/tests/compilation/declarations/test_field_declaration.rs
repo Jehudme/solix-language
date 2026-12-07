@@ -365,3 +365,47 @@ fn test_case_4_8_standalone_field_declared_at_file_top_level() {
     "#;
     assert_compile_error(code, "E0175");
 }
+
+#[test]
+fn test_issue_459_bare_instance_field_read_and_write_without_this() {
+    let code = r#"
+        class Counter {
+            public int32 count = 10;
+
+            public int32 step(int32 delta) {
+                count = count + delta;
+                count += 2;
+                return count;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                Counter counter = new Counter();
+                return counter.step(5);
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(17));
+}
+
+#[test]
+fn test_issue_459_unqualified_package_and_class_static_access() {
+    let code = r#"
+        package app::game;
+
+        static int32 window_size = 800;
+
+        class Main {
+            public static int32 scale = 2;
+
+            public static int32 main() {
+                window_size += 100;
+                return window_size * scale;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(1800));
+}

@@ -144,11 +144,10 @@ impl VmDebugHook for DapController {
                     continue;
                 }
 
-                let normalized_current = current_file_path.replace('\\', "/");
-                let normalized_breakpoint = line_breakpoint.source_path.replace('\\', "/");
-                let matches_file = normalized_current == normalized_breakpoint
-                    || normalized_current.ends_with(&format!("/{normalized_breakpoint}"))
-                    || normalized_breakpoint.ends_with(&format!("/{normalized_current}"));
+                let matches_file = crate::state::source_paths_match(
+                    &current_file_path,
+                    &line_breakpoint.source_path,
+                );
 
                 let matches_line = instruction_pc == line_breakpoint.instruction_pc;
 

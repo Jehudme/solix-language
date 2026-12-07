@@ -1604,11 +1604,13 @@ dependencies = [
 name = "solix-tests"
 version = "3.4.0"
 dependencies = [
+ "clap",
  "proptest",
  "solix-common",
  "solix-compilation",
  "solix-ffi",
  "solix-runtime",
+ "solix-toolchain",
  "tempfile",
  "zip",
 ]

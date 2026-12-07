@@ -146,7 +146,7 @@ public class TestRunner {
         }
 
         // Test 14: Color hex/int constructors + Rectangle geometry helpers
-        Color hex_color = Color::from_hex(0x11223344);
+        Color hex_color = Color::from_hex((int32)0x11223344);
         if (hex_color.r != (uint8)0x11 || hex_color.g != (uint8)0x22
             || hex_color.b != (uint8)0x33 || hex_color.a != (uint8)0x44) {
             return 24;
@@ -261,6 +261,47 @@ public class TestRunner {
         }
         SetWindowIcons(new Image[0], 0);
 
+        // =========================================================================
+        // Modular Headless Test Suites (executed before any InitWindow call)
+        // =========================================================================
+        // Note on GPU-context-only / Window-context-only / Audio-device-only APIs:
+        //   - Window/Input/Cursor/Monitor/Clipboard/Display: InitWindow, CloseWindow,
+        //     ToggleFullscreen, SetWindow*, GetMonitor*, GetClipboard*, IsKey*, IsMouse*, etc.
+        //   - GPU Drawing & Scoped Guards: BeginDrawing/EndDrawing, ClearBackground,
+        //     with_drawing, with_mode_2d, with_mode_3d, with_texture_mode, Draw* (99 fns),
+        //     Texture/RenderTexture/Shader/Font/Model GPU upload & draw calls.
+        //   - OpenGL State & Framebuffers (rlgl): rlBegin/rlEnd, rlMatrixMode/rlPushMatrix,
+        //     rlLoadVertexArray/Buffer/Texture/Framebuffer/ShaderProgram, rlDraw*, etc.
+        //   - Audio Device Playback: InitAudioDevice, CloseAudioDevice, PlaySound/Music/Stream.
+        // All non-window/headless callables are tested below in modular test suites:
+        int32 mod_res = TestEnums::run_all_tests();
+        if (mod_res != 0) {
+            return 100 + mod_res;
+        }
+        mod_res = TestStructs::run_all_tests();
+        if (mod_res != 0) {
+            return 200 + mod_res;
+        }
+        mod_res = TestMath::run_all_tests();
+        if (mod_res != 0) {
+            return 300 + mod_res;
+        }
+        mod_res = TestCollision::run_all_tests();
+        if (mod_res != 0) {
+            return 400 + mod_res;
+        }
+        mod_res = TestImageCpu::run_all_tests();
+        if (mod_res != 0) {
+            return 500 + mod_res;
+        }
+        mod_res = TestTextFile::run_all_tests();
+        if (mod_res != 0) {
+            return 600 + mod_res;
+        }
+        mod_res = TestRaiiFfi::run_all_tests();
+        if (mod_res != 0) {
+            return 700 + mod_res;
+        }
         return 0;
     }
 }

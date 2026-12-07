@@ -11,10 +11,10 @@ use solix_compilation::CompilationOptions;
 use solix_compilation::phases::lexing::lexer::lex_context;
 use solix_compilation::phases::parser::parser::parse_context_resilient;
 use solix_compilation::phases::parser::statements::{
-    ClassDeclaration, ClassMember, ConstructorDeclaration, Declaration, EnumDeclaration,
-    InterfaceDeclaration, MethodDeclaration,
+    ClassDeclaration, ClassMember, Declaration, EnumDeclaration, GenericParameter,
+    InterfaceDeclaration, MethodDeclaration, Modifier, Parameter,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -74,18 +74,37 @@ pub struct DocumentedType {
 /// # Errors
 /// Returns an error if source parsing or file writing fails.
 pub fn execute_doc(args: DocArgs) -> Result<()> {
-    let workspace_path = args.path.canonicalize().unwrap_or(args.path.clone());
-    let manifest_path_opt = solix_common::project::find_manifest_path(&workspace_path);
+    let resolved_input = args
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| args.path.clone());
+    let (workspace_path, manifest_path_opt, single_source_file) = if resolved_input.is_file() {
+        let parent_dir = resolved_input
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        if resolved_input.extension().is_some_and(|ext| ext == "slx") {
+            (parent_dir, None, Some(resolved_input))
+        } else {
+            (parent_dir, Some(resolved_input), None)
+        }
+    } else {
+        let manifest_opt = solix_common::project::find_manifest_path(&resolved_input);
+        (resolved_input, manifest_opt, None)
+    };
 
     let mut source_paths = Vec::new();
+    let mut visited_dirs = HashSet::new();
     let mut project_name = "Untitled Project".to_string();
     let mut project_version = "1.0.0".to_string();
     let mut project_description = "Solix Application".to_string();
 
-    if let Some(ref manifest_path) = manifest_path_opt {
+    if let Some(single_file) = single_source_file {
+        push_unique_source_path(&mut source_paths, single_file);
+    } else if let Some(ref manifest_path) = manifest_path_opt {
         let project_manifest = ProjectManifest::from_file(manifest_path).with_context(|| {
             format!(
-                "[E0303] Failed to parse project manifest at '{}'",
+                "[E0353] Failed to parse project manifest at '{}'",
                 manifest_path.display()
             )
         })?;
@@ -104,28 +123,31 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
             .ok()
             .or_else(|| project_manifest.resolve_profile("default").ok());
 
-        let source_directories = resolved_profile
+        let source_entries = resolved_profile
             .map(|profile| profile.sources)
             .unwrap_or_else(|| vec!["src".to_string()]);
 
-        for source_directory in &source_directories {
-            let directory_path = workspace_path.join(source_directory);
-            if directory_path.is_dir() {
-                collect_solix_sources(&directory_path, &mut source_paths)?;
+        for source_entry in &source_entries {
+            let entry_path = workspace_path.join(source_entry);
+            if entry_path.is_dir() {
+                collect_solix_sources(&entry_path, &mut source_paths, &mut visited_dirs)?;
+            } else if entry_path.is_file() && entry_path.extension().is_some_and(|ext| ext == "slx")
+            {
+                push_unique_source_path(&mut source_paths, entry_path);
             }
         }
     } else {
         let src_dir = workspace_path.join("src");
         if src_dir.is_dir() {
-            collect_solix_sources(&src_dir, &mut source_paths)?;
+            collect_solix_sources(&src_dir, &mut source_paths, &mut visited_dirs)?;
         } else {
-            collect_solix_sources(&workspace_path, &mut source_paths)?;
+            collect_solix_sources(&workspace_path, &mut source_paths, &mut visited_dirs)?;
         }
     }
 
     if source_paths.is_empty() {
         bail!(
-            "[E0303] No Solix source files (*.slx) found for documentation in '{}'",
+            "[E0353] No Solix source files (*.slx) found for documentation in '{}'",
             workspace_path.display()
         );
     }
@@ -136,7 +158,7 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
     for source_path in &source_paths {
         let source_content = fs::read_to_string(source_path).with_context(|| {
             format!(
-                "[E0303] Failed to read source file '{}'",
+                "[E0353] Failed to read source file '{}'",
                 source_path.display()
             )
         })?;
@@ -190,7 +212,7 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
 
     fs::create_dir_all(&args.output).with_context(|| {
         format!(
-            "[E0302] Failed to create documentation output directory '{}'",
+            "[E0352] Failed to create documentation output directory '{}'",
             args.output.display()
         )
     })?;
@@ -230,13 +252,28 @@ pub fn execute_doc(args: DocArgs) -> Result<()> {
     Ok(())
 }
 
-fn collect_solix_sources(current_dir: &Path, discovered_paths: &mut Vec<PathBuf>) -> Result<()> {
+fn push_unique_source_path(discovered_paths: &mut Vec<PathBuf>, candidate: PathBuf) {
+    let canonical_candidate = fs::canonicalize(&candidate).unwrap_or(candidate);
+    if !discovered_paths.contains(&canonical_candidate) {
+        discovered_paths.push(canonical_candidate);
+    }
+}
+
+fn collect_solix_sources(
+    current_dir: &Path,
+    discovered_paths: &mut Vec<PathBuf>,
+    visited_dirs: &mut HashSet<PathBuf>,
+) -> Result<()> {
     if !current_dir.exists() {
+        return Ok(());
+    }
+    let canonical_dir = fs::canonicalize(current_dir).unwrap_or_else(|_| current_dir.to_path_buf());
+    if !visited_dirs.insert(canonical_dir) {
         return Ok(());
     }
     let read_dir = fs::read_dir(current_dir).with_context(|| {
         format!(
-            "[E0303] Failed to read directory '{}'",
+            "[E0353] Failed to read directory '{}'",
             current_dir.display()
         )
     })?;
@@ -250,10 +287,10 @@ fn collect_solix_sources(current_dir: &Path, discovered_paths: &mut Vec<PathBuf>
                 && directory_name != "target"
                 && directory_name != "build"
             {
-                collect_solix_sources(&entry_path, discovered_paths)?;
+                collect_solix_sources(&entry_path, discovered_paths, visited_dirs)?;
             }
         } else if entry_path.extension().is_some_and(|ext| ext == "slx") {
-            discovered_paths.push(entry_path);
+            push_unique_source_path(discovered_paths, entry_path);
         }
     }
     Ok(())
@@ -293,12 +330,10 @@ fn extract_class_doc(
     let raw_doc = extract_preceding_doc_comment(source_content, class_decl.span);
     let parsed_doc = parse_doc_comment_text(&raw_doc);
 
-    let class_name = get_span_string(source_content, class_decl.name_span);
-    let modifiers_list: Vec<String> = class_decl
-        .modifiers
-        .iter()
-        .map(|modifier_item| modifier_item.as_str().to_string())
-        .collect();
+    let raw_class_name = get_span_string(source_content, class_decl.name_span);
+    let generic_suffix = format_generic_params(source_content, &class_decl.generic_params);
+    let class_name = format!("{raw_class_name}{generic_suffix}");
+    let modifiers_list = collect_modifiers(&class_decl.modifiers);
 
     let extends_name = class_decl
         .super_class
@@ -318,17 +353,17 @@ fn extract_class_doc(
             ClassMember::Method(method_decl) => {
                 let member_doc = extract_preceding_doc_comment(source_content, method_decl.span);
                 let method_name = get_span_string(source_content, method_decl.name_span);
-                let parameters_signature = format_method_parameters(source_content, method_decl);
-                let method_modifiers: Vec<String> = method_decl
-                    .modifiers
-                    .iter()
-                    .map(|mod_item| mod_item.as_str().to_string())
-                    .collect();
+                let method_generics =
+                    format_generic_params(source_content, &method_decl.generic_params);
+                let parameters_signature =
+                    format_parameters(source_content, &method_decl.parameters);
+                let method_modifiers = collect_modifiers(&method_decl.modifiers);
 
                 let return_type_str =
                     get_span_string(source_content, method_decl.return_type.span());
-                let signature_display =
-                    format!("{return_type_str} {method_name}({parameters_signature})");
+                let signature_display = format!(
+                    "{return_type_str} {method_name}{method_generics}({parameters_signature})"
+                );
 
                 members_list.push(DocumentedMember {
                     name: method_name,
@@ -341,14 +376,10 @@ fn extract_class_doc(
             ClassMember::Constructor(ctor_decl) => {
                 let member_doc = extract_preceding_doc_comment(source_content, ctor_decl.span);
                 let ctor_name = "constructor".to_string();
-                let parameters_signature = format_constructor_parameters(source_content, ctor_decl);
-                let ctor_modifiers: Vec<String> = ctor_decl
-                    .modifiers
-                    .iter()
-                    .map(|mod_item| mod_item.as_str().to_string())
-                    .collect();
+                let parameters_signature = format_parameters(source_content, &ctor_decl.parameters);
+                let ctor_modifiers = collect_modifiers(&ctor_decl.modifiers);
 
-                let signature_display = format!("{class_name}({parameters_signature})");
+                let signature_display = format!("{raw_class_name}({parameters_signature})");
 
                 members_list.push(DocumentedMember {
                     name: ctor_name,
@@ -358,14 +389,25 @@ fn extract_class_doc(
                     doc: parse_doc_comment_text(&member_doc),
                 });
             }
+            ClassMember::Destructor(destructor_decl) => {
+                let member_doc =
+                    extract_preceding_doc_comment(source_content, destructor_decl.span);
+                let dtor_name = get_span_string(source_content, destructor_decl.name_span);
+                let display_name = format!("~{dtor_name}");
+                let signature_display = format!("~{dtor_name}()");
+
+                members_list.push(DocumentedMember {
+                    name: display_name,
+                    kind: "destructor".to_string(),
+                    signature: signature_display,
+                    modifiers: Vec::new(),
+                    doc: parse_doc_comment_text(&member_doc),
+                });
+            }
             ClassMember::Field(field_decl) => {
                 let member_doc = extract_preceding_doc_comment(source_content, field_decl.span);
                 let field_name = get_span_string(source_content, field_decl.name_span);
-                let field_modifiers: Vec<String> = field_decl
-                    .modifiers
-                    .iter()
-                    .map(|mod_item| mod_item.as_str().to_string())
-                    .collect();
+                let field_modifiers = collect_modifiers(&field_decl.modifiers);
 
                 let field_type_str = get_span_string(source_content, field_decl.field_type.span());
                 let signature_display = format!("{field_type_str} {field_name}");
@@ -382,16 +424,15 @@ fn extract_class_doc(
                 let member_doc = extract_preceding_doc_comment(source_content, operator_decl.span);
                 let operator_token_str = operator_decl.operator_token.as_static_str();
                 let operator_name = format!("operator{operator_token_str}");
-                let operator_modifiers: Vec<String> = operator_decl
-                    .modifiers
-                    .iter()
-                    .map(|mod_item| mod_item.as_str().to_string())
-                    .collect();
+                let operator_modifiers = collect_modifiers(&operator_decl.modifiers);
+                let parameters_signature =
+                    format_parameters(source_content, &operator_decl.parameters);
 
                 let return_type_str =
                     get_span_string(source_content, operator_decl.return_type.span());
-                let signature_display =
-                    format!("{return_type_str} operator{operator_token_str}(...)");
+                let signature_display = format!(
+                    "{return_type_str} operator{operator_token_str}({parameters_signature})"
+                );
 
                 members_list.push(DocumentedMember {
                     name: operator_name,
@@ -426,27 +467,42 @@ fn extract_interface_doc(
     let raw_doc = extract_preceding_doc_comment(source_content, iface_decl.span);
     let parsed_doc = parse_doc_comment_text(&raw_doc);
 
-    let iface_name = get_span_string(source_content, iface_decl.name_span);
-    let modifiers_list: Vec<String> = iface_decl
-        .modifiers
+    let raw_iface_name = get_span_string(source_content, iface_decl.name_span);
+    let generic_suffix = format_generic_params(source_content, &iface_decl.generic_params);
+    let iface_name = format!("{raw_iface_name}{generic_suffix}");
+    let modifiers_list = collect_modifiers(&iface_decl.modifiers);
+
+    let super_interface_names: Vec<String> = iface_decl
+        .super_interfaces
         .iter()
-        .map(|modifier_item| modifier_item.as_str().to_string())
+        .map(|iface_type| get_span_string(source_content, iface_type.span()))
         .collect();
+    let extends_name = if super_interface_names.is_empty() {
+        None
+    } else {
+        Some(super_interface_names.join(", "))
+    };
 
     let mut members_list = Vec::new();
 
     for method_decl in &iface_decl.methods {
         let member_doc = extract_preceding_doc_comment(source_content, method_decl.span);
         let method_name = get_span_string(source_content, method_decl.name_span);
-        let parameters_signature = format_method_parameters(source_content, method_decl);
+        let method_generics = format_generic_params(source_content, &method_decl.generic_params);
+        let parameters_signature = format_parameters(source_content, &method_decl.parameters);
         let return_type_str = get_span_string(source_content, method_decl.return_type.span());
-        let signature_display = format!("{return_type_str} {method_name}({parameters_signature})");
+        let signature_display =
+            format!("{return_type_str} {method_name}{method_generics}({parameters_signature})");
+        let mut method_modifiers = collect_modifiers(&method_decl.modifiers);
+        if method_modifiers.is_empty() {
+            method_modifiers.push("public".to_string());
+        }
 
         members_list.push(DocumentedMember {
             name: method_name,
             kind: "method".to_string(),
             signature: signature_display,
-            modifiers: vec!["public".to_string()],
+            modifiers: method_modifiers,
             doc: parse_doc_comment_text(&member_doc),
         });
     }
@@ -456,7 +512,7 @@ fn extract_interface_doc(
         name: iface_name,
         kind: "interface".to_string(),
         modifiers: modifiers_list,
-        extends_name: None,
+        extends_name,
         implements_names: Vec::new(),
         doc: parsed_doc,
         members: members_list,
@@ -514,15 +570,13 @@ fn extract_top_level_method_doc(
     let parsed_doc = parse_doc_comment_text(&raw_doc);
 
     let method_name = get_span_string(source_content, method_decl.name_span);
-    let parameters_signature = format_method_parameters(source_content, method_decl);
-    let modifiers_list: Vec<String> = method_decl
-        .modifiers
-        .iter()
-        .map(|modifier_item| modifier_item.as_str().to_string())
-        .collect();
+    let method_generics = format_generic_params(source_content, &method_decl.generic_params);
+    let parameters_signature = format_parameters(source_content, &method_decl.parameters);
+    let modifiers_list = collect_modifiers(&method_decl.modifiers);
 
     let return_type_str = get_span_string(source_content, method_decl.return_type.span());
-    let signature_display = format!("{return_type_str} {method_name}({parameters_signature})");
+    let signature_display =
+        format!("{return_type_str} {method_name}{method_generics}({parameters_signature})");
 
     let member_entry = DocumentedMember {
         name: method_name.clone(),
@@ -545,25 +599,27 @@ fn extract_top_level_method_doc(
     }
 }
 
-fn format_method_parameters(source_content: &str, method_decl: &MethodDeclaration) -> String {
-    method_decl
-        .parameters
+fn collect_modifiers(modifiers: &[Modifier]) -> Vec<String> {
+    modifiers
         .iter()
-        .map(|param_item| {
-            let param_type_str = get_span_string(source_content, param_item.param_type.span());
-            let param_name = get_span_string(source_content, param_item.name_span);
-            format!("{param_type_str} {param_name}")
-        })
-        .collect::<Vec<String>>()
-        .join(", ")
+        .map(|modifier_item| modifier_item.as_str().to_string())
+        .collect()
 }
 
-fn format_constructor_parameters(
-    source_content: &str,
-    ctor_decl: &ConstructorDeclaration,
-) -> String {
-    ctor_decl
-        .parameters
+fn format_generic_params(source_content: &str, generic_params: &[GenericParameter]) -> String {
+    if generic_params.is_empty() {
+        return String::new();
+    }
+    let formatted = generic_params
+        .iter()
+        .map(|param_item| get_span_string(source_content, param_item.span))
+        .collect::<Vec<String>>()
+        .join(", ");
+    format!("<{formatted}>")
+}
+
+fn format_parameters(source_content: &str, parameters: &[Parameter]) -> String {
+    parameters
         .iter()
         .map(|param_item| {
             let param_type_str = get_span_string(source_content, param_item.param_type.span());
@@ -641,7 +697,6 @@ fn extract_preceding_doc_comment(source_text: &str, span: Span) -> String {
                 block_index -= 1;
             }
             if found_start {
-                block_lines.reverse();
                 doc_lines.extend(block_lines);
             }
             break;
@@ -710,6 +765,27 @@ pub fn parse_doc_comment_text(raw_doc: &str) -> ParsedDocComment {
     }
 }
 
+fn assign_unique_filenames(types: &[DocumentedType], extension: &str) -> Vec<String> {
+    let mut stem_counts: HashMap<String, usize> = HashMap::new();
+    types
+        .iter()
+        .map(|doc_type| {
+            let base_stem = format!(
+                "{}_{}",
+                doc_type.package_name.replace('.', "_"),
+                sanitize_filename(&doc_type.name)
+            );
+            let occurrence = stem_counts.entry(base_stem.clone()).or_insert(0);
+            *occurrence += 1;
+            if *occurrence == 1 {
+                format!("{base_stem}.{extension}")
+            } else {
+                format!("{base_stem}_{occurrence}.{extension}")
+            }
+        })
+        .collect()
+}
+
 fn generate_markdown_docs(
     output_dir: &Path,
     project_name: &str,
@@ -717,49 +793,41 @@ fn generate_markdown_docs(
     project_description: &str,
     types: &[DocumentedType],
 ) -> Result<()> {
+    let file_names = assign_unique_filenames(types, "md");
     let mut index_content = format!(
         "# {project_name} API Reference (v{project_version})\n\n{project_description}\n\n---\n\n## Packages and Types\n\n"
     );
 
-    let mut grouped_packages: BTreeMap<String, Vec<&DocumentedType>> = BTreeMap::new();
-    for documented_type in types {
+    let mut grouped_packages: BTreeMap<String, Vec<(&DocumentedType, &str)>> = BTreeMap::new();
+    for (documented_type, file_name) in types.iter().zip(file_names.iter()) {
         grouped_packages
             .entry(documented_type.package_name.clone())
             .or_default()
-            .push(documented_type);
+            .push((documented_type, file_name.as_str()));
     }
 
     for (package_name, package_types) in &grouped_packages {
         index_content.push_str(&format!("### Package `{package_name}`\n\n"));
         index_content.push_str("| Type | Kind | Summary |\n|:---|:---:|:---|\n");
 
-        for doc_type in package_types {
+        for (doc_type, file_name) in package_types {
             let summary_text = if doc_type.doc.summary.is_empty() {
                 "*(No description provided)*"
             } else {
                 &doc_type.doc.summary
             };
             index_content.push_str(&format!(
-                "| [`{}`]({}_{}.md) | `{}` | {} |\n",
-                doc_type.name,
-                doc_type.package_name.replace('.', "_"),
-                doc_type.name,
-                doc_type.kind,
-                summary_text
+                "| [`{}`]({}) | `{}` | {} |\n",
+                doc_type.name, file_name, doc_type.kind, summary_text
             ));
         }
         index_content.push('\n');
     }
 
     fs::write(output_dir.join("README.md"), index_content)
-        .with_context(|| "[E0302] Failed to write README.md")?;
+        .with_context(|| "[E0352] Failed to write README.md")?;
 
-    for doc_type in types {
-        let file_name = format!(
-            "{}_{}.md",
-            doc_type.package_name.replace('.', "_"),
-            doc_type.name
-        );
+    for (doc_type, file_name) in types.iter().zip(file_names.iter()) {
         let mut type_page = format!(
             "# {} `{}`\n\n**Package:** `{}`  \n",
             capitalize(&doc_type.kind),
@@ -767,6 +835,17 @@ fn generate_markdown_docs(
             doc_type.package_name
         );
 
+        if !doc_type.modifiers.is_empty() {
+            type_page.push_str(&format!(
+                "**Modifiers:** {}  \n",
+                doc_type
+                    .modifiers
+                    .iter()
+                    .map(|modifier_str| format!("`{modifier_str}`"))
+                    .collect::<Vec<String>>()
+                    .join(", ")
+            ));
+        }
         if let Some(ref base_class) = doc_type.extends_name {
             type_page.push_str(&format!("**Extends:** `{base_class}`  \n"));
         }
@@ -802,6 +881,17 @@ fn generate_markdown_docs(
             type_page.push_str("## Members\n\n");
             for member in &doc_type.members {
                 type_page.push_str(&format!("### `{}`\n\n", member.signature));
+                if !member.modifiers.is_empty() {
+                    type_page.push_str(&format!(
+                        "*Modifiers: {}*\n\n",
+                        member
+                            .modifiers
+                            .iter()
+                            .map(|modifier_str| format!("`{modifier_str}`"))
+                            .collect::<Vec<String>>()
+                            .join(", ")
+                    ));
+                }
                 if !member.doc.description.is_empty() {
                     type_page.push_str(&format!("{}\n\n", member.doc.description));
                 }
@@ -847,7 +937,7 @@ fn generate_markdown_docs(
         }
 
         fs::write(output_dir.join(file_name), type_page)
-            .with_context(|| "[E0302] Failed to write type markdown documentation")?;
+            .with_context(|| "[E0352] Failed to write type markdown documentation")?;
     }
 
     Ok(())
@@ -1017,19 +1107,20 @@ th {
 "#;
 
     fs::write(output_dir.join("style.css"), css_content)
-        .with_context(|| "[E0302] Failed to write style.css")?;
+        .with_context(|| "[E0352] Failed to write style.css")?;
 
+    let file_names = assign_unique_filenames(types, "html");
     let escaped_project_name = escape_html(project_name);
     let escaped_project_version = escape_html(project_version);
     let escaped_project_description = escape_html(project_description);
 
     let mut sidebar_html = String::new();
-    let mut grouped_packages: BTreeMap<String, Vec<&DocumentedType>> = BTreeMap::new();
-    for doc_type in types {
+    let mut grouped_packages: BTreeMap<String, Vec<(&DocumentedType, &str)>> = BTreeMap::new();
+    for (doc_type, file_name) in types.iter().zip(file_names.iter()) {
         grouped_packages
             .entry(doc_type.package_name.clone())
             .or_default()
-            .push(doc_type);
+            .push((doc_type, file_name.as_str()));
     }
 
     for (pkg_name, pkg_types) in &grouped_packages {
@@ -1037,12 +1128,7 @@ th {
             "<div class=\"nav-group\"><div class=\"nav-title\">{}</div><ul>",
             escape_html(pkg_name)
         ));
-        for doc_type in pkg_types {
-            let file_name = format!(
-                "{}_{}.html",
-                doc_type.package_name.replace('.', "_"),
-                sanitize_filename(&doc_type.name)
-            );
+        for (doc_type, file_name) in pkg_types {
             sidebar_html.push_str(&format!(
                 "<li><a href=\"{file_name}\"><span class=\"badge badge-{}\">{}</span>{}</a></li>",
                 escape_html(&doc_type.kind),
@@ -1089,12 +1175,8 @@ th {
 </html>"#,
         types
             .iter()
-            .map(|doc_item| {
-                let file_name = format!(
-                    "{}_{}.html",
-                    doc_item.package_name.replace('.', "_"),
-                    sanitize_filename(&doc_item.name)
-                );
+            .zip(file_names.iter())
+            .map(|(doc_item, file_name)| {
                 format!(
                     "<tr><td><a href=\"{file_name}\"><code>{}</code></a></td><td><span class=\"badge badge-{}\">{}</span></td><td><code>{}</code></td><td>{}</td></tr>",
                     escape_html(&doc_item.name),
@@ -1113,14 +1195,9 @@ th {
     );
 
     fs::write(output_dir.join("index.html"), index_html)
-        .with_context(|| "[E0302] Failed to write index.html")?;
+        .with_context(|| "[E0352] Failed to write index.html")?;
 
-    for doc_type in types {
-        let file_name = format!(
-            "{}_{}.html",
-            doc_type.package_name.replace('.', "_"),
-            sanitize_filename(&doc_type.name)
-        );
+    for (doc_type, file_name) in types.iter().zip(file_names.iter()) {
         let mut members_html = String::new();
 
         if !doc_type.enum_variants.is_empty() {
@@ -1141,43 +1218,23 @@ th {
         if !doc_type.members.is_empty() {
             members_html.push_str("<h2>Members</h2>");
             for member in &doc_type.members {
-                let mut tags_html = String::new();
-                for tag in &member.doc.tags {
-                    match tag {
-                        DocTag::Param { name, description } => {
-                            tags_html.push_str(&format!(
-                                "<li><strong><code>{}</code></strong>: {}</li>",
-                                escape_html(name),
-                                escape_html(description)
-                            ));
-                        }
-                        DocTag::Return { description } => {
-                            tags_html.push_str(&format!(
-                                "<li><strong>Returns</strong>: {}</li>",
-                                escape_html(description)
-                            ));
-                        }
-                        DocTag::Throws {
-                            exception_type,
-                            description,
-                        } => {
-                            tags_html.push_str(&format!(
-                                "<li><strong>Throws <code>{}</code></strong>: {}</li>",
-                                escape_html(exception_type),
-                                escape_html(description)
-                            ));
-                        }
-                        DocTag::Deprecated { reason } => {
-                            tags_html.push_str(&format!(
-                                "<li style=\"color: #f85149;\"><strong>Deprecated</strong>: {}</li>",
-                                escape_html(reason)
-                            ));
-                        }
-                    }
-                }
-                if !tags_html.is_empty() {
-                    tags_html = format!("<ul>{tags_html}</ul>");
-                }
+                let tags_html = format_tags_html(&member.doc.tags);
+                let modifiers_html = if member.modifiers.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "<p><strong>Modifiers:</strong> {}</p>",
+                        member
+                            .modifiers
+                            .iter()
+                            .map(|modifier_str| format!(
+                                "<code>{}</code>",
+                                escape_html(modifier_str)
+                            ))
+                            .collect::<Vec<String>>()
+                            .join(" ")
+                    )
+                };
 
                 let escaped_desc = if member.doc.description.is_empty() {
                     "—".to_string()
@@ -1188,6 +1245,7 @@ th {
                 members_html.push_str(&format!(
                     r#"<div class="member-card">
                         <h3>{}</h3>
+                        {modifiers_html}
                         <p>{}</p>
                         {tags_html}
                     </div>"#,
@@ -1197,42 +1255,36 @@ th {
             }
         }
 
-        let mut type_tags_html = String::new();
-        for tag in &doc_type.doc.tags {
-            match tag {
-                DocTag::Param { name, description } => {
-                    type_tags_html.push_str(&format!(
-                        "<li><strong><code>{}</code></strong>: {}</li>",
-                        escape_html(name),
-                        escape_html(description)
-                    ));
-                }
-                DocTag::Return { description } => {
-                    type_tags_html.push_str(&format!(
-                        "<li><strong>Returns</strong>: {}</li>",
-                        escape_html(description)
-                    ));
-                }
-                DocTag::Throws {
-                    exception_type,
-                    description,
-                } => {
-                    type_tags_html.push_str(&format!(
-                        "<li><strong>Throws <code>{}</code></strong>: {}</li>",
-                        escape_html(exception_type),
-                        escape_html(description)
-                    ));
-                }
-                DocTag::Deprecated { reason } => {
-                    type_tags_html.push_str(&format!(
-                        "<li style=\"color: #f85149;\"><strong>Deprecated</strong>: {}</li>",
-                        escape_html(reason)
-                    ));
-                }
-            }
+        let type_tags_html = format_tags_html(&doc_type.doc.tags);
+
+        let mut type_meta_html = String::new();
+        if !doc_type.modifiers.is_empty() {
+            type_meta_html.push_str(&format!(
+                "<p><strong>Modifiers:</strong> {}</p>",
+                doc_type
+                    .modifiers
+                    .iter()
+                    .map(|modifier_str| format!("<code>{}</code>", escape_html(modifier_str)))
+                    .collect::<Vec<String>>()
+                    .join(" ")
+            ));
         }
-        if !type_tags_html.is_empty() {
-            type_tags_html = format!("<ul>{type_tags_html}</ul>");
+        if let Some(ref base_class) = doc_type.extends_name {
+            type_meta_html.push_str(&format!(
+                "<p><strong>Extends:</strong> <code>{}</code></p>",
+                escape_html(base_class)
+            ));
+        }
+        if !doc_type.implements_names.is_empty() {
+            type_meta_html.push_str(&format!(
+                "<p><strong>Implements:</strong> {}</p>",
+                doc_type
+                    .implements_names
+                    .iter()
+                    .map(|iface| format!("<code>{}</code>", escape_html(iface)))
+                    .collect::<Vec<String>>()
+                    .join(", ")
+            ));
         }
 
         let escaped_type_desc = if doc_type.doc.description.is_empty() {
@@ -1258,6 +1310,7 @@ th {
     <div class="content">
         <h1><span class="badge badge-{}">{}</span> {}</h1>
         <p><strong>Package:</strong> <code>{}</code></p>
+        {type_meta_html}
         <p>{}</p>
         {type_tags_html}
         {members_html}
@@ -1273,10 +1326,52 @@ th {
         );
 
         fs::write(output_dir.join(file_name), type_html)
-            .with_context(|| "[E0302] Failed to write type HTML documentation")?;
+            .with_context(|| "[E0352] Failed to write type HTML documentation")?;
     }
 
     Ok(())
+}
+
+fn format_tags_html(tags: &[DocTag]) -> String {
+    let mut tags_html = String::new();
+    for tag in tags {
+        match tag {
+            DocTag::Param { name, description } => {
+                tags_html.push_str(&format!(
+                    "<li><strong><code>{}</code></strong>: {}</li>",
+                    escape_html(name),
+                    escape_html(description)
+                ));
+            }
+            DocTag::Return { description } => {
+                tags_html.push_str(&format!(
+                    "<li><strong>Returns</strong>: {}</li>",
+                    escape_html(description)
+                ));
+            }
+            DocTag::Throws {
+                exception_type,
+                description,
+            } => {
+                tags_html.push_str(&format!(
+                    "<li><strong>Throws <code>{}</code></strong>: {}</li>",
+                    escape_html(exception_type),
+                    escape_html(description)
+                ));
+            }
+            DocTag::Deprecated { reason } => {
+                tags_html.push_str(&format!(
+                    "<li style=\"color: #f85149;\"><strong>Deprecated</strong>: {}</li>",
+                    escape_html(reason)
+                ));
+            }
+        }
+    }
+    if tags_html.is_empty() {
+        tags_html
+    } else {
+        format!("<ul>{tags_html}</ul>")
+    }
 }
 
 fn capitalize(text: &str) -> String {
@@ -1302,8 +1397,8 @@ pub(crate) fn open_target_in_browser(target: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", target])
             .spawn();
     }
 }
@@ -1410,5 +1505,197 @@ mod tests {
         assert!(type_content.contains("Option&lt;T&gt;"));
         assert!(type_content.contains("Error&lt;string&gt;"));
         assert!(!type_content.contains("<T>"));
+    }
+
+    #[test]
+    fn test_multiline_block_doc_comment_preserves_order() {
+        let source = r#"
+/**
+ * First summary line.
+ * Second detail line.
+ * Third detail line.
+ * @param count The item count
+ * @return Total items
+ */
+public int32 compute(int32 count) {
+    return count;
+}
+"#;
+        let fn_offset = source.find("public int32 compute").expect("find fn");
+        let extracted =
+            extract_preceding_doc_comment(source, Span::new(0, fn_offset as u32, fn_offset as u32));
+        let parsed = parse_doc_comment_text(&extracted);
+
+        assert_eq!(parsed.summary, "First summary line.");
+        assert_eq!(
+            parsed.description,
+            "First summary line.\nSecond detail line.\nThird detail line."
+        );
+        assert_eq!(
+            parsed.tags,
+            vec![
+                DocTag::Param {
+                    name: "count".to_string(),
+                    description: "The item count".to_string(),
+                },
+                DocTag::Return {
+                    description: "Total items".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_overloaded_top_level_functions_get_unique_files() {
+        let temp_directory = tempfile::tempdir().expect("create temp dir");
+        let src_dir = temp_directory.path().join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+
+        let source_code = r#"
+package math.ops;
+
+/**
+ * Adds two integers.
+ */
+public int32 add(int32 left, int32 right) {
+    return left + right;
+}
+
+/**
+ * Adds two floats.
+ */
+public float64 add(float64 left, float64 right) {
+    return left + right;
+}
+"#;
+        let file_path = src_dir.join("add.slx");
+        std::fs::write(&file_path, source_code).expect("write source");
+
+        let html_out = temp_directory.path().join("docs_html");
+        execute_doc(DocArgs {
+            path: temp_directory.path().to_path_buf(),
+            output: html_out.clone(),
+            format: "html".to_string(),
+            open: false,
+            profile: None,
+        })
+        .expect("execute_doc html must succeed");
+
+        let first_html =
+            std::fs::read_to_string(html_out.join("math_ops_add.html")).expect("read first html");
+        let second_html = std::fs::read_to_string(html_out.join("math_ops_add_2.html"))
+            .expect("read second html");
+        assert!(first_html.contains("Adds two integers."));
+        assert!(second_html.contains("Adds two floats."));
+
+        let index_html =
+            std::fs::read_to_string(html_out.join("index.html")).expect("read index.html");
+        assert!(index_html.contains("math_ops_add.html"));
+        assert!(index_html.contains("math_ops_add_2.html"));
+
+        let md_out = temp_directory.path().join("docs_md");
+        execute_doc(DocArgs {
+            path: temp_directory.path().to_path_buf(),
+            output: md_out.clone(),
+            format: "markdown".to_string(),
+            open: false,
+            profile: None,
+        })
+        .expect("execute_doc markdown must succeed");
+
+        let first_md =
+            std::fs::read_to_string(md_out.join("math_ops_add.md")).expect("read first md");
+        let second_md =
+            std::fs::read_to_string(md_out.join("math_ops_add_2.md")).expect("read second md");
+        assert!(first_md.contains("Adds two integers."));
+        assert!(second_md.contains("Adds two floats."));
+
+        let readme_md = std::fs::read_to_string(md_out.join("README.md")).expect("read README.md");
+        assert!(readme_md.contains("math_ops_add.md"));
+        assert!(readme_md.contains("math_ops_add_2.md"));
+    }
+
+    #[test]
+    fn test_manifest_file_path_and_file_sources_and_ast_details() {
+        let temp_directory = tempfile::tempdir().expect("create temp dir");
+        let manifest_path = temp_directory.path().join("manifest.yaml");
+        let manifest_yaml = r#"
+configuration:
+  name: doc-test-proj
+  version: 0.2.0
+  description: Manifest file test
+profiles:
+  release:
+    sources:
+      - lib/entry.slx
+"#;
+        std::fs::write(&manifest_path, manifest_yaml).expect("write manifest");
+
+        let lib_dir = temp_directory.path().join("lib");
+        std::fs::create_dir_all(&lib_dir).expect("create lib dir");
+        let solix_source = r#"
+package demo.core;
+
+public interface IBase {
+    public void ping();
+}
+
+public interface IChild<T> extends IBase {
+    public T get_value();
+}
+
+public class Box<T> extends Object implements IChild<T> {
+    public ~Box() {}
+    public Box<T> operator+(Box<T> other) {
+        return this;
+    }
+    public T get_value() {
+        return null;
+    }
+}
+"#;
+        std::fs::write(lib_dir.join("entry.slx"), solix_source).expect("write entry.slx");
+
+        let html_out = temp_directory.path().join("out_html");
+        execute_doc(DocArgs {
+            path: manifest_path,
+            output: html_out.clone(),
+            format: "html".to_string(),
+            open: false,
+            profile: None,
+        })
+        .expect("execute_doc with manifest file path must succeed");
+
+        let iface_html = std::fs::read_to_string(html_out.join("demo_core_IChild_T_.html"))
+            .expect("read IChild<T> html");
+        assert!(iface_html.contains("IChild&lt;T&gt;"));
+        assert!(iface_html.contains("<strong>Extends:</strong> <code>IBase</code>"));
+        assert!(iface_html.contains("<strong>Modifiers:</strong> <code>public</code>"));
+
+        let box_html = std::fs::read_to_string(html_out.join("demo_core_Box_T_.html"))
+            .expect("read Box<T> html");
+        assert!(box_html.contains("~Box()"));
+        assert!(box_html.contains("operator+(Box&lt;T&gt; other)"));
+        assert!(box_html.contains("<strong>Extends:</strong> <code>Object</code>"));
+        assert!(box_html.contains("<strong>Implements:</strong> <code>IChild&lt;T&gt;</code>"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_collect_solix_sources_ignores_circular_symlinks() {
+        let temp_directory = tempfile::tempdir().expect("create temp dir");
+        let src_dir = temp_directory.path().join("src");
+        let nested_dir = src_dir.join("nested");
+        std::fs::create_dir_all(&nested_dir).expect("create nested dir");
+        std::fs::write(src_dir.join("main.slx"), "public void main() {}").expect("write slx");
+
+        std::os::unix::fs::symlink(&src_dir, nested_dir.join("loop_back"))
+            .expect("create circular symlink");
+
+        let mut discovered = Vec::new();
+        let mut visited = HashSet::new();
+        collect_solix_sources(&src_dir, &mut discovered, &mut visited)
+            .expect("collect_solix_sources must not overflow on circular symlinks");
+        assert_eq!(discovered.len(), 1);
     }
 }

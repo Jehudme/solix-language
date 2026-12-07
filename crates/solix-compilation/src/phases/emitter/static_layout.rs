@@ -22,6 +22,8 @@ pub struct StaticVariableDecl {
     pub span: Span,
     /// Optional initialization expression.
     pub initializer: Option<Expression>,
+    /// Whether this static declaration is a top-level package/module variable rather than a class field.
+    pub is_top_level: bool,
 }
 
 /// Static memory partition manager maintaining local static slot indices and exported symbols.

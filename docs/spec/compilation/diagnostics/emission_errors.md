@@ -65,10 +65,6 @@ Custom compilation phases—such as lint passes, policy gates, or instrumentatio
 
 `E0310` (`solix::emitter::missing_entry_point`) is emitted when an executable build or runner cannot resolve the configured `{entry_symbol}` in the compiled module. To resolve `E0310`, declare a valid `main` function or specify an existing entry point via `profiles.<profile>.entrypoint` or `--entry`.
 
-### `E0311` — DuplicateSymbol
-
-`E0311` (`solix::emitter::duplicate_symbol`) is emitted when static linking or module assembly detects two conflicting definitions of `{symbol}` in the same binary module. Unique symbol names are required in the module symbol table for deterministic dispatch. To resolve `E0311`, rename one of the conflicting functions or qualify them in distinct packages.
-
 ### `E0312` — SymbolNotFound
 
 `E0312` (`solix::emitter::symbol_not_found`) is emitted when a binary unit symbol table lookup fails to find `{symbol}`. To resolve `E0312`, verify that the referenced function or static variable is declared, exported, and linked into the binary unit.

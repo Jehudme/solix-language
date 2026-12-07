@@ -31,7 +31,7 @@ fn test_arc_regression_branch_diamonds_loop_breaks_and_exception_unwinding() {
             }
         }
 
-        class UnwindException {}
+        class UnwindException extends Exception {}
 
         class ArcTortureRunner {
             public static void frame_three(PayloadNode root_node, bool should_throw) {

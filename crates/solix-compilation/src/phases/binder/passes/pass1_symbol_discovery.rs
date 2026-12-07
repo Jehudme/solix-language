@@ -113,6 +113,7 @@ pub fn execute_pass1_symbol_discovery(
             break;
         };
         let is_external_source = symbol_table.external_source_ids.contains(&source_id);
+        let is_prelude_source = symbol_table.builtin_prelude_source_id == Some(source_id);
         let source_text = source_texts
             .get(source_index)
             .map(|text| text.as_str())
@@ -135,6 +136,7 @@ pub fn execute_pass1_symbol_discovery(
                 .collect();
             let full_prefix = segments.join("::");
             if !is_external_source
+                && !is_prelude_source
                 && !normalized_root.is_empty()
                 && !full_prefix.is_empty()
                 && full_prefix != normalized_root

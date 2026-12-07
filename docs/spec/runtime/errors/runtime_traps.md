@@ -15,13 +15,13 @@
 During bytecode execution, trappable conditions such as division by zero (`R0003`), out-of-bounds indexing (`R0004`), null dereference (`R0005`), invalid casts (`R0006`), or explicit `throw` statements (`R0014`) first consult the active function's exception handler table via [Stack Unwinding](../memory/unwinding.md). Only when no matching `catch` handler exists on the call stack—or when an unrecoverable loader, verification, memory-safety, or FFI error occurs—does [`VirtualMachine::run`](../embedding/virtual_machine.md) unwind to the host and return the `RuntimeError` to the embedder or CLI.
 
 > [!IMPORTANT]
-> Two `RuntimeError` variants map onto existing numeric codes rather than allocating separate numbers: `RuntimeError::Exit { code: 0 }` maps to `R0000` (`Success`), and `RuntimeError::InvalidVTableAccess` maps to `R0006` (`InvalidCast`).
+> `RuntimeError::InvalidVTableAccess` maps onto `R0006` (`InvalidCast`) rather than allocating a separate numeric code. Note that `R0009`, `R0011`, and `R0021` are retired (unused) trap codes: malformed instructions and invalid field offsets are rejected at load time by the AOT bytecode verifier as `R0013` (`BinaryLoadError`), and `OpCode::Exit` returns the guest exit code directly from `VirtualMachine::execute()`.
 
 ## Quick Reference Matrix
 
 | Code | Variant | Exit Code | Catchable in `try`/`catch`? | Trigger Subsystem |
 | :--- | :--- | :---: | :---: | :--- |
-| [`R0000`](#r0000--success) | `Success` (also `Exit { code: 0 }`) | `0` | N/A | Execution / Normal Termination |
+| [`R0000`](#r0000--success) | `Success` | `0` | N/A | Execution / Normal Termination |
 | [`R0001`](#r0001--outofmemory) | `OutOfMemory` | `1` | No | Virtual Heap (`VirtualHeap`) |
 | [`R0002`](#r0002--stackoverflow) | `StackOverflow` | `2` | No | Call Stack (`VirtualMachine::push_frame`) |
 | [`R0003`](#r0003--dividebyzero) | `DivideByZero` | `3` | Yes | Arithmetic Execution (`Div*` / `Mod*`) |
@@ -30,9 +30,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 | [`R0006`](#r0006--invalidcast) | `InvalidCast` (also `InvalidVTableAccess`) | `6` | Yes | Dynamic Cast (`CastCheck`) & VTable Lookup |
 | [`R0007`](#r0007--functionnotfound) | `FunctionNotFound` | `7` | No | Call Dispatch & Symbol Resolution |
 | [`R0008`](#r0008--entrypointnotfound) | `EntryPointNotFound` | `8` | No | VM Startup (`run` / `invoke_entry`) |
-| [`R0009`](#r0009--invalidinstruction) | `InvalidInstruction` | `9` | No | Bytecode Decoder & Tier 1 Verifier |
 | [`R0010`](#r0010--invalidopcode) | `InvalidOpCode` | `10` | No | Bytecode Decoder & Tier 1 Verifier |
-| [`R0011`](#r0011--invalidfieldoffset) | `InvalidFieldOffset` | `11` | No | Safe-Mode Field Access & FFI Bridge |
 | [`R0012`](#r0012--invalidstaticoffset) | `InvalidStaticOffset` | `12` | No | Static Slot Access (`GetStatic` / `SetStatic`) |
 | [`R0013`](#r0013--binaryloaderror) | `BinaryLoadError` | `13` | No | Binary Loader, Relocation & Verifier |
 | [`R0014`](#r0014--userexception) | `UserException` | `14` | Yes (uncaught `throw`) | Exception Unwinder (`throw`) |
@@ -42,7 +40,6 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 | [`R0018`](#r0018--assertionfailed) | `AssertionFailed` | `18` | Yes | Guest `assert` Builtin |
 | [`R0019`](#r0019--memoryleak) | `MemoryLeak` | `19` | No | Shutdown Heap Audit (`verify_clean_memory`) |
 | [`R0020`](#r0020--invalidentrypointsignature) | `InvalidEntryPointSignature` | `20` | No | Entry Point Validation (`run` / `invoke_entry`) |
-| [`R0021`](#r0021--explicitexit) | `ExplicitExit` (`Exit { code != 0 }`) | `21` | No | Guest `exit(code)` Termination |
 | [`R0022`](#r0022--sharedlibraryerror) | `SharedLibraryError` | `22` | No | Native Library Loader (`dlopen` / symbol lookup) |
 | [`R0023`](#r0023--dependencyerror) | `DependencyError` | `23` | No | Package Dependency & SemVer Resolution |
 | [`R0024`](#r0024--duplicatesymboldefinition) | `DuplicateSymbolDefinition` | `24` | No | Multi-Binary Linker (`RuntimeContext::new`) |
@@ -54,7 +51,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0000` — `Success`
 
-`R0000` (exit code `0`) represents normal, trap-free completion of a Solix program. It is returned when the entry point returns `void` or `0`, or when guest code invokes `exit(0)` (`RuntimeError::Exit { code: 0 }`). No recovery action is required; host embedders calling [`VirtualMachine::execute`](../embedding/virtual_machine.md) observe `0`.
+`R0000` (exit code `0`) represents normal, trap-free completion of a Solix program. It is returned when the entry point returns `void` or `0`, or when guest code invokes `exit(0)`. No recovery action is required; host embedders calling [`VirtualMachine::execute`](../embedding/virtual_machine.md) observe `0`.
 
 ### `R0001` — `OutOfMemory`
 
@@ -66,19 +63,19 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0003` — `DivideByZero`
 
-`RuntimeError::DivideByZero` (exit code `3`) is raised by integer division and modulo instructions when the right-hand divisor operand evaluates to `0`. If enclosed in a `try` block, the exception is catchable through [Stack Unwinding](../memory/unwinding.md); otherwise it terminates execution. Guard divisors against zero before dividing.
+`RuntimeError::DivideByZero` (exit code `3`) is raised by integer division and modulo instructions when the right-hand divisor operand evaluates to `0`. If enclosed in a matching `try` block, `try_catch_trap` converts it into a thrown `solix.core.ArithmeticException` through [Stack Unwinding](../memory/unwinding.md); otherwise it terminates execution with `R0003`. Guard divisors against zero before dividing.
 
 ### `R0004` — `IndexOutOfBounds`
 
-`RuntimeError::IndexOutOfBounds { index, length }` (exit code `4`) triggers when an array, string, or tuple element access—or host register inspection via `VirtualMachine::get_reg` / `set_reg`—attempts to read or write an index `< 0` or `>= length`. Catchable in `try`/`catch`; recover by validating collection bounds against `.length` prior to indexing.
+`RuntimeError::IndexOutOfBounds { index, length }` (exit code `4`) triggers when an array, string, or tuple element access—or host register inspection via `VirtualMachine::get_reg` / `set_reg`—attempts to read or write an index `< 0` or `>= length`. Catchable in `try`/`catch` as `solix.core.IndexOutOfBoundsException`; recover by validating collection bounds against `.length` prior to indexing.
 
 ### `R0005` — `NullReferenceAccess`
 
-`RuntimeError::NullReferenceAccess` (exit code `5`) is raised when bytecode attempts to read/write a field, invoke a virtual/interface method, or index an array/tuple on a `Value::Null` (or address `0`) reference, or when `VirtualMachine::current_frame` / `pop_frame` is called on an empty call stack. Catchable in guest `try`/`catch`; recover by performing null checks before dereferencing nullable references.
+`RuntimeError::NullReferenceAccess` (exit code `5`) is raised when bytecode attempts to read/write a field, invoke a virtual/interface method, or index an array/tuple on a `Value::Null` (or address `0`) reference, or when `VirtualMachine::current_frame` / `pop_frame` is called on an empty call stack. Catchable in guest `try`/`catch` as `solix.core.NullPointerException`; recover by performing null checks before dereferencing nullable references.
 
 ### `R0006` — `InvalidCast`
 
-`RuntimeError::InvalidCast { from, to }` (exit code `6`) triggers on `CastCheck` when a runtime object's class (`from`) is neither identical to, a subclass of, nor an implementer of the target class/interface (`to`). `RuntimeError::InvalidVTableAccess { vtable_id }` also maps to `R0006` when a vtable lookup encounters an unregistered or out-of-range `vtable_id`. Catchable in `try`/`catch`; recover by guarding downcasts with `instanceof` before casting.
+`RuntimeError::InvalidCast { from, to }` (exit code `6`) triggers on `CastCheck` when a runtime object's class (`from`, resolved from `vtable_id` when available) is neither identical to, a subclass of, nor an implementer of the target class/interface (`to`), or when a tagged primitive/string cast fails (displaying Solix type names `int8`..`string` rather than internal tag numbers). When debug source-map metadata is present, `VirtualMachine::format_runtime_error` (used by `solix run`) appends the active call stack with function symbols and `file:line:column` coordinates. `RuntimeError::InvalidVTableAccess { vtable_id }` also maps to `R0006` when a vtable lookup encounters an unregistered or out-of-range `vtable_id`. Catchable in `try`/`catch`; recover by guarding downcasts with `instanceof` before casting.
 
 ### `R0007` — `FunctionNotFound`
 
@@ -88,21 +85,13 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 `RuntimeError::EntryPointNotFound { symbol }` (exit code `8`) occurs when [`VirtualMachine::run`](../embedding/virtual_machine.md) or `invoke_entry` cannot resolve the program's entry point (`Main::main` by default, or the symbol passed to `RuntimeOptions::with_entry_point` / CLI `--entry`). Recover by defining a `public static` entry function or specifying the exact qualified symbol via `--entry`.
 
-### `R0009` — `InvalidInstruction`
-
-`RuntimeError::InvalidInstruction { pc, raw }` (exit code `9`) triggers during decoding or [Bytecode Verification](../loader/bytecode_verifier.md) when a 64-bit instruction word at program counter `pc` has invalid operand encoding or reserved bits. Because Tier 1 verification rejects malformed binaries at `RuntimeContext::new`, `R0009` indicates a corrupted `.slxb` artifact or invalid in-memory `BinaryProgram`; recompile the source `.slx` files cleanly.
-
 ### `R0010` — `InvalidOpCode`
 
-`RuntimeError::InvalidOpCode { pc, opcode }` (exit code `10`) is raised when the decoder or verifier encounters an unrecognized 8-bit `opcode` byte at `pc`. Like `R0009`, this indicates binary corruption or a compiler/runtime version mismatch; rebuild the `.slxb` binary with the matching `solix` toolchain.
-
-### `R0011` — `InvalidFieldOffset`
-
-`RuntimeError::InvalidFieldOffset { offset, object_size }` (exit code `11`) triggers in safe-mode field reads/writes or FFI field accessors when a byte `offset` falls outside `[0, object_size)` for the target object instance. Recompile dependent modules together so class layouts match across binaries.
+`RuntimeError::InvalidOpCode { pc, opcode }` (exit code `10`) is raised when the interpreter encounters an unrecognized 8-bit `opcode` byte at `pc`. This indicates binary corruption or a compiler/runtime version mismatch; rebuild the `.slxb` binary with the matching `solix` toolchain.
 
 ### `R0012` — `InvalidStaticOffset`
 
-`RuntimeError::InvalidStaticOffset { offset, total_static }` (exit code `12`) is raised by `GetStatic`, `SetStatic`, or `VirtualMachine::get_static` / `set_static` when `offset >= total_static`. Ensure all modules are linked into the same `RuntimeContext` so static slot relocation assigns valid global offsets.
+`RuntimeError::InvalidStaticOffset { offset, total_static }` (exit code `12`) is raised by `GetStatic`, `SetStatic`, or `VirtualMachine::get_static` / `set_static` when `offset >= total_static`. When dynamic static resolution (`GetStaticGlobal` / `SetStaticGlobal`) cannot find a symbol in `RuntimeContext`, `RuntimeError::UnresolvedStaticSymbol { symbol }` (also exit code `12`) is raised with the unresolved symbol name. Ensure all modules are linked into the same `RuntimeContext` so static slot relocation assigns valid global offsets.
 
 ### `R0013` — `BinaryLoadError`
 
@@ -136,10 +125,6 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 `RuntimeError::InvalidEntryPointSignature { symbol, param_count, reason }` (exit code `20`) triggers in `VirtualMachine::validate_cli_entry_point` (requiring `public`, `int32` or `void` return, and `()` or single `char[]`/`string[]`/`char[][]` parameter) or `VirtualMachine::invoke_entry` (requiring `public` visibility, matching `args.len()`, and primitive/`string`/1D-array types). Update the entry point signature or passed arguments to match the contract.
 
-### `R0021` — `ExplicitExit`
-
-`RuntimeError::Exit { code }` with `code != 0` maps to `R0021` (`ExplicitExit`, exit code `21`), indicating that guest code explicitly terminated the VM via `exit(code)` with a non-zero status. Inspect the guest `code` to diagnose the application-level failure.
-
 ### `R0022` — `SharedLibraryError`
 
 `RuntimeError::SharedLibraryError { path, reason }` (exit code `22`) is raised by [`RuntimeContext::new`](../embedding/runtime_context.md) or `SharedLibraryLoader` when loading a native `.so`/`.dll`/`.dylib` at `path` fails (missing file, ABI incompatibility, or unresolved symbol). Verify the library path, target architecture, and exported C symbols.
@@ -162,7 +147,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0027` — `ArrayStoreMismatch`
 
-`RuntimeError::ArrayStoreMismatch { assigned_class, array_element_class }` (exit code `27`) triggers during array element store checks when guest code attempts to store an object instance of class `assigned_class` into an `ArrayRef` whose covariant element class `array_element_class` is not a supertype or implemented interface of `assigned_class`. Ensure stored elements are compatible with the array's runtime element type.
+`RuntimeError::ArrayStoreMismatch { assigned_class, array_element_class }` (exit code `27`) triggers during array element store checks when guest code attempts to store an object instance of class `assigned_class` into an `ArrayRef` whose covariant element class `array_element_class` is not a supertype or implemented interface of `assigned_class`. Catchable in `try`/`catch` as `solix.core.ArrayStoreException`; ensure stored elements are compatible with the array's runtime element type.
 
 ---
 

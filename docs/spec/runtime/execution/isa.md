@@ -15,7 +15,7 @@ The Solix virtual machine executes a fixed-width 64-bit little-endian register i
 Instruction encoding and decoding live in `solix-common` under `#![forbid(unsafe_code)]`, ensuring that `.slxb` deserialization and disassembly share a single memory-safe representation with [Interpreter Dispatch](interpreter.md). The `OpCode::from_raw_u8` `const fn` table lookup maps every valid 8-bit discriminant to its typed `OpCode` variant without allocating, while `OpCode::from_u8` emits `EmissionError::InvalidOpcode` when an unrecognized byte is encountered during loading or verification.
 
 > [!IMPORTANT]
-> Every instruction word is serialized in little-endian byte order (`to_le_bytes` / `from_le_bytes`) and validated by the bytecode verifier prior to execution. Unrecognized opcode bytes or out-of-range register operands trigger `R0009` (`InvalidInstruction`), `R0010` (`InvalidOpCode`), or `R0026` (`InvalidOperand`) as specified in [Runtime Traps](../errors/runtime_traps.md).
+> Every instruction word is serialized in little-endian byte order (`to_le_bytes` / `from_le_bytes`) and validated by the bytecode verifier prior to execution. Unrecognized opcode bytes or invalid operands trigger `R0010` (`InvalidOpCode`) or `R0026` (`InvalidOperand`) as specified in [Runtime Traps](../errors/runtime_traps.md).
 
 Registers referenced by instruction operands are not global machine registers; they are 16-bit indices relative to the active [Call Frame](call_frames.md) window (`reg_base`), allowing each function up to `65,536` local registers. Value semantics stored in those registers follow the [Value Model](value_model.md), and field/call instructions carry compact flag bits (`FLAG_WEAK`, `FLAG_POD`, `FLAG_MOVE`) to guide ARC reference management and POD allocation without extra instructions.
 
@@ -223,6 +223,7 @@ Control-flow opcodes (`0x50`–`0x53`) manage intra-function jumps and switch di
 | `0xEC` | `SetFieldF64` | `SET_FIELD_F64` | A | Fast-path `float64` store `dst` to `src1 + src2`. |
 | `0xED` | `CallVirtualDirect` | `CALL_VIRTUAL_DIRECT` | Call | Quickened monomorphic virtual call guarded by `MonomorphicCallSite`. |
 | `0xEE` | `GteU64` | `GTE_U64` | A | `dst = Bool(src1 >= src2)` (unsigned 64-bit). |
+| `0xEF` | `ModF64` | `MOD_F64` | A | IEEE-754 `float64` remainder (`src1 % src2`). |
 
 ---
 
@@ -234,7 +235,7 @@ Control-flow opcodes (`0x50`–`0x53`) manage intra-function jumps and switch di
 - [Call Frames](call_frames.md) — Sliding register windows addressed by 16-bit instruction operands.
 - [Interpreter Dispatch](interpreter.md) — Executes encoded 64-bit instruction words in `run_fast_trap`.
 - [Inline Quickening](quickening.md) — Rewrites symbolic, extern, and virtual instructions in place.
-- [Runtime Traps](../errors/runtime_traps.md) — Instruction and operand traps (`R0003`, `R0009`–`R0010`, `R0026`).
+- [Runtime Traps](../errors/runtime_traps.md) — Instruction and operand traps (`R0003`, `R0010`, `R0026`).
 
 ### Used By / Referenced From
 - [Execution Index](README.md) — Parent execution group.

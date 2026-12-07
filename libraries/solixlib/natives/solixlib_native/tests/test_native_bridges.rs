@@ -135,24 +135,6 @@ fn test_json_parse_and_pointer_query_logic() {
 }
 
 #[test]
-fn test_json_negative_syntax_error_reporting() {
-    let malformed_json = r#"{"name": "Solix", unquoted_key: 123}"#;
-    let parse_result = serde_json::from_str::<serde_json::Value>(malformed_json);
-
-    assert!(parse_result.is_err());
-    let parse_error = parse_result.unwrap_err();
-    let diagnostic_string = format!(
-        "[E0332] Failed to parse JSON string at line {}, column {}: {}",
-        parse_error.line(),
-        parse_error.column(),
-        parse_error
-    );
-
-    assert!(diagnostic_string.contains("[E0332]"));
-    assert!(diagnostic_string.contains("line 1"));
-}
-
-#[test]
 fn test_gzip_compression_and_decompression_roundtrip() {
     use flate2::read::GzDecoder;
     use flate2::write::GzEncoder;
@@ -203,32 +185,15 @@ fn test_zlib_compression_and_decompression_roundtrip() {
     assert_eq!(&decompressed_buffer[..], original_payload);
 }
 
-#[test]
-fn test_deflate_negative_corrupted_payload_throws_e0334() {
-    use flate2::read::DeflateDecoder;
-    use std::io::Read;
-
-    let corrupted_bytes = [0xFF, 0xFE, 0xFD, 0xFC, 0x01, 0x02];
-    let mut decoder = DeflateDecoder::new(&corrupted_bytes[..]);
-    let mut output_buffer = Vec::new();
-    let read_result = decoder.read_to_end(&mut output_buffer);
-
-    assert!(read_result.is_err());
-    let decode_error = read_result.unwrap_err();
-    let formatted_error = format!(
-        "[E0334] Failed to decompress buffer using algorithm 'deflate': {}",
-        decode_error
-    );
-
-    assert!(formatted_error.contains("[E0334]"));
-    assert!(formatted_error.contains("algorithm 'deflate'"));
-}
-
 mod bridge_hardening_tests {
+    use solixlib_native::compress_bridge::{
+        deflate_native_decompress, gzip_native_decompress, zlib_native_decompress,
+    };
     use solixlib_native::fs_path::{file_native_read_all_bytes, file_native_read_all_text};
     use solixlib_native::json_bridge::{
         json_native_decode_string, json_native_encode_string, json_native_keys,
-        json_native_pointer_query, json_native_size, json_native_type_kind,
+        json_native_parse_and_validate, json_native_pointer_query, json_native_size,
+        json_native_type_kind,
     };
     use solixlib_native::net_bridge::{
         socket_native_close, socket_native_set_read_timeout, socket_native_set_write_timeout,
@@ -538,7 +503,12 @@ mod bridge_hardening_tests {
         let bad_accept =
             unsafe { tcp_listener_native_accept(ctx_ptr, invalid_id.as_ptr(), 1, &mut err) };
         assert_eq!(bad_accept.as_i64(), 0);
-        assert!(unsafe { read_solix_chars(ctx_ptr, err.as_ref()) }.contains("invalid or closed"));
+        let accept_err_msg = unsafe { read_solix_chars(ctx_ptr, err.as_ref()) };
+        assert!(
+            accept_err_msg.contains("[E0333]"),
+            "expected [E0333] in accept error: {accept_err_msg}"
+        );
+        assert!(accept_err_msg.contains("invalid or closed"));
 
         // Bind ephemeral TCP listener on localhost, connect with timeout, set short read timeout.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
@@ -575,6 +545,11 @@ mod bridge_hardening_tests {
             unsafe { tcp_stream_native_read(ctx_ptr, read_args.as_ptr(), 2, &mut read_err) };
         assert!(read_res.is_null());
         assert!(!read_err.is_null());
+        let read_err_msg = unsafe { read_solix_chars(ctx_ptr, read_err.as_ref()) };
+        assert!(
+            read_err_msg.contains("[E0333]"),
+            "expected [E0333] in read timeout error: {read_err_msg}"
+        );
 
         let close_args = [SolixCValue::i64_val(client_id)];
         let closed =
@@ -582,6 +557,77 @@ mod bridge_hardening_tests {
         assert!(closed.as_bool());
         let _ = tcp_listener_native_bind;
         let _ = tcp_stream_native_write;
+    }
+
+    #[test]
+    fn test_json_negative_syntax_error_reporting() {
+        let mut heap = MockBridgeHeap::new();
+        let mut ctx = make_mock_ctx(&mut heap);
+        let ctx_ptr = (&mut ctx as *mut SolixVmContext).cast::<c_void>();
+
+        let malformed_json = r#"{"name": "Solix", unquoted_key: 123}"#;
+        let json_addr = unsafe { alloc_solix_chars(ctx_ptr, malformed_json) };
+        let args = [SolixCValue::ref_val(json_addr)];
+        let mut out_error = SolixCValue::null();
+
+        let is_valid = unsafe {
+            json_native_parse_and_validate(ctx_ptr, args.as_ptr(), 1, &mut out_error)
+        };
+        assert!(!is_valid.as_bool());
+        assert!(!out_error.is_null());
+
+        let diagnostic_string = unsafe { read_solix_chars(ctx_ptr, out_error.as_ref()) };
+        assert!(
+            diagnostic_string.contains("[E0332]"),
+            "expected [E0332] in JSON error: {diagnostic_string}"
+        );
+        assert!(
+            diagnostic_string.contains("line 1"),
+            "expected line 1 in JSON error: {diagnostic_string}"
+        );
+    }
+
+    #[test]
+    fn test_deflate_negative_corrupted_payload_throws_e0334() {
+        let mut heap = MockBridgeHeap::new();
+        let mut ctx = make_mock_ctx(&mut heap);
+        let ctx_ptr = (&mut ctx as *mut SolixVmContext).cast::<c_void>();
+
+        let corrupted_bytes = [0xFFu8, 0xFE, 0xFD, 0xFC, 0x01, 0x02];
+        let payload_addr = unsafe { alloc_solix_bytes(ctx_ptr, &corrupted_bytes) };
+        let args = [SolixCValue::ref_val(payload_addr)];
+
+        let mut deflate_err = SolixCValue::null();
+        let deflate_res =
+            unsafe { deflate_native_decompress(ctx_ptr, args.as_ptr(), 1, &mut deflate_err) };
+        assert!(deflate_res.is_null());
+        assert!(!deflate_err.is_null());
+        let deflate_msg = unsafe { read_solix_chars(ctx_ptr, deflate_err.as_ref()) };
+        assert!(
+            deflate_msg.contains("[E0334]"),
+            "expected [E0334] in deflate error: {deflate_msg}"
+        );
+        assert!(deflate_msg.contains("algorithm 'deflate'"));
+
+        let mut gzip_err = SolixCValue::null();
+        let gzip_res =
+            unsafe { gzip_native_decompress(ctx_ptr, args.as_ptr(), 1, &mut gzip_err) };
+        assert!(gzip_res.is_null());
+        let gzip_msg = unsafe { read_solix_chars(ctx_ptr, gzip_err.as_ref()) };
+        assert!(
+            gzip_msg.contains("[E0334]") && gzip_msg.contains("algorithm 'gzip'"),
+            "expected [E0334] gzip error: {gzip_msg}"
+        );
+
+        let mut zlib_err = SolixCValue::null();
+        let zlib_res =
+            unsafe { zlib_native_decompress(ctx_ptr, args.as_ptr(), 1, &mut zlib_err) };
+        assert!(zlib_res.is_null());
+        let zlib_msg = unsafe { read_solix_chars(ctx_ptr, zlib_err.as_ref()) };
+        assert!(
+            zlib_msg.contains("[E0334]") && zlib_msg.contains("algorithm 'zlib'"),
+            "expected [E0334] zlib error: {zlib_msg}"
+        );
     }
 
     #[test]

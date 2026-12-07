@@ -300,6 +300,14 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
         if context.is_external_source(source_id) {
             continue;
         }
+        if context.options.package_name != "solix"
+            && context
+                .source_names
+                .get(source_index)
+                .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME)
+        {
+            continue;
+        }
 
         let program_ast = match ast_option {
             Some(ast) => ast,
@@ -424,7 +432,9 @@ fn emit_class_header(
         {
             return;
         }
-        if !class_declaration.modifiers.contains(&Modifier::Public) {
+        if !class_declaration.modifiers.contains(&Modifier::Public)
+            && class_declaration.generic_params.is_empty()
+        {
             return;
         }
     }
@@ -439,6 +449,15 @@ fn emit_class_header(
     };
 
     let is_generic_class = !class_declaration.generic_params.is_empty();
+    let has_generic_or_inline_method = class_declaration.members.iter().any(|member| {
+        matches!(
+            member,
+            ClassMember::Method(method_decl)
+                if !method_decl.generic_params.is_empty()
+                    || method_decl.modifiers.contains(&Modifier::Inline)
+                    || method_decl.parameters.iter().any(|param| param.is_variadic)
+        )
+    });
     let generics_string = export_ctx.format_generic_parameters(&class_declaration.generic_params);
 
     let super_clause = class_declaration
@@ -503,9 +522,13 @@ fn emit_class_header(
                 output_buffer.push_str(&format!("{field_type_str} {field_name_str};\n"));
             }
             ClassMember::Method(method_declaration) => {
+                let is_private_native_helper = (is_generic_class || has_generic_or_inline_method)
+                    && method_declaration.modifiers.contains(&Modifier::Native);
                 if !is_debug
-                    && !is_generic_class
                     && method_declaration.modifiers.contains(&Modifier::Private)
+                    && !is_generic_class
+                    && !is_private_native_helper
+                    && !method_declaration.modifiers.contains(&Modifier::Inline)
                 {
                     continue;
                 }
@@ -530,6 +553,7 @@ fn emit_class_header(
                     &method_declaration.modifiers,
                     &[
                         Modifier::Public,
+                        Modifier::Private,
                         Modifier::Protected,
                         Modifier::Static,
                         Modifier::Virtual,

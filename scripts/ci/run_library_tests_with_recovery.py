@@ -6,12 +6,11 @@ In Phase 2 of CI, libraries may have been restored from cache while the runtime 
 `crates/` had internal opcode or bytecode layout changes.
 
 Algorithm:
-1. First attempt: Run `solix build <lib> --profile test` (testing with existing/cached bytecode if built).
+1. First attempt: Run `solix test <lib> --pkg-dir <pkg_dir>` (building and executing with existing/cached artifacts if valid).
 2. If tests pass, finish successfully.
 3. If tests fail:
-   - Automatically trigger recompilation from source:
-     `solix build <lib> --profile test --force` (or cleaning the build dir).
-   - Re-run the test suite.
+   - Automatically clean `<lib>/build` to trigger a fresh recompilation from source.
+   - Re-run `solix test <lib> --pkg-dir <pkg_dir>`.
    - If it passes: Log a notice that the failure was due to stale cached bytecode; accept the newly compiled binary.
    - If it still fails: Raise a fatal error with the real compiler/test error trace.
 """
@@ -53,10 +52,8 @@ def test_library_with_recovery(
 
     test_cmd = [
         str(solix_binary),
-        "build",
-        str(library_dir),
-        "--profile",
         "test",
+        str(library_dir),
         "--pkg-dir",
         str(ephemeral_pkg_dir),
     ]
@@ -79,10 +76,8 @@ def test_library_with_recovery(
     print(f"=== [RECOVERY] Clean recompiling library '{lib_name}' from source ===")
     clean_compile_cmd = [
         str(solix_binary),
-        "build",
-        str(library_dir),
-        "--profile",
         "test",
+        str(library_dir),
         "--pkg-dir",
         str(ephemeral_pkg_dir),
     ]

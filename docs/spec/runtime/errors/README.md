@@ -23,6 +23,7 @@ Alongside execution traps (`R0000`–`R0027`), this category documents `E0341`, 
 | :--- | :--- | :--- |
 | [Runtime Trap Codes](runtime_traps.md) | `R0000`–`R0027` | Execution, heap, bounds, cast, FFI, loader & verification traps |
 | [Cycle Collector Configuration Diagnostic](cycle_config.md) | `E0341` | Invalid CLI `--cycle-threshold` / `--cycle-budget-us` flags |
+| [Toolchain CLI Diagnostics](toolchain_cli.md) | `E0351`–`E0353` | Missing `--entry` symbol (`E0351`), doc write failure (`E0352`), doc source discovery failure (`E0353`) |
 
 ---
 
@@ -31,6 +32,7 @@ Alongside execution traps (`R0000`–`R0027`), this category documents `E0341`, 
 ### Uses / Redirects To
 - [Runtime Trap Codes (`R0000`–`R0027`)](runtime_traps.md) — Complete normative reference for every `RuntimeError` variant, `RuntimeErrorCode` numeric value, trigger condition, and recovery path.
 - [Cycle Collector Configuration Diagnostic (`E0341`)](cycle_config.md) — Specifies pre-flight validation of `--cycle-threshold` and `--cycle-budget-us` in `solix run` and `solix test`.
+- [Toolchain CLI Diagnostics (`E0351`–`E0353`)](toolchain_cli.md) — Specifies CLI-level entrypoint (`E0351`) and documentation generator (`E0352`, `E0353`) diagnostics.
 
 ### Used By / Referenced From
 - [Runtime Index](../README.md) — Parent runtime architecture index.

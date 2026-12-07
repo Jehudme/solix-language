@@ -17,6 +17,18 @@ use crate::phases::parser::statements::expressions::{Expression, LiteralValue};
 use solix_common::{PrimitiveKind, Span, TokenKind, Type};
 use std::collections::{HashMap, HashSet};
 
+fn visibility_rank(modifiers: &[Modifier]) -> (u8, &'static str) {
+    if modifiers.contains(&Modifier::Public) {
+        (3, "public")
+    } else if modifiers.contains(&Modifier::Protected) {
+        (1, "protected")
+    } else if modifiers.contains(&Modifier::Private) {
+        (0, "private")
+    } else {
+        (2, "package-private")
+    }
+}
+
 fn check_type_generic_arity(
     source_id: u16,
     resolved_type: &Type,
@@ -299,6 +311,7 @@ pub fn execute_pass2_type_hierarchy(
     source_texts: &[String],
     source_asts: &[Option<ProgramAst>],
     symbol_table: &mut SymbolTable,
+    blueprint_registry: &mut crate::phases::binder::monomorphizer::GenericBlueprintRegistry,
     layouts: &mut HashMap<SymbolId, ClassLayout>,
     next_vtable_id: &mut u32,
 ) -> Result<(), Vec<(u16, BindingError)>> {
@@ -988,10 +1001,37 @@ pub fn execute_pass2_type_hierarchy(
                     );
 
                     match resolved_super {
-                        Type::Class { symbol_name, .. } => {
-                            if let Some(super_symbol_id) =
+                        Type::Class {
+                            symbol_name,
+                            type_arguments,
+                        } => {
+                            let resolved_super_id = if !type_arguments.is_empty()
+                                && type_arguments.iter().all(|arg| {
+                                    !matches!(
+                                        arg,
+                                        Type::GenericParameter { .. } | Type::Unresolved(_)
+                                    )
+                                }) {
+                                match blueprint_registry.monomorphize_class(
+                                    &symbol_name,
+                                    &type_arguments,
+                                    symbol_table,
+                                    layouts,
+                                    source_texts,
+                                    next_vtable_id,
+                                ) {
+                                    Ok(super_id) => Some(super_id),
+                                    Err(mono_errors) => {
+                                        for err in mono_errors {
+                                            accumulated_errors.push(err);
+                                        }
+                                        symbol_table.resolve_symbol(source_id, &symbol_name)
+                                    }
+                                }
+                            } else {
                                 symbol_table.resolve_symbol(source_id, &symbol_name)
-                            {
+                            };
+                            if let Some(super_symbol_id) = resolved_super_id {
                                 if let Some(super_symbol_entry) =
                                     symbol_table.get_symbol(super_symbol_id)
                                     && super_symbol_entry.modifiers.contains(&Modifier::Final)
@@ -1744,6 +1784,19 @@ pub fn execute_pass2_type_hierarchy(
                                         base_class: base_class_name.clone(),
                                         span: method_declaration.span.to_source_span(),
                                     });
+                                }
+                                let (base_rank, base_vis) = visibility_rank(&base_entry.modifiers);
+                                let (override_rank, override_vis) =
+                                    visibility_rank(&method_declaration.modifiers);
+                                if override_rank < base_rank {
+                                    accumulated_errors.push(
+                                        BindingError::NarrowingVisibilityInOverride {
+                                            method_name: method_name.to_string(),
+                                            original_visibility: base_vis.to_string(),
+                                            new_visibility: override_vis.to_string(),
+                                            span: method_declaration.span.to_source_span(),
+                                        },
+                                    );
                                 }
                                 if !is_virtual_or_abstract {
                                     accumulated_errors.push(

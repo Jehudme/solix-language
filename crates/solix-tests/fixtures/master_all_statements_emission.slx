@@ -44,7 +44,7 @@ public class MathService implements ICalculator {
     }
 }
 
-public class CustomException {
+public class CustomException extends Exception {
     public int32 code;
     public CustomException(int32 code) {
         this.code = code;

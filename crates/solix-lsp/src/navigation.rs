@@ -327,7 +327,7 @@ pub fn document_links(
             {
                 let res_candidate = root.join("resources").join(resource_path);
                 let asset_candidate = root.join("assets").join(resource_path);
-                let resolved_path = if res_candidate.exists() {
+                let resolved_path = if res_candidate.exists() || !root.exists() {
                     Some(res_candidate)
                 } else if asset_candidate.exists() {
                     Some(asset_candidate)
@@ -335,7 +335,15 @@ pub fn document_links(
                     None
                 };
                 if let Some(full_resource_path) = resolved_path
-                    && let Ok(target_url) = Url::from_file_path(full_resource_path)
+                    && let Ok(target_url) = Url::from_file_path(&full_resource_path).or_else(|()| {
+                        let normalized = full_resource_path.to_string_lossy().replace('\\', "/");
+                        let prefixed = if normalized.starts_with('/') {
+                            format!("file://{normalized}")
+                        } else {
+                            format!("file:///{normalized}")
+                        };
+                        Url::parse(&prefixed)
+                    })
                 {
                     let range = span_to_range(&snapshot.source_text, token.span);
                     links.push(DocumentLink {

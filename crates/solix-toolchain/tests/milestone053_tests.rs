@@ -1,5 +1,5 @@
 //! Integration tests for Milestone 053:
-//! Toolchain CLI Refactoring, Entrypoint Validation (E0301), and Documentation Intelligence.
+//! Toolchain CLI Refactoring, Entrypoint Validation (E0351), and Documentation Intelligence.
 
 #![forbid(unsafe_code)]
 
@@ -46,7 +46,7 @@ public class Main {
 }
 
 #[test]
-fn test_run_missing_entrypoint_override_fails_e0301() {
+fn test_run_missing_entrypoint_override_fails_e0351() {
     let workspace = HermeticCliWorkspace::create().expect("Create test workspace");
     let source_path = workspace
         .write_file(
@@ -76,8 +76,8 @@ public class Main {
     assert!(run_result.is_err(), "Must fail when entrypoint is absent");
     let error_message = format!("{:?}", run_result.unwrap_err());
     assert!(
-        error_message.contains("[E0301]"),
-        "Error message must contain [E0301], got: {error_message}"
+        error_message.contains("[E0351]"),
+        "Error message must contain [E0351], got: {error_message}"
     );
     assert!(
         error_message.contains("NonExistent::method"),
@@ -222,7 +222,7 @@ public class Logger {
 }
 
 #[test]
-fn test_doc_generator_empty_sources_fails_e0303() {
+fn test_doc_generator_empty_sources_fails_e0353() {
     let workspace = HermeticCliWorkspace::create().expect("Create test workspace");
     let output_directory = workspace.file_path("empty_out");
 
@@ -239,7 +239,42 @@ fn test_doc_generator_empty_sources_fails_e0303() {
     assert!(doc_result.is_err(), "Must fail when no .slx sources exist");
     let error_message = format!("{:?}", doc_result.unwrap_err());
     assert!(
-        error_message.contains("[E0303]"),
-        "Must contain error code [E0303], got: {error_message}"
+        error_message.contains("[E0353]"),
+        "Must contain error code [E0353], got: {error_message}"
+    );
+}
+
+#[test]
+fn test_doc_generator_unwritable_output_fails_e0352() {
+    let workspace = HermeticCliWorkspace::create().expect("Create test workspace");
+    workspace
+        .write_file(
+            "src/app.slx",
+            "public class DocTarget {\n    public static void ping() {}\n}\n",
+        )
+        .expect("write source");
+    workspace
+        .write_file("not_a_directory", "blocking file")
+        .expect("write blocking file");
+    let output_path = workspace.file_path("not_a_directory");
+
+    let doc_command = Cli::try_parse_from([
+        "solix",
+        "doc",
+        workspace.root_path().to_str().expect("valid path"),
+        "--output",
+        output_path.to_str().expect("valid path"),
+    ])
+    .expect("parse doc CLI");
+
+    let doc_result = run(doc_command);
+    assert!(
+        doc_result.is_err(),
+        "Must fail when --output points to a regular file"
+    );
+    let error_message = format!("{:?}", doc_result.unwrap_err());
+    assert!(
+        error_message.contains("[E0352]"),
+        "Must contain error code [E0352], got: {error_message}"
     );
 }

@@ -44,7 +44,7 @@ In [`emitter/control_flow.rs`](../../../../../crates/solix-compilation/src/phase
 
 During AOT bytecode loading in [`verifier.rs`](../../../../../crates/solix-runtime/src/verifier.rs), `OpCode::Exit` passes register-index bounds checking via `check_reg(instruction.dst(), "exit_code")` against the function's allocated frame register count (`num_registers`).
 
-At runtime in [`vm/fast.rs`](../../../../../crates/solix-runtime/src/vm/fast.rs), `OpCode::Exit` reads `reg_base[dst]` via `read_i32_fast` (accepting `Value::I32` directly or `Value::I64` within `i32` range via `read_i32_slow`, and otherwise raising `RuntimeError::TypeMismatch` `R0017`), assigns `self.exit_code = Some(code)`, sets `self.halted = true`, and breaks out of `'dispatch_loop`. Control returns to `VirtualMachine::run_internal()` in [`vm/engine.rs`](../../../../../crates/solix-runtime/src/vm/engine.rs), which still releases entry-point CLI `args` and `static_slots` references after `run_loop` exits and returns `Value::I32(code)` (even if `exit` fired during static initialization `@init`, where `if self.halted` short-circuits entry-point invocation). Calling `VirtualMachine::execute()` returns `code` directly as the process `i32` exit status, while `RuntimeErrorCode::ExplicitExit` (`R0021`) represents explicit non-zero exit status in [Runtime Traps](../../../runtime/errors/runtime_traps.md) and [Virtual Machine Embedding](../../../runtime/embedding/virtual_machine.md).
+At runtime in [`vm/fast.rs`](../../../../../crates/solix-runtime/src/vm/fast.rs), `OpCode::Exit` reads `reg_base[dst]` via `read_i32_fast` (accepting `Value::I32` directly or `Value::I64` within `i32` range via `read_i32_slow`, and otherwise raising `RuntimeError::TypeMismatch` `R0017`), assigns `self.exit_code = Some(code)`, sets `self.halted = true`, and breaks out of `'dispatch_loop`. Control returns to `VirtualMachine::run_internal()` in [`vm/engine.rs`](../../../../../crates/solix-runtime/src/vm/engine.rs), which still releases entry-point CLI `args` and `static_slots` references after `run_loop` exits and returns `Value::I32(code)` (even if `exit` fired during static initialization `@init`, where `if self.halted` short-circuits entry-point invocation). Calling `VirtualMachine::execute()` returns `code` directly as the process `i32` exit status (see [Runtime Traps](../../../runtime/errors/runtime_traps.md) and [Virtual Machine Embedding](../../../runtime/embedding/virtual_machine.md)).
 
 ## Verified Examples and Anti-Patterns
 
@@ -111,7 +111,7 @@ public class Main {
 - [Runtime VM ISA](../../../runtime/execution/isa.md) — Defines `OpCode::Exit` instruction encoding and interpreter halt behavior.
 - [Bytecode Verifier](../../../runtime/loader/bytecode_verifier.md) — Documents load-time register bounds validation for `OpCode::Exit`.
 - [Virtual Machine Embedding](../../../runtime/embedding/virtual_machine.md) — Documents `VirtualMachine::run()`, `execute()`, `exit_code`, and `verify_clean_memory()` interactions.
-- [Runtime Traps](../../../runtime/errors/runtime_traps.md) — Documents `R0017` (`TypeMismatch`) and `R0021` (`ExplicitExit`).
+- [Runtime Traps](../../../runtime/errors/runtime_traps.md) — Documents `R0017` (`TypeMismatch`) and `R0000` (`Success`).
 - [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Catalogs `E0203` (`TypeMismatch`) and `E0212` (`MissingReturn`).
 
 ### Used By / Referenced From

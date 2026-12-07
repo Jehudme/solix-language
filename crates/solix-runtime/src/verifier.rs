@@ -313,6 +313,7 @@ fn verify_instruction(
         | OpCode::DivI32
         | OpCode::DivI64
         | OpCode::DivF64
+        | OpCode::ModF64
         | OpCode::ModI32
         | OpCode::ModI64
         | OpCode::DivU32

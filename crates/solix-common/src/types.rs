@@ -467,8 +467,11 @@ impl Type {
             return true;
         }
 
-        // Null is assignable to any reference type
-        if matches!(unwrapped_source, Self::Null) && unwrapped_target.is_reference_type() {
+        // Null is assignable to any reference type or generic type parameter
+        if matches!(unwrapped_source, Self::Null)
+            && (unwrapped_target.is_reference_type()
+                || matches!(unwrapped_target, Self::GenericParameter { .. }))
+        {
             return true;
         }
 
@@ -510,7 +513,7 @@ impl Type {
                 },
             ) => {
                 if is_subtype(source_name, target_name) {
-                    if target_args.is_empty() {
+                    if source_args.is_empty() || target_args.is_empty() {
                         true
                     } else {
                         // Invariant generic parameters: arguments must match exactly

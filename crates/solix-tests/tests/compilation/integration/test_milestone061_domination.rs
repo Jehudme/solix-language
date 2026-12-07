@@ -210,7 +210,7 @@ fn test_positive_multi_binary_interface_dispatch_and_array_cast() {
 #[test]
 fn test_negative_borrowed_alias_exception_unwind_no_double_free() {
     let source_code = r#"
-        class UnwindTestError {
+        class UnwindTestError extends Exception {
             public int32 code;
             public UnwindTestError(int32 code) {
                 this.code = code;

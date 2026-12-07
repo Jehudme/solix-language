@@ -253,16 +253,16 @@ impl BuildArgs {
     /// Resolves the effective build profile string considering shorthand flags.
     #[must_use]
     pub fn resolved_profile(&self) -> &str {
-        if self.release {
+        if let Some(ref prof) = self.profile {
+            prof.as_str()
+        } else if self.release {
             "release"
         } else if self.test {
             "test"
         } else if self.debug {
             "debug"
-        } else if let Some(ref prof) = self.profile {
-            prof.as_str()
         } else {
-            "debug"
+            "release"
         }
     }
 }

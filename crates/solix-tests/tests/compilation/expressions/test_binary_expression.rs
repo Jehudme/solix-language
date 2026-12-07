@@ -98,3 +98,71 @@ fn test_case_4_2_incompatible_arithmetic_types() {
     "#;
     assert_compile_error(code, "+");
 }
+
+#[test]
+fn test_issue_463_float32_and_float64_arithmetic_compound_and_literals() {
+    let code = r#"
+        class Vec3 {
+            public float32 x = 1.0;
+            public float32 y = 2.0;
+        }
+
+        class Main {
+            public static float32 scale_f32(float32 val) {
+                return val * 0.5 + 1.0;
+            }
+
+            public static int32 main() {
+                float32 a = 5.5;
+                float32 b = 2.0;
+                float32 sum = a + b;
+                float32 diff = a - b;
+                float32 prod = a * b;
+                float32 quot = a / b;
+                float32 rem = a % b;
+                float32 pos_a = +a;
+                float32 neg_a = -a;
+                a += 1.5;
+                a -= 0.5;
+                a *= 2.0;
+                a /= 2.0;
+                a %= 4.0;
+                a++;
+                a--;
+
+                float32 lit_expr = 0.5 * 2.0;
+                float32 mixed = Main::scale_f32(4.0) + 2;
+
+                Vec3 vec = new Vec3();
+                float32 dt = 0.25;
+                float32 speed = 8.0;
+                vec.x += dt * speed;
+                vec.y %= 1.5;
+
+                float64[] arr = new float64[2];
+                arr[0] = 10.5;
+                arr[0] %= 4.0;
+                arr[0] += 1.5;
+                arr[1] = -arr[0];
+
+                bool ok = sum == 7.5
+                    && diff == 3.5
+                    && prod == 11.0
+                    && quot == 2.75
+                    && rem == 1.5
+                    && pos_a == 5.5
+                    && neg_a == -5.5
+                    && a == 2.5
+                    && lit_expr == 1.0
+                    && mixed == 5.0
+                    && vec.x == 3.0
+                    && vec.y == 0.5
+                    && arr[0] == 4.0
+                    && arr[1] == -4.0;
+                return ok ? 0 : 1;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(0));
+}

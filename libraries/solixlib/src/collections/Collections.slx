@@ -62,11 +62,7 @@ public class Collections {
                 builder.append_char(' ');
             }
             T item = iterator.next();
-            if (item == null) {
-                builder.append("null");
-            } else {
-                builder.append(String::from_any<T>(item));
-            }
+            builder.append(String::from_any<T>(item));
             is_first = false;
         }
         builder.append_char(']');

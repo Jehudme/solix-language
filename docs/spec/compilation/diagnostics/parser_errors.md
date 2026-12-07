@@ -15,7 +15,7 @@ Parser diagnostics (`E0101`–`E0200`) are emitted by `ParsingError` in `crates/
 Emitting fine-grained `ParsingError` variants rather than a single generic syntax error lets the compiler pinpoint exact recovery sites, suggest misspelled control-flow keywords via Levenshtein distance (`E0158`), and guide developers toward Solix-specific rules such as `::` scope resolution in type paths (`E0157`). Every variant implements `miette::Diagnostic` with a `solix::parser::*` code, a labeled `SourceSpan`, and a remediation hint. For the unified wrapper contract, see [Diagnostic Format](diagnostic_format.md); for upstream lexical errors, see [Lexer Errors](lexer_errors.md).
 
 > [!NOTE]
-> Errors `E0160`–`E0200` provide granular per-delimiter, per-clause, and per-declaration-kind diagnostics so IDE integrations such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) can highlight exact missing tokens instead of failing with a generic `E0147` (`UnexpectedToken`).
+> Errors `E0160`–`E0200` provide granular per-delimiter, per-clause, and per-declaration-kind diagnostics so IDE integrations such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) can highlight exact missing tokens.
 
 ## Parser Error Architecture
 
@@ -35,7 +35,6 @@ All 100 parser diagnostics (`E0101`–`E0200`) are organized into six thematic g
 | **`E0104`** | `ExpectedClosingDelimiter` | Grouped / Bracketed Forms | Generic missing matching closing delimiter (`)`, `}`, or `]`). |
 | **`E0105`** | `ExpectedTypeName` | Type Annotations | Missing or invalid primitive/nominal type name where a type is required. |
 | **`E0139`** | `ExpectedBlock` | Statements / Bodies | Expected a brace-enclosed `{ ... }` block. |
-| **`E0147`** | `UnexpectedToken` | General Recovery | Catch-all unexpected token when no narrower diagnostic applies. |
 | **`E0159`** | `SourceLimitExceeded` | `ParserPhase::run` | Compilation unit exceeds the 65,536 (`u16::MAX + 1`) source buffer ceiling. |
 | **`E0160`** | `ExpectedOpenParen` | Calls / Conditions / Params | Missing opening `(` delimiter. |
 | **`E0161`** | `ExpectedCloseBrace` | Blocks / Type Bodies | Missing closing `}` delimiter. |

@@ -38,12 +38,14 @@ impl<'ctx> Emitter<'ctx> {
         }
 
         let ref_regs_before = self.function.reference_registers.clone();
+        let alloc_mark = self.allocator.local_alloc_history_len();
         self.emit_block_statement(&try_stmt.try_block, loop_stack)?;
+        let try_allocated_regs = self.allocator.local_alloc_history_since(alloc_mark);
         let try_ref_regs: Vec<u16> = self
             .function
             .reference_registers
             .iter()
-            .filter(|reg| !ref_regs_before.contains(reg))
+            .filter(|reg| !ref_regs_before.contains(reg) || try_allocated_regs.contains(reg))
             .copied()
             .collect();
 

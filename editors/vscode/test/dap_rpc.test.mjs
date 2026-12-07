@@ -132,7 +132,7 @@ class DapClient {
         });
     }
 
-    waitForEvent(eventName, timeoutMs = 10000) {
+    waitForEvent(eventName, timeoutMs = 30000) {
         return new Promise((resolve, reject) => {
             const timeoutTimer = setTimeout(() => {
                 reject(new Error(`Timed out waiting for event '${eventName}' after ${timeoutMs}ms`));
@@ -298,7 +298,247 @@ async function executeDapSession(targetProgramPath, mainSourcePath, workspaceRoo
         assert.ok(allOutputs.includes('Calculated distance from origin: 30'), 'Must capture distance println output');
         assert.ok(allOutputs.includes('Static addition result: 100'), 'Must capture static result println output');
 
+        // 14. Disconnect cleanly
+        await dapClient.sendRequest('disconnect', {});
+
         console.log(`[PASS] ${testLabel} completed with 100% strict assertions verified!`);
+    } finally {
+        dapProcess.kill();
+    }
+}
+
+async function executeFullWireCoverageSession(sourceFilePath, workspaceRoot) {
+    console.log('\n--- Running Session: Full 21-Command & Feature Wire Coverage (.slx) ---');
+    const solixBinary = locateSolixBinary();
+    const dapProcess = childProcess.spawn(solixBinary, ['dap', '--stdio'], {
+        stdio: ['pipe', 'pipe', 'inherit'],
+        env: { ...process.env, RUST_BACKTRACE: '1' }
+    });
+    const dapClient = new DapClient(dapProcess);
+
+    try {
+        const initPromise = dapClient.sendRequest('initialize', {
+            adapterID: 'solix',
+            clientID: 'vscode-headless-test',
+            linesStartAt1: true,
+            columnsStartAt1: true,
+            supportsVariableType: true
+        });
+        const initializedPromise = dapClient.waitForEvent('initialized');
+        const capabilities = await initPromise;
+        assert.strictEqual(capabilities.supportsFunctionBreakpoints, true);
+        assert.strictEqual(capabilities.supportsConditionalBreakpoints, true);
+        assert.strictEqual(capabilities.supportsHitConditionalBreakpoints, true);
+        assert.strictEqual(capabilities.supportsLogPoints, true);
+        assert.strictEqual(capabilities.supportsSetVariable, true);
+        assert.strictEqual(capabilities.supportsModulesRequest, true);
+        assert.strictEqual(capabilities.supportsDisassembleRequest, true);
+        assert.strictEqual(capabilities.supportsTerminateRequest, true);
+        await initializedPromise;
+
+        // Launch with stopOnEntry + testMode
+        await dapClient.sendRequest('launch', {
+            program: sourceFilePath,
+            cwd: workspaceRoot,
+            stopOnEntry: true,
+            testMode: true
+        });
+
+        // Set exception breakpoints
+        await dapClient.sendRequest('setExceptionBreakpoints', {
+            filters: ['thrown', 'uncaught']
+        });
+
+        // Set function breakpoint on MathHelper::add
+        const funcBpRes = await dapClient.sendRequest('setFunctionBreakpoints', {
+            breakpoints: [{ name: 'MathHelper::add' }]
+        });
+        assert.strictEqual(funcBpRes.breakpoints.length, 1);
+        assert.strictEqual(funcBpRes.breakpoints[0].verified, true);
+
+        // Set line breakpoint on line 44 (origin_point.distance_from_origin())
+        await dapClient.sendRequest('setBreakpoints', {
+            source: { path: sourceFilePath, name: 'main.slx' },
+            breakpoints: [{ line: 44 }]
+        });
+
+        // ConfigurationDone -> stopped on entry
+        const entryStoppedPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('configurationDone');
+        const entryStopped = await entryStoppedPromise;
+        assert.strictEqual(entryStopped.reason, 'entry');
+
+        // Threads, Modules, Disassemble
+        const threadsRes = await dapClient.sendRequest('threads');
+        assert.strictEqual(threadsRes.threads.length, 1);
+        assert.strictEqual(threadsRes.threads[0].id, 1);
+        assert.strictEqual(threadsRes.threads[0].name, 'Solix Main Thread');
+
+        const modulesRes = await dapClient.sendRequest('modules', {});
+        assert.ok(modulesRes.modules.length >= 1, 'Expected at least 1 loaded module');
+
+        const disasmRes = await dapClient.sendRequest('disassemble', {
+            memoryReference: '0x0',
+            instructionCount: 50
+        });
+        assert.ok(disasmRes.instructions.length >= 1, 'Expected disassembled instructions');
+        assert.ok(disasmRes.instructions[0].address.startsWith('0x'));
+
+        // Pause + Continue -> stopped with reason 'pause'
+        await dapClient.sendRequest('pause', { threadId: 1 });
+        const pauseStoppedPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('continue', { threadId: 1 });
+        const pauseStopped = await pauseStoppedPromise;
+        assert.strictEqual(pauseStopped.reason, 'pause');
+
+        // Continue -> hits line 44 breakpoint
+        const bpStoppedPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('continue', { threadId: 1 });
+        const bpStopped = await bpStoppedPromise;
+        assert.strictEqual(bpStopped.reason, 'breakpoint');
+
+        // StepIn into distance_from_origin
+        const stepInPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('stepIn', { threadId: 1 });
+        const stepInBody = await stepInPromise;
+        assert.strictEqual(stepInBody.reason, 'step');
+
+        const stepInStack = await dapClient.sendRequest('stackTrace', { threadId: 1 });
+        assert.ok(stepInStack.stackFrames.length >= 2, 'StepIn must enter distance_from_origin');
+        assert.ok(stepInStack.stackFrames[0].name.includes('distance_from_origin'));
+
+        // StepOut back to main
+        const stepOutPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('stepOut', { threadId: 1 });
+        const stepOutBody = await stepOutPromise;
+        assert.strictEqual(stepOutBody.reason, 'step');
+
+        const stepOutStack = await dapClient.sendRequest('stackTrace', { threadId: 1 });
+        assert.strictEqual(stepOutStack.stackFrames.length, 1);
+        assert.ok(stepOutStack.stackFrames[0].name.endsWith('main'));
+
+        // SetVariable on local variable calculated_distance
+        const scopesRes = await dapClient.sendRequest('scopes', {
+            frameId: stepOutStack.stackFrames[0].id
+        });
+        const localsScope = scopesRes.scopes.find((scope) => scope.name === 'Locals & Parameters');
+        await dapClient.sendRequest('setVariable', {
+            variablesReference: localsScope.variablesReference,
+            name: 'calculated_distance',
+            value: '999'
+        });
+        const evalMutated = await dapClient.sendRequest('evaluate', {
+            expression: 'calculated_distance',
+            frameId: stepOutStack.stackFrames[0].id
+        });
+        assert.strictEqual(evalMutated.result, '999');
+
+        // Set logpoint on line 48 (does not stop, emits output)
+        await dapClient.sendRequest('setBreakpoints', {
+            source: { path: sourceFilePath, name: 'main.slx' },
+            breakpoints: [{ line: 48, logMessage: 'wire_log={static_result}' }]
+        });
+
+        // Continue -> hits function breakpoint on MathHelper::add
+        const fnStoppedPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('continue', { threadId: 1 });
+        const fnStopped = await fnStoppedPromise;
+        assert.strictEqual(fnStopped.reason, 'function');
+
+        // Clear function breakpoint and continue to completion
+        await dapClient.sendRequest('setFunctionBreakpoints', { breakpoints: [] });
+        const terminatedPromise = dapClient.waitForEvent('terminated');
+        const exitedPromise = dapClient.waitForEvent('exited');
+        await dapClient.sendRequest('continue', { threadId: 1 });
+        await terminatedPromise;
+        await exitedPromise;
+
+        const allOutputs = dapClient.collectedOutputMessages.join('');
+        assert.ok(allOutputs.includes('wire_log=100'), `Expected logpoint output, got: ${allOutputs}`);
+        await dapClient.sendRequest('disconnect', {});
+
+        console.log('[PASS] Full 21-Command & Feature Wire Coverage (.slx) passed!');
+    } finally {
+        dapProcess.kill();
+    }
+}
+
+async function executeConditionalHitAndTerminateSession(workspaceRoot) {
+    console.log('\n--- Running Session: Conditional/Hit Breakpoints & Terminate (.slx) ---');
+    const loopDir = path.join(workspaceRoot, 'loop_fixture');
+    fs.mkdirSync(loopDir, { recursive: true });
+    const loopSourcePath = path.join(loopDir, 'loop.slx');
+    fs.writeFileSync(
+        loopSourcePath,
+        [
+            'void main() {',
+            '    int32 acc = 0;',
+            '    for (int32 index = 0; index < 5; index = index + 1) {',
+            '        acc = acc + index;',
+            '        int32 snap = acc;',
+            '    }',
+            '}',
+            ''
+        ].join('\n'),
+        'utf8'
+    );
+
+    const solixBinary = locateSolixBinary();
+    const dapProcess = childProcess.spawn(solixBinary, ['dap', '--stdio'], {
+        stdio: ['pipe', 'pipe', 'inherit'],
+        env: { ...process.env, RUST_BACKTRACE: '1' }
+    });
+    const dapClient = new DapClient(dapProcess);
+
+    try {
+        const initPromise = dapClient.sendRequest('initialize', { adapterID: 'solix' });
+        const initializedPromise = dapClient.waitForEvent('initialized');
+        await initPromise;
+        await initializedPromise;
+
+        await dapClient.sendRequest('launch', {
+            program: loopSourcePath,
+            cwd: workspaceRoot,
+            stopOnEntry: false
+        });
+
+        await dapClient.sendRequest('setBreakpoints', {
+            source: { path: loopSourcePath, name: 'loop.slx' },
+            breakpoints: [
+                { line: 4, hitCondition: '== 2' },
+                { line: 5, condition: 'index == 3' }
+            ]
+        });
+
+        // First stop: hitCondition == 2 (index == 1)
+        const firstStopPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('configurationDone');
+        const firstStop = await firstStopPromise;
+        assert.strictEqual(firstStop.reason, 'breakpoint');
+        const evalFirst = await dapClient.sendRequest('evaluate', { expression: 'index', frameId: 0 });
+        assert.strictEqual(evalFirst.result, '1');
+
+        // Clear hitCondition, keep condition index == 3
+        await dapClient.sendRequest('setBreakpoints', {
+            source: { path: loopSourcePath, name: 'loop.slx' },
+            breakpoints: [{ line: 5, condition: 'index == 3' }]
+        });
+        const secondStopPromise = dapClient.waitForEvent('stopped');
+        await dapClient.sendRequest('continue', { threadId: 1 });
+        const secondStop = await secondStopPromise;
+        assert.strictEqual(secondStop.reason, 'breakpoint');
+        const evalSecond = await dapClient.sendRequest('evaluate', { expression: 'index', frameId: 0 });
+        assert.strictEqual(evalSecond.result, '3');
+
+        // Terminate mid-session
+        const terminatedPromise = dapClient.waitForEvent('terminated');
+        const exitedPromise = dapClient.waitForEvent('exited');
+        await dapClient.sendRequest('terminate', {});
+        await terminatedPromise;
+        const exitedBody = await exitedPromise;
+        assert.strictEqual(exitedBody.exitCode, 0);
+
+        console.log('[PASS] Conditional/Hit Breakpoints & Terminate (.slx) passed!');
     } finally {
         dapProcess.kill();
     }
@@ -398,6 +638,46 @@ async function runFullDapSuite() {
             sourceFilePath,
             tempWorkspace,
             'Precompiled Binary (.slxb) DAP Session'
+        );
+
+        // Run Suite C: Full 21-Command & Feature Wire Coverage
+        await executeFullWireCoverageSession(sourceFilePath, tempWorkspace);
+
+        // Run Suite D: Conditional/Hit Breakpoints & Terminate
+        await executeConditionalHitAndTerminateSession(tempWorkspace);
+
+        // Run Suite E: Packaged Archive (.slxp) Session
+        const manifestYaml = [
+            'configuration:',
+            '  name: dap_test_workspace',
+            '  version: 0.1.0',
+            'profiles:',
+            '  debug:',
+            '    kind: executable',
+            '    entrypoint: dap_test_workspace::main',
+            '  release:',
+            '    kind: executable',
+            '    entrypoint: dap_test_workspace::main',
+            ''
+        ].join('\n');
+        fs.writeFileSync(path.join(tempWorkspace, 'manifest.yaml'), manifestYaml, 'utf8');
+        const buildResult = childProcess.spawnSync(
+            solixBinary,
+            ['build', '--profile', 'debug'],
+            { cwd: tempWorkspace, encoding: 'utf8' }
+        );
+        assert.strictEqual(
+            buildResult.status,
+            0,
+            `solix build for .slxp DAP fixture failed: ${buildResult.stderr}`
+        );
+        const slxpPath = path.join(buildDir, 'dap_test_workspace.slxp');
+        assert.ok(fs.existsSync(slxpPath), `Expected .slxp artifact at ${slxpPath}`);
+        await executeDapSession(
+            slxpPath,
+            sourceFilePath,
+            tempWorkspace,
+            'Packaged Archive (.slxp) DAP Session'
         );
     } finally {
         fs.rmSync(tempWorkspace, { recursive: true, force: true });

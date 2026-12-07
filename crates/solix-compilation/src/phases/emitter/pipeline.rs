@@ -359,6 +359,9 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 let parts: Vec<&str> = decl.symbol.split("::").collect();
                 let class_field = format!("{}::{}", parts[parts.len() - 2], parts[parts.len() - 1]);
                 static_layout.alias_slot(class_field, slot);
+                if decl.is_top_level {
+                    static_layout.alias_slot(short_suffix, slot);
+                }
             } else {
                 static_layout.alias_slot(short_suffix, slot);
             }
@@ -420,7 +423,18 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
 
     let mut generic_invocations: HashMap<(String, String), Vec<String>> = HashMap::new();
     for ast in context.ast.iter().flatten() {
-        collect_generic_calls_in_ast(ast, &context.sources, &mut generic_invocations);
+        collect_generic_calls_in_ast(ast, &context.sources, &node_types, &mut generic_invocations);
+    }
+    if let Some(artifacts) = &context.binding_artifacts {
+        for mono_cls in &artifacts.monomorphized_classes {
+            collect_generic_calls_in_monomorphized_class(
+                mono_cls,
+                &artifacts.symbol_table,
+                &context.sources,
+                &node_types,
+                &mut generic_invocations,
+            );
+        }
     }
 
     // Index function symbols to allocate deterministic function IDs
@@ -763,6 +777,14 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     for (source_index, ast_opt) in context.ast.iter().enumerate() {
         let source_id = source_index as u16;
         if context.is_external_source(source_id) {
+            continue;
+        }
+        if context.options.package_name != "solix"
+            && context
+                .source_names
+                .get(source_index)
+                .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME)
+        {
             continue;
         }
         if let Some(ast) = ast_opt {
@@ -1493,6 +1515,7 @@ fn collect_static_declarations(
                             symbol: full_sym,
                             span: field.span,
                             initializer: field.initializer.clone(),
+                            is_top_level: false,
                         });
                     }
                 }
@@ -1507,6 +1530,7 @@ fn collect_static_declarations(
                     symbol: full_sym,
                     span: field.span,
                     initializer: field.initializer.clone(),
+                    is_top_level: true,
                 });
             }
             _ => {}
@@ -1532,6 +1556,8 @@ fn collect_classes(declarations: &[Declaration]) -> Vec<&ClassDeclaration> {
 fn collect_generic_calls_in_expression(
     expression: &Expression,
     sources: &[String],
+    node_types: &HashMap<Span, Type>,
+    substitutions: Option<&HashMap<String, String>>,
     invocations: &mut HashMap<(String, String), Vec<String>>,
 ) {
     match expression {
@@ -1545,8 +1571,12 @@ fn collect_generic_calls_in_expression(
                 let argument_strings: Vec<String> = generic_arguments
                     .iter()
                     .map(|argument| {
-                        get_span_text(argument.span(), &sources[argument.span().id as usize])
-                            .to_string()
+                        let raw =
+                            get_span_text(argument.span(), &sources[argument.span().id as usize]);
+                        substitutions
+                            .and_then(|subs| subs.get(raw))
+                            .cloned()
+                            .unwrap_or_else(|| raw.to_string())
                     })
                     .collect();
                 let joined_arguments = argument_strings.join(", ");
@@ -1560,11 +1590,45 @@ fn collect_generic_calls_in_expression(
                             get_span_text(object.span(), &sources[object.span().id as usize]);
                         let method_name =
                             get_span_text(*member_span, &sources[member_span.id as usize]);
-                        let entry = invocations
-                            .entry((object_name.to_string(), method_name.to_string()))
-                            .or_default();
-                        if !entry.contains(&joined_arguments) {
-                            entry.push(joined_arguments);
+                        let mut candidate_keys = vec![object_name.to_string()];
+                        if let Some(Type::Class {
+                            symbol_name,
+                            type_arguments,
+                        }) = node_types.get(&object.span())
+                        {
+                            let full_obj = if type_arguments.is_empty() {
+                                symbol_name.clone()
+                            } else {
+                                let args_joined = type_arguments
+                                    .iter()
+                                    .map(|arg| arg.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                format!("{symbol_name}<{args_joined}>")
+                            };
+                            let simple_base = extract_simple_class_name(symbol_name);
+                            let simple_obj = if type_arguments.is_empty() {
+                                simple_base.clone()
+                            } else {
+                                let args_joined = type_arguments
+                                    .iter()
+                                    .map(|arg| arg.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                format!("{simple_base}<{args_joined}>")
+                            };
+                            candidate_keys.push(full_obj);
+                            candidate_keys.push(simple_obj);
+                            candidate_keys.push(symbol_name.clone());
+                            candidate_keys.push(simple_base);
+                        }
+                        for key in candidate_keys {
+                            let entry = invocations
+                                .entry((key, method_name.to_string()))
+                                .or_default();
+                            if !entry.contains(&joined_arguments) {
+                                entry.push(joined_arguments.clone());
+                            }
                         }
                     }
                     Expression::Identifier { span } => {
@@ -1579,40 +1643,118 @@ fn collect_generic_calls_in_expression(
                     _ => {}
                 }
             }
-            collect_generic_calls_in_expression(callee, sources, invocations);
+            collect_generic_calls_in_expression(
+                callee,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
             for argument in arguments {
-                collect_generic_calls_in_expression(argument, sources, invocations);
+                collect_generic_calls_in_expression(
+                    argument,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Expression::Binary { left, right, .. } => {
-            collect_generic_calls_in_expression(left, sources, invocations);
-            collect_generic_calls_in_expression(right, sources, invocations);
+            collect_generic_calls_in_expression(
+                left,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
+            collect_generic_calls_in_expression(
+                right,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::Unary { operand, .. } => {
-            collect_generic_calls_in_expression(operand, sources, invocations);
+            collect_generic_calls_in_expression(
+                operand,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::Assignment { target, value, .. } => {
-            collect_generic_calls_in_expression(target, sources, invocations);
-            collect_generic_calls_in_expression(value, sources, invocations);
+            collect_generic_calls_in_expression(
+                target,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
+            collect_generic_calls_in_expression(
+                value,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::MemberAccess { object, .. } => {
-            collect_generic_calls_in_expression(object, sources, invocations);
+            collect_generic_calls_in_expression(
+                object,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::ArrayAccess { array, index, .. } => {
-            collect_generic_calls_in_expression(array, sources, invocations);
-            collect_generic_calls_in_expression(index, sources, invocations);
+            collect_generic_calls_in_expression(
+                array,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
+            collect_generic_calls_in_expression(
+                index,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::ArrayCreation { size, .. } => {
-            collect_generic_calls_in_expression(size, sources, invocations);
+            collect_generic_calls_in_expression(
+                size,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::ArrayLiteral { elements, .. } | Expression::TupleCreation { elements, .. } => {
             for element in elements {
-                collect_generic_calls_in_expression(element, sources, invocations);
+                collect_generic_calls_in_expression(
+                    element,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Expression::NewInstance { arguments, .. } => {
             for argument in arguments {
-                collect_generic_calls_in_expression(argument, sources, invocations);
+                collect_generic_calls_in_expression(
+                    argument,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Expression::Cast {
@@ -1621,7 +1763,13 @@ fn collect_generic_calls_in_expression(
         | Expression::Instanceof {
             expression: inner, ..
         } => {
-            collect_generic_calls_in_expression(inner, sources, invocations);
+            collect_generic_calls_in_expression(
+                inner,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::Ternary {
             condition,
@@ -1629,18 +1777,48 @@ fn collect_generic_calls_in_expression(
             else_branch,
             ..
         } => {
-            collect_generic_calls_in_expression(condition, sources, invocations);
-            collect_generic_calls_in_expression(then_branch, sources, invocations);
-            collect_generic_calls_in_expression(else_branch, sources, invocations);
+            collect_generic_calls_in_expression(
+                condition,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
+            collect_generic_calls_in_expression(
+                then_branch,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
+            collect_generic_calls_in_expression(
+                else_branch,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Expression::Block {
             statements, result, ..
         } => {
             for statement in statements {
-                collect_generic_calls_in_statement(statement, sources, invocations);
+                collect_generic_calls_in_statement(
+                    statement,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
             if let Some(result_expression) = result {
-                collect_generic_calls_in_expression(result_expression, sources, invocations);
+                collect_generic_calls_in_expression(
+                    result_expression,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         _ => {}
@@ -1650,107 +1828,253 @@ fn collect_generic_calls_in_expression(
 fn collect_generic_calls_in_statement(
     statement: &Statement,
     sources: &[String],
+    node_types: &HashMap<Span, Type>,
+    substitutions: Option<&HashMap<String, String>>,
     invocations: &mut HashMap<(String, String), Vec<String>>,
 ) {
     match statement {
         Statement::Block(block_statement) => {
             for nested in &block_statement.statements {
-                collect_generic_calls_in_statement(nested, sources, invocations);
+                collect_generic_calls_in_statement(
+                    nested,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Statement::If(if_statement) => {
-            collect_generic_calls_in_expression(&if_statement.condition, sources, invocations);
-            collect_generic_calls_in_statement(&if_statement.then_branch, sources, invocations);
+            collect_generic_calls_in_expression(
+                &if_statement.condition,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
+            collect_generic_calls_in_statement(
+                &if_statement.then_branch,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
             if let Some(ref else_branch) = if_statement.else_branch {
-                collect_generic_calls_in_statement(else_branch, sources, invocations);
+                collect_generic_calls_in_statement(
+                    else_branch,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Statement::While(while_statement) => {
-            collect_generic_calls_in_expression(&while_statement.condition, sources, invocations);
-            collect_generic_calls_in_statement(&while_statement.body, sources, invocations);
+            collect_generic_calls_in_expression(
+                &while_statement.condition,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
+            collect_generic_calls_in_statement(
+                &while_statement.body,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Statement::DoWhile(do_while_statement) => {
-            collect_generic_calls_in_statement(&do_while_statement.body, sources, invocations);
+            collect_generic_calls_in_statement(
+                &do_while_statement.body,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
             collect_generic_calls_in_expression(
                 &do_while_statement.condition,
                 sources,
+                node_types,
+                substitutions,
                 invocations,
             );
         }
         Statement::For(for_statement) => {
             if let Some(ref initializer) = for_statement.initializer {
-                collect_generic_calls_in_statement(initializer, sources, invocations);
+                collect_generic_calls_in_statement(
+                    initializer,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
             if let Some(ref condition) = for_statement.condition {
-                collect_generic_calls_in_expression(condition, sources, invocations);
+                collect_generic_calls_in_expression(
+                    condition,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
             if let Some(ref update) = for_statement.update {
-                collect_generic_calls_in_expression(update, sources, invocations);
+                collect_generic_calls_in_expression(
+                    update,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
-            collect_generic_calls_in_statement(&for_statement.body, sources, invocations);
+            collect_generic_calls_in_statement(
+                &for_statement.body,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Statement::Switch(switch_statement) => {
             collect_generic_calls_in_expression(
                 &switch_statement.discriminant,
                 sources,
+                node_types,
+                substitutions,
                 invocations,
             );
             for switch_case in &switch_statement.cases {
-                collect_generic_calls_in_expression(&switch_case.case_value, sources, invocations);
+                collect_generic_calls_in_expression(
+                    &switch_case.case_value,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
                 for case_statement in &switch_case.statements {
-                    collect_generic_calls_in_statement(case_statement, sources, invocations);
+                    collect_generic_calls_in_statement(
+                        case_statement,
+                        sources,
+                        node_types,
+                        substitutions,
+                        invocations,
+                    );
                 }
             }
         }
         Statement::Try(try_statement) => {
             for try_stmt in &try_statement.try_block.statements {
-                collect_generic_calls_in_statement(try_stmt, sources, invocations);
+                collect_generic_calls_in_statement(
+                    try_stmt,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
             for catch_clause in &try_statement.catch_clauses {
                 for catch_stmt in &catch_clause.block.statements {
-                    collect_generic_calls_in_statement(catch_stmt, sources, invocations);
+                    collect_generic_calls_in_statement(
+                        catch_stmt,
+                        sources,
+                        node_types,
+                        substitutions,
+                        invocations,
+                    );
                 }
             }
             if let Some(ref finally_block) = try_statement.finally_block {
                 for finally_stmt in &finally_block.statements {
-                    collect_generic_calls_in_statement(finally_stmt, sources, invocations);
+                    collect_generic_calls_in_statement(
+                        finally_stmt,
+                        sources,
+                        node_types,
+                        substitutions,
+                        invocations,
+                    );
                 }
             }
         }
         Statement::Throw(throw_statement) => {
-            collect_generic_calls_in_expression(&throw_statement.expression, sources, invocations);
+            collect_generic_calls_in_expression(
+                &throw_statement.expression,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Statement::Return(return_statement) => {
             if let Some(ref value) = return_statement.value {
-                collect_generic_calls_in_expression(value, sources, invocations);
+                collect_generic_calls_in_expression(
+                    value,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Statement::VariableDeclaration(variable_statement) => {
             if let Some(ref initializer) = variable_statement.initializer {
-                collect_generic_calls_in_expression(initializer, sources, invocations);
+                collect_generic_calls_in_expression(
+                    initializer,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Statement::Expression(expression_statement) => {
             collect_generic_calls_in_expression(
                 &expression_statement.expression,
                 sources,
+                node_types,
+                substitutions,
                 invocations,
             );
         }
         Statement::Assert(assert_statement) => {
-            collect_generic_calls_in_expression(&assert_statement.condition, sources, invocations);
+            collect_generic_calls_in_expression(
+                &assert_statement.condition,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
             if let Some(ref message) = assert_statement.message {
-                collect_generic_calls_in_expression(message, sources, invocations);
+                collect_generic_calls_in_expression(
+                    message,
+                    sources,
+                    node_types,
+                    substitutions,
+                    invocations,
+                );
             }
         }
         Statement::Exit(exit_statement) => {
-            collect_generic_calls_in_expression(&exit_statement.code, sources, invocations);
+            collect_generic_calls_in_expression(
+                &exit_statement.code,
+                sources,
+                node_types,
+                substitutions,
+                invocations,
+            );
         }
         Statement::Declaration(declaration) => match declaration {
             Declaration::Method(method_declaration) => {
                 if let Some(ref body) = method_declaration.body {
                     for stmt in &body.statements {
-                        collect_generic_calls_in_statement(stmt, sources, invocations);
+                        collect_generic_calls_in_statement(
+                            stmt,
+                            sources,
+                            node_types,
+                            substitutions,
+                            invocations,
+                        );
                     }
                 }
             }
@@ -1760,13 +2084,25 @@ fn collect_generic_calls_in_statement(
                         ClassMember::Method(method_declaration) => {
                             if let Some(ref body) = method_declaration.body {
                                 for stmt in &body.statements {
-                                    collect_generic_calls_in_statement(stmt, sources, invocations);
+                                    collect_generic_calls_in_statement(
+                                        stmt,
+                                        sources,
+                                        node_types,
+                                        substitutions,
+                                        invocations,
+                                    );
                                 }
                             }
                         }
                         ClassMember::Constructor(constructor_declaration) => {
                             for stmt in &constructor_declaration.body.statements {
-                                collect_generic_calls_in_statement(stmt, sources, invocations);
+                                collect_generic_calls_in_statement(
+                                    stmt,
+                                    sources,
+                                    node_types,
+                                    substitutions,
+                                    invocations,
+                                );
                             }
                         }
                         _ => {}
@@ -1782,6 +2118,7 @@ fn collect_generic_calls_in_statement(
 fn collect_generic_calls_in_ast(
     ast: &ProgramAst,
     sources: &[String],
+    node_types: &HashMap<Span, Type>,
     invocations: &mut HashMap<(String, String), Vec<String>>,
 ) {
     for declaration in &ast.declarations {
@@ -1789,7 +2126,13 @@ fn collect_generic_calls_in_ast(
             Declaration::Method(method_declaration) => {
                 if let Some(ref body) = method_declaration.body {
                     for statement in &body.statements {
-                        collect_generic_calls_in_statement(statement, sources, invocations);
+                        collect_generic_calls_in_statement(
+                            statement,
+                            sources,
+                            node_types,
+                            None,
+                            invocations,
+                        );
                     }
                 }
             }
@@ -1802,6 +2145,8 @@ fn collect_generic_calls_in_ast(
                                     collect_generic_calls_in_statement(
                                         statement,
                                         sources,
+                                        node_types,
+                                        None,
                                         invocations,
                                     );
                                 }
@@ -1809,11 +2154,100 @@ fn collect_generic_calls_in_ast(
                         }
                         ClassMember::Constructor(constructor_declaration) => {
                             for statement in &constructor_declaration.body.statements {
-                                collect_generic_calls_in_statement(statement, sources, invocations);
+                                collect_generic_calls_in_statement(
+                                    statement,
+                                    sources,
+                                    node_types,
+                                    None,
+                                    invocations,
+                                );
                             }
                         }
                         _ => {}
                     }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_generic_calls_in_monomorphized_class(
+    mono_cls: &ClassDeclaration,
+    symbol_table: &SymbolTable,
+    sources: &[String],
+    node_types: &HashMap<Span, Type>,
+    invocations: &mut HashMap<(String, String), Vec<String>>,
+) {
+    let mut substitutions = HashMap::new();
+    let mangled_name = mono_cls
+        .resolved_symbol_id
+        .map(SymbolId)
+        .and_then(|id| symbol_table.get_symbol(id))
+        .map(|entry| entry.fully_qualified_name.clone())
+        .unwrap_or_default();
+    if let Some((_, args_part)) = mangled_name.split_once('<')
+        && let Some(args_str) = args_part.strip_suffix('>')
+    {
+        let args: Vec<&str> = args_str
+            .split(',')
+            .map(|arg_text| arg_text.trim())
+            .collect();
+        if args.len() == 1 {
+            substitutions.insert("T".to_string(), args[0].to_string());
+            substitutions.insert("K".to_string(), args[0].to_string());
+            substitutions.insert("V".to_string(), args[0].to_string());
+            substitutions.insert("E".to_string(), args[0].to_string());
+        } else if args.len() == 2 {
+            substitutions.insert("K".to_string(), args[0].to_string());
+            substitutions.insert("V".to_string(), args[1].to_string());
+            substitutions.insert("T".to_string(), args[0].to_string());
+            substitutions.insert("U".to_string(), args[1].to_string());
+            substitutions.insert("E".to_string(), args[1].to_string());
+        } else if args.len() >= 3 {
+            substitutions.insert("T".to_string(), args[0].to_string());
+            substitutions.insert("U".to_string(), args[1].to_string());
+            substitutions.insert("V".to_string(), args[2].to_string());
+            substitutions.insert("K".to_string(), args[0].to_string());
+            substitutions.insert("E".to_string(), args[2].to_string());
+        }
+    }
+    let subs_ref = (!substitutions.is_empty()).then_some(&substitutions);
+    for member in &mono_cls.members {
+        match member {
+            ClassMember::Method(method_decl) => {
+                if let Some(ref body) = method_decl.body {
+                    for statement in &body.statements {
+                        collect_generic_calls_in_statement(
+                            statement,
+                            sources,
+                            node_types,
+                            subs_ref,
+                            invocations,
+                        );
+                    }
+                }
+            }
+            ClassMember::Constructor(ctor) => {
+                for statement in &ctor.body.statements {
+                    collect_generic_calls_in_statement(
+                        statement,
+                        sources,
+                        node_types,
+                        subs_ref,
+                        invocations,
+                    );
+                }
+            }
+            ClassMember::Destructor(dtor) => {
+                for statement in &dtor.body.statements {
+                    collect_generic_calls_in_statement(
+                        statement,
+                        sources,
+                        node_types,
+                        subs_ref,
+                        invocations,
+                    );
                 }
             }
             _ => {}
@@ -1876,9 +2310,7 @@ fn index_function_symbols(
     }
 
     for class_declaration in collect_classes(&ast.declarations) {
-        if class_declaration.modifiers.contains(&Modifier::Extern) {
-            continue;
-        }
+        let is_extern_class = class_declaration.modifiers.contains(&Modifier::Extern);
         let class_name = get_span_text(class_declaration.name_span, source_code);
         let decl_namespace = extract_namespace_path(&class_declaration.namespace_path, source_code);
         let effective_package = compute_effective_package(&raw_file_package, &decl_namespace);
@@ -1900,6 +2332,37 @@ fn index_function_symbols(
                         continue;
                     }
                     let method_name = get_span_text(method_declaration.name_span, source_code);
+                    if is_extern_class {
+                        if !method_declaration.generic_params.is_empty()
+                            && method_declaration.body.is_some()
+                            && let Some(specialization_args) = generic_invocations
+                                .get(&(class_name.to_string(), method_name.to_string()))
+                                .or_else(|| {
+                                    generic_invocations.get(&(
+                                        qualified_class_name.clone(),
+                                        method_name.to_string(),
+                                    ))
+                                })
+                        {
+                            for args_str in specialization_args {
+                                let specialized_sym =
+                                    format!("{class_name}::{method_name}<{args_str}>");
+                                let spec_id = *next_func_id;
+                                *next_func_id += 1;
+                                function_ids.insert(specialized_sym.clone(), spec_id);
+                                function_ids.insert(format!("{method_name}<{args_str}>"), spec_id);
+                                if !effective_package.is_empty() {
+                                    function_ids.insert(
+                                        format!(
+                                            "{qualified_class_name}::{method_name}<{args_str}>"
+                                        ),
+                                        spec_id,
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let arity = method_declaration.parameters.len();
                     let param_sig = method_declaration
                         .parameters
@@ -1958,9 +2421,10 @@ fn index_function_symbols(
                     }
                 }
                 ClassMember::Constructor(constructor_declaration) => {
-                    if constructor_declaration
-                        .modifiers
-                        .contains(&Modifier::Extern)
+                    if is_extern_class
+                        || constructor_declaration
+                            .modifiers
+                            .contains(&Modifier::Extern)
                     {
                         continue;
                     }
@@ -2002,6 +2466,9 @@ fn index_function_symbols(
                     }
                 }
                 ClassMember::Destructor(_) => {
+                    if is_extern_class {
+                        continue;
+                    }
                     let full_sym = format!("{class_name}::{DTOR_SYMBOL}");
                     let func_id = *next_func_id;
                     *next_func_id += 1;
@@ -2014,6 +2481,10 @@ fn index_function_symbols(
                     }
                 }
                 ClassMember::Operator(operator_declaration) => {
+                    if is_extern_class || operator_declaration.modifiers.contains(&Modifier::Extern)
+                    {
+                        continue;
+                    }
                     let op_name =
                         op_member_name(operator_declaration.operator_token.as_static_str());
                     let param_sig = operator_declaration
@@ -2048,7 +2519,7 @@ fn index_function_symbols(
             .members
             .iter()
             .any(|member| matches!(member, ClassMember::Constructor(_)));
-        if !has_explicit_ctor {
+        if !is_extern_class && !has_explicit_ctor {
             let full_sym_arity = format!("{class_name}::{CTOR_SYMBOL}/0");
             let full_sym = format!("{class_name}::{CTOR_SYMBOL}");
             let func_id = *next_func_id;
@@ -2130,9 +2601,7 @@ fn compile_source_functions(
     }
 
     for cls in collect_classes(&ast.declarations) {
-        if cls.modifiers.contains(&Modifier::Extern) {
-            continue;
-        }
+        let is_extern_class = cls.modifiers.contains(&Modifier::Extern);
         let cls_name = get_span_text(cls.name_span, code);
         let decl_namespace = extract_namespace_path(&cls.namespace_path, code);
         let effective_package = compute_effective_package(&raw_file_package, &decl_namespace);
@@ -2144,6 +2613,35 @@ fn compile_source_functions(
                         continue;
                     }
                     let method_name = get_span_text(method_decl.name_span, code);
+                    if is_extern_class {
+                        if !method_decl.generic_params.is_empty()
+                            && method_decl.body.is_some()
+                            && let Some(specialization_args) = generic_invocations
+                                .get(&(cls_name.to_string(), method_name.to_string()))
+                                .or_else(|| {
+                                    generic_invocations
+                                        .get(&(qualified_cls_name.clone(), method_name.to_string()))
+                                })
+                        {
+                            let is_instance = !method_decl.modifiers.contains(&Modifier::Static);
+                            for args_str in specialization_args {
+                                let specialized_sym =
+                                    format!("{qualified_cls_name}::{method_name}<{args_str}>");
+                                let spec_func = compile_single_method(
+                                    &specialized_sym,
+                                    ast.source_id,
+                                    method_decl,
+                                    is_instance,
+                                    Some(&effective_package),
+                                    env,
+                                    pool,
+                                    synthesized_lambdas,
+                                )?;
+                                output.push(spec_func);
+                            }
+                        }
+                        continue;
+                    }
                     let param_sig = method_decl
                         .parameters
                         .iter()
@@ -2190,7 +2688,7 @@ fn compile_source_functions(
                     }
                 }
                 ClassMember::Constructor(ctor) => {
-                    if ctor.modifiers.contains(&Modifier::Extern) {
+                    if is_extern_class || ctor.modifiers.contains(&Modifier::Extern) {
                         continue;
                     }
                     let param_sig = ctor
@@ -2207,6 +2705,7 @@ fn compile_source_functions(
                     let func = compile_constructor(
                         &full_sym,
                         ast.source_id,
+                        cls,
                         ctor,
                         Some(effective_package.as_str()),
                         env,
@@ -2216,6 +2715,9 @@ fn compile_source_functions(
                     output.push(func);
                 }
                 ClassMember::Destructor(dtor) => {
+                    if is_extern_class {
+                        continue;
+                    }
                     let full_sym = format!("{qualified_cls_name}::{DTOR_SYMBOL}");
                     let func = compile_destructor(
                         &full_sym,
@@ -2229,6 +2731,9 @@ fn compile_source_functions(
                     output.push(func);
                 }
                 ClassMember::Operator(op) => {
+                    if is_extern_class || op.modifiers.contains(&Modifier::Extern) {
+                        continue;
+                    }
                     let op_name = op_member_name(op.operator_token.as_static_str());
                     let param_sig = op
                         .parameters
@@ -2269,7 +2774,7 @@ fn compile_source_functions(
             .members
             .iter()
             .any(|member| matches!(member, ClassMember::Constructor(_)));
-        if !has_explicit_ctor {
+        if !is_extern_class && !has_explicit_ctor {
             let full_sym = format!("{qualified_cls_name}::{CTOR_SYMBOL}");
             let func = compile_default_constructor(
                 &full_sym,
@@ -2551,10 +3056,65 @@ fn compile_single_method(
     Ok(func)
 }
 
+fn emit_instance_field_initializers(
+    cls: &ClassDeclaration,
+    cls_name: &str,
+    emitter: &mut Emitter<'_>,
+    sources: &[String],
+    class_layouts: &HashMap<String, ClassLayout>,
+) -> Result<(), EmissionError> {
+    let simple_cls = extract_simple_class_name(cls_name);
+    for member in &cls.members {
+        if let ClassMember::Field(field_decl) = member
+            && !field_decl
+                .modifiers
+                .iter()
+                .any(|modifier| matches!(modifier, Modifier::Static))
+            && let Some(init) = &field_decl.initializer
+        {
+            let field_name = get_span_text(
+                field_decl.name_span,
+                &sources[field_decl.name_span.id as usize],
+            );
+            let (offset, is_weak) = if let Some(layout) = class_layouts
+                .get(cls_name)
+                .or_else(|| class_layouts.get(&simple_cls))
+            {
+                let field_offset = layout.field_offsets.get(field_name).copied().unwrap_or(0);
+                let weak = layout.weak_field_offsets.contains(&field_offset);
+                (field_offset as u16, weak)
+            } else {
+                (0, false)
+            };
+            let set_flags = if is_weak {
+                solix_common::bytecode::instruction::FLAG_WEAK
+            } else {
+                0
+            };
+            let r_val = emitter.emit_expression(init, None)?;
+            emitter.emit_instruction(
+                Instruction::format_a(OpCode::SetField, set_flags, r_val, 0, offset),
+                Some(field_decl.span),
+            );
+            if emitter.query_type(init.span()).is_reference_type()
+                && !matches!(init, Expression::Identifier { .. })
+            {
+                emitter.emit_instruction(
+                    Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                    Some(field_decl.span),
+                );
+            }
+            emitter.allocator.free_temp(r_val);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_constructor(
     symbol: &str,
     source_id: u16,
+    cls: &ClassDeclaration,
     ctor: &ConstructorDeclaration,
     package_override: Option<&str>,
     env: &PipelineEmitEnv<'_>,
@@ -2603,10 +3163,42 @@ fn compile_constructor(
 
         let mut loop_stack = Vec::<LoopContext>::new();
 
-        // Superclass constructor chaining: super(...)
-        if let Some(super_args) = &ctor.super_call_args {
-            let cls_name = extract_class_name_from_method_symbol(symbol);
-            let simple_cls = extract_simple_class_name(cls_name);
+        // Constructor chaining: `: this(...)`, explicit `: super(...)`, or implicit zero-arg `super()`
+        let cls_name = extract_class_name_from_method_symbol(symbol);
+        let simple_cls = extract_simple_class_name(cls_name);
+        if ctor.is_this_delegation {
+            let super_args: &[Expression] = ctor.super_call_args.as_deref().unwrap_or(&[]);
+            let window_size = 1 + super_args.len();
+            let arg_base = emitter.allocator.alloc_window(window_size)?;
+            emitter.emit_instruction(
+                Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
+                Some(ctor.span),
+            );
+            for (arg_index, arg) in super_args.iter().enumerate() {
+                emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
+            }
+            let dummy = emitter.allocator.alloc_temp()?;
+            if let Some(this_func_id) = emitter.resolve_typed_function_id(
+                &[cls_name, simple_cls.as_str()],
+                CTOR_SYMBOL,
+                super_args,
+                ctor.span,
+                true,
+            ) {
+                emitter.emit_instruction(
+                    Instruction::format_call(
+                        OpCode::CallDirect,
+                        dummy,
+                        this_func_id as u16,
+                        arg_base,
+                        window_size as u8,
+                    ),
+                    Some(ctor.span),
+                );
+            }
+            emitter.allocator.free_temp(dummy);
+            emitter.allocator.free_window(arg_base, window_size);
+        } else if let Some(super_args) = &ctor.super_call_args {
             if let Some(layout) = class_layouts
                 .get(cls_name)
                 .or_else(|| class_layouts.get(&simple_cls))
@@ -2665,7 +3257,48 @@ fn compile_constructor(
                     emitter.allocator.free_window(arg_base, window_size);
                 }
             }
+        } else if let Some(layout) = class_layouts
+            .get(cls_name)
+            .or_else(|| class_layouts.get(&simple_cls))
+            && let Some(base_vtable_id) = layout.base_vtable_id
+            && let Some(base_cls) = class_layouts
+                .values()
+                .find(|layout| layout.vtable_id == base_vtable_id)
+        {
+            let base_name = &base_cls.class_name;
+            let simple_base = extract_simple_class_name(base_name);
+            let zero_args: &[Expression] = &[];
+            if let Some(super_func_id) = emitter.resolve_typed_function_id(
+                &[base_name.as_str(), simple_base.as_str()],
+                CTOR_SYMBOL,
+                zero_args,
+                ctor.span,
+                true,
+            ) {
+                let window_size = 1;
+                let arg_base = emitter.allocator.alloc_window(window_size)?;
+                emitter.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
+                    Some(ctor.span),
+                );
+                let dummy = emitter.allocator.alloc_temp()?;
+                emitter.emit_instruction(
+                    Instruction::format_call(
+                        OpCode::CallDirect,
+                        dummy,
+                        super_func_id as u16,
+                        arg_base,
+                        window_size as u8,
+                    ),
+                    Some(ctor.span),
+                );
+                emitter.allocator.free_temp(dummy);
+                emitter.allocator.free_window(arg_base, window_size);
+            }
         }
+
+        // Initialize inline instance fields before executing explicit constructor body
+        emit_instance_field_initializers(cls, cls_name, &mut emitter, sources, class_layouts)?;
 
         emitter.emit_block_statement(&ctor.body, &mut loop_stack)?;
 
@@ -2779,42 +3412,7 @@ fn compile_default_constructor(
         }
 
         // Initialize fields with default values/initializers
-        for member in &cls.members {
-            if let ClassMember::Field(field_decl) = member
-                && !field_decl
-                    .modifiers
-                    .iter()
-                    .any(|modifier| matches!(modifier, Modifier::Static))
-                && let Some(init) = &field_decl.initializer
-            {
-                let field_name = get_span_text(
-                    field_decl.name_span,
-                    &sources[field_decl.name_span.id as usize],
-                );
-                let offset = if let Some(layout) = class_layouts
-                    .get(cls_name)
-                    .or_else(|| class_layouts.get(&simple_cls))
-                {
-                    layout.field_offsets.get(field_name).copied().unwrap_or(0) as u16
-                } else {
-                    0
-                };
-                let r_val = emitter.emit_expression(init, None)?;
-                emitter.emit_instruction(
-                    Instruction::format_a(OpCode::SetField, 0, r_val, 0, offset),
-                    Some(field_decl.span),
-                );
-                if emitter.query_type(init.span()).is_reference_type()
-                    && !matches!(init, Expression::Identifier { .. })
-                {
-                    emitter.emit_instruction(
-                        Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
-                        Some(field_decl.span),
-                    );
-                }
-                emitter.allocator.free_temp(r_val);
-            }
-        }
+        emit_instance_field_initializers(cls, cls_name, &mut emitter, sources, class_layouts)?;
 
         emitter.emit_return_arc_cleanup(None);
         emitter.emit_instruction(Instruction::format_a(OpCode::Return, 0, 0, 0, 0), None);
@@ -3117,7 +3715,14 @@ fn index_monomorphized_class_symbols(
                 }
                 if !method_decl.generic_params.is_empty()
                     && let Some(specialization_args) = generic_invocations
-                        .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        .get(&(mangled_name.clone(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations.get(&(simple_name.clone(), method_name.to_string()))
+                        })
+                        .or_else(|| {
+                            generic_invocations
+                                .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        })
                         .or_else(|| {
                             generic_invocations.get(&(String::new(), method_name.to_string()))
                         })
@@ -3142,6 +3747,7 @@ fn index_monomorphized_class_symbols(
                             arity,
                             spec_func_id,
                         );
+                        function_ids.insert(spec_name, spec_func_id);
                     }
                 }
             }
@@ -3298,9 +3904,17 @@ fn compile_monomorphized_class_functions(
                     synthesized_lambdas,
                 )?;
                 output.push(func);
+                let simple_name = extract_simple_class_name(&mangled_name);
                 if !method_decl.generic_params.is_empty()
                     && let Some(specialization_args) = generic_invocations
-                        .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        .get(&(mangled_name.clone(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations.get(&(simple_name.clone(), method_name.to_string()))
+                        })
+                        .or_else(|| {
+                            generic_invocations
+                                .get(&(simple_base_name.to_string(), method_name.to_string()))
+                        })
                         .or_else(|| {
                             generic_invocations.get(&(String::new(), method_name.to_string()))
                         })
@@ -3336,6 +3950,7 @@ fn compile_monomorphized_class_functions(
                 let func = compile_constructor(
                     &full_sym,
                     source_id,
+                    mono_cls,
                     ctor,
                     pkg_override,
                     env,
@@ -3467,6 +4082,11 @@ pub(crate) fn format_simple_type_name(target_type: &Type, compact_generics: bool
                 "[]".repeat(*depth)
             )
         }
+        Type::Enum { symbol_name } => symbol_name
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(symbol_name)
+            .to_string(),
         _ => target_type.to_string(),
     }
 }

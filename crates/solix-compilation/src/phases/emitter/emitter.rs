@@ -627,6 +627,21 @@ impl<'ctx> Emitter<'ctx> {
                     } else {
                         Ok(local_reg)
                     }
+                } else if let Some(r_this) = self.allocator.lookup_local("this")
+                    && let Some((offset, field_tag, is_weak)) = self.resolve_this_field_info(&name)
+                {
+                    let weak_flag = if is_weak {
+                        solix_common::bytecode::instruction::FLAG_WEAK
+                    } else {
+                        0
+                    };
+                    let flags = (field_tag << 1) | weak_flag;
+                    let dst = self.resolve_dst(target_reg)?;
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::GetField, flags, dst, r_this, offset),
+                        Some(*span),
+                    );
+                    Ok(dst)
                 } else if let Some(&func_id) = self.function_ids.and_then(|ids| ids.get(&name)) {
                     // Top-level or static function referenced as a first-class function pointer
                     let dst = self.resolve_dst(target_reg)?;
@@ -635,10 +650,7 @@ impl<'ctx> Emitter<'ctx> {
                         Some(*span),
                     );
                     Ok(dst)
-                } else if let Some(slot) = self
-                    .static_layout
-                    .and_then(|layout| layout.lookup_slot(&name))
-                {
+                } else if let Some(slot) = self.resolve_static_slot(&name) {
                     let dst = self.resolve_dst(target_reg)?;
                     self.emit_instruction(
                         Instruction::format_b(OpCode::GetStatic, 0, dst, slot),
@@ -717,23 +729,34 @@ impl<'ctx> Emitter<'ctx> {
                 let dst = self.resolve_dst(target_reg)?;
                 let src = self.emit_expression(expression, None)?;
 
+                let has_known_expr_type = self
+                    .node_types
+                    .and_then(|types| types.get(&expression.span()))
+                    .is_some();
                 let expr_type = self.query_type(expression.span());
                 let result_type = self.query_type(*span);
+                let is_dynamic_tuple_access =
+                    if let Expression::ArrayAccess { array, .. } = &**expression {
+                        matches!(
+                            self.query_type(array.span()).unwrap_alias(),
+                            Type::Primitive(PrimitiveKind::TuplePrimitive) | Type::Tuple(_)
+                        ) || self
+                            .node_types
+                            .and_then(|types| types.get(&array.span()))
+                            .is_none()
+                    } else {
+                        false
+                    };
 
-                let is_src_int = expr_type.is_signed_integer() || expr_type.is_unsigned_integer();
-                let is_res_int =
-                    result_type.is_signed_integer() || result_type.is_unsigned_integer();
-
-                if expr_type.is_floating_point() && is_res_int {
+                if self.get_lexeme(target_type.span()) == "string" {
                     self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvFToI, 0, dst, src, 0),
+                        Instruction::format_a(OpCode::CastCheck, 13, dst, src, 0),
                         Some(*span),
                     );
-                } else if is_src_int && result_type.is_floating_point() {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvIToF, 0, dst, src, 0),
-                        Some(*span),
-                    );
+                } else if has_known_expr_type
+                    && !is_dynamic_tuple_access
+                    && self.emit_numeric_conversion(dst, src, &expr_type, &result_type, *span)?
+                {
                 } else if let Type::Class {
                     ref symbol_name, ..
                 }
@@ -945,12 +968,7 @@ impl<'ctx> Emitter<'ctx> {
                     Some(*span),
                 );
                 if self.query_type(object.span()).is_reference_type()
-                    && matches!(
-                        object.as_ref(),
-                        Expression::MethodCall { .. }
-                            | Expression::NewInstance { .. }
-                            | Expression::Block { .. }
-                    )
+                    && !self.is_borrowed_reference(object)
                 {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, r_obj, 0, 0),
@@ -1083,12 +1101,12 @@ impl<'ctx> Emitter<'ctx> {
                         }
                     };
                 let elem_size: u16 = match type_tag {
-                    1 | 5 | 11 | 12 => 1,
+                    1 | 5 | 11 => 1,
                     2 | 6 => 2,
-                    3 | 7 | 9 => 4,
+                    3 | 7 | 9 | 12 => 4,
                     _ => 8,
                 };
-                let src2_val: u16 = if type_tag >= 0x80 && vtable_id > 0 {
+                let src2_val: u16 = if type_tag >= 0x80 {
                     vtable_id as u16
                 } else {
                     elem_size
@@ -1123,9 +1141,9 @@ impl<'ctx> Emitter<'ctx> {
                     _ => 0x80,
                 };
                 let elem_size: u16 = match type_tag {
-                    1 | 5 | 11 | 12 => 1,
+                    1 | 5 | 11 => 1,
                     2 | 6 => 2,
-                    3 | 7 | 9 => 4,
+                    3 | 7 | 9 | 12 => 4,
                     _ => 8,
                 };
                 let src2_val: u16 = if type_tag >= 0x80 {
@@ -1136,11 +1154,7 @@ impl<'ctx> Emitter<'ctx> {
                         } => self.resolve_vtable_id_for_type(element_type),
                         _ => 0,
                     };
-                    if vtable_id > 0 {
-                        vtable_id as u16
-                    } else {
-                        elem_size
-                    }
+                    vtable_id as u16
                 } else {
                     elem_size
                 };
@@ -1469,9 +1483,13 @@ impl<'ctx> Emitter<'ctx> {
                     let object_name = self.get_lexeme(object.span()).to_string();
                     let method_name = self.get_lexeme(*member_span).to_string();
                     let generic_suffix = if !generic_arguments.is_empty() {
+                        let enclosing_subs = self.get_enclosing_generic_substitutions();
                         let args_str: Vec<String> = generic_arguments
                             .iter()
-                            .map(|argument| self.get_lexeme(argument.span()).to_string())
+                            .map(|argument| {
+                                let raw = self.get_lexeme(argument.span()).to_string();
+                                enclosing_subs.get(&raw).cloned().unwrap_or(raw)
+                            })
                             .collect();
                         format!("<{}>", args_str.join(", "))
                     } else {
@@ -1584,20 +1602,36 @@ impl<'ctx> Emitter<'ctx> {
                     if is_static_fn {
                         // Static method call Type::method(args) or Type.method(args)
                         let method_key = format!("{method_name}{generic_suffix}");
-                        let mut candidate_bases = vec![object_name.as_str(), simple_object];
-                        let generic_object = (!generic_arguments.is_empty())
-                            .then(|| format!("{object_name}{generic_suffix}"));
-                        let generic_simple_object = (!generic_arguments.is_empty())
-                            .then(|| format!("{simple_object}{generic_suffix}"));
-                        if let Some(ref gen_obj) = generic_object {
-                            candidate_bases.push(gen_obj.as_str());
+                        let mut candidate_bases =
+                            vec![object_name.clone(), simple_object.to_string()];
+                        if !generic_arguments.is_empty() {
+                            let enclosing_subs = self.get_enclosing_generic_substitutions();
+                            let qualified_args: Vec<String> = generic_arguments
+                                .iter()
+                                .map(|argument| {
+                                    let raw = self.get_lexeme(argument.span()).to_string();
+                                    let subbed = enclosing_subs.get(&raw).cloned().unwrap_or(raw);
+                                    self.class_layouts
+                                        .and_then(|layouts| layouts.get(&subbed))
+                                        .map(|layout| layout.class_name.clone())
+                                        .unwrap_or(subbed)
+                                })
+                                .collect();
+                            let qualified_suffix = format!("<{}>", qualified_args.join(", "));
+                            candidate_bases.push(format!("{object_name}{generic_suffix}"));
+                            candidate_bases.push(format!("{simple_object}{generic_suffix}"));
+                            if qualified_suffix != generic_suffix {
+                                candidate_bases.push(format!("{object_name}{qualified_suffix}"));
+                                candidate_bases.push(format!("{simple_object}{qualified_suffix}"));
+                            }
                         }
-                        if let Some(ref gen_simple) = generic_simple_object {
-                            candidate_bases.push(gen_simple.as_str());
-                        }
+                        let candidate_base_refs: Vec<&str> = candidate_bases
+                            .iter()
+                            .map(|candidate_base| candidate_base.as_str())
+                            .collect();
                         let func_id_opt = self
                             .resolve_typed_function_id(
-                                &candidate_bases,
+                                &candidate_base_refs,
                                 &method_key,
                                 arguments,
                                 *member_span,
@@ -1606,7 +1640,7 @@ impl<'ctx> Emitter<'ctx> {
                             .or_else(|| {
                                 if !generic_arguments.is_empty() {
                                     self.resolve_typed_function_id(
-                                        &candidate_bases,
+                                        &candidate_base_refs,
                                         &method_name,
                                         arguments,
                                         *member_span,
@@ -1732,16 +1766,64 @@ impl<'ctx> Emitter<'ctx> {
                         let (slot, is_interface) =
                             self.resolve_method_dispatch(object.span(), &method_name, &arg_types);
 
-                        let direct_func_id = if !is_interface
-                            && self.is_guaranteed_non_null(object)
-                            && let Some(vtable_id) = self.resolve_receiver_vtable_id(object.span())
-                        {
-                            self.direct_method_targets
-                                .and_then(|targets| targets.get(&(vtable_id, slot as usize)))
-                                .copied()
+                        let instance_generic_func_id = if !generic_arguments.is_empty() {
+                            let obj_type = self.query_type(object.span());
+                            let receiver_name = match &obj_type {
+                                Type::Class {
+                                    symbol_name,
+                                    type_arguments,
+                                } => {
+                                    if type_arguments.is_empty() {
+                                        Some(symbol_name.clone())
+                                    } else {
+                                        let args_joined = type_arguments
+                                            .iter()
+                                            .map(|arg| arg.to_string())
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        Some(format!("{symbol_name}<{args_joined}>"))
+                                    }
+                                }
+                                _ => self.enclosing_class.clone(),
+                            };
+                            receiver_name.and_then(|recv| {
+                                let simple_recv = match recv.split_once('<') {
+                                    Some((base, rest)) => {
+                                        let short_base =
+                                            base.rsplit(['.', ':']).next().unwrap_or(base);
+                                        format!("{short_base}<{rest}")
+                                    }
+                                    None => {
+                                        recv.rsplit(['.', ':']).next().unwrap_or(&recv).to_string()
+                                    }
+                                };
+                                let specialized_method = format!("{method_name}{generic_suffix}");
+                                let cand_full = format!("{recv}::{specialized_method}");
+                                let cand_simple = format!("{simple_recv}::{specialized_method}");
+                                self.function_ids.and_then(|ids| {
+                                    ids.get(&cand_full)
+                                        .or_else(|| ids.get(&cand_simple))
+                                        .or_else(|| ids.get(&specialized_method))
+                                        .copied()
+                                })
+                            })
                         } else {
                             None
                         };
+
+                        let direct_func_id = instance_generic_func_id.or_else(|| {
+                            if !is_interface
+                                && self.is_guaranteed_non_null(object)
+                                && let Some(vtable_id) =
+                                    self.resolve_receiver_vtable_id(object.span())
+                            {
+                                self.direct_method_targets
+                                    .and_then(|targets| targets.get(&(vtable_id, slot as usize)))
+                                    .copied()
+                            } else {
+                                None
+                            }
+                        });
 
                         let total_args = 1 + arguments.len();
                         let arg_base = self.allocator.alloc_window(total_args)?;
@@ -1801,9 +1883,13 @@ impl<'ctx> Emitter<'ctx> {
                     let func_name = self.get_lexeme(*id_span).to_string();
                     let is_local = self.allocator.lookup_local(&func_name).is_some();
                     let generic_suffix = if !generic_arguments.is_empty() {
+                        let enclosing_subs = self.get_enclosing_generic_substitutions();
                         let args_str: Vec<String> = generic_arguments
                             .iter()
-                            .map(|argument| self.get_lexeme(argument.span()).to_string())
+                            .map(|argument| {
+                                let raw = self.get_lexeme(argument.span()).to_string();
+                                enclosing_subs.get(&raw).cloned().unwrap_or(raw)
+                            })
                             .collect();
                         format!("<{}>", args_str.join(", "))
                     } else {
@@ -2088,9 +2174,16 @@ impl<'ctx> Emitter<'ctx> {
                     .map(|layout| layout.vtable_id)
                     .unwrap_or(0);
 
+                let flags = if vtable_id == 0 {
+                    let type_tag = self.resolve_type_tag(&type_name);
+                    if type_tag == 13 { 13 } else { 0 }
+                } else {
+                    0
+                };
+
                 let r_obj = self.emit_expression(expression, None)?;
                 self.emit_instruction(
-                    Instruction::format_a(OpCode::Instanceof, 0, dst, r_obj, vtable_id as u16),
+                    Instruction::format_a(OpCode::Instanceof, flags, dst, r_obj, vtable_id as u16),
                     Some(*span),
                 );
                 self.allocator.free_temp(r_obj);
@@ -2526,42 +2619,69 @@ impl<'ctx> Emitter<'ctx> {
 
         let left_type = self.query_type(left.span());
         let right_type = self.query_type(right.span());
-        let operand_type = if left_type.is_floating_point() || right_type.is_floating_point() {
-            Type::Primitive(solix_common::types::PrimitiveKind::Float64)
-        } else if matches!(
-            (&left_type, &right_type),
-            (Type::Primitive(PrimitiveKind::UInt64), _)
-                | (_, Type::Primitive(PrimitiveKind::UInt64))
-        ) {
-            Type::Primitive(PrimitiveKind::UInt64)
-        } else if matches!(
-            (&left_type, &right_type),
-            (Type::Primitive(PrimitiveKind::Int64), _) | (_, Type::Primitive(PrimitiveKind::Int64))
-        ) {
-            Type::Primitive(PrimitiveKind::Int64)
+        let operand_type = if left_type.is_numeric() && right_type.is_numeric() {
+            if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float64)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float64)
+            ) {
+                Type::Primitive(PrimitiveKind::Float64)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float32)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Float32)
+            ) {
+                Type::Primitive(PrimitiveKind::Float32)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Int64)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Int64)
+            ) {
+                Type::Primitive(PrimitiveKind::Int64)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt64)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt64)
+            ) {
+                Type::Primitive(PrimitiveKind::UInt64)
+            } else if matches!(
+                left_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt32)
+            ) || matches!(
+                right_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::UInt32)
+            ) {
+                Type::Primitive(PrimitiveKind::UInt32)
+            } else {
+                Type::Primitive(PrimitiveKind::Int32)
+            }
         } else if left_type == Type::Null {
             right_type.clone()
         } else {
             left_type.clone()
         };
 
-        if operand_type.is_floating_point() && !left_type.is_floating_point() {
-            let converted_reg = self.allocator.alloc_temp()?;
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, register_left, 0),
-                Some(span),
-            );
-            self.allocator.free_temp(register_left);
-            register_left = converted_reg;
-        }
-        if operand_type.is_floating_point() && !right_type.is_floating_point() {
-            let converted_reg = self.allocator.alloc_temp()?;
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, register_right, 0),
-                Some(span),
-            );
-            self.allocator.free_temp(register_right);
-            register_right = converted_reg;
+        if operand_type.is_numeric() && left_type.is_numeric() && right_type.is_numeric() {
+            register_left = self.convert_temp_if_numeric_differs(
+                register_left,
+                &left_type,
+                &operand_type,
+                span,
+            )?;
+            register_right = self.convert_temp_if_numeric_differs(
+                register_right,
+                &right_type,
+                &operand_type,
+                span,
+            )?;
         }
         if operand_type.is_floating_point() && matches!(operator, TokenKind::OperatorModulo) {
             let quotient = self.allocator.alloc_temp()?;
@@ -2677,7 +2797,9 @@ impl<'ctx> Emitter<'ctx> {
                 }
             }
             TokenKind::OperatorModuloAssign => {
-                if is_u64 {
+                if is_floating {
+                    OpCode::ModF64
+                } else if is_u64 {
                     OpCode::ModU64
                 } else if is_i64 {
                     OpCode::ModI64
@@ -2698,6 +2820,7 @@ impl<'ctx> Emitter<'ctx> {
                 TokenKind::OperatorMinus => OpCode::SubF64,
                 TokenKind::OperatorMultiply => OpCode::MulF64,
                 TokenKind::OperatorDivide => OpCode::DivF64,
+                TokenKind::OperatorModulo => OpCode::ModF64,
                 TokenKind::OperatorEqual => OpCode::EqF64,
                 TokenKind::OperatorNotEqual => OpCode::NeqF64,
                 TokenKind::OperatorLessThan => OpCode::LtF64,
@@ -2849,6 +2972,9 @@ impl<'ctx> Emitter<'ctx> {
                     Some(span),
                 );
                 self.allocator.free_temp(r_op);
+            }
+            TokenKind::OperatorPlus => {
+                self.emit_expression(operand, Some(dst))?;
             }
             TokenKind::OperatorMinus => {
                 let negated_literal_int = match operand {
@@ -3319,9 +3445,6 @@ impl<'ctx> Emitter<'ctx> {
                     self.allocator.free_temp(r_arr);
                 }
             }
-            TokenKind::OperatorPlus => {
-                self.emit_expression(operand, Some(dst))?;
-            }
             _ => {}
         }
         Ok(())
@@ -3500,16 +3623,16 @@ impl<'ctx> Emitter<'ctx> {
                 } else {
                     let mut r_val = self.emit_expression(value, None)?;
                     let value_type = self.query_type(value.span());
-                    if target_type.is_floating_point()
-                        && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                    if target_type.is_numeric()
+                        && value_type.is_numeric()
+                        && value_type != target_type
                     {
-                        let converted_reg = self.allocator.alloc_temp()?;
-                        self.emit_instruction(
-                            Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                            Some(span),
-                        );
-                        self.allocator.free_temp(r_val);
-                        r_val = converted_reg;
+                        r_val = self.convert_temp_if_numeric_differs(
+                            r_val,
+                            &value_type,
+                            &target_type,
+                            span,
+                        )?;
                     }
                     let op = self.select_compound_opcode(operator, &target_type);
                     self.emit_instruction(
@@ -3527,23 +3650,90 @@ impl<'ctx> Emitter<'ctx> {
                         Some(span),
                     );
                 }
-            } else if let Some(slot) = self
-                .static_layout
-                .and_then(|layout| layout.lookup_slot(&name))
+            } else if let Some(r_this) = self.allocator.lookup_local("this")
+                && let Some((offset, field_tag, is_weak)) = self.resolve_this_field_info(&name)
             {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
-                if target_type.is_floating_point()
-                    && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
                 {
-                    let converted_reg = self.allocator.alloc_temp()?;
+                    r_val = self.convert_temp_if_numeric_differs(
+                        r_val,
+                        &value_type,
+                        &target_type,
+                        span,
+                    )?;
+                }
+                let weak_flag = if is_weak {
+                    solix_common::bytecode::instruction::FLAG_WEAK
+                } else {
+                    0
+                };
+                let flags = (field_tag << 1) | weak_flag;
+                if !matches!(operator, TokenKind::OperatorAssign) {
+                    let r_cur = self.allocator.alloc_temp()?;
                     self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
+                        Instruction::format_a(OpCode::GetField, flags, r_cur, r_this, offset),
                         Some(span),
                     );
+                    let op = self.select_compound_opcode(operator, &target_type);
+                    let r_calc = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_cur);
                     self.allocator.free_temp(r_val);
-                    r_val = converted_reg;
+                    r_val = r_calc;
+                }
+                let set_flags = if is_weak {
+                    solix_common::bytecode::instruction::FLAG_WEAK
+                } else {
+                    0
+                };
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::SetField, set_flags, r_val, r_this, offset),
+                    Some(span),
+                );
+                if let Some(dst_reg) = dst
+                    && dst_reg != r_val
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                        Some(span),
+                    );
+                }
+                self.allocator.free_temp(r_val);
+                return Ok(());
+            } else if let Some(slot) = self.resolve_static_slot(&name) {
+                let mut r_val = self.emit_expression(value, None)?;
+                let value_type = self.query_type(value.span());
+                let target_type = self.query_type(target.span());
+                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
+                {
+                    r_val = self.convert_temp_if_numeric_differs(
+                        r_val,
+                        &value_type,
+                        &target_type,
+                        span,
+                    )?;
+                }
+                if !matches!(operator, TokenKind::OperatorAssign) {
+                    let r_cur = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_b(OpCode::GetStatic, 0, r_cur, slot),
+                        Some(span),
+                    );
+                    let op = self.select_compound_opcode(operator, &target_type);
+                    let r_calc = self.allocator.alloc_temp()?;
+                    self.emit_instruction(
+                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_cur);
+                    self.allocator.free_temp(r_val);
+                    r_val = r_calc;
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStatic, 0, r_val, slot),
@@ -3565,16 +3755,14 @@ impl<'ctx> Emitter<'ctx> {
                 let mut r_val = self.emit_expression(value, None)?;
                 let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
-                if target_type.is_floating_point()
-                    && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
+                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
                 {
-                    let converted_reg = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                        Some(span),
-                    );
-                    self.allocator.free_temp(r_val);
-                    r_val = converted_reg;
+                    r_val = self.convert_temp_if_numeric_differs(
+                        r_val,
+                        &value_type,
+                        &target_type,
+                        span,
+                    )?;
                 }
                 self.emit_instruction(
                     Instruction::format_b(OpCode::SetStaticGlobal, 0, r_val, const_idx as u32),
@@ -3656,16 +3844,9 @@ impl<'ctx> Emitter<'ctx> {
             let mut r_val = self.emit_expression(value, None)?;
             let value_type = self.query_type(value.span());
             let target_type = self.query_type(target.span());
-            if target_type.is_floating_point()
-                && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
-            {
-                let converted_reg = self.allocator.alloc_temp()?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                    Some(span),
-                );
-                self.allocator.free_temp(r_val);
-                r_val = converted_reg;
+            if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type {
+                r_val =
+                    self.convert_temp_if_numeric_differs(r_val, &value_type, &target_type, span)?;
             }
             let member_name = self.get_lexeme(*member_span);
             let offset = self.resolve_field_offset(object.span(), member_name);
@@ -3842,16 +4023,9 @@ impl<'ctx> Emitter<'ctx> {
             let mut r_val = self.emit_expression(value, None)?;
             let value_type = self.query_type(value.span());
             let target_type = self.query_type(target.span());
-            if target_type.is_floating_point()
-                && (value_type.is_signed_integer() || value_type.is_unsigned_integer())
-            {
-                let converted_reg = self.allocator.alloc_temp()?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                    Some(span),
-                );
-                self.allocator.free_temp(r_val);
-                r_val = converted_reg;
+            if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type {
+                r_val =
+                    self.convert_temp_if_numeric_differs(r_val, &value_type, &target_type, span)?;
             }
 
             if !matches!(operator, TokenKind::OperatorAssign) {
@@ -4090,6 +4264,48 @@ impl<'ctx> Emitter<'ctx> {
             }
         }
         8
+    }
+
+    fn resolve_this_field_info(&self, field_name: &str) -> Option<(u16, u8, bool)> {
+        let cls = self.enclosing_class.as_ref()?;
+        let base_cls = cls.split('<').next().unwrap_or(cls);
+        let simple = base_cls.rsplit(['.', ':']).next().unwrap_or(base_cls);
+        let layouts = self.class_layouts?;
+        let layout = layouts
+            .get(cls)
+            .or_else(|| layouts.get(base_cls))
+            .or_else(|| layouts.get(simple))?;
+        let &offset = layout.field_offsets.get(field_name)?;
+        let tag = layout.field_types.get(&offset).copied().unwrap_or(8);
+        let is_weak = layout.weak_field_offsets.contains(&offset);
+        Some((offset as u16, tag, is_weak))
+    }
+
+    fn resolve_static_slot(&self, name: &str) -> Option<u32> {
+        let layout = self.static_layout?;
+        if let Some(ref cls) = self.enclosing_class {
+            let base_cls = cls.split('<').next().unwrap_or(cls);
+            let simple = base_cls.rsplit(['.', ':']).next().unwrap_or(base_cls);
+            if let Some(slot) = layout
+                .lookup_slot(&format!("{cls}::{name}"))
+                .or_else(|| layout.lookup_slot(&format!("{base_cls}::{name}")))
+                .or_else(|| layout.lookup_slot(&format!("{simple}::{name}")))
+            {
+                return Some(slot);
+            }
+        }
+        if let Some(ref pkg) = self.package_prefix
+            && !pkg.is_empty()
+            && let Some(slot) = layout.lookup_slot(&format!("{pkg}::{name}"))
+        {
+            return Some(slot);
+        }
+        if let Some(aliased) = self.import_aliases.and_then(|aliases| aliases.get(name))
+            && let Some(slot) = layout.lookup_slot(aliased)
+        {
+            return Some(slot);
+        }
+        layout.lookup_slot(name)
     }
 
     fn is_weak_field(&self, object_span: Span, member_name: &str) -> bool {
@@ -4394,7 +4610,139 @@ impl<'ctx> Emitter<'ctx> {
                 substitutions.insert("E".to_string(), concrete_arguments[2].to_string());
             }
         }
+        if let Some(method_part) = self.function.symbol.rsplit("::").next()
+            && let Some((_method_name, args_part)) = method_part.split_once('<')
+            && let Some(args_string) = args_part
+                .split('(')
+                .next()
+                .and_then(|args_text| args_text.strip_suffix('>'))
+        {
+            let concrete_arguments = split_top_level_generic_arguments(args_string);
+            if concrete_arguments.len() == 1 {
+                if !substitutions.contains_key("T") {
+                    substitutions.insert("T".to_string(), concrete_arguments[0].to_string());
+                }
+                substitutions.insert("U".to_string(), concrete_arguments[0].to_string());
+                substitutions.insert("R".to_string(), concrete_arguments[0].to_string());
+                substitutions.insert("TargetType".to_string(), concrete_arguments[0].to_string());
+            } else if concrete_arguments.len() >= 2 {
+                substitutions.insert("U".to_string(), concrete_arguments[0].to_string());
+                substitutions.insert("R".to_string(), concrete_arguments[1].to_string());
+            }
+        }
         substitutions
+    }
+
+    pub(super) fn is_numeric_or_char(ty: &Type) -> bool {
+        matches!(
+            ty.unwrap_alias(),
+            Type::Primitive(
+                PrimitiveKind::Int8
+                    | PrimitiveKind::Int16
+                    | PrimitiveKind::Int32
+                    | PrimitiveKind::Int64
+                    | PrimitiveKind::UInt8
+                    | PrimitiveKind::UInt16
+                    | PrimitiveKind::UInt32
+                    | PrimitiveKind::UInt64
+                    | PrimitiveKind::Float32
+                    | PrimitiveKind::Float64
+                    | PrimitiveKind::Char
+            )
+        )
+    }
+
+    pub(super) fn emit_numeric_conversion(
+        &mut self,
+        dst: u16,
+        src: u16,
+        src_type: &Type,
+        target_type: &Type,
+        span: Span,
+    ) -> Result<bool, EmissionError> {
+        let src_unwrapped = src_type.unwrap_alias();
+        let target_unwrapped = target_type.unwrap_alias();
+        if !Self::is_numeric_or_char(src_unwrapped) || !Self::is_numeric_or_char(target_unwrapped) {
+            return Ok(false);
+        }
+        if src_unwrapped == target_unwrapped {
+            if dst != src {
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
+                    Some(span),
+                );
+            }
+            return Ok(true);
+        }
+        if src_unwrapped.is_floating_point()
+            && matches!(target_unwrapped, Type::Primitive(PrimitiveKind::Int64))
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvFToI, 0, dst, src, 0),
+                Some(span),
+            );
+        } else if src_unwrapped.is_signed_integer()
+            && !matches!(src_unwrapped, Type::Primitive(PrimitiveKind::Int64))
+            && matches!(target_unwrapped, Type::Primitive(PrimitiveKind::Float64))
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::ConvIToF, 0, dst, src, 0),
+                Some(span),
+            );
+        } else {
+            let type_tag = self.resolve_type_tag_for_type(target_unwrapped);
+            let src_is_unsigned = if src_unwrapped.is_unsigned_integer()
+                || matches!(src_unwrapped, Type::Primitive(PrimitiveKind::Char))
+            {
+                1
+            } else {
+                0
+            };
+            self.emit_instruction(
+                Instruction::format_a(OpCode::CastCheck, type_tag, dst, src, src_is_unsigned),
+                Some(span),
+            );
+        }
+        Ok(true)
+    }
+
+    pub(super) fn convert_temp_if_numeric_differs(
+        &mut self,
+        reg: u16,
+        src_type: &Type,
+        target_type: &Type,
+        span: Span,
+    ) -> Result<u16, EmissionError> {
+        let src_unwrapped = src_type.unwrap_alias();
+        let target_unwrapped = target_type.unwrap_alias();
+        if src_unwrapped == target_unwrapped
+            || !Self::is_numeric_or_char(src_unwrapped)
+            || !Self::is_numeric_or_char(target_unwrapped)
+        {
+            return Ok(reg);
+        }
+        let same_vm_rep = matches!(
+            (src_unwrapped, target_unwrapped),
+            (
+                Type::Primitive(PrimitiveKind::Int8 | PrimitiveKind::Int16 | PrimitiveKind::Int32),
+                Type::Primitive(PrimitiveKind::Int32)
+            ) | (
+                Type::Primitive(
+                    PrimitiveKind::UInt8 | PrimitiveKind::UInt16 | PrimitiveKind::UInt32
+                ),
+                Type::Primitive(PrimitiveKind::UInt32)
+            ) | (
+                Type::Primitive(PrimitiveKind::Float32),
+                Type::Primitive(PrimitiveKind::Float64)
+            )
+        );
+        if same_vm_rep {
+            return Ok(reg);
+        }
+        let converted_reg = self.allocator.alloc_temp()?;
+        self.emit_numeric_conversion(converted_reg, reg, src_unwrapped, target_unwrapped, span)?;
+        self.allocator.free_temp(reg);
+        Ok(converted_reg)
     }
 
     fn resolve_type_tag_for_type(&self, ty: &Type) -> u8 {
@@ -4647,12 +4995,18 @@ impl<'ctx> Emitter<'ctx> {
                 .next()
                 .unwrap_or(&formatted_name);
             let raw_simple = Type::simple_name_preserving_generics(symbol_name);
+            let enclosing_match = self.enclosing_class.as_ref().filter(|enclosing| {
+                let enc_base = enclosing.split('<').next().unwrap_or(enclosing);
+                let enc_simple = enc_base.rsplit(['.', ':']).next().unwrap_or(enc_base);
+                enc_base == symbol_name || enc_simple == raw_simple
+            });
             if let Some(layouts) = self.class_layouts
                 && let Some(layout) = layouts
                     .get(&formatted_name)
                     .or_else(|| layouts.get(simple))
                     .or_else(|| layouts.get(symbol_name))
                     .or_else(|| layouts.get(raw_simple))
+                    .or_else(|| enclosing_match.and_then(|enc| layouts.get(enc)))
                 && let Some(&slot) = layout
                     .method_slots
                     .get(&mangled_name)

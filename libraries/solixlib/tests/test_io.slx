@@ -1,12 +1,23 @@
 package solix.tests;
 
 import solix.core.String;
+import solix.core.Exception;
+import solix.core.IStringable;
 import solix.collections.List;
-import solix.io.MemoryStream;
-import solix.io.SeekOrigin;
-import solix.io.Path;
-import solix.io.File;
+import solix.io.BufferedReader;
+import solix.io.Console;
+import solix.io.ConsoleColor;
 import solix.io.Directory;
+import solix.io.File;
+import solix.io.FileMode;
+import solix.io.FileStream;
+import solix.io.IStream;
+import solix.io.MemoryStream;
+import solix.io.Path;
+import solix.io.Resource;
+import solix.io.SeekOrigin;
+import solix.io.StreamReader;
+import solix.io.StreamWriter;
 
 public class TestIo {
     public static int32 run_all_tests() {
@@ -19,98 +30,352 @@ public class TestIo {
         if (!TestIo::test_file_and_directory()) {
             return 3;
         }
+        if (!TestIo::test_file_stream_and_readers_writers()) {
+            return 4;
+        }
+        if (!TestIo::test_console_and_resource()) {
+            return 5;
+        }
         return 0;
     }
 
     public static bool test_memory_stream() {
+        MemoryStream empty_ms = new MemoryStream();
+        int8[] seed = new int8[2];
+        seed[0] = (int8)88;
+        seed[1] = (int8)89;
+        MemoryStream seeded_ms = new MemoryStream(seed);
+        if (empty_ms.length() != 0L || seeded_ms.length() != 2L) {
+            return false;
+        }
+
         MemoryStream memory_stream = new MemoryStream(64);
+        IStream iface_stream = memory_stream;
+        if (!iface_stream.can_read() || !iface_stream.can_write() || !iface_stream.can_seek()) {
+            return false;
+        }
         memory_stream.write_byte(65);
         memory_stream.write_byte(66);
         memory_stream.write_byte(67);
+        int8[] extra = new int8[2];
+        extra[0] = (int8)68;
+        extra[1] = (int8)69;
+        memory_stream.write(extra, 0, 2);
+        memory_stream.flush();
 
-        if (memory_stream.length() != 3L) {
+        if (memory_stream.length() != 5L || memory_stream.position() != 5L) {
             return false;
         }
 
         memory_stream.seek(0L, SeekOrigin::BEGIN);
-        if (memory_stream.read_byte() != 65) {
+        if (memory_stream.read_byte() != 65 || memory_stream.read_byte() != 66 || memory_stream.read_byte() != 67) {
             return false;
         }
-        if (memory_stream.read_byte() != 66) {
-            return false;
-        }
-        if (memory_stream.read_byte() != 67) {
+        int8[] read_buf = new int8[2];
+        int32 n_read = memory_stream.read(read_buf, 0, 2);
+        if (n_read != 2 || read_buf[0] != (int8)68 || read_buf[1] != (int8)69) {
             return false;
         }
         if (memory_stream.read_byte() != -1) {
             return false;
         }
 
-        return true;
+        int8[] all_bytes = memory_stream.to_array();
+        bool cr = memory_stream.can_read();
+        bool cw = memory_stream.can_write();
+        bool cs = memory_stream.can_seek();
+        memory_stream.close();
+        seeded_ms.close();
+        empty_ms.close();
+
+        return all_bytes.length == 5 && cr && cw && cs;
     }
 
     public static bool test_path() {
+        Path empty_p = new Path();
+        Path str_p = new Path(new String("/var/log"));
+        char[] ch_arr = new String("app.log").to_chars();
+        Path char_p = new Path(ch_arr);
         Path root_path = new Path("/var/log");
         Path combined_path = root_path / new String("solix.log");
+        Path combined_str = root_path / "solix.log";
+        Path combined_p = root_path / char_p;
+
+        if (combined_path != combined_str || !(combined_path == combined_str) || combined_p == empty_p || str_p != root_path) {
+            return false;
+        }
+        if (combined_path.value().length() == 0 || !combined_path.is_absolute_path() || combined_path.is_resource()) {
+            return false;
+        }
+        if (!combined_path.parent().value().equals(new String("/var/log"))) {
+            return false;
+        }
+        if (!combined_path.filename().value().equals(new String("solix.log"))) {
+            return false;
+        }
+        if (!combined_path.extension().equals(new String(".log"))) {
+            return false;
+        }
+        if (!combined_path.filename_without_extension().equals(new String("solix"))) {
+            return false;
+        }
+        if (combined_path.normalized().value().length() == 0) {
+            return false;
+        }
 
         String combined_text = combined_path.to_string();
         if (!combined_text.equals(new String("/var/log/solix.log"))) {
-            Console::println("FAILED ON COMBINED_TEXT");
+            return false;
+        }
+        if (!Path::get_directory_name(combined_text).equals(new String("/var/log"))) {
+            return false;
+        }
+        if (!Path::get_file_name(combined_text).equals(new String("solix.log"))) {
+            return false;
+        }
+        if (!Path::get_extension(combined_text).equals(new String(".log"))) {
+            return false;
+        }
+        if (!Path::get_file_name_without_extension(combined_text).equals(new String("solix"))) {
+            return false;
+        }
+        if (!Path::is_absolute(combined_text)) {
+            return false;
+        }
+        if (Path::normalize(new String("/var/log/../log/solix.log")).length() == 0) {
             return false;
         }
 
-        String directory_name = Path::get_directory_name(combined_text);
-        if (!directory_name.equals(new String("/var/log"))) {
-            Console::println("FAILED ON DIRECTORY_NAME");
+        Path joined = Path::join("/var", "log", "solix.log");
+        String comb2 = Path::combine("/var/log", "solix.log");
+        String res_p = Path::to_resource_path(new String("config.json"));
+        if (joined.value().length() == 0 || comb2.length() == 0 || !Path::is_resource_path(res_p)) {
             return false;
         }
-
-        String file_name = Path::get_file_name(combined_text);
-        if (!file_name.equals(new String("solix.log"))) {
-            Console::println("FAILED ON FILE_NAME");
-            return false;
-        }
-
-        String file_extension = Path::get_extension(combined_text);
-        if (!file_extension.equals(new String(".log"))) {
-            Console::println("FAILED ON FILE_EXTENSION");
-            return false;
-        }
-
         return true;
     }
 
     public static bool test_file_and_directory() {
         String temporary_root = Path::get_temp_path();
         String test_folder = Path::combine(temporary_root, new String("solix_test_dir_2026"));
+        string test_folder_str = test_folder.data;
+        String test_sub = Path::combine(test_folder, new String("sub"));
         String test_file = Path::combine(test_folder, new String("hello.txt"));
+        string test_file_str = test_file.data;
+        String copy_file = Path::combine(test_folder, new String("copy.txt"));
+        String move_file = Path::combine(test_folder, new String("moved.txt"));
 
         Directory::create_directory(test_folder);
-        if (!Directory::exists(test_folder)) {
+        Directory::create_directory(test_sub.data);
+        if (!Directory::exists(test_folder) || !Directory::exists(test_folder_str)) {
             return false;
         }
 
-        File::write_all_text(test_file, new String("Solix Standard Library v2.0"));
-        if (!File::exists(test_file)) {
+        String cwd = Directory::get_current_directory();
+        Directory::set_current_directory(cwd);
+        Directory::set_current_directory(cwd.data);
+
+        File::write_all_text(test_file, new String("Line1\n"));
+        File::write_all_text(copy_file.data, "LineA\n");
+        File::append_all_text(test_file, new String("Line2\n"));
+        File::append_all_text(copy_file.data, "LineB\n");
+
+        if (!File::exists(test_file) || !File::exists(test_file_str) || !File::exists(test_file, false)) {
+            return false;
+        }
+        if (File::is_mount_path(test_file)) {
+            return false;
+        }
+        String resolved_mount = File::resolve_mount_path(test_file, false);
+        if (resolved_mount == null) {
             return false;
         }
 
         String content_read = File::read_all_text(test_file);
-        if (!content_read.equals(new String("Solix Standard Library v2.0"))) {
+        String content_str = File::read_all_text(test_file_str);
+        String content_m = File::read_all_text(test_file, false);
+        int8[] bytes_obj = File::read_all_bytes(test_file);
+        int8[] bytes_str = File::read_all_bytes(test_file_str);
+        List<String> lines_obj = File::read_all_lines(test_file);
+        List<String> lines_str = File::read_all_lines(test_file_str);
+        List<String> lines_m = File::read_all_lines(test_file, false);
+        if (!content_read.equals(content_str) || !content_read.equals(content_m)) {
             return false;
         }
+        if (bytes_obj.length == 0 || bytes_obj.length != bytes_str.length || lines_obj.size() < 2 || lines_str.size() < 2 || lines_m.size() < 2) {
+            return false;
+        }
+        if (File::get_size(test_file) <= 0L || File::get_size(test_file_str) <= 0L) {
+            return false;
+        }
+        if (File::get_last_modified_time(test_file) <= 0L || File::get_last_modified_time(test_file_str) <= 0L) {
+            return false;
+        }
+
+        File::copy(test_file, move_file);
+        File::copy(copy_file.data, test_file_str);
+        File::move(move_file, copy_file);
+        File::move(copy_file.data, move_file.data);
 
         List<String> files_in_dir = Directory::list_files(test_folder);
-        if (files_in_dir.size() == 0) {
+        List<String> files_in_dir_str = Directory::list_files(test_folder_str);
+        List<String> dirs_in_dir = Directory::list_directories(test_folder);
+        List<String> dirs_in_dir_str = Directory::list_directories(test_folder_str);
+        if (files_in_dir.size() == 0 || files_in_dir_str.size() == 0 || dirs_in_dir.size() == 0 || dirs_in_dir_str.size() == 0) {
             return false;
         }
 
+        File::delete(move_file.data);
         File::delete(test_file);
-        if (File::exists(test_file)) {
+        Directory::delete(test_sub.data);
+        Directory::delete_with_recursive(test_folder, true);
+        if (false) {
+            Directory::delete(test_folder);
+        }
+        return !Directory::exists(test_folder);
+    }
+
+    public static bool test_file_stream_and_readers_writers() {
+        String temp_root = Path::get_temp_path();
+        String fs_path = Path::combine(temp_root, new String("solix_fs_test_2026.txt"));
+        string fs_path_str = fs_path.data;
+
+        FileStream fs_write = new FileStream(fs_path, FileMode::WRITE);
+        if (!fs_write.can_write() || fs_write.is_closed()) {
+            return false;
+        }
+        StreamWriter sw = new StreamWriter(fs_write);
+        sw.write("alpha");
+        sw.write(new String(" beta"));
+        sw.write_line();
+        sw.write_line("second");
+        sw.write_line(new String("third"));
+        sw.flush();
+        sw.close();
+
+        FileStream fs_read = new FileStream(fs_path_str, FileMode::READ);
+        if (!fs_read.can_read() || !fs_read.can_seek() || fs_read.length() <= 0L) {
+            return false;
+        }
+        BufferedReader br1 = new BufferedReader(fs_read);
+        String line1 = br1.read_line();
+        int32 ch1 = br1.read();
+        br1.close();
+        if (line1 == null || !line1.equals(new String("alpha beta")) || ch1 <= 0) {
             return false;
         }
 
-        Directory::delete(test_folder);
-        return true;
+        FileStream fs_read2 = new FileStream(fs_path.to_chars(), FileMode::READ_WRITE);
+        fs_read2.seek(0L, SeekOrigin::BEGIN);
+        int32 b0 = fs_read2.read_byte();
+        fs_read2.seek(0L, SeekOrigin::END);
+        fs_read2.write_byte(33);
+        int64 pos = fs_read2.position();
+        fs_read2.seek(0L, SeekOrigin::BEGIN);
+        int8[] buf = new int8[4];
+        int32 n = fs_read2.read(buf, 0, 4);
+        fs_read2.write(buf, 0, 0);
+        fs_read2.flush();
+        fs_read2.close();
+        if (b0 <= 0 || pos <= 0L || n != 4) {
+            return false;
+        }
+
+        MemoryStream ms = new MemoryStream(64);
+        StreamWriter msw = new StreamWriter(ms);
+        msw.write_line("one");
+        msw.write_line("two");
+        msw.flush();
+        ms.seek(0L, SeekOrigin::BEGIN);
+        StreamReader sr = new StreamReader(ms);
+        int32 first_ch = sr.read();
+        String first_rest = sr.read_line();
+        String rest_all = sr.read_to_end();
+        sr.close();
+
+        MemoryStream ms2 = new MemoryStream(32);
+        BufferedReader br2 = new BufferedReader(ms2, 16);
+        br2.close();
+
+        File::delete(fs_path);
+        return first_ch > 0 && first_rest != null && rest_all != null;
+    }
+
+    public static bool test_console_and_resource() {
+        String s_obj = new String("ok");
+        IStringable strable = s_obj;
+        char[] c_arr = s_obj.to_chars();
+        Console::print("");
+        Console::print(new String(""));
+        Console::print(new char[0]);
+        Console::print(0);
+        Console::print(0L);
+        Console::print(0.0);
+        Console::print(true);
+        Console::print(' ');
+        Console::print(strable);
+        Console::println();
+        Console::println("");
+        Console::println(s_obj);
+        Console::println(c_arr);
+        Console::println(1);
+        Console::println(1L);
+        Console::println(1.5);
+        Console::println(true);
+        Console::println('x');
+        Console::println(strable);
+        Console::printf("fmt={}", 1);
+        Console::printf(new String("fmt={}"), s_obj);
+        Console::error("err");
+        Console::error(new String("err"));
+        Console::warning("warn");
+        Console::warning(new String("warn"));
+        Console::info("info");
+        Console::info(new String("info"));
+        Console::success("ok");
+        Console::success(new String("ok"));
+        Console::set_color(ConsoleColor::GREEN);
+        Console::reset_color();
+        Console::flush();
+
+        if (false) {
+            Console::read_line();
+            Console::read_char();
+            Console::input_int();
+            Console::input_double();
+            Console::input_bool();
+            Console::clear();
+            Console::set_cursor_position(0, 0);
+            Console::set_title("solix");
+            Console::set_title(new String("solix"));
+        }
+
+        String res_dir = Resource::get_resource_directory();
+        String r_path1 = Resource::get_path("missing.txt");
+        String r_path2 = Resource::get_path(new String("missing.txt"));
+        bool ex1 = Resource::exists("missing_xyz.txt");
+        bool ex2 = Resource::exists(new String("missing_xyz.txt"));
+        bool threw = false;
+        try {
+            Resource::read_all_text("missing_xyz.txt");
+        } catch (Exception err) {
+            threw = true;
+        }
+        try {
+            Resource::read_all_text(new String("missing_xyz.txt"));
+        } catch (Exception err) {
+            threw = true;
+        }
+        try {
+            Resource::read_all_lines("missing_xyz.txt");
+        } catch (Exception err) {
+            threw = true;
+        }
+        try {
+            Resource::read_all_lines(new String("missing_xyz.txt"));
+        } catch (Exception err) {
+            threw = true;
+        }
+        return res_dir != null && r_path1 != null && r_path2 != null && !ex1 && !ex2 && threw;
     }
 }

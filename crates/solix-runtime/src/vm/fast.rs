@@ -64,6 +64,14 @@ impl VmTrap {
 
     #[cold]
     #[inline(never)]
+    pub(crate) fn unresolved_static_symbol(symbol: &str) -> Self {
+        Self(Box::new(RuntimeError::UnresolvedStaticSymbol {
+            symbol: symbol.to_string(),
+        }))
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(crate) fn index_out_of_bounds(index: i64, length: usize) -> Self {
         Self(Box::new(RuntimeError::IndexOutOfBounds { index, length }))
     }
@@ -210,19 +218,60 @@ fn constant_pool_symbol_type_error(pool_val: &ConstantPoolValue) -> RuntimeError
 
 #[cold]
 #[inline(never)]
-fn invalid_cast_tag_error(val: Value, tag: u8) -> RuntimeError {
-    RuntimeError::InvalidCast {
-        from: format!("{val}"),
-        to: format!("type tag #{tag}"),
+pub(crate) fn primitive_tag_name(tag: u8) -> &'static str {
+    match tag {
+        1 => "int8",
+        2 => "int16",
+        3 => "int32",
+        4 => "int64",
+        5 => "uint8",
+        6 => "uint16",
+        7 => "uint32",
+        8 => "uint64",
+        9 => "float32",
+        10 => "float64",
+        11 => "bool",
+        12 => "char",
+        13 => "string",
+        _ => "unknown",
     }
 }
 
 #[cold]
 #[inline(never)]
-fn invalid_cast_vtable_error(obj_addr: u32, target_vtable_id: u32) -> RuntimeError {
+fn invalid_cast_tag_error(val: Value, tag: u8) -> RuntimeError {
+    let target_name = match tag {
+        1..=13 => primitive_tag_name(tag).to_string(),
+        _ => format!("type tag #{tag}"),
+    };
     RuntimeError::InvalidCast {
-        from: format!("ref 0x{obj_addr:08X}"),
-        to: format!("vtable #{target_vtable_id}"),
+        from: format!("{val}"),
+        to: target_name,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_cast_vtable_error(
+    vm: &VirtualMachine,
+    obj_addr: u32,
+    target_vtable_id: u32,
+) -> RuntimeError {
+    let from_name = vm
+        .heap
+        .read_u32(obj_addr)
+        .ok()
+        .and_then(|obj_vtable_id| vm.context.get_class_by_vtable_id(obj_vtable_id))
+        .map(|cls| cls.symbol.clone())
+        .unwrap_or_else(|| format!("ref 0x{obj_addr:08X}"));
+    let to_name = vm
+        .context
+        .get_class_by_vtable_id(target_vtable_id)
+        .map(|cls| cls.symbol.clone())
+        .unwrap_or_else(|| format!("vtable #{target_vtable_id}"));
+    RuntimeError::InvalidCast {
+        from: from_name,
+        to: to_name,
     }
 }
 
@@ -750,6 +799,7 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
     const OP_SUB_F64: u8 = OpCode::SubF64 as u8;
     const OP_MUL_F64: u8 = OpCode::MulF64 as u8;
     const OP_DIV_F64: u8 = OpCode::DivF64 as u8;
+    const OP_MOD_F64: u8 = OpCode::ModF64 as u8;
     const OP_NEG_F64: u8 = OpCode::NegF64 as u8;
     const OP_MUL_ADD_F64: u8 = OpCode::MulAddF64 as u8;
 
@@ -1553,6 +1603,17 @@ fn try_complete_scalar_for_loop<const TRACK_METRICS: bool>(
                         return Err(f64_pair_type_mismatch_error(left_ref, right_ref));
                     }
                 }
+                OP_MOD_F64 => {
+                    let left_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
+                    let right_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
+                    if let (Value::F64(lhs), Value::F64(rhs)) = (*left_ref, *right_ref) {
+                        unsafe {
+                            *reg_base.add(inst.dst() as usize) = Value::F64(lhs % rhs);
+                        }
+                    } else {
+                        return Err(f64_pair_type_mismatch_error(left_ref, right_ref));
+                    }
+                }
                 OP_NEG_F64 => {
                     let val_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
                     if let Value::F64(float_val) = *val_ref {
@@ -2164,6 +2225,13 @@ impl VirtualMachine {
         caller_arg_start: usize,
         arg_count: usize,
     ) -> Result<Value, VmTrap> {
+        if self.context.options.sandboxed
+            && matches!(native_callback, crate::native::NativeCallback::CAbi(_))
+        {
+            return Err(VmTrap::from_error(RuntimeError::SecurityViolation {
+                action: "invoking C-ABI native function".to_string(),
+            }));
+        }
         self.record_native_call();
         let call_args =
             self.register_stack[caller_arg_start..caller_arg_start + arg_count].to_vec();
@@ -2680,6 +2748,9 @@ impl VirtualMachine {
                         .read_u32(assigned_address)
                         .map_err(VmTrap::from_error)?;
                     if !self.is_instance_of(assigned_vtable_id, target_vtable_id) {
+                        if is_move && assigned_address > 0 {
+                            let _ = self.release_reference(assigned_address);
+                        }
                         return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
                             assigned_class: assigned_vtable_id,
                             array_element_class: target_vtable_id,
@@ -3029,9 +3100,9 @@ impl VirtualMachine {
         let pool_idx = inst.imm32() as usize;
         let resolved_slot = {
             let sym_str = self.resolve_constant_pool_symbol(binary_id, pool_idx)?;
-            self.context.resolve_static_slot(sym_str).ok_or_else(|| {
-                VmTrap::invalid_static_offset(pool_idx as u32, self.static_slots.len() as u32)
-            })?
+            self.context
+                .resolve_static_slot(sym_str)
+                .ok_or_else(|| VmTrap::unresolved_static_symbol(sym_str))?
         };
         let quickened =
             Instruction::format_b(OpCode::GetStaticDirect, 0, inst.dst(), resolved_slot);
@@ -3055,9 +3126,9 @@ impl VirtualMachine {
         let pool_idx = inst.imm32() as usize;
         let resolved_slot = {
             let sym_str = self.resolve_constant_pool_symbol(binary_id, pool_idx)?;
-            self.context.resolve_static_slot(sym_str).ok_or_else(|| {
-                VmTrap::invalid_static_offset(pool_idx as u32, self.static_slots.len() as u32)
-            })?
+            self.context
+                .resolve_static_slot(sym_str)
+                .ok_or_else(|| VmTrap::unresolved_static_symbol(sym_str))?
         };
         let quickened =
             Instruction::format_b(OpCode::SetStaticDirect, 0, inst.dst(), resolved_slot);
@@ -3251,9 +3322,10 @@ impl VirtualMachine {
         target_vtable_id: u32,
     ) -> Result<Value, VmTrap> {
         if tag != 0 {
+            let src_is_unsigned = target_vtable_id == 1;
             let is_match = match tag {
-                1..=8 | 12 => matches!(val, Value::I32(_) | Value::I64(_)),
-                9..=10 => matches!(val, Value::F64(_)),
+                1..=8 | 12 => matches!(val, Value::I32(_) | Value::I64(_) | Value::F64(_)),
+                9..=10 => matches!(val, Value::F64(_) | Value::I32(_) | Value::I64(_)),
                 11 => matches!(val, Value::Bool(_)),
                 13 => {
                     if let Value::Ref(target_addr) = val {
@@ -3270,16 +3342,63 @@ impl VirtualMachine {
                 return Err(VmTrap::from_error(invalid_cast_tag_error(val, tag)));
             }
             let converted_value = match (tag, val) {
-                (4 | 8, Value::I32(primitive_number)) => Value::I64(primitive_number as i64),
                 (1, Value::I32(primitive_number)) => Value::I32(primitive_number as i8 as i32),
                 (2, Value::I32(primitive_number)) => Value::I32(primitive_number as i16 as i32),
+                (3, Value::I32(primitive_number)) => Value::I32(primitive_number),
+                (4, Value::I32(primitive_number)) => Value::I64(if src_is_unsigned {
+                    primitive_number as u32 as i64
+                } else {
+                    primitive_number as i64
+                }),
                 (5, Value::I32(primitive_number)) => Value::I32(primitive_number as u8 as i32),
                 (6, Value::I32(primitive_number)) => Value::I32(primitive_number as u16 as i32),
+                (7, Value::I32(primitive_number)) => Value::I32(primitive_number),
+                (8, Value::I32(primitive_number)) => Value::I64(if src_is_unsigned {
+                    primitive_number as u32 as u64 as i64
+                } else {
+                    primitive_number as i64
+                }),
+                (9, Value::I32(primitive_number)) => Value::F64(if src_is_unsigned {
+                    (primitive_number as u32 as f32) as f64
+                } else {
+                    (primitive_number as f32) as f64
+                }),
+                (10, Value::I32(primitive_number)) => Value::F64(if src_is_unsigned {
+                    primitive_number as u32 as f64
+                } else {
+                    primitive_number as f64
+                }),
+                (12, Value::I32(primitive_number)) => Value::I32(primitive_number),
                 (1, Value::I64(primitive_number)) => Value::I32(primitive_number as i8 as i32),
                 (2, Value::I64(primitive_number)) => Value::I32(primitive_number as i16 as i32),
+                (3, Value::I64(primitive_number)) => Value::I32(primitive_number as i32),
+                (4, Value::I64(primitive_number)) => Value::I64(primitive_number),
                 (5, Value::I64(primitive_number)) => Value::I32(primitive_number as u8 as i32),
                 (6, Value::I64(primitive_number)) => Value::I32(primitive_number as u16 as i32),
-                (3 | 7 | 12, Value::I64(primitive_number)) => Value::I32(primitive_number as i32),
+                (7, Value::I64(primitive_number)) => Value::I32(primitive_number as u32 as i32),
+                (8, Value::I64(primitive_number)) => Value::I64(primitive_number),
+                (9, Value::I64(primitive_number)) => Value::F64(if src_is_unsigned {
+                    (primitive_number as u64 as f32) as f64
+                } else {
+                    (primitive_number as f32) as f64
+                }),
+                (10, Value::I64(primitive_number)) => Value::F64(if src_is_unsigned {
+                    primitive_number as u64 as f64
+                } else {
+                    primitive_number as f64
+                }),
+                (12, Value::I64(primitive_number)) => Value::I32(primitive_number as u32 as i32),
+                (1, Value::F64(float_number)) => Value::I32(float_number as i8 as i32),
+                (2, Value::F64(float_number)) => Value::I32(float_number as i16 as i32),
+                (3, Value::F64(float_number)) => Value::I32(float_number as i32),
+                (4, Value::F64(float_number)) => Value::I64(float_number as i64),
+                (5, Value::F64(float_number)) => Value::I32(float_number as u8 as i32),
+                (6, Value::F64(float_number)) => Value::I32(float_number as u16 as i32),
+                (7, Value::F64(float_number)) => Value::I32(float_number as u32 as i32),
+                (8, Value::F64(float_number)) => Value::I64(float_number as u64 as i64),
+                (9, Value::F64(float_number)) => Value::F64((float_number as f32) as f64),
+                (10, Value::F64(float_number)) => Value::F64(float_number),
+                (12, Value::F64(float_number)) => Value::I32(float_number as u32 as i32),
                 _ => val,
             };
             return Ok(converted_value);
@@ -3301,6 +3420,7 @@ impl VirtualMachine {
         };
         if !is_instance {
             return Err(VmTrap::from_error(invalid_cast_vtable_error(
+                self,
                 obj_addr,
                 target_vtable_id,
             )));
@@ -3371,6 +3491,154 @@ impl VirtualMachine {
         exc_reg: Option<u16>,
         target_depth: usize,
     ) -> Result<(), VmTrap> {
+        self.execute_throw_with_ownership(exc_val, exc_reg, target_depth, false)
+    }
+
+    fn has_matching_exception_handler(&self, exc_vtable_id: u32, target_depth: usize) -> bool {
+        let min_depth = target_depth.min(self.call_frames.len());
+        for frame in self.call_frames[min_depth..].iter().rev() {
+            let Some(func) = self.context.get_function(frame.function_id) else {
+                continue;
+            };
+            let cur_pc = frame.pc.saturating_sub(1);
+            for handler in &func.exception_handlers {
+                if cur_pc >= handler.try_start_pc && cur_pc < handler.try_end_pc {
+                    match &handler.catch_type_symbol {
+                        None => return true,
+                        Some(type_symbol) => {
+                            if let Some((target_vtable_id, _)) =
+                                self.context.resolve_vtable_info(type_symbol)
+                            {
+                                if self.is_instance_of(exc_vtable_id, target_vtable_id) {
+                                    return true;
+                                }
+                            } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
+                                .is_none()
+                                && let Some(target_class) =
+                                    self.context.all_classes.iter().find(|candidate| {
+                                        candidate.symbol == *type_symbol
+                                            || candidate
+                                                .symbol
+                                                .ends_with(&format!(".{type_symbol}"))
+                                            || candidate
+                                                .symbol
+                                                .ends_with(&format!("::{type_symbol}"))
+                                    })
+                                && self.is_instance_of(exc_vtable_id, target_class.vtable_id)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_catch_trap(
+        &mut self,
+        trap: VmTrap,
+        pc: usize,
+        target_depth: usize,
+    ) -> Result<(), VmTrap> {
+        if let Some(frame) = self.call_frames.last_mut() {
+            frame.pc = pc as u32;
+        }
+        let (class_name, message) = match &*trap.0 {
+            RuntimeError::DivideByZero => ("ArithmeticException", "division by zero".to_string()),
+            RuntimeError::IndexOutOfBounds { index, length } => (
+                "IndexOutOfBoundsException",
+                format!("index {index} out of bounds for length {length}"),
+            ),
+            RuntimeError::NullReferenceAccess => (
+                "NullPointerException",
+                "null reference dereference".to_string(),
+            ),
+            RuntimeError::InvalidCast { from, to }
+                if !matches!(
+                    to.as_str(),
+                    "int8"
+                        | "int16"
+                        | "int32"
+                        | "int64"
+                        | "uint8"
+                        | "uint16"
+                        | "uint32"
+                        | "uint64"
+                        | "float32"
+                        | "float64"
+                        | "bool"
+                        | "char"
+                        | "string"
+                ) && !to.starts_with("type tag #") =>
+            {
+                (
+                    "InvalidCastException",
+                    format!("cannot cast instance of '{from}' to '{to}'"),
+                )
+            }
+            RuntimeError::ArrayStoreMismatch {
+                assigned_class,
+                array_element_class,
+            } => (
+                "ArrayStoreException",
+                format!(
+                    "array store mismatch: class {assigned_class} incompatible with element class {array_element_class}"
+                ),
+            ),
+            _ => return Err(trap),
+        };
+
+        let find_class = |name: &str| {
+            self.context
+                .all_classes
+                .iter()
+                .find(|candidate| {
+                    candidate.symbol == name
+                        || candidate.symbol.ends_with(&format!("::{name}"))
+                        || candidate.symbol.ends_with(&format!(".{name}"))
+                })
+                .map(|cls| (cls.vtable_id, cls.instance_size))
+        };
+        let Some((exc_vtable_id, exc_instance_size)) = find_class(class_name)
+            .or_else(|| find_class("RuntimeException"))
+            .or_else(|| find_class("Exception"))
+        else {
+            return Err(trap);
+        };
+
+        if !self.has_matching_exception_handler(exc_vtable_id, target_depth) {
+            return Err(trap);
+        }
+
+        let exc_addr = alloc_object_trap(
+            &mut self.heap,
+            exc_instance_size,
+            BlockTag::Object,
+            exc_vtable_id,
+        )?;
+        if exc_instance_size >= 16
+            && let Ok(str_addr) = self.heap.allocate(message.len(), BlockTag::String)
+            && self.heap.write_bytes(str_addr, message.as_bytes()).is_ok()
+        {
+            self.interned_string_addrs.push(str_addr);
+            let _ = self
+                .heap
+                .write_u64(exc_addr + 8, Value::Ref(str_addr).to_raw_u64());
+        }
+        self.execute_throw_with_ownership(Value::Ref(exc_addr), None, target_depth, true)
+    }
+
+    fn execute_throw_with_ownership(
+        &mut self,
+        exc_val: Value,
+        exc_reg: Option<u16>,
+        target_depth: usize,
+        already_owned: bool,
+    ) -> Result<(), VmTrap> {
         let mut exc_val = exc_val;
         if exc_val.is_null() {
             if let Some(target_class) = self.context.all_classes.iter().find(|candidate| {
@@ -3398,6 +3666,7 @@ impl VirtualMachine {
         let mut retained_flight_ref = false;
         if let Value::Ref(exc_addr) = exc_val
             && exc_addr > 0
+            && !already_owned
         {
             let is_borrowed_param = if let (Some(reg_idx), Ok(frame)) =
                 (exc_reg, self.current_frame_fast())
@@ -3413,7 +3682,7 @@ impl VirtualMachine {
                 retained_flight_ref = true;
             }
         }
-        let exc_flight_addr = if retained_flight_ref {
+        let exc_flight_addr = if retained_flight_ref || already_owned {
             exc_val.as_ref().ok().filter(|addr| *addr > 0)
         } else {
             exc_val.as_ref().ok().filter(|addr| *addr > 0)
@@ -3477,7 +3746,9 @@ impl VirtualMachine {
                                                 || type_symbol.ends_with(&format!(".{exc_name}"))
                                                 || type_symbol.ends_with(&format!("::{exc_name}"))
                                                 || type_symbol.ends_with(".Exception")
+                                                || type_symbol.ends_with("::Exception")
                                                 || type_symbol.ends_with(".RuntimeException")
+                                                || type_symbol.ends_with("::RuntimeException")
                                                 || type_symbol == "string"
                                                 || type_symbol == "std::string"
                                                 || type_symbol == "std.string"
@@ -3550,6 +3821,73 @@ impl VirtualMachine {
                 } else {
                     0
                 };
+                let exc_reg_is_tracked =
+                    is_throwing_frame
+                        && !retained_flight_ref
+                        && !already_owned
+                        && exception_address > 0
+                        && exc_reg != Some(handler.catch_reg)
+                        && handler.catch_type_symbol.is_some()
+                        && exc_reg.is_some_and(|reg_idx| {
+                            func.reference_registers.contains(&reg_idx)
+                                && func
+                                    .instructions
+                                    .iter()
+                                    .skip(handler.handler_pc as usize)
+                                    .find_map(|inst| {
+                                        let raw = inst.raw_opcode();
+                                        if raw == solix_common::bytecode::OpCode::DecRef as u8
+                                            && inst.dst() == reg_idx
+                                        {
+                                            Some(true)
+                                        } else {
+                                            let is_non_write = raw
+                                            == solix_common::bytecode::OpCode::IncRef as u8
+                                            || raw == solix_common::bytecode::OpCode::DecRef as u8
+                                            || raw == solix_common::bytecode::OpCode::SetField as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetFieldI32 as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetFieldF64 as u8
+                                            || raw == solix_common::bytecode::OpCode::SetArray as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetStatic as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetStaticDirect
+                                                    as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::SetStaticGlobal
+                                                    as u8
+                                            || raw == solix_common::bytecode::OpCode::Throw as u8
+                                            || raw == solix_common::bytecode::OpCode::Return as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::ReturnValue as u8
+                                            || raw == solix_common::bytecode::OpCode::Exit as u8
+                                            || raw == solix_common::bytecode::OpCode::Jump as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::JumpIfTrue as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::JumpIfFalse as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::JumpIfI32Imm
+                                                    as u8
+                                            || raw
+                                                == solix_common::bytecode::OpCode::ForLoopI32 as u8
+                                            || raw == solix_common::bytecode::OpCode::Switch as u8
+                                            || (raw
+                                                >= solix_common::bytecode::OpCode::JumpIfLtI32 as u8
+                                                && raw
+                                                    <= solix_common::bytecode::OpCode::JumpIfNeqI32
+                                                        as u8);
+                                            if !is_non_write && inst.dst() == reg_idx {
+                                                Some(false)
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                    })
+                                    .unwrap_or(false)
+                        });
                 let curr_frame = self.current_frame_fast()?;
                 let curr_reg_base = curr_frame.register_base as usize;
                 for &register_index in &handler.try_ref_regs {
@@ -3573,6 +3911,18 @@ impl VirtualMachine {
                 {
                     let _ = self.release_reference(old_catch_addr);
                 }
+                if is_throwing_frame
+                    && !retained_flight_ref
+                    && !already_owned
+                    && exception_address > 0
+                    && exc_reg != Some(handler.catch_reg)
+                {
+                    if exc_reg_is_tracked {
+                        let _ = crate::memory::arc::inc_ref(&mut self.heap, exception_address);
+                    } else if let Some(reg_idx) = exc_reg {
+                        self.register_stack[curr_reg_base + reg_idx as usize] = Value::Null;
+                    }
+                }
                 self.register_stack[curr_reg_base + handler.catch_reg as usize] = exc_val;
                 let frame = self.current_frame_mut_fast()?;
                 frame.pc = handler.handler_pc;
@@ -3582,13 +3932,33 @@ impl VirtualMachine {
             let exception_address = exc_val.as_ref().ok().unwrap_or(0);
             let curr_frame = self.current_frame_fast()?;
             let curr_reg_base = curr_frame.register_base as usize;
-            let ref_regs = func.reference_registers.clone();
+            let ref_regs: Vec<u16> = func
+                .reference_registers
+                .iter()
+                .copied()
+                .filter(|&ref_reg| {
+                    let has_local_info = func
+                        .local_variables
+                        .iter()
+                        .any(|var| var.register == ref_reg && !var.is_parameter);
+                    !has_local_info
+                        || func.local_variables.iter().any(|var| {
+                            var.register == ref_reg
+                                && !var.is_parameter
+                                && var.start_pc <= cur_pc
+                                && cur_pc <= var.end_pc
+                        })
+                })
+                .collect();
             for ref_reg in ref_regs {
                 let reg_val = self.register_stack[curr_reg_base + ref_reg as usize];
                 if let Value::Ref(addr) = reg_val
                     && addr > 0
                 {
-                    if is_throwing_frame && addr == exception_address {
+                    if is_throwing_frame
+                        && addr == exception_address
+                        && (exc_reg.is_none() || exc_reg == Some(ref_reg))
+                    {
                         self.register_stack[curr_reg_base + ref_reg as usize] = Value::Null;
                         continue;
                     }
@@ -4347,6 +4717,24 @@ impl VirtualMachine {
 
         reload_frame!();
 
+        macro_rules! trap_err {
+            ($err:expr, $lbl:lifetime) => {{
+                self.try_catch_trap($err, pc, target_depth)?;
+                reload_frame!();
+                finish_instruction!();
+                continue $lbl
+            }};
+        }
+
+        macro_rules! trap_try {
+            ($expr:expr, $lbl:lifetime) => {
+                match $expr {
+                    Ok(val) => val,
+                    Err(trap) => trap_err!(trap, $lbl),
+                }
+            };
+        }
+
         'dispatch_loop: loop {
             if SINGLE_STEP && pc >= inst_len {
                 pop_and_return_value!(None::<usize>, 'dispatch_loop);
@@ -4566,7 +4954,7 @@ impl VirtualMachine {
                     OpCode::DivI32 => {
                         let val_a = read_i32_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let val_b = read_i32_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let quotient = div_i32_cold(val_a, val_b)?;
+                        let quotient = trap_try!(div_i32_cold(val_a, val_b), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I32(quotient);
                         }
@@ -4575,7 +4963,7 @@ impl VirtualMachine {
                     OpCode::DivI64 => {
                         let val_a = read_i64_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let val_b = read_i64_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let quotient = div_i64_cold(val_a, val_b)?;
+                        let quotient = trap_try!(div_i64_cold(val_a, val_b), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I64(quotient);
                         }
@@ -4596,10 +4984,25 @@ impl VirtualMachine {
                         }
                     }
 
+                    OpCode::ModF64 => {
+                        let left_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
+                        let right_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
+                        if let (Value::F64(left_val), Value::F64(right_val)) =
+                            (*left_ref, *right_ref)
+                        {
+                            unsafe {
+                                *reg_base.add(inst.dst() as usize) =
+                                    Value::F64(left_val % right_val);
+                            }
+                        } else {
+                            return Err(f64_pair_type_mismatch_error(left_ref, right_ref));
+                        }
+                    }
+
                     OpCode::ModI32 => {
                         let val_a = read_i32_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let val_b = read_i32_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let rem_val = rem_i32_cold(val_a, val_b)?;
+                        let rem_val = trap_try!(rem_i32_cold(val_a, val_b), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I32(rem_val);
                         }
@@ -4608,7 +5011,7 @@ impl VirtualMachine {
                     OpCode::ModI64 => {
                         let val_a = read_i64_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let val_b = read_i64_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let rem_val = rem_i64_cold(val_a, val_b)?;
+                        let rem_val = trap_try!(rem_i64_cold(val_a, val_b), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I64(rem_val);
                         }
@@ -4619,7 +5022,7 @@ impl VirtualMachine {
                             read_u32_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let divisor =
                             read_u32_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let quotient = div_u32_cold(dividend, divisor)?;
+                        let quotient = trap_try!(div_u32_cold(dividend, divisor), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I32(quotient as i32);
                         }
@@ -4630,7 +5033,7 @@ impl VirtualMachine {
                             read_u64_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let divisor =
                             read_u64_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let quotient = div_u64_cold(dividend, divisor)?;
+                        let quotient = trap_try!(div_u64_cold(dividend, divisor), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I64(quotient as i64);
                         }
@@ -4641,7 +5044,8 @@ impl VirtualMachine {
                             read_u32_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let divisor =
                             read_u32_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let remainder_value = rem_u32_cold(dividend, divisor)?;
+                        let remainder_value =
+                            trap_try!(rem_u32_cold(dividend, divisor), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I32(remainder_value as i32);
                         }
@@ -4652,7 +5056,8 @@ impl VirtualMachine {
                             read_u64_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
                         let divisor =
                             read_u64_fast(unsafe { &*reg_base.add(inst.src2() as usize) })?;
-                        let remainder_value = rem_u64_cold(dividend, divisor)?;
+                        let remainder_value =
+                            trap_try!(rem_u64_cold(dividend, divisor), 'dispatch_loop);
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I64(remainder_value as i64);
                         }
@@ -5462,7 +5867,10 @@ impl VirtualMachine {
                         let iface_id = (target >> 8) as usize;
                         let slot = (target & 0xFF) as usize;
                         let arg_base = inst.arg_base() as usize;
-                        let obj_addr = read_nonnull_ref_fast(unsafe { &*reg_base.add(arg_base) })?;
+                        let obj_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(arg_base) }),
+                            'dispatch_loop
+                        );
                         let vtable_id = read_heap_u32_fast(&self.heap.buffer, obj_addr)?;
                         let direct_func_id = if iface_id != 0 {
                             self.context
@@ -5510,13 +5918,13 @@ impl VirtualMachine {
                         let r_callee = inst.call_target();
                         let callable_ref = unsafe { &*reg_base.add(r_callee as usize) };
                         match *callable_ref {
-                            Value::Null => return Err(VmTrap::null_reference()),
+                            Value::Null => trap_err!(VmTrap::null_reference(), 'dispatch_loop),
                             Value::FnPtr(global_func_id) => {
                                 break 'call_dispatch (global_func_id, 0);
                             }
                             Value::Ref(closure_addr) => {
                                 if closure_addr == 0 {
-                                    return Err(VmTrap::null_reference());
+                                    trap_err!(VmTrap::null_reference(), 'dispatch_loop);
                                 }
                                 let global_func_id =
                                     read_heap_u32_fast(&self.heap.buffer, closure_addr)?;
@@ -5568,8 +5976,10 @@ impl VirtualMachine {
                     }
 
                     OpCode::GetField => {
-                        let obj_addr =
-                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let obj_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) }),
+                            'dispatch_loop
+                        );
                         let offset = inst.src2() as usize;
                         let field_addr = obj_addr + offset as u32;
                         let raw_flags = inst.flags();
@@ -5620,8 +6030,10 @@ impl VirtualMachine {
                     }
 
                     OpCode::SetField => {
-                        let obj_addr =
-                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let obj_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) }),
+                            'dispatch_loop
+                        );
                         let offset = inst.src2() as usize;
                         let val_idx = inst.dst() as usize;
                         let val_ref = unsafe { &*reg_base.add(val_idx) };
@@ -5822,8 +6234,10 @@ impl VirtualMachine {
                     }
 
                     OpCode::ArrayLength => {
-                        let arr_addr =
-                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let arr_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) }),
+                            'dispatch_loop
+                        );
                         let array_len = array_length_trap(&self.heap, arr_addr)?;
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::I32(array_len as i32);
@@ -5837,7 +6251,7 @@ impl VirtualMachine {
                         {
                             addr
                         } else {
-                            read_nonnull_ref_slow(arr_ref)?
+                            trap_try!(read_nonnull_ref_slow(arr_ref), 'dispatch_loop)
                         };
                         let idx_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
                         let index_i64 = if let Value::I32(num_val) = *idx_ref {
@@ -5863,7 +6277,10 @@ impl VirtualMachine {
                             };
                             let array_len = (header_qword as u32) as usize;
                             if (index_i64 as u64) >= (array_len as u64) {
-                                return Err(VmTrap::index_out_of_bounds(index_i64, array_len));
+                                trap_err!(
+                                    VmTrap::index_out_of_bounds(index_i64, array_len),
+                                    'dispatch_loop
+                                );
                             }
                             let index_usize = index_i64 as usize;
                             let meta_masked = ((header_qword >> 32) as u32) & 0xFF00_00FF;
@@ -5951,7 +6368,7 @@ impl VirtualMachine {
                         {
                             addr
                         } else {
-                            read_nonnull_ref_slow(arr_ref)?
+                            trap_try!(read_nonnull_ref_slow(arr_ref), 'dispatch_loop)
                         };
                         let idx_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
                         let index_i64 = if let Value::I32(num_val) = *idx_ref {
@@ -5975,7 +6392,10 @@ impl VirtualMachine {
                         };
                         let array_len = (header_qword as u32) as usize;
                         if (index_i64 as u64) >= (array_len as u64) {
-                            return Err(VmTrap::index_out_of_bounds(index_i64, array_len));
+                            trap_err!(
+                                VmTrap::index_out_of_bounds(index_i64, array_len),
+                                'dispatch_loop
+                            );
                         }
                         let index_usize = index_i64 as usize;
 
@@ -6092,22 +6512,28 @@ impl VirtualMachine {
                                                 new_val.to_primitive_u64().to_le(),
                                             );
                                         }
-                                    } else if self.execute_set_array_slow(
+                                    } else if trap_try!(
+                                        self.execute_set_array_slow(
+                                            arr_offset,
+                                            index_usize,
+                                            inst.src2(),
+                                            inst.flags(),
+                                            pc,
+                                        ),
+                                        'dispatch_loop
+                                    ) {
+                                        reload_frame!();
+                                    }
+                                } else if trap_try!(
+                                    self.execute_set_array_slow(
                                         arr_offset,
                                         index_usize,
                                         inst.src2(),
                                         inst.flags(),
                                         pc,
-                                    )? {
-                                        reload_frame!();
-                                    }
-                                } else if self.execute_set_array_slow(
-                                    arr_offset,
-                                    index_usize,
-                                    inst.src2(),
-                                    inst.flags(),
-                                    pc,
-                                )? {
+                                    ),
+                                    'dispatch_loop
+                                ) {
                                     reload_frame!();
                                 }
                             }
@@ -6127,11 +6553,17 @@ impl VirtualMachine {
                                 caller_frame.pc = pc as u32;
                                 reload_frame!();
                             }
-                        } else {
-                            return Err(VmTrap::from_error(RuntimeError::TypeMismatch {
-                                expected: "mutable array or tuple".to_string(),
-                                found: format!("heap block tag {tag_nibble}"),
-                            }));
+                        } else if trap_try!(
+                            self.execute_set_array_slow(
+                                arr_offset,
+                                index_usize,
+                                inst.src2(),
+                                inst.flags(),
+                                pc,
+                            ),
+                            'dispatch_loop
+                        ) {
+                            reload_frame!();
                         }
                     }
 
@@ -6193,7 +6625,19 @@ impl VirtualMachine {
                     // =============================================================
                     OpCode::Instanceof => {
                         let obj_val = unsafe { *reg_base.add(inst.src1() as usize) };
-                        let is_instance = self.execute_instanceof(obj_val, inst.src2() as u32)?;
+                        let is_instance = if inst.flags() == 13 {
+                            if let Value::Ref(addr) = obj_val
+                                && addr > 0
+                            {
+                                self.heap
+                                    .read_header(addr)
+                                    .is_ok_and(|header| header.tag == BlockTag::String)
+                            } else {
+                                false
+                            }
+                        } else {
+                            self.execute_instanceof(obj_val, inst.src2() as u32)?
+                        };
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = Value::Bool(is_instance);
                         }
@@ -6201,8 +6645,10 @@ impl VirtualMachine {
 
                     OpCode::CastCheck => {
                         let val = unsafe { *reg_base.add(inst.src1() as usize) };
-                        let converted =
-                            self.execute_cast_check(val, inst.flags(), inst.src2() as u32)?;
+                        let converted = trap_try!(
+                            self.execute_cast_check(val, inst.flags(), inst.src2() as u32),
+                            'dispatch_loop
+                        );
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = converted;
                         }
@@ -6530,7 +6976,7 @@ impl VirtualMachine {
                         {
                             addr
                         } else {
-                            read_nonnull_ref_slow(arr_ref)?
+                            trap_try!(read_nonnull_ref_slow(arr_ref), 'dispatch_loop)
                         };
                         let idx_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
                         let index_i64 = if let Value::I32(num_val) = *idx_ref {
@@ -6553,7 +6999,10 @@ impl VirtualMachine {
                             };
                             let array_len = (header_qword as u32) as usize;
                             if (index_i64 as u64) >= (array_len as u64) {
-                                return Err(VmTrap::index_out_of_bounds(index_i64, array_len));
+                                trap_err!(
+                                    VmTrap::index_out_of_bounds(index_i64, array_len),
+                                    'dispatch_loop
+                                );
                             }
                             let index_usize = index_i64 as usize;
                             let meta_masked = ((header_qword >> 32) as u32) & 0xFF00_00FF;
@@ -6599,7 +7048,7 @@ impl VirtualMachine {
                         {
                             addr
                         } else {
-                            read_nonnull_ref_slow(arr_ref)?
+                            trap_try!(read_nonnull_ref_slow(arr_ref), 'dispatch_loop)
                         };
                         let idx_ref = unsafe { &*reg_base.add(inst.src1() as usize) };
                         let index_i64 = if let Value::I32(num_val) = *idx_ref {
@@ -6622,7 +7071,10 @@ impl VirtualMachine {
                             };
                             let array_len = (header_qword as u32) as usize;
                             if (index_i64 as u64) >= (array_len as u64) {
-                                return Err(VmTrap::index_out_of_bounds(index_i64, array_len));
+                                trap_err!(
+                                    VmTrap::index_out_of_bounds(index_i64, array_len),
+                                    'dispatch_loop
+                                );
                             }
                             let index_usize = index_i64 as usize;
                             let meta_masked = ((header_qword >> 32) as u32) & 0xFF00_00FF;
@@ -6790,8 +7242,10 @@ impl VirtualMachine {
                     }
 
                     OpCode::GetFieldI32 => {
-                        let obj_addr =
-                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let obj_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) }),
+                            'dispatch_loop
+                        );
                         let offset = inst.src2() as usize;
                         let field_addr = obj_addr + offset as u32;
                         let dst_idx = inst.dst() as usize;
@@ -6804,8 +7258,10 @@ impl VirtualMachine {
                     }
 
                     OpCode::GetFieldF64 => {
-                        let obj_addr =
-                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let obj_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) }),
+                            'dispatch_loop
+                        );
                         let offset = inst.src2() as usize;
                         let field_addr = obj_addr + offset as u32;
                         let dst_idx = inst.dst() as usize;
@@ -6817,8 +7273,10 @@ impl VirtualMachine {
                     }
 
                     OpCode::SetFieldI32 => {
-                        let obj_addr =
-                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let obj_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) }),
+                            'dispatch_loop
+                        );
                         let offset = inst.src2() as usize;
                         let val_idx = inst.dst() as usize;
                         let val_ref = unsafe { &*reg_base.add(val_idx) };
@@ -6831,8 +7289,10 @@ impl VirtualMachine {
                     }
 
                     OpCode::SetFieldF64 => {
-                        let obj_addr =
-                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) })?;
+                        let obj_addr = trap_try!(
+                            read_nonnull_ref_fast(unsafe { &*reg_base.add(inst.src1() as usize) }),
+                            'dispatch_loop
+                        );
                         let offset = inst.src2() as usize;
                         let val_idx = inst.dst() as usize;
                         let val_ref = unsafe { &*reg_base.add(val_idx) };
@@ -6973,7 +7433,7 @@ impl VirtualMachine {
                         }
                         continue 'dispatch_loop;
                     }
-                    return Err(trap);
+                    trap_try!(Err::<(), VmTrap>(trap), 'dispatch_loop);
                 }
                 reload_frame!();
                 if TRACK_METRICS {

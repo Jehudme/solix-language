@@ -290,6 +290,8 @@ fn infer_signature_and_types(
             | OpCode::JumpIfGteI32
             | OpCode::JumpIfEqI32
             | OpCode::JumpIfNeqI32
+            | OpCode::JumpIfLtI64
+            | OpCode::JumpIfLteI64
             | OpCode::JumpIfLtF64
             | OpCode::JumpIfLteF64
             | OpCode::ForLoopI32
@@ -533,7 +535,9 @@ fn infer_signature_and_types(
                     | OpCode::SubI32
                     | OpCode::MulI32
                     | OpCode::DivI32
-                    | OpCode::ModI32 => {
+                    | OpCode::ModI32
+                    | OpCode::DivU32
+                    | OpCode::ModU32 => {
                         if !mark_read(
                             inst.src1(),
                             RegType::I32,
@@ -752,7 +756,13 @@ fn infer_signature_and_types(
                             return None;
                         }
                     }
-                    OpCode::AddI64 | OpCode::SubI64 | OpCode::MulI64 => {
+                    OpCode::AddI64
+                    | OpCode::SubI64
+                    | OpCode::MulI64
+                    | OpCode::DivI64
+                    | OpCode::ModI64
+                    | OpCode::DivU64
+                    | OpCode::ModU64 => {
                         if !mark_read(
                             inst.src1(),
                             RegType::I64,
@@ -762,6 +772,24 @@ fn infer_signature_and_types(
                             &written_param,
                         ) || !mark_read(
                             inst.src2(),
+                            RegType::I64,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_write(
+                            inst.dst(),
+                            RegType::I64,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut written_param,
+                        ) {
+                            return None;
+                        }
+                    }
+                    OpCode::NegI64 => {
+                        if !mark_read(
+                            inst.src1(),
                             RegType::I64,
                             &mut used_masks,
                             &mut current_ty,
@@ -795,7 +823,11 @@ fn infer_signature_and_types(
                             return None;
                         }
                     }
-                    OpCode::AddF64 | OpCode::SubF64 | OpCode::MulF64 | OpCode::DivF64 => {
+                    OpCode::AddF64
+                    | OpCode::SubF64
+                    | OpCode::MulF64
+                    | OpCode::DivF64
+                    | OpCode::ModF64 => {
                         if !mark_read(
                             inst.src1(),
                             RegType::F64,
@@ -894,6 +926,10 @@ fn infer_signature_and_types(
                     | OpCode::LteI32
                     | OpCode::GtI32
                     | OpCode::GteI32
+                    | OpCode::LtU32
+                    | OpCode::LteU32
+                    | OpCode::GtU32
+                    | OpCode::GteU32
                     | OpCode::EqBool
                     | OpCode::NeqBool => {
                         if (inst.dst() as usize) < is_bool_reg.len() {
@@ -909,6 +945,43 @@ fn infer_signature_and_types(
                         ) || !mark_read(
                             inst.src2(),
                             RegType::I32,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_write(
+                            inst.dst(),
+                            RegType::I32,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut written_param,
+                        ) {
+                            return None;
+                        }
+                    }
+                    OpCode::EqI64
+                    | OpCode::NeqI64
+                    | OpCode::LtI64
+                    | OpCode::LteI64
+                    | OpCode::GtI64
+                    | OpCode::GteI64
+                    | OpCode::LtU64
+                    | OpCode::LteU64
+                    | OpCode::GtU64
+                    | OpCode::GteU64 => {
+                        if (inst.dst() as usize) < is_bool_reg.len() {
+                            is_bool_reg[inst.dst() as usize] = true;
+                        }
+                        if !mark_read(
+                            inst.src1(),
+                            RegType::I64,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_read(
+                            inst.src2(),
+                            RegType::I64,
                             &mut used_masks,
                             &mut current_ty,
                             &mut param_types,
@@ -1010,6 +1083,25 @@ fn infer_signature_and_types(
                             return None;
                         }
                     }
+                    OpCode::JumpIfLtI64 | OpCode::JumpIfLteI64 => {
+                        if !mark_read(
+                            inst.dst(),
+                            RegType::I64,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_read(
+                            inst.src1(),
+                            RegType::I64,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) {
+                            return None;
+                        }
+                    }
                     OpCode::JumpIfLtF64 | OpCode::JumpIfLteF64 => {
                         if !mark_read(
                             inst.dst(),
@@ -1100,6 +1192,36 @@ fn infer_signature_and_types(
                         if !mark_read(
                             inst.src1(),
                             RegType::F64,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut param_types,
+                            &written_param,
+                        ) || !mark_write(
+                            inst.dst(),
+                            dst_ty,
+                            &mut used_masks,
+                            &mut current_ty,
+                            &mut written_param,
+                        ) {
+                            return None;
+                        }
+                    }
+                    OpCode::CastCheck => {
+                        let tag = inst.flags();
+                        let dst_ty = match tag {
+                            3 | 7 | 12 => RegType::I32,
+                            4 | 8 => RegType::I64,
+                            10 => RegType::F64,
+                            _ => return None,
+                        };
+                        let src_ty = current_ty[inst.src1() as usize].filter(|ty| {
+                            matches!(ty, RegType::I32 | RegType::I64 | RegType::F64)
+                        })?;
+                        inst_types[pc].src_ty = Some(src_ty);
+                        inst_types[pc].dst_ty = Some(dst_ty);
+                        if !mark_read(
+                            inst.src1(),
+                            src_ty,
                             &mut used_masks,
                             &mut current_ty,
                             &mut param_types,
@@ -1581,6 +1703,8 @@ fn infer_signature_and_types(
                     | OpCode::JumpIfGteI32
                     | OpCode::JumpIfEqI32
                     | OpCode::JumpIfNeqI32
+                    | OpCode::JumpIfLtI64
+                    | OpCode::JumpIfLteI64
                     | OpCode::JumpIfLtF64
                     | OpCode::JumpIfLteF64
                     | OpCode::ForLoopI32
@@ -1688,6 +1812,8 @@ fn infer_next_consumer_type(
             | OpCode::MulI32
             | OpCode::DivI32
             | OpCode::ModI32
+            | OpCode::DivU32
+            | OpCode::ModU32
             | OpCode::Band
             | OpCode::Bor
             | OpCode::Bxor
@@ -1700,6 +1826,10 @@ fn infer_next_consumer_type(
             | OpCode::LteI32
             | OpCode::GtI32
             | OpCode::GteI32
+            | OpCode::LtU32
+            | OpCode::LteU32
+            | OpCode::GtU32
+            | OpCode::GteU32
             | OpCode::EqBool
             | OpCode::NeqBool
                 if inst.src1() == reg || inst.src2() == reg =>
@@ -1723,15 +1853,35 @@ fn infer_next_consumer_type(
             {
                 return Some(RegType::I32);
             }
-            OpCode::AddI64 | OpCode::SubI64 | OpCode::MulI64
+            OpCode::AddI64
+            | OpCode::SubI64
+            | OpCode::MulI64
+            | OpCode::DivI64
+            | OpCode::ModI64
+            | OpCode::DivU64
+            | OpCode::ModU64
+            | OpCode::EqI64
+            | OpCode::NeqI64
+            | OpCode::LtI64
+            | OpCode::LteI64
+            | OpCode::GtI64
+            | OpCode::GteI64
+            | OpCode::LtU64
+            | OpCode::LteU64
+            | OpCode::GtU64
+            | OpCode::GteU64
                 if inst.src1() == reg || inst.src2() == reg =>
             {
+                return Some(RegType::I64);
+            }
+            OpCode::NegI64 if inst.src1() == reg => {
                 return Some(RegType::I64);
             }
             OpCode::AddF64
             | OpCode::SubF64
             | OpCode::MulF64
             | OpCode::DivF64
+            | OpCode::ModF64
             | OpCode::EqF64
             | OpCode::NeqF64
             | OpCode::LtF64
@@ -1806,6 +1956,11 @@ fn infer_next_consumer_type(
                 return Some(RegType::I32);
             }
             OpCode::JumpIfI32Imm if inst.dst() == reg => return Some(RegType::I32),
+            OpCode::JumpIfLtI64 | OpCode::JumpIfLteI64
+                if inst.dst() == reg || inst.src1() == reg =>
+            {
+                return Some(RegType::I64);
+            }
             OpCode::JumpIfLtF64 | OpCode::JumpIfLteF64
                 if inst.dst() == reg || inst.src1() == reg =>
             {
@@ -1836,6 +1991,8 @@ fn infer_next_consumer_type(
             | OpCode::MulI32
             | OpCode::DivI32
             | OpCode::ModI32
+            | OpCode::DivU32
+            | OpCode::ModU32
             | OpCode::Band
             | OpCode::Bor
             | OpCode::Bxor
@@ -1853,11 +2010,17 @@ fn infer_next_consumer_type(
             | OpCode::AddI64
             | OpCode::SubI64
             | OpCode::MulI64
+            | OpCode::DivI64
+            | OpCode::ModI64
+            | OpCode::DivU64
+            | OpCode::ModU64
+            | OpCode::NegI64
             | OpCode::AddI64Imm
             | OpCode::AddF64
             | OpCode::SubF64
             | OpCode::MulF64
             | OpCode::DivF64
+            | OpCode::ModF64
             | OpCode::NegF64
             | OpCode::AddF64Imm
             | OpCode::SubF64Imm
@@ -1869,6 +2032,20 @@ fn infer_next_consumer_type(
             | OpCode::LteI32
             | OpCode::GtI32
             | OpCode::GteI32
+            | OpCode::LtU32
+            | OpCode::LteU32
+            | OpCode::GtU32
+            | OpCode::GteU32
+            | OpCode::EqI64
+            | OpCode::NeqI64
+            | OpCode::LtI64
+            | OpCode::LteI64
+            | OpCode::GtI64
+            | OpCode::GteI64
+            | OpCode::LtU64
+            | OpCode::LteU64
+            | OpCode::GtU64
+            | OpCode::GteU64
             | OpCode::EqBool
             | OpCode::NeqBool
             | OpCode::EqF64
@@ -1879,6 +2056,7 @@ fn infer_next_consumer_type(
             | OpCode::GteF64
             | OpCode::ConvIToF
             | OpCode::ConvFToI
+            | OpCode::CastCheck
             | OpCode::AllocObject
             | OpCode::AllocArray
             | OpCode::GetFieldI32
@@ -1960,6 +2138,8 @@ fn translate_function(
             | OpCode::JumpIfGteI32
             | OpCode::JumpIfEqI32
             | OpCode::JumpIfNeqI32
+            | OpCode::JumpIfLtI64
+            | OpCode::JumpIfLteI64
             | OpCode::JumpIfLtF64
             | OpCode::JumpIfLteF64
             | OpCode::GetArrayJumpIfFalse
@@ -2438,6 +2618,86 @@ fn translate_function(
                 let res = builder.ins().imul(lhs, rhs);
                 builder.def_var(vars.get(inst.dst(), RegType::I64), res);
             }
+            OpCode::DivI64 | OpCode::ModI64 => {
+                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I64));
+                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I64));
+                let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, rhs, 0);
+                let trap_blk = builder.create_block();
+                let non_zero_blk = builder.create_block();
+                let min_neg1_blk = builder.create_block();
+                let div_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I64);
+                builder
+                    .ins()
+                    .brif(is_zero, trap_blk, &[], non_zero_blk, &[]);
+
+                builder.switch_to_block(trap_blk);
+                builder.ins().call(rt_trap_div_zero_ref, &[ctx_ptr]);
+                let zero_ret = builder.ins().iconst(types::I64, 0);
+                builder.ins().return_(&[zero_ret]);
+
+                builder.switch_to_block(non_zero_blk);
+                let is_min = builder.ins().icmp_imm_s(IntCC::Equal, lhs, i64::MIN);
+                let is_neg1 = builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
+                let is_ovf = builder.ins().band(is_min, is_neg1);
+                builder.ins().brif(is_ovf, min_neg1_blk, &[], div_blk, &[]);
+
+                builder.switch_to_block(min_neg1_blk);
+                let ovf_val = if opcode == OpCode::DivI64 {
+                    builder.ins().iconst(types::I64, i64::MIN)
+                } else {
+                    builder.ins().iconst(types::I64, 0)
+                };
+                builder.ins().jump(merge_blk, &[BlockArg::Value(ovf_val)]);
+
+                builder.switch_to_block(div_blk);
+                let res = if opcode == OpCode::DivI64 {
+                    builder.ins().sdiv(lhs, rhs)
+                } else {
+                    builder.ins().srem(lhs, rhs)
+                };
+                builder.ins().jump(merge_blk, &[BlockArg::Value(res)]);
+
+                builder.switch_to_block(merge_blk);
+                let merged = builder.block_params(merge_blk)[0];
+                builder.def_var(vars.get(inst.dst(), RegType::I64), merged);
+            }
+            OpCode::DivU32 | OpCode::ModU32 | OpCode::DivU64 | OpCode::ModU64 => {
+                let is_64 = matches!(opcode, OpCode::DivU64 | OpCode::ModU64);
+                let reg_ty = if is_64 { RegType::I64 } else { RegType::I32 };
+                let clif_ty = if is_64 { types::I64 } else { types::I32 };
+                let lhs = builder.use_var(vars.get(inst.src1(), reg_ty));
+                let rhs = builder.use_var(vars.get(inst.src2(), reg_ty));
+                let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, rhs, 0);
+                let trap_blk = builder.create_block();
+                let div_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, clif_ty);
+                builder.ins().brif(is_zero, trap_blk, &[], div_blk, &[]);
+
+                builder.switch_to_block(trap_blk);
+                builder.ins().call(rt_trap_div_zero_ref, &[ctx_ptr]);
+                let zero_ret = builder.ins().iconst(types::I64, 0);
+                builder.ins().return_(&[zero_ret]);
+
+                builder.switch_to_block(div_blk);
+                let res = if matches!(opcode, OpCode::DivU32 | OpCode::DivU64) {
+                    builder.ins().udiv(lhs, rhs)
+                } else {
+                    builder.ins().urem(lhs, rhs)
+                };
+                builder.ins().jump(merge_blk, &[BlockArg::Value(res)]);
+
+                builder.switch_to_block(merge_blk);
+                let merged = builder.block_params(merge_blk)[0];
+                builder.def_var(vars.get(inst.dst(), reg_ty), merged);
+            }
+            OpCode::NegI64 => {
+                let src = builder.use_var(vars.get(inst.src1(), RegType::I64));
+                let res = builder.ins().ineg(src);
+                builder.def_var(vars.get(inst.dst(), RegType::I64), res);
+            }
             OpCode::AddI64Imm => {
                 let src = builder.use_var(vars.get(inst.src1(), RegType::I64));
                 let res = builder.ins().iadd_imm_s(src, i64::from(inst.src2() as i16));
@@ -2465,6 +2725,15 @@ fn translate_function(
                 let lhs = builder.use_var(vars.get(inst.src1(), RegType::F64));
                 let rhs = builder.use_var(vars.get(inst.src2(), RegType::F64));
                 let res = builder.ins().fdiv(lhs, rhs);
+                builder.def_var(vars.get(inst.dst(), RegType::F64), res);
+            }
+            OpCode::ModF64 => {
+                let lhs = builder.use_var(vars.get(inst.src1(), RegType::F64));
+                let rhs = builder.use_var(vars.get(inst.src2(), RegType::F64));
+                let quotient = builder.ins().fdiv(lhs, rhs);
+                let truncated = builder.ins().trunc(quotient);
+                let product = builder.ins().fmul(truncated, rhs);
+                let res = builder.ins().fsub(lhs, product);
                 builder.def_var(vars.get(inst.dst(), RegType::F64), res);
             }
             OpCode::NegF64 => {
@@ -2511,6 +2780,10 @@ fn translate_function(
             | OpCode::LteI32
             | OpCode::GtI32
             | OpCode::GteI32
+            | OpCode::LtU32
+            | OpCode::LteU32
+            | OpCode::GtU32
+            | OpCode::GteU32
             | OpCode::EqBool
             | OpCode::NeqBool => {
                 let lhs = builder.use_var(vars.get(inst.src1(), RegType::I32));
@@ -2521,7 +2794,39 @@ fn translate_function(
                     OpCode::LtI32 => IntCC::SignedLessThan,
                     OpCode::LteI32 => IntCC::SignedLessThanOrEqual,
                     OpCode::GtI32 => IntCC::SignedGreaterThan,
-                    _ => IntCC::SignedGreaterThanOrEqual,
+                    OpCode::GteI32 => IntCC::SignedGreaterThanOrEqual,
+                    OpCode::LtU32 => IntCC::UnsignedLessThan,
+                    OpCode::LteU32 => IntCC::UnsignedLessThanOrEqual,
+                    OpCode::GtU32 => IntCC::UnsignedGreaterThan,
+                    _ => IntCC::UnsignedGreaterThanOrEqual,
+                };
+                let cmp = builder.ins().icmp(cc, lhs, rhs);
+                let res = builder.ins().uextend(types::I32, cmp);
+                builder.def_var(vars.get(inst.dst(), RegType::I32), res);
+            }
+            OpCode::EqI64
+            | OpCode::NeqI64
+            | OpCode::LtI64
+            | OpCode::LteI64
+            | OpCode::GtI64
+            | OpCode::GteI64
+            | OpCode::LtU64
+            | OpCode::LteU64
+            | OpCode::GtU64
+            | OpCode::GteU64 => {
+                let lhs = builder.use_var(vars.get(inst.src1(), RegType::I64));
+                let rhs = builder.use_var(vars.get(inst.src2(), RegType::I64));
+                let cc = match opcode {
+                    OpCode::EqI64 => IntCC::Equal,
+                    OpCode::NeqI64 => IntCC::NotEqual,
+                    OpCode::LtI64 => IntCC::SignedLessThan,
+                    OpCode::LteI64 => IntCC::SignedLessThanOrEqual,
+                    OpCode::GtI64 => IntCC::SignedGreaterThan,
+                    OpCode::GteI64 => IntCC::SignedGreaterThanOrEqual,
+                    OpCode::LtU64 => IntCC::UnsignedLessThan,
+                    OpCode::LteU64 => IntCC::UnsignedLessThanOrEqual,
+                    OpCode::GtU64 => IntCC::UnsignedGreaterThan,
+                    _ => IntCC::UnsignedGreaterThanOrEqual,
                 };
                 let cmp = builder.ins().icmp(cc, lhs, rhs);
                 let res = builder.ins().uextend(types::I32, cmp);
@@ -2559,6 +2864,43 @@ fn translate_function(
                 let res = builder
                     .ins()
                     .fcvt_to_sint_sat(reg_type_to_clif(dst_ty), src);
+                builder.def_var(vars.get(inst.dst(), dst_ty), res);
+            }
+            OpCode::CastCheck => {
+                let src_ty = inst_ty.src_ty.unwrap_or(RegType::F64);
+                let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let tag = inst.flags();
+                let src_is_unsigned = inst.src2() == 1;
+                let src = builder.use_var(vars.get(inst.src1(), src_ty));
+                let res = match (src_ty, dst_ty) {
+                    (RegType::F64, RegType::I32 | RegType::I64) => {
+                        if tag == 7 || tag == 8 || tag == 12 {
+                            builder
+                                .ins()
+                                .fcvt_to_uint_sat(reg_type_to_clif(dst_ty), src)
+                        } else {
+                            builder
+                                .ins()
+                                .fcvt_to_sint_sat(reg_type_to_clif(dst_ty), src)
+                        }
+                    }
+                    (RegType::I32, RegType::I64) => {
+                        if src_is_unsigned {
+                            builder.ins().uextend(types::I64, src)
+                        } else {
+                            builder.ins().sextend(types::I64, src)
+                        }
+                    }
+                    (RegType::I64, RegType::I32) => builder.ins().ireduce(types::I32, src),
+                    (RegType::I32 | RegType::I64, RegType::F64) => {
+                        if src_is_unsigned {
+                            builder.ins().fcvt_from_uint(types::F64, src)
+                        } else {
+                            builder.ins().fcvt_from_sint(types::F64, src)
+                        }
+                    }
+                    _ => src,
+                };
                 builder.def_var(vars.get(inst.dst(), dst_ty), res);
             }
             OpCode::Jump => {
@@ -2625,6 +2967,21 @@ fn translate_function(
                     OpCode::JumpIfGteI32 => IntCC::SignedGreaterThanOrEqual,
                     OpCode::JumpIfEqI32 => IntCC::Equal,
                     _ => IntCC::NotEqual,
+                };
+                let taken = builder.ins().icmp(cc, lhs, rhs);
+                let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
+                let target_blk = blocks_by_pc[&target_pc];
+                let next_blk = blocks_by_pc[&(pc + 1)];
+                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                block_terminated = true;
+            }
+            OpCode::JumpIfLtI64 | OpCode::JumpIfLteI64 => {
+                let lhs = builder.use_var(vars.get(inst.dst(), RegType::I64));
+                let rhs = builder.use_var(vars.get(inst.src1(), RegType::I64));
+                let cc = if opcode == OpCode::JumpIfLtI64 {
+                    IntCC::SignedLessThan
+                } else {
+                    IntCC::SignedLessThanOrEqual
                 };
                 let taken = builder.ins().icmp(cc, lhs, rhs);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
@@ -4215,6 +4572,8 @@ fn is_reg_used_after(
             | OpCode::MulI32
             | OpCode::DivI32
             | OpCode::ModI32
+            | OpCode::DivU32
+            | OpCode::ModU32
             | OpCode::Band
             | OpCode::Bor
             | OpCode::Bxor
@@ -4224,16 +4583,35 @@ fn is_reg_used_after(
             | OpCode::AddI64
             | OpCode::SubI64
             | OpCode::MulI64
+            | OpCode::DivI64
+            | OpCode::ModI64
+            | OpCode::DivU64
+            | OpCode::ModU64
             | OpCode::AddF64
             | OpCode::SubF64
             | OpCode::MulF64
             | OpCode::DivF64
+            | OpCode::ModF64
             | OpCode::EqI32
             | OpCode::NeqI32
             | OpCode::LtI32
             | OpCode::LteI32
             | OpCode::GtI32
             | OpCode::GteI32
+            | OpCode::LtU32
+            | OpCode::LteU32
+            | OpCode::GtU32
+            | OpCode::GteU32
+            | OpCode::EqI64
+            | OpCode::NeqI64
+            | OpCode::LtI64
+            | OpCode::LteI64
+            | OpCode::GtI64
+            | OpCode::GteI64
+            | OpCode::LtU64
+            | OpCode::LteU64
+            | OpCode::GtU64
+            | OpCode::GteU64
             | OpCode::EqBool
             | OpCode::NeqBool
             | OpCode::EqF64
@@ -4266,6 +4644,7 @@ fn is_reg_used_after(
             | OpCode::MulF64Imm
             | OpCode::ConvIToF
             | OpCode::ConvFToI
+            | OpCode::CastCheck
             | OpCode::AllocArray
             | OpCode::GetFieldI32
             | OpCode::GetFieldF64
@@ -4291,6 +4670,8 @@ fn is_reg_used_after(
             | OpCode::JumpIfGteI32
             | OpCode::JumpIfEqI32
             | OpCode::JumpIfNeqI32
+            | OpCode::JumpIfLtI64
+            | OpCode::JumpIfLteI64
             | OpCode::JumpIfLtF64
             | OpCode::JumpIfLteF64
             | OpCode::SetField
@@ -4347,6 +4728,8 @@ fn is_reg_used_after(
             | OpCode::JumpIfGteI32
             | OpCode::JumpIfEqI32
             | OpCode::JumpIfNeqI32
+            | OpCode::JumpIfLtI64
+            | OpCode::JumpIfLteI64
             | OpCode::JumpIfLtF64
             | OpCode::JumpIfLteF64
             | OpCode::GetArrayJumpIfFalse

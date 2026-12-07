@@ -1,0 +1,319 @@
+import raylib.*;
+
+public class TestStructs {
+    public static int32 run_all_tests() {
+        if (!TestStructs::test_vector2()) {
+            return 1;
+        }
+        if (!TestStructs::test_vector3()) {
+            return 2;
+        }
+        if (!TestStructs::test_vector4()) {
+            return 3;
+        }
+        if (!TestStructs::test_matrix()) {
+            return 4;
+        }
+        if (!TestStructs::test_color()) {
+            return 5;
+        }
+        if (!TestStructs::test_rectangle()) {
+            return 6;
+        }
+        if (!TestStructs::test_other_structs()) {
+            return 7;
+        }
+        return 0;
+    }
+
+    public static bool test_vector2() {
+        Vector2 v0 = new Vector2();
+        if (v0.x != (float32)0.0 || v0.y != (float32)0.0) {
+            return false;
+        }
+        Vector2 vf32 = new Vector2((float32)1.5, (float32)2.5);
+        Vector2 vf64 = new Vector2(1.5, 2.5);
+        Vector2 vi32 = new Vector2(3, 4);
+        if (vf32 != vf64 || vi32.x != (float32)3.0 || vi32.y != (float32)4.0) {
+            return false;
+        }
+        if (Vector2::ZERO != v0 || Vector2::ONE != new Vector2(1, 1)
+            || Vector2::UNIT_X != new Vector2(1, 0) || Vector2::UNIT_Y != new Vector2(0, 1)) {
+            return false;
+        }
+
+        Vector2 a = new Vector2(6, 8);
+        Vector2 b = new Vector2(2, 4);
+        if ((a + b) != new Vector2(8, 12)) { return false; }
+        if ((a - b) != new Vector2(4, 4)) { return false; }
+        if ((a * b) != new Vector2(12, 32)) { return false; }
+        if ((a / b) != new Vector2(3, 2)) { return false; }
+        if ((a * (float32)2.0) != new Vector2(12, 16)) { return false; }
+        if ((a * 2.0) != new Vector2(12, 16)) { return false; }
+        if ((a * 2) != new Vector2(12, 16)) { return false; }
+        if ((a / (float32)2.0) != new Vector2(3, 4)) { return false; }
+        if ((a / 2.0) != new Vector2(3, 4)) { return false; }
+        if ((a / 2) != new Vector2(3, 4)) { return false; }
+        if (!a.equals(new Vector2(6, 8)) || !(a == new Vector2(6, 8)) || !(a != b)) { return false; }
+        if (a.negated() != new Vector2(-6, -8)) { return false; }
+        if (a.dot(b) != (float32)44.0) { return false; }
+        if (vi32.length_squared() != (float32)25.0) { return false; }
+        if (vi32.length() < (float32)4.99 || vi32.length() > (float32)5.01) { return false; }
+        if (vi32.normalized().length() < (float32)0.99 || Vector2::ZERO.normalized() != Vector2::ZERO) { return false; }
+        if (Vector2::ZERO.distance_to(vi32) < (float32)4.99) { return false; }
+        if (Vector2::ZERO.lerp(new Vector2(10, 20), (float32)0.5) != new Vector2(5, 10)) { return false; }
+
+        // Division by zero edge case produces +Inf / NaN without crashing
+        Vector2 div0 = new Vector2(1, 0) / (float32)0.0;
+        if (div0.x <= (float32)1.0e30) { return false; }
+        return true;
+    }
+
+    public static bool test_vector3() {
+        Vector3 v0 = new Vector3();
+        if (v0.x != (float32)0.0 || v0.y != (float32)0.0 || v0.z != (float32)0.0) {
+            return false;
+        }
+        Vector3 vf32 = new Vector3((float32)1.0, (float32)2.0, (float32)3.0);
+        Vector3 vf64 = new Vector3(1.0, 2.0, 3.0);
+        Vector3 vi32 = new Vector3(2, 3, 6);
+        if (vf32 != vf64 || vi32.z != (float32)6.0) { return false; }
+        if (Vector3::ZERO != v0 || Vector3::ONE != new Vector3(1, 1, 1)
+            || Vector3::UNIT_X != new Vector3(1, 0, 0)
+            || Vector3::UNIT_Y != new Vector3(0, 1, 0)
+            || Vector3::UNIT_Z != new Vector3(0, 0, 1)) {
+            return false;
+        }
+
+        Vector3 a = new Vector3(4, 6, 8);
+        Vector3 b = new Vector3(2, 3, 4);
+        if ((a + b) != new Vector3(6, 9, 12)) { return false; }
+        if ((a - b) != new Vector3(2, 3, 4)) { return false; }
+        if ((a * b) != new Vector3(8, 18, 32)) { return false; }
+        if ((a / b) != new Vector3(2, 2, 2)) { return false; }
+        if ((b * (float32)2.0) != a || (b * 2.0) != a || (b * 2) != a) { return false; }
+        if ((a / (float32)2.0) != b || (a / 2.0) != b || (a / 2) != b) { return false; }
+        if (!a.equals(new Vector3(4, 6, 8)) || !(a == new Vector3(4, 6, 8)) || !(a != b)) { return false; }
+        if (b.negated() != new Vector3(-2, -3, -4)) { return false; }
+        if (a.dot(b) != (float32)58.0) { return false; }
+        if (vi32.length_squared() != (float32)49.0) { return false; }
+        if (vi32.length() < (float32)6.99 || vi32.length() > (float32)7.01) { return false; }
+        if (vi32.normalized().length() < (float32)0.99 || Vector3::ZERO.normalized() != Vector3::ZERO) { return false; }
+        if (Vector3::ZERO.distance_to(vi32) < (float32)6.99) { return false; }
+        if (Vector3::ZERO.lerp(new Vector3(2, 4, 6), (float32)0.5) != new Vector3(1, 2, 3)) { return false; }
+        if (Vector3::UNIT_X.cross(Vector3::UNIT_Y) != Vector3::UNIT_Z) { return false; }
+        return true;
+    }
+
+    public static bool test_vector4() {
+        Vector4 v0 = new Vector4();
+        if (v0.x != (float32)0.0 || v0.w != (float32)0.0) { return false; }
+        Vector4 vf32 = new Vector4((float32)1.0, (float32)2.0, (float32)3.0, (float32)4.0);
+        Vector4 vf64 = new Vector4(1.0, 2.0, 3.0, 4.0);
+        Vector4 vi32 = new Vector4(2, 4, 6, 8);
+        if (vf32 != vf64 || vi32.w != (float32)8.0) { return false; }
+        if (Vector4::ZERO != v0 || Vector4::ONE != new Vector4(1, 1, 1, 1)
+            || Vector4::UNIT_X != new Vector4(1, 0, 0, 0)
+            || Vector4::UNIT_Y != new Vector4(0, 1, 0, 0)
+            || Vector4::UNIT_Z != new Vector4(0, 0, 1, 0)
+            || Vector4::UNIT_W != new Vector4(0, 0, 0, 1)
+            || Vector4::IDENTITY != new Vector4(0, 0, 0, 1)) {
+            return false;
+        }
+
+        Vector4 a = new Vector4(4, 6, 8, 10);
+        Vector4 b = new Vector4(2, 3, 4, 5);
+        if ((a + b) != new Vector4(6, 9, 12, 15)) { return false; }
+        if ((a - b) != new Vector4(2, 3, 4, 5)) { return false; }
+        if ((a * b) != new Vector4(8, 18, 32, 50)) { return false; }
+        if ((a / b) != new Vector4(2, 2, 2, 2)) { return false; }
+        if ((b * (float32)2.0) != a || (b * 2.0) != a || (b * 2) != a) { return false; }
+        if ((a / (float32)2.0) != b || (a / 2.0) != b || (a / 2) != b) { return false; }
+        if (!a.equals(new Vector4(4, 6, 8, 10)) || !(a == new Vector4(4, 6, 8, 10)) || !(a != b)) { return false; }
+        if (b.negated() != new Vector4(-2, -3, -4, -5)) { return false; }
+        if (a.dot(b) != (float32)108.0) { return false; }
+        Vector4 u = new Vector4(1, 2, 2, 0);
+        if (u.length_squared() != (float32)9.0) { return false; }
+        if (u.length() < (float32)2.99 || u.length() > (float32)3.01) { return false; }
+        if (u.normalized().length() < (float32)0.99 || Vector4::ZERO.normalized() != Vector4::ZERO) { return false; }
+        if (Vector4::ZERO.distance_to(u) < (float32)2.99) { return false; }
+        if (Vector4::ZERO.lerp(new Vector4(2, 4, 6, 8), (float32)0.5) != new Vector4(1, 2, 3, 4)) { return false; }
+        return true;
+    }
+
+    public static bool test_matrix() {
+        Matrix z = new Matrix();
+        if (z.m0 != (float32)0.0 || z.m15 != (float32)0.0) { return false; }
+        Matrix id = Matrix::identity();
+        if (id.m0 != (float32)1.0 || id.m5 != (float32)1.0 || id.m10 != (float32)1.0 || id.m15 != (float32)1.0) {
+            return false;
+        }
+        Matrix m2 = id + id;
+        if (m2.m0 != (float32)2.0 || (m2 - id) != id) { return false; }
+        if ((id * (float32)2.0) != m2 || (id * 2.0) != m2 || (id * 2) != m2) { return false; }
+        if ((id * id) != id || !id.equals(Matrix::identity()) || !(m2 != id)) { return false; }
+        return true;
+    }
+
+    public static bool test_color() {
+        Color c0 = new Color();
+        if (c0.r != (uint8)0 || c0.a != (uint8)0) { return false; }
+        Color cu = new Color((uint8)10, (uint8)20, (uint8)30, (uint8)40);
+        Color ci3 = new Color(10, 20, 30);
+        Color ci4 = new Color(10, 20, 30, 40);
+        if (cu != ci4 || ci3.a != (uint8)255) { return false; }
+
+        Color hex = Color::from_hex((int32)0xFF0000FF);
+        if (hex.r != (uint8)255 || hex.g != (uint8)0 || hex.b != (uint8)0 || hex.a != (uint8)255) {
+            return false;
+        }
+        Color rgb = Color::from_rgb(0x123456);
+        if (rgb.r != (uint8)0x12 || rgb.g != (uint8)0x34 || rgb.b != (uint8)0x56 || rgb.a != (uint8)255) {
+            return false;
+        }
+        if (ci3.with_alpha(128).a != (uint8)128) { return false; }
+        if (ci3.with_alpha((float32)0.5).a < (uint8)127) { return false; }
+        if (ci3.with_alpha(0.5).a < (uint8)127) { return false; }
+        if (!cu.equals(ci4) || !(cu == ci4) || !(cu != ci3)) { return false; }
+
+        // All 26 Color presets
+        if (Color::LIGHTGRAY.a != (uint8)255 || Color::GRAY.a != (uint8)255 || Color::DARKGRAY.a != (uint8)255
+            || Color::YELLOW.a != (uint8)255 || Color::GOLD.a != (uint8)255 || Color::ORANGE.a != (uint8)255
+            || Color::PINK.a != (uint8)255 || Color::RED.a != (uint8)255 || Color::MAROON.a != (uint8)255
+            || Color::GREEN.a != (uint8)255 || Color::LIME.a != (uint8)255 || Color::DARKGREEN.a != (uint8)255
+            || Color::SKYBLUE.a != (uint8)255 || Color::BLUE.a != (uint8)255 || Color::DARKBLUE.a != (uint8)255
+            || Color::PURPLE.a != (uint8)255 || Color::VIOLET.a != (uint8)255 || Color::DARKPURPLE.a != (uint8)255
+            || Color::BEIGE.a != (uint8)255 || Color::BROWN.a != (uint8)255 || Color::DARKBROWN.a != (uint8)255
+            || Color::WHITE.a != (uint8)255 || Color::BLACK.a != (uint8)255 || Color::BLANK.a != (uint8)0
+            || Color::MAGENTA.a != (uint8)255 || Color::RAYWHITE.a != (uint8)255) {
+            return false;
+        }
+        return true;
+    }
+
+    public static bool test_rectangle() {
+        Rectangle r0 = new Rectangle();
+        Rectangle rf32 = new Rectangle((float32)10.0, (float32)20.0, (float32)100.0, (float32)50.0);
+        Rectangle rf64 = new Rectangle(10.0, 20.0, 100.0, 50.0);
+        Rectangle ri32 = new Rectangle(10, 20, 100, 50);
+        Rectangle rvec = new Rectangle(new Vector2(10, 20), new Vector2(100, 50));
+        if (r0.width != (float32)0.0 || rf32 != rf64 || rf32 != ri32 || rf32 != rvec) {
+            return false;
+        }
+        if (rf32.position() != new Vector2(10, 20) || rf32.size() != new Vector2(100, 50)) {
+            return false;
+        }
+        if (rf32.center() != new Vector2(60, 45) || rf32.right() != (float32)110.0 || rf32.bottom() != (float32)70.0) {
+            return false;
+        }
+        if (!rf32.contains(new Vector2(50, 40)) || !rf32.contains((float32)50.0, (float32)40.0)) {
+            return false;
+        }
+        if (rf32.contains((float32)200.0, (float32)40.0) || !rf32.overlaps(new Rectangle(90, 30, 40, 40))) {
+            return false;
+        }
+        if (!rf32.equals(ri32) || !(rf32 != r0)) {
+            return false;
+        }
+        return true;
+    }
+
+    public static bool test_other_structs() {
+        Image img0 = new Image();
+        Image img1 = new Image((uint64)0, 16, 16, 1, PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        if (img0.width != 0 || img1.width != 16) { return false; }
+
+        Texture tex0 = new Texture();
+        Texture tex1 = new Texture((uint32)0, 32, 32, 1, PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        if (tex0.width != 0 || tex1.height != 32) { return false; }
+
+        RenderTexture rt0 = new RenderTexture();
+        RenderTexture rt1 = new RenderTexture((uint32)0, tex1, tex0);
+        if (rt0.id != (uint32)0 || rt1.texture.width != 32) { return false; }
+
+        NPatchInfo np0 = new NPatchInfo();
+        NPatchInfo np1 = new NPatchInfo(new Rectangle(0, 0, 16, 16), 2, 2, 2, 2, NPatchLayout::NPATCH_NINE_PATCH);
+        if (np0.left != 0 || np1.left != 2) { return false; }
+
+        GlyphInfo gi0 = new GlyphInfo();
+        GlyphInfo gi1 = new GlyphInfo(65, 1, 2, 10, img0);
+        if (gi0.value != 0 || gi1.value != 65) { return false; }
+
+        Font f0 = new Font();
+        Font f1 = new Font(16, 95, 4, tex0, (uint64)0, (uint64)0);
+        if (f0.baseSize != 0 || f1.baseSize != 16) { return false; }
+
+        Camera3D c3d0 = new Camera3D();
+        Camera3D c3d1 = new Camera3D(new Vector3(0, 5, 10), Vector3::ZERO, Vector3::UNIT_Y, (float32)45.0, CameraProjection::CAMERA_PERSPECTIVE);
+        if (c3d0.fovy != (float32)45.0 || c3d1.fovy != (float32)45.0) { return false; }
+
+        Camera2D c2d0 = new Camera2D();
+        Camera2D c2d1 = new Camera2D(Vector2::ZERO, Vector2::ZERO, (float32)0.0, (float32)1.0);
+        if (c2d0.zoom != (float32)1.0 || c2d1.zoom != (float32)1.0) { return false; }
+
+        Mesh mesh0 = new Mesh();
+        Shader sh0 = new Shader();
+        Shader sh1 = new Shader((uint32)0, (uint64)0);
+        MaterialMap mm0 = new MaterialMap();
+        MaterialMap mm1 = new MaterialMap(tex0, Color::WHITE, (float32)1.0);
+        Material mat0 = new Material();
+        if (mesh0.vertexCount != 0 || sh0.id != (uint32)0 || sh1.id != (uint32)0 || mm0.value != (float32)0.0 || mm1.value != (float32)1.0 || mat0.maps != (uint64)0) {
+            return false;
+        }
+
+        Transform tr0 = new Transform();
+        Transform tr1 = new Transform(Vector3::ZERO, Vector4::IDENTITY, Vector3::ONE);
+        BoneInfo bi0 = new BoneInfo();
+        ModelSkeleton sk0 = new ModelSkeleton();
+        ModelSkeleton sk1 = new ModelSkeleton((uint32)0, (uint64)0, (uint64)0);
+        Model mod0 = new Model();
+        ModelAnimation ma0 = new ModelAnimation();
+        if (tr0.scale.x != (float32)1.0 || tr1.scale.x != (float32)1.0 || bi0.parent != 0 || sk0.boneCount != (uint32)0 || sk1.boneCount != (uint32)0 || mod0.meshCount != 0 || ma0.keyframeCount != 0) {
+            return false;
+        }
+
+        Ray ray0 = new Ray();
+        Ray ray1 = new Ray(Vector3::ZERO, Vector3::UNIT_Z);
+        RayCollision rc0 = new RayCollision();
+        RayCollision rc1 = new RayCollision(true, (float32)5.0, Vector3::ZERO, Vector3::UNIT_Y);
+        BoundingBox bb0 = new BoundingBox();
+        BoundingBox bb1 = new BoundingBox(new Vector3(-1, -1, -1), new Vector3(1, 1, 1));
+        if (ray0.direction.z != (float32)0.0 || ray1.direction.z != (float32)1.0 || rc0.hit || !rc1.hit || bb0.min.x != (float32)0.0 || bb1.max.x != (float32)1.0) {
+            return false;
+        }
+
+        Wave w0 = new Wave();
+        Wave w1 = new Wave((uint32)0, (uint32)44100, (uint32)16, (uint32)1, (uint64)0);
+        AudioStream as0 = new AudioStream();
+        AudioStream as1 = new AudioStream((uint64)0, (uint64)0, (uint32)44100, (uint32)16, (uint32)2);
+        Sound snd0 = new Sound();
+        Sound snd1 = new Sound(as1, (uint32)0);
+        Music mus0 = new Music();
+        Music mus1 = new Music(as1, (uint32)0, false, 0, (uint64)0);
+        if (w0.sampleRate != (uint32)0 || w1.sampleRate != (uint32)44100 || as0.channels != (uint32)0 || snd0.frameCount != (uint32)0 || snd1.stream.channels != (uint32)2 || mus0.looping || mus1.stream.sampleRate != (uint32)44100) {
+            return false;
+        }
+
+        VrDeviceInfo vr0 = new VrDeviceInfo();
+        VrStereoConfig vrs0 = new VrStereoConfig();
+        FilePathList fpl0 = new FilePathList();
+        FilePathList fpl1 = new FilePathList((uint32)0, (uint64)0);
+        AutomationEvent ae0 = new AutomationEvent();
+        AutomationEventList ael0 = new AutomationEventList();
+        AutomationEventList ael1 = new AutomationEventList((uint32)0, (uint32)0, (uint64)0);
+        rlVertexBuffer vb0 = new rlVertexBuffer();
+        rlDrawCall dc0 = new rlDrawCall();
+        rlDrawCall dc1 = new rlDrawCall(RL_TRIANGLES, 3, 0, (uint32)0);
+        rlRenderBatch rb0 = new rlRenderBatch();
+        rlRenderBatch rb1 = new rlRenderBatch(1, 0, (uint64)0, (uint64)0, 0, (float32)0.0);
+        float3 f3 = new float3();
+        float16 f16 = new float16();
+        if (vr0.hResolution != 0 || vrs0.scaleIn[0] != (float32)0.0 || fpl0.count != (uint32)0 || fpl1.count != (uint32)0
+            || ae0.frame != (uint32)0 || ael0.count != (uint32)0 || ael1.count != (uint32)0
+            || vb0.elementCount != 0 || dc0.mode != 0 || dc1.vertexCount != 3
+            || rb0.bufferCount != 0 || rb1.bufferCount != 1 || f3.v[0] != (float32)0.0 || f16.v[0] != (float32)0.0) {
+            return false;
+        }
+        return true;
+    }
+}

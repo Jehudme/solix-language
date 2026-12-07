@@ -191,7 +191,7 @@ fn test_arc_early_return_break_continue_and_nested_scopes() {
 #[test]
 fn test_arc_exception_unwinding_mid_ctor_mid_array_and_nested_rethrow() {
     let source = r#"
-        class FaultError {
+        class FaultError extends Exception {
             public string detail;
             public FaultError(string detail_msg) {
                 this.detail = detail_msg;

@@ -33,6 +33,8 @@ pub struct RegisterAllocator {
     free_registers: BTreeSet<u16>,
     /// Peak register count required by this frame (`max(register_index) + 1`).
     peak_count: u16,
+    /// Chronological log of local variable register allocations for try-block unwind tracking.
+    local_alloc_history: Vec<u16>,
 }
 
 impl RegisterAllocator {
@@ -45,6 +47,7 @@ impl RegisterAllocator {
             next_register: param_count,
             free_registers: BTreeSet::new(),
             peak_count: param_count,
+            local_alloc_history: Vec::new(),
         };
         allocator.scopes.reserve(8);
         allocator
@@ -104,12 +107,25 @@ impl RegisterAllocator {
         }
     }
 
+    /// Returns the current length of the local allocation history log.
+    #[must_use]
+    pub fn local_alloc_history_len(&self) -> usize {
+        self.local_alloc_history.len()
+    }
+
+    /// Returns the slice of local registers allocated since `mark`.
+    #[must_use]
+    pub fn local_alloc_history_since(&self, mark: usize) -> &[u16] {
+        self.local_alloc_history.get(mark..).unwrap_or(&[])
+    }
+
     /// Allocates a register for a local variable in the current scope.
     ///
     /// # Errors
     /// Returns `EmissionError::RegisterOverflow` if register capacity is exceeded.
     pub fn alloc_local(&mut self, name: impl Into<String>) -> Result<u16, EmissionError> {
         let reg = self.take_register()?;
+        self.local_alloc_history.push(reg);
         let var_name = name.into();
         if let Some(current_scope) = self.scopes.last_mut() {
             current_scope.bindings.insert(var_name, reg);

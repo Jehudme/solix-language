@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/doc.rs`](../../../../crates/solix-toolchain/src/commands/doc.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-04` |
+| **Last Verified** | `2026-12-06` |
 
 ## Summary
 
@@ -35,9 +35,9 @@ Positional arguments:
 
 ## Behavioral Workflow
 
-1. **Source Root Resolution:** Inspects `[PATH]` for `manifest.yaml` (or `manifest.toml`). If found, resolves `--profile` (defaulting to `release`, then `default`) to read its `sources` directories; otherwise scans `<PATH>/src` if present, or `<PATH>` directly. Recursive collection skips hidden directories (`.git`, etc.), `target`, and `build`.
-2. **Resilient Extraction:** Runs the lexer and resilient parser (`parse_context_resilient`) over all discovered `.slx` files so syntax errors in one file do not block documentation generation for sibling declarations. Extracts doc comments and `@param`, `@return`, `@throws`, and `@deprecated` tags across classes, interfaces, enums, and top-level functions.
-3. **Rendering & Exit Codes:** Writes either a self-contained HTML site (`index.html`, per-type pages, stylesheets, client-side search) or Markdown (`README.md` + `<package>_<Type>.md` pages) into `--output`, optionally opening `index.html` when `--open` is passed with HTML output. Exits `0` on success, or non-zero with `[E0303]` (zero `.slx` files found) or `[E0302]` (filesystem write failure).
+1. **Source Root Resolution:** Inspects `[PATH]` for `manifest.yaml` (or `manifest.toml`, or accepts a direct path to a manifest file). If found, resolves `--profile` (defaulting to `release`, then `default`) to read its `sources` files and directories; otherwise scans `<PATH>/src` if present, or `<PATH>` directly. Recursive collection skips hidden directories (`.git`, etc.), `target`, and `build`, and guards against circular symlinks via canonical directory tracking.
+2. **Resilient Extraction:** Runs the lexer and resilient parser (`parse_context_resilient`) over all discovered `.slx` files so syntax errors in one file do not block documentation generation for sibling declarations. Extracts doc comments (preserving multi-line `/** ... */` line order) and `@param`, `@return`, `@throws`, and `@deprecated` tags across classes, interfaces, enums, generic types, operators, destructors, and top-level functions (with collision-free disambiguated filenames for overloaded functions).
+3. **Rendering & Exit Codes:** Writes either a self-contained HTML site (`index.html`, per-type pages, stylesheets, client-side search) or Markdown (`README.md` + `<package>_<Type>.md` pages) into `--output`, optionally opening `index.html` when `--open` is passed with HTML output. Exits `0` on success, or non-zero with `[E0353]` (zero `.slx` files found) or `[E0352]` (filesystem write failure).
 
 ## Usage Examples
 

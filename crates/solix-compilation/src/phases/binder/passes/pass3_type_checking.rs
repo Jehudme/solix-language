@@ -167,6 +167,7 @@ pub struct TypeCheckingVisitor<'ctx> {
     pub current_class: Option<SymbolId>,
     pub current_class_generic_names: std::collections::HashSet<String>,
     pub current_method_generic_names: std::collections::HashSet<String>,
+    pub current_generic_bounds: HashMap<String, Vec<Type>>,
     pub current_method_return_type: Option<Type>,
     pub is_static_method: bool,
     pub is_inside_destructor: bool,
@@ -273,6 +274,37 @@ fn get_qualified_member_path(expression: &Expression, source_text: &str) -> Opti
 }
 
 impl<'ctx> TypeCheckingVisitor<'ctx> {
+    fn resolve_inherited_operator_return_type(
+        &self,
+        class_name: &str,
+        operator_name: &str,
+    ) -> Option<Type> {
+        let mut current_class_id = self
+            .symbol_table
+            .resolve_symbol(self.source_id, class_name)?;
+        let mut visited = HashSet::new();
+        while let Some(class_entry) = self.symbol_table.get_symbol(current_class_id) {
+            if !visited.insert(current_class_id) {
+                break;
+            }
+            for &child_id in &class_entry.members {
+                if let Some(child_entry) = self.symbol_table.get_symbol(child_id)
+                    && child_entry.name == operator_name
+                    && let Type::FunctionPointer {
+                        ref return_type, ..
+                    } = child_entry.symbol_type
+                {
+                    return Some(*return_type.clone());
+                }
+            }
+            match class_entry.parent_symbol {
+                Some(parent_id) => current_class_id = parent_id,
+                None => break,
+            }
+        }
+        None
+    }
+
     fn is_read_only_symbol(&self, symbol_entry: &SymbolEntry) -> bool {
         if self.symbol_table.scope_stack.iter().any(|lexical_scope| {
             lexical_scope
@@ -352,7 +384,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
         {
             return target_type.clone();
         }
-        let evaluated_type = match expression {
+        let mut evaluated_type = match expression {
             Expression::Lambda {
                 captures,
                 parameters,
@@ -364,6 +396,18 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             }
             _ => self.evaluate_expression_type_internal(expression),
         };
+        if let Some(target_type) = expected_type {
+            let mut unbound_generics = Vec::new();
+            Self::collect_generic_params(&evaluated_type, &mut unbound_generics);
+            if !unbound_generics.is_empty() {
+                let mut substitutions = HashMap::new();
+                if Self::deduce_template_argument(&evaluated_type, target_type, &mut substitutions)
+                    && !substitutions.is_empty()
+                {
+                    evaluated_type = Self::substitute_type(&evaluated_type, &substitutions);
+                }
+            }
+        }
         self.node_types.insert(span, evaluated_type.clone());
         evaluated_type
     }
@@ -556,14 +600,26 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 type_arguments: Vec::new(),
                             }
                         } else if left_type.is_numeric() && right_type.is_numeric() {
-                            if left_type == Type::Primitive(PrimitiveKind::Float64)
+                            let float32_ty = Type::Primitive(PrimitiveKind::Float32);
+                            let left_is_float_compat_literal =
+                                is_literal_compatible_with_type(left, &float32_ty);
+                            let right_is_float_compat_literal =
+                                is_literal_compatible_with_type(right, &float32_ty);
+                            if (left_type == float32_ty && right_is_float_compat_literal)
+                                || (right_type == float32_ty && left_is_float_compat_literal)
+                            {
+                                if left_type == float32_ty {
+                                    coerce_literal_node_type(self.node_types, right, &float32_ty);
+                                } else {
+                                    coerce_literal_node_type(self.node_types, left, &float32_ty);
+                                }
+                                float32_ty
+                            } else if left_type == Type::Primitive(PrimitiveKind::Float64)
                                 || right_type == Type::Primitive(PrimitiveKind::Float64)
                             {
                                 Type::Primitive(PrimitiveKind::Float64)
-                            } else if left_type == Type::Primitive(PrimitiveKind::Float32)
-                                || right_type == Type::Primitive(PrimitiveKind::Float32)
-                            {
-                                Type::Primitive(PrimitiveKind::Float32)
+                            } else if left_type == float32_ty || right_type == float32_ty {
+                                float32_ty
                             } else if left_type == Type::Primitive(PrimitiveKind::Int64)
                                 || right_type == Type::Primitive(PrimitiveKind::Int64)
                             {
@@ -635,7 +691,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 }
                             );
 
-                        // Check if left class implements operator == or !=
+                        // Check if left class (or superclass) implements operator == or !=
                         if !is_null_comparison
                             && let Type::Class {
                                 ref symbol_name,
@@ -676,7 +732,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     | TokenKind::OperatorLessEqual
                     | TokenKind::OperatorGreaterThan
                     | TokenKind::OperatorGreaterEqual => {
-                        // Check if left class implements operator <, <=, >, or >=
+                        // Check if left class (or superclass) implements operator <, <=, >, or >=
                         if let Type::Class {
                             ref symbol_name,
                             ref type_arguments,
@@ -984,6 +1040,20 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                             || symbol_name == "std::string" =>
                     {
                         Type::Primitive(PrimitiveKind::Char)
+                    }
+                    Type::Class { symbol_name, .. } => {
+                        let op_name = solix_common::op_member_name("[]");
+                        if let Some(ret_type) =
+                            self.resolve_inherited_operator_return_type(&symbol_name, &op_name)
+                        {
+                            ret_type
+                        } else {
+                            self.errors.push(BindingError::NonIndexableType {
+                                found: symbol_name,
+                                span: span.to_source_span(),
+                            });
+                            Type::Error
+                        }
                     }
                     _ => {
                         self.errors.push(BindingError::NonIndexableType {
@@ -1316,16 +1386,59 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         });
                         return Type::Error;
                     }
-                    let obj_type = self
+                    let raw_obj_type = self
                         .node_types
                         .get(&object.span())
                         .cloned()
                         .unwrap_or(Type::Primitive(PrimitiveKind::Void));
+                    let obj_type = match &raw_obj_type {
+                        Type::GenericParameter { name, .. } | Type::Unresolved(name) => self
+                            .current_generic_bounds
+                            .get(name)
+                            .and_then(|bounds| bounds.first().cloned())
+                            .unwrap_or(raw_obj_type),
+                        _ => raw_obj_type,
+                    };
                     if let Type::Class {
                         ref symbol_name,
                         ref type_arguments,
                     } = obj_type
                     {
+                        if type_arguments.is_empty() && !generic_arguments.is_empty() && {
+                            let clean_name = symbol_name.replace("::", ".");
+                            let short_name = symbol_name.rsplit("::").next().unwrap_or(symbol_name);
+                            self.blueprint_registry
+                                .blueprints
+                                .get(symbol_name)
+                                .or_else(|| self.blueprint_registry.blueprints.get(&clean_name))
+                                .or_else(|| self.blueprint_registry.blueprints.get(short_name))
+                                .is_some_and(|blueprint| {
+                                    blueprint.parameter_names.len() == generic_arguments.len()
+                                })
+                        } {
+                            let resolved_args: Vec<Type> = generic_arguments
+                                .iter()
+                                .map(|arg| {
+                                    resolve_type_annotation(
+                                        self.source_id,
+                                        self.source_text,
+                                        arg,
+                                        self.symbol_table,
+                                    )
+                                })
+                                .collect();
+                            if let Err(errors) = self.blueprint_registry.monomorphize_class(
+                                symbol_name,
+                                &resolved_args,
+                                self.symbol_table,
+                                self.layouts,
+                                self.source_texts,
+                                self.next_vtable_id,
+                            ) {
+                                self.errors.extend(errors);
+                            }
+                        }
+
                         let mut class_substitutions = HashMap::new();
                         if !type_arguments.is_empty() {
                             let clean_name = symbol_name.replace("::", ".");
@@ -1382,6 +1495,12 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 if !visited_class_identifiers.insert(current_class_id) {
                                     break;
                                 }
+                                let mut matched_candidates: Vec<(
+                                    SymbolId,
+                                    Vec<Type>,
+                                    Type,
+                                    usize,
+                                )> = Vec::new();
                                 for child_id in member_ids {
                                     let Some((child_name, child_type)) =
                                         self.symbol_table.get_symbol(child_id).map(|entry| {
@@ -1396,7 +1515,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                             ref return_type,
                                         } = child_type
                                     {
-                                        let effective_params: Vec<Type> =
+                                        let mut effective_params: Vec<Type> =
                                             if class_substitutions.is_empty() {
                                                 parameter_types.clone()
                                             } else {
@@ -1415,6 +1534,38 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                         } else {
                                             Self::substitute_type(return_type, &class_substitutions)
                                         };
+                                        if !generic_arguments.is_empty() && has_lambda_arg {
+                                            let mut method_generics = Vec::new();
+                                            for param_type in &effective_params {
+                                                Self::collect_generic_params(
+                                                    param_type,
+                                                    &mut method_generics,
+                                                );
+                                            }
+                                            Self::collect_generic_params(
+                                                &effective_return,
+                                                &mut method_generics,
+                                            );
+                                            let mut method_subs = HashMap::new();
+                                            for (param_name, arg_annot) in
+                                                method_generics.iter().zip(generic_arguments.iter())
+                                            {
+                                                let resolved_arg = self.resolve_type(arg_annot);
+                                                method_subs
+                                                    .insert(param_name.clone(), resolved_arg);
+                                            }
+                                            if !method_subs.is_empty() {
+                                                effective_params = effective_params
+                                                    .iter()
+                                                    .map(|param_type| {
+                                                        Self::substitute_type(
+                                                            param_type,
+                                                            &method_subs,
+                                                        )
+                                                    })
+                                                    .collect();
+                                            }
+                                        }
                                         if has_lambda_arg
                                             && effective_params.len() == arguments.len()
                                         {
@@ -1441,27 +1592,63 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                             &evaluated_arg_types,
                                             arguments,
                                         ) {
-                                            for (expected_param, argument_expr) in
-                                                effective_params.iter().zip(arguments.iter())
-                                            {
-                                                if is_literal_compatible_with_type(
-                                                    argument_expr,
-                                                    expected_param,
-                                                ) {
-                                                    coerce_literal_node_type(
-                                                        self.node_types,
-                                                        argument_expr,
-                                                        expected_param,
-                                                    );
-                                                }
-                                            }
-                                            found_method = Some((child_id, matched_return));
-                                            break;
+                                            let exact_count = effective_params
+                                                .iter()
+                                                .zip(&evaluated_arg_types)
+                                                .filter(|(expected, actual)| expected == actual)
+                                                .count();
+                                            matched_candidates.push((
+                                                child_id,
+                                                effective_params,
+                                                matched_return,
+                                                exact_count,
+                                            ));
                                         }
                                     }
                                 }
-                                if found_method.is_some() {
-                                    break;
+                                if !matched_candidates.is_empty() {
+                                    let best_exact = matched_candidates
+                                        .iter()
+                                        .map(|(_, _, _, exact_count)| *exact_count)
+                                        .max()
+                                        .unwrap_or(0);
+                                    let mut best_candidates: Vec<_> = matched_candidates
+                                        .into_iter()
+                                        .filter(|(_, _, _, exact_count)| *exact_count == best_exact)
+                                        .collect();
+                                    if best_candidates.len() > 1 {
+                                        let arg_str = evaluated_arg_types
+                                            .iter()
+                                            .map(|arg_type| arg_type.to_string())
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        self.errors.push(BindingError::OverloadAmbiguity {
+                                            method_name: format!("{symbol_name}.{member_name}"),
+                                            argument_types: arg_str,
+                                            span: member_span.to_source_span(),
+                                        });
+                                        return Type::Error;
+                                    }
+                                    if let Some((child_id, effective_params, matched_return, _)) =
+                                        best_candidates.pop()
+                                    {
+                                        for (expected_param, argument_expr) in
+                                            effective_params.iter().zip(arguments.iter())
+                                        {
+                                            if is_literal_compatible_with_type(
+                                                argument_expr,
+                                                expected_param,
+                                            ) {
+                                                coerce_literal_node_type(
+                                                    self.node_types,
+                                                    argument_expr,
+                                                    expected_param,
+                                                );
+                                            }
+                                        }
+                                        found_method = Some((child_id, matched_return));
+                                        break;
+                                    }
                                 }
                                 current_class_id = match parent_sym {
                                     Some(parent) => parent,
@@ -1758,6 +1945,27 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     }
                 }
 
+                let is_non_callable = match &callee_type {
+                    Type::Primitive(_)
+                    | Type::Array { .. }
+                    | Type::Tuple(_)
+                    | Type::Enum { .. }
+                    | Type::Interface { .. }
+                    | Type::Null => true,
+                    Type::Class { symbol_name, .. } => self
+                        .symbol_table
+                        .resolve_symbol(self.source_id, symbol_name)
+                        .and_then(|sym_id| self.symbol_table.get_symbol(sym_id))
+                        .is_some_and(|entry| matches!(entry.symbol_type, Type::Class { .. })),
+                    _ => false,
+                };
+                if is_non_callable {
+                    self.errors.push(BindingError::NonCallableType {
+                        found: callee_type.to_string(),
+                        span: callee.span().to_source_span(),
+                    });
+                    return Type::Error;
+                }
                 Type::Primitive(PrimitiveKind::Void)
             }
             Expression::NewInstance {
@@ -1862,6 +2070,12 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                                 argument_expr,
                                                 expected_param,
                                             )
+                                            || (matches!(actual_arg, Type::Null)
+                                                && matches!(
+                                                    expected_param,
+                                                    Type::Unresolved(_)
+                                                        | Type::GenericParameter { .. }
+                                                ))
                                     })
                                 {
                                     for (expected_param, argument_expr) in
@@ -2048,24 +2262,90 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 let src_type = self.evaluate_expression_type(expression);
                 let tgt_type = self.resolve_type(target_type);
 
-                if let (
-                    Type::Class {
-                        symbol_name: src_cls,
-                        ..
-                    },
-                    Type::Class {
-                        symbol_name: tgt_cls,
-                        ..
-                    },
-                ) = (&src_type, &tgt_type)
-                    && !self.check_is_subtype(src_cls, tgt_cls)
-                    && !self.check_is_subtype(tgt_cls, src_cls)
+                let src_unwrapped = src_type.unwrap_alias();
+                let tgt_unwrapped = tgt_type.unwrap_alias();
+                let is_deferred_type = |ty: &Type| {
+                    matches!(
+                        ty,
+                        Type::GenericParameter { .. }
+                            | Type::Unresolved(_)
+                            | Type::Error
+                            | Type::Primitive(PrimitiveKind::TuplePrimitive)
+                    )
+                };
+                let is_numeric_or_char = |ty: &Type| {
+                    matches!(
+                        ty,
+                        Type::Primitive(
+                            PrimitiveKind::Int8
+                                | PrimitiveKind::Int16
+                                | PrimitiveKind::Int32
+                                | PrimitiveKind::Int64
+                                | PrimitiveKind::UInt8
+                                | PrimitiveKind::UInt16
+                                | PrimitiveKind::UInt32
+                                | PrimitiveKind::UInt64
+                                | PrimitiveKind::Float32
+                                | PrimitiveKind::Float64
+                                | PrimitiveKind::Char
+                        )
+                    )
+                };
+
+                let is_tuple_element_cast =
+                    if let Expression::ArrayAccess { array, .. } = &**expression {
+                        matches!(
+                            self.node_types.get(&array.span()),
+                            Some(Type::Tuple(_) | Type::Primitive(PrimitiveKind::TuplePrimitive))
+                        )
+                    } else {
+                        false
+                    };
+
+                if !is_tuple_element_cast
+                    && !is_deferred_type(src_unwrapped)
+                    && !is_deferred_type(tgt_unwrapped)
                 {
-                    self.errors.push(BindingError::InvalidCastType {
-                        source_type: src_cls.clone(),
-                        target_type: tgt_cls.clone(),
-                        span: span.to_source_span(),
-                    });
+                    let cast_allowed = match (src_unwrapped, tgt_unwrapped) {
+                        (
+                            Type::Class {
+                                symbol_name: src_cls,
+                                ..
+                            },
+                            Type::Class {
+                                symbol_name: tgt_cls,
+                                ..
+                            },
+                        ) => {
+                            self.check_is_subtype(src_cls, tgt_cls)
+                                || self.check_is_subtype(tgt_cls, src_cls)
+                        }
+                        (
+                            Type::Class { .. } | Type::Interface { .. },
+                            Type::Class { .. } | Type::Interface { .. },
+                        ) => true,
+                        (Type::Null, tgt) if tgt.is_reference_type() => true,
+                        (Type::Tuple(_), _) => true,
+                        (Type::Enum { .. }, tgt)
+                            if tgt.is_signed_integer() || tgt.is_unsigned_integer() =>
+                        {
+                            true
+                        }
+                        (src, tgt) if is_numeric_or_char(src) && is_numeric_or_char(tgt) => true,
+                        (
+                            Type::Primitive(PrimitiveKind::Bool),
+                            Type::Primitive(PrimitiveKind::Bool),
+                        ) => true,
+                        (src, tgt) if src == tgt => true,
+                        _ => false,
+                    };
+                    if !cast_allowed {
+                        self.errors.push(BindingError::InvalidCastType {
+                            source_type: src_type.to_string(),
+                            target_type: tgt_type.to_string(),
+                            span: span.to_source_span(),
+                        });
+                    }
                 }
                 tgt_type
             }
@@ -2167,7 +2447,19 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 }
                 Type::Primitive(PrimitiveKind::Int32)
             }
-            Expression::Default { target_type, .. } => self.resolve_type(target_type),
+            Expression::Default { target_type, .. } => {
+                let resolved_type = self.resolve_type(target_type);
+                if let Some(unresolved_name) = resolved_type.first_unresolved_name()
+                    && !self.current_class_generic_names.contains(unresolved_name)
+                    && !self.current_method_generic_names.contains(unresolved_name)
+                {
+                    self.errors.push(BindingError::UnknownTypeInDeclaration {
+                        type_name: unresolved_name.to_string(),
+                        span: target_type.span().to_source_span(),
+                    });
+                }
+                resolved_type
+            }
             Expression::Lambda {
                 captures,
                 parameters,
@@ -2802,9 +3094,13 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     type_arguments: concrete_type_arguments,
                 } = concrete_type
                 {
-                    if pattern_symbol_name.replace('.', "::")
-                        != concrete_symbol_name.replace('.', "::")
-                        || pattern_type_arguments.len() != concrete_type_arguments.len()
+                    let pattern_norm = pattern_symbol_name.replace('.', "::");
+                    let concrete_norm = concrete_symbol_name.replace('.', "::");
+                    let names_match = pattern_norm == concrete_norm
+                        || ((!pattern_norm.contains("::") || !concrete_norm.contains("::"))
+                            && pattern_norm.rsplit("::").next()
+                                == concrete_norm.rsplit("::").next());
+                    if !names_match || pattern_type_arguments.len() != concrete_type_arguments.len()
                     {
                         return false;
                     }
@@ -2833,9 +3129,13 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     type_arguments: concrete_type_arguments,
                 } = concrete_type
                 {
-                    if pattern_symbol_name.replace('.', "::")
-                        != concrete_symbol_name.replace('.', "::")
-                        || pattern_type_arguments.len() != concrete_type_arguments.len()
+                    let pattern_norm = pattern_symbol_name.replace('.', "::");
+                    let concrete_norm = concrete_symbol_name.replace('.', "::");
+                    let names_match = pattern_norm == concrete_norm
+                        || ((!pattern_norm.contains("::") || !concrete_norm.contains("::"))
+                            && pattern_norm.rsplit("::").next()
+                                == concrete_norm.rsplit("::").next());
+                    if !names_match || pattern_type_arguments.len() != concrete_type_arguments.len()
                     {
                         return false;
                     }
@@ -3196,12 +3496,28 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         };
 
         let previous_active_package = self.symbol_table.active_package.clone();
-        if !effective_package.is_empty() {
+        let resolved_pkg = node
+            .resolved_symbol_id
+            .and_then(|sym_id| self.symbol_table.get_symbol(SymbolId(sym_id)))
+            .and_then(|sym_entry| {
+                let base_fqn = sym_entry
+                    .fully_qualified_name
+                    .split('<')
+                    .next()
+                    .unwrap_or(&sym_entry.fully_qualified_name);
+                base_fqn
+                    .rsplit_once("::")
+                    .map(|(pkg_part, _)| pkg_part.to_string())
+            });
+        if let Some(pkg) = resolved_pkg {
+            self.symbol_table.active_package = Some(pkg);
+        } else if !effective_package.is_empty() {
             self.symbol_table.active_package = Some(effective_package);
         }
 
         let previous_class = self.current_class;
         let previous_generic_names = self.current_class_generic_names.clone();
+        let previous_generic_bounds = self.current_generic_bounds.clone();
         self.current_class = node
             .resolved_symbol_id
             .map(SymbolId)
@@ -3213,12 +3529,53 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             .filter_map(|param| {
                 let span = param.name_span;
                 if span.end as usize <= self.source_text.len() {
-                    Some(self.source_text[span.start as usize..span.end as usize].to_string())
+                    let name = self.source_text[span.start as usize..span.end as usize].to_string();
+                    if !param.bounds.is_empty() {
+                        let resolved_bounds: Vec<Type> = param
+                            .bounds
+                            .iter()
+                            .map(|bound_annot| {
+                                resolve_type_annotation(
+                                    self.source_id,
+                                    self.source_text,
+                                    bound_annot,
+                                    self.symbol_table,
+                                )
+                            })
+                            .collect();
+                        self.current_generic_bounds
+                            .insert(name.clone(), resolved_bounds);
+                    }
+                    Some(name)
                 } else {
                     None
                 }
             })
             .collect();
+        if self.current_class_generic_names.is_empty()
+            && let Some(class_id) = self.current_class
+            && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
+            && let Type::Class {
+                ref symbol_name,
+                ref type_arguments,
+            } = class_entry.symbol_type
+            && !type_arguments.is_empty()
+        {
+            let base_name = symbol_name.split('<').next().unwrap_or(symbol_name);
+            let clean_base = base_name.replace("::", ".");
+            let short_base = base_name.rsplit("::").next().unwrap_or(base_name);
+            if let Some(blueprint) = self
+                .blueprint_registry
+                .blueprints
+                .get(base_name)
+                .or_else(|| self.blueprint_registry.blueprints.get(&clean_base))
+                .or_else(|| self.blueprint_registry.blueprints.get(short_base))
+            {
+                for param_name in &blueprint.parameter_names {
+                    self.current_class_generic_names.insert(param_name.clone());
+                }
+            }
+        }
 
         for member in &node.members {
             match member {
@@ -3240,6 +3597,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         self.symbol_table.active_package = previous_active_package;
         self.current_class = previous_class;
         self.current_class_generic_names = previous_generic_names;
+        self.current_generic_bounds = previous_generic_bounds;
     }
 
     fn visit_interface_declaration(&mut self, node: &InterfaceDeclaration) {
@@ -3252,7 +3610,22 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         let decl_namespace = extract_namespace_path(&node.namespace_path, self.source_text);
         let effective_package = compute_effective_package(&file_package, &decl_namespace);
         let previous_active_package = self.symbol_table.active_package.clone();
-        if !effective_package.is_empty() {
+        let resolved_pkg = node
+            .resolved_symbol_id
+            .and_then(|sym_id| self.symbol_table.get_symbol(SymbolId(sym_id)))
+            .and_then(|sym_entry| {
+                let base_fqn = sym_entry
+                    .fully_qualified_name
+                    .split('<')
+                    .next()
+                    .unwrap_or(&sym_entry.fully_qualified_name);
+                base_fqn
+                    .rsplit_once("::")
+                    .map(|(pkg_part, _)| pkg_part.to_string())
+            });
+        if let Some(pkg) = resolved_pkg {
+            self.symbol_table.active_package = Some(pkg);
+        } else if !effective_package.is_empty() {
             self.symbol_table.active_package = Some(effective_package);
         }
 
@@ -3269,6 +3642,30 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 }
             })
             .collect();
+        if self.current_class_generic_names.is_empty()
+            && let Some(class_id) = self.current_class
+            && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
+            && let Type::Class {
+                ref symbol_name,
+                ref type_arguments,
+            } = class_entry.symbol_type
+            && !type_arguments.is_empty()
+        {
+            let base_name = symbol_name.split('<').next().unwrap_or(symbol_name);
+            let clean_base = base_name.replace("::", ".");
+            let short_base = base_name.rsplit("::").next().unwrap_or(base_name);
+            if let Some(blueprint) = self
+                .blueprint_registry
+                .blueprints
+                .get(base_name)
+                .or_else(|| self.blueprint_registry.blueprints.get(&clean_base))
+                .or_else(|| self.blueprint_registry.blueprints.get(short_base))
+            {
+                for param_name in &blueprint.parameter_names {
+                    self.current_class_generic_names.insert(param_name.clone());
+                }
+            }
+        }
 
         for method in &node.methods {
             self.visit_method_declaration(method);
@@ -3573,12 +3970,15 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         }
 
         if let Some(super_args) = &node.super_call_args {
-            let parent_class_id = self
-                .current_class
-                .and_then(|class_id| self.symbol_table.get_symbol(class_id))
-                .and_then(|class_entry| class_entry.parent_symbol);
+            let target_class_id = if node.is_this_delegation {
+                self.current_class
+            } else {
+                self.current_class
+                    .and_then(|class_id| self.symbol_table.get_symbol(class_id))
+                    .and_then(|class_entry| class_entry.parent_symbol)
+            };
 
-            if let Some(base_class_id) = parent_class_id {
+            if let Some(base_class_id) = target_class_id {
                 let evaluated_super_arg_types: Vec<Type> = super_args
                     .iter()
                     .map(|arg| self.evaluate_expression_type(arg))
@@ -3610,6 +4010,12 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                                                 argument_expr,
                                                 expected_param,
                                             )
+                                            || (matches!(actual_arg, Type::Null)
+                                                && matches!(
+                                                    expected_param,
+                                                    Type::Unresolved(_)
+                                                        | Type::GenericParameter { .. }
+                                                ))
                                     });
                                 if types_match {
                                     self.resolved_symbols.insert(node.span, member_id);
@@ -3635,7 +4041,9 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                     }
                 }
 
-                if !matching_ctor {
+                if !matching_ctor
+                    && !(expected_counts.is_empty() && evaluated_super_arg_types.is_empty())
+                {
                     let expected_count = expected_counts.first().copied().unwrap_or(0);
                     self.errors
                         .push(BindingError::SuperConstructorArgumentMismatch {
@@ -3648,6 +4056,32 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 self.errors.push(BindingError::InvalidSuperCall {
                     span: node.span.to_source_span(),
                 });
+            }
+        } else if let Some(base_class_id) = self
+            .current_class
+            .and_then(|class_id| self.symbol_table.get_symbol(class_id))
+            .and_then(|class_entry| class_entry.parent_symbol)
+            && let Some(base_entry) = self.symbol_table.get_symbol(base_class_id)
+        {
+            let mut expected_counts = Vec::new();
+            for &member_id in &base_entry.members {
+                if let Some(member_entry) = self.symbol_table.get_symbol(member_id)
+                    && member_entry.name == solix_common::CTOR_SYMBOL
+                    && let Type::FunctionPointer {
+                        ref parameter_types,
+                        ..
+                    } = member_entry.symbol_type
+                {
+                    expected_counts.push(parameter_types.len());
+                }
+            }
+            if !expected_counts.is_empty() && !expected_counts.contains(&0) {
+                self.errors
+                    .push(BindingError::SuperConstructorArgumentMismatch {
+                        expected: expected_counts[0],
+                        found: 0,
+                        span: node.span.to_source_span(),
+                    });
             }
         }
 
@@ -4923,6 +5357,23 @@ fn is_literal_compatible_with_type(expression: &Expression, target_type: &Type) 
             ),
             _ => false,
         },
+        (
+            Expression::Binary {
+                left,
+                operator:
+                    TokenKind::OperatorPlus
+                    | TokenKind::OperatorMinus
+                    | TokenKind::OperatorMultiply
+                    | TokenKind::OperatorDivide
+                    | TokenKind::OperatorModulo,
+                right,
+                ..
+            },
+            Type::Primitive(PrimitiveKind::Float32 | PrimitiveKind::Float64),
+        ) => {
+            is_literal_compatible_with_type(left, unwrapped_target)
+                && is_literal_compatible_with_type(right, unwrapped_target)
+        }
         (
             Expression::ArrayLiteral { elements, .. },
             Type::Array {

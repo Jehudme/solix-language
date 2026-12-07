@@ -188,6 +188,8 @@ pub struct SymbolTable {
     pub root_package: String,
     /// Source IDs synthesized from external dependency API metadata (exempt from local root-package ownership).
     pub external_source_ids: HashSet<u16>,
+    /// Optional source ID of the compiler-injected `<builtin::prelude>` source.
+    pub builtin_prelude_source_id: Option<u16>,
 }
 
 impl SymbolTable {
@@ -218,6 +220,7 @@ impl SymbolTable {
             active_package: None,
             root_package: String::new(),
             external_source_ids: HashSet::new(),
+            builtin_prelude_source_id: None,
         }
     }
 
@@ -428,6 +431,24 @@ impl SymbolTable {
             if let Some(symbol_id) = matched_symbol_id {
                 return Some(symbol_id);
             }
+        }
+
+        // 7. Built-in compiler prelude fallback for core exception types
+        if matches!(
+            identifier,
+            "Exception"
+                | "RuntimeException"
+                | "ArithmeticException"
+                | "NullPointerException"
+                | "IndexOutOfBoundsException"
+                | "InvalidCastException"
+                | "ArrayStoreException"
+                | "OutOfMemoryException"
+                | "StackOverflowError"
+                | "AssertionError"
+        ) && let Some(symbol_id) = self.lookup_global(&format!("solix::core::{identifier}"))
+        {
+            return Some(symbol_id);
         }
 
         None

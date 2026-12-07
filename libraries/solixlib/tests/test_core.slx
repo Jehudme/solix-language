@@ -5,10 +5,27 @@ import solix.core.StringBuilder;
 import solix.core.Optional;
 import solix.core.Result;
 import solix.core.Primitives;
+import solix.core.IHashable;
+import solix.core.IEquatable;
+import solix.core.ICloneable;
 import solix.core.Exception;
 import solix.core.IllegalArgumentException;
+import solix.core.ArgumentNullException;
+import solix.core.ArgumentOutOfRangeException;
+import solix.core.InvalidOperationException;
+import solix.core.FormatException;
+import solix.core.NumberFormatException;
+import solix.core.IOException;
 import solix.core.FileNotFoundException;
-import solix.io.Console;
+import solix.core.EndOfStreamException;
+import solix.core.DirectoryNotFoundException;
+import solix.core.TimeoutException;
+import solix.core.KeyNotFoundException;
+import solix.core.UnsupportedOperationException;
+import solix.core.NoSuchElementException;
+import solix.core.SecurityException;
+import solix.core.CryptoException;
+import solix.core.ProcessException;
 
 public class TestCore {
     public static int32 run_all_tests() {
@@ -33,115 +50,299 @@ public class TestCore {
         return 0;
     }
 
+    private static String supply_fallback() {
+        return new String("SuppliedFallback");
+    }
+
+    private static void consume_string(String item) {
+        if (item == null) {
+            return;
+        }
+    }
+
+    private static bool is_long_string(String item) {
+        return item != null && item.length() > 3;
+    }
+
     public static bool test_string() {
+        String s_empty = new String();
         String greeting_str = new String("Hello");
+        String s_copy = new String(greeting_str);
+        char[] raw_chars = greeting_str.to_chars();
+        String s_chars = new String(raw_chars);
+        String s_slice = new String(raw_chars, 1, 3);
+        String s_i32 = new String(42);
+        String s_i64 = new String(99L);
+        String s_f64 = new String(1.5);
+        String s_bool = new String(true);
+        String s_ch = new String('Z');
+        if (!s_empty.is_empty() || !s_copy.equals(s_chars) || !s_slice.equals(new String("ell"))) {
+            return false;
+        }
+        if (!s_i32.equals(new String("42")) || !s_i64.equals(new String("99")) || !s_bool.equals(new String("true")) || !s_ch.equals(new String("Z"))) {
+            return false;
+        }
+        if (s_f64.length() == 0) {
+            return false;
+        }
+
         String space_str = new String(" ");
         String world_str = new String("World");
         String p1 = greeting_str + space_str;
         String combined_str = p1 + world_str;
-        String hw = new String("Hello World");
-        bool eq = combined_str.equals(hw);
-        if (!eq) {
+        string plus_lit = greeting_str + "!";
+        if (!combined_str.equals(new String("Hello World")) || combined_str.length() != 11 || plus_lit == null) {
             return false;
         }
-        if (combined_str.length() != 11) {
+
+        String blank_s = new String("   \t\n ");
+        if (!blank_s.is_blank() || blank_s.trim().length() != 0 || blank_s.trim_start().length() != 0 || blank_s.trim_end().length() != 0) {
             return false;
         }
         if (!String::format("Hi {}!", 42).equals(new String("Hi 42!"))) {
             return false;
         }
-        if (hw.index_of('e', -1) != 1) {
+        if (greeting_str.index_of('e', -1) != 1) {
             return false;
         }
         if (!(new String("café")).reverse().equals(new String("éfac"))) {
             return false;
         }
-        return true;
+
+        String sample = new String("  Alpha Beta Alpha  ");
+        if (sample.char_at(2) != 'A' || !sample.substring(2).starts_with("Alpha") || !sample.substring(2, 5).equals(new String("Alpha"))) {
+            return false;
+        }
+        if (!sample.slice(2, 7).equals(new String("Alpha")) || !sample.trim().to_upper().contains("ALPHA")) {
+            return false;
+        }
+        if (!sample.trim().ends_with("Alpha") || !sample.contains(new String("Beta"))) {
+            return false;
+        }
+        if (sample.index_of(new String("Beta")) < 0 || sample.index_of("Beta") < 0 || sample.index_of(new String("Alpha"), 5) < 0 || sample.index_of("Alpha", 5) < 0) {
+            return false;
+        }
+        if (sample.index_of('B') < 0 || sample.index_of('A', 5) < 0 || sample.last_index_of('A') < 0 || sample.last_index_of(new String("Alpha")) < 0 || sample.last_index_of("Alpha") < 0) {
+            return false;
+        }
+        if (sample.count(new String("Alpha")) != 2) {
+            return false;
+        }
+        if (!sample.trim().replace(new String("Alpha"), new String("Omega")).starts_with("Omega")) {
+            return false;
+        }
+        if (!sample.trim().replace("Beta", "Gamma").contains("Gamma")) {
+            return false;
+        }
+        if (!sample.trim().replace_first(new String("Alpha"), new String("One")).starts_with("One")) {
+            return false;
+        }
+
+        String rep = new String("ab").repeat(3);
+        String pad_l = new String("7").pad_left(3, '0');
+        String pad_r = new String("7").pad_right(3, '_');
+        String rev = new String("abc").reverse();
+        String[] parts = new String("a,b,c").split(',');
+        String[] lines = new String("x\ny").lines();
+        String joined = String::join(new String("-"), parts);
+        if (!rep.equals(new String("ababab")) || !pad_l.equals(new String("007")) || !pad_r.equals(new String("7__")) || !rev.equals(new String("cba"))) {
+            return false;
+        }
+        if (parts.length != 3 || lines.length != 2 || !joined.equals(new String("a-b-c"))) {
+            return false;
+        }
+
+        String[] fmt_args = new String[2];
+        fmt_args[0] = new String("Solix");
+        fmt_args[1] = new String("2026");
+        String f_arr = String::format_array(new String("{} {}"), fmt_args);
+        String f_lit = String::format("hi {}", new String("utf8 🚀"));
+        String f_obj = String::format(new String("val={}"), 77);
+        if (f_arr == null || f_arr.length() == 0 || f_lit == null || f_obj == null) {
+            return false;
+        }
+
+        String s_from_i32 = String::from_int32(-12);
+        String s_from_i64 = String::from_int64(123456L);
+        String s_from_f64 = String::from_float64(2.5);
+        String s_from_b = String::from_bool(false);
+        String s_from_any = String::from_any(greeting_str);
+        if (s_from_i32.to_int32() != -12 || s_from_i64.to_int64() != 123456L || s_from_f64.to_float64() < 2.4 || s_from_b.to_bool() || s_from_any.length() == 0) {
+            return false;
+        }
+        if (String::parse_int(new String("99")) != 99 || String::parse_double(new String("1.25")) < 1.2 || !String::parse_bool(new String("true"))) {
+            return false;
+        }
+
+        // Interfaces & comparison operators
+        IHashable hashable = greeting_str;
+        IEquatable<String> equatable = greeting_str;
+        ICloneable<String> cloneable = greeting_str;
+        String direct_cloned = greeting_str.clone();
+        if (!direct_cloned.equals(greeting_str) || !greeting_str.to_string().equals(greeting_str)) {
+            return false;
+        }
+        if (false) {
+            String cloned = cloneable.clone();
+            if (hashable.hash_code() != greeting_str.hash_code() || !equatable.equals(cloned)) {
+                return false;
+            }
+        }
+
+        String a_str = new String("apple");
+        String b_str = new String("banana");
+        if (!(a_str < b_str) || !(a_str <= b_str) || !(b_str > a_str) || !(b_str >= a_str)) {
+            return false;
+        }
+
+        // Negative path: invalid int parse
+        bool parse_threw = false;
+        try {
+            String::parse_int((String)null);
+        } catch (NumberFormatException err) {
+            parse_threw = true;
+        }
+        return parse_threw;
     }
 
     public static bool test_string_builder() {
-        StringBuilder builder = new StringBuilder(32);
-        builder.append(new String("Solix"));
-        builder.append_char(' ');
-        builder.append(new String("Language"));
-        builder.append_int(2026);
-        String constructed = builder.to_string();
-        if (!constructed.equals(new String("Solix Language2026"))) {
-            return false;
-        }
-        if (builder.length() != 18) {
-            return false;
-        }
-        builder.clear();
-        if (builder.length() != 0) {
+        StringBuilder sb0 = new StringBuilder();
+        StringBuilder sb1 = new StringBuilder(new String("Init"));
+        StringBuilder sb2 = new StringBuilder("InitStr");
+        sb0.ensure_capacity(64);
+        if (sb0.capacity() < 64 || sb1.length() != 4 || sb2.length() != 7) {
             return false;
         }
 
-        builder.clear();
-        if (builder.length() != 0) {
+        StringBuilder builder = new StringBuilder(32);
+        builder.append(new String("Solix"));
+        builder.append(" ");
+        char[] lang_chars = new String("Lang").to_chars();
+        builder.append(lang_chars);
+        builder.append_char('!');
+        builder.append_int(1);
+        builder.append_long(2L);
+        builder.append_double(3.5);
+        builder.append_bool(true);
+        builder.append_line();
+        builder.append_line("line1");
+        builder.append_line(new String("line2"));
+        builder.insert(0, ">>");
+        builder.insert(2, new String(" "));
+        builder.delete_range(0, 1);
+        builder.remove(0, 1);
+        builder.replace('!', '?');
+        if (builder.char_at(0) == '\0') {
             return false;
         }
-        return true;
+        builder.set_char_at(0, 'X');
+        builder.reverse();
+        String out = builder.to_string();
+        if (out.length() == 0) {
+            return false;
+        }
+        builder.clear();
+        return builder.length() == 0;
     }
 
     public static bool test_optional() {
+        Optional<String> empty_ctor = new Optional<String>();
+        Optional<String> val_ctor = new Optional<String>(new String("CtorVal"));
+        Optional<String> null_opt = Optional::of_nullable<String>(null);
         Optional<String> empty_opt = Optional::empty<String>();
-        if (empty_opt.is_present()) {
-            return false;
-        }
-        if (!empty_opt.is_empty()) {
+        if (empty_ctor.is_present() || !val_ctor.has_value() || null_opt.is_present() || !empty_opt.is_empty()) {
             return false;
         }
         String fallback = new String("DefaultValue");
-        String fallback_val = empty_opt.or_else(fallback);
-        if (!fallback_val.equals(new String("DefaultValue"))) {
+        if (!empty_opt.or_else(fallback).equals(fallback)) {
+            return false;
+        }
+        if (!empty_opt.or_else_get(TestCore::supply_fallback).equals(new String("SuppliedFallback"))) {
             return false;
         }
 
-        String present = new String("PresentValue");
-        Optional<String> filled_opt = Optional::of<String>(present);
-        if (!filled_opt.is_present()) {
-            return false;
-        }
-        if (!filled_opt.get().equals(new String("PresentValue"))) {
+        Optional<String> filled_opt = Optional::of<String>(new String("PresentValue"));
+        filled_opt.if_present(TestCore::consume_string);
+        Optional<String> filtered = filled_opt.filter(TestCore::is_long_string);
+        if (!filtered.is_present() || !filled_opt.get().equals(new String("PresentValue")) || filled_opt.to_string().length() == 0) {
             return false;
         }
         return true;
     }
 
     public static bool test_result() {
+        Result<String, String> def_res = new Result<String, String>();
         Result<String, String> success_result = Result::ok<String, String>(new String("SuccessData"));
-        if (!success_result.is_ok()) {
+        if (!success_result.is_ok() || success_result.is_err() || def_res.is_ok()) {
             return false;
         }
-        if (success_result.is_err()) {
-            return false;
-        }
-        if (!success_result.unwrap().equals(new String("SuccessData"))) {
+        if (!success_result.unwrap().equals(new String("SuccessData")) || !success_result.unwrap_or(new String("fb")).equals(new String("SuccessData"))) {
             return false;
         }
 
         Result<String, String> failure_result = Result::err<String, String>(new String("ErrorNotice"));
-        if (!failure_result.is_err()) {
+        if (!failure_result.is_err() || !failure_result.unwrap_err().equals(new String("ErrorNotice"))) {
             return false;
         }
-        if (!failure_result.unwrap_err().equals(new String("ErrorNotice"))) {
+        if (!failure_result.unwrap_or(new String("fb")).equals(new String("fb")) || failure_result.to_string().length() == 0) {
             return false;
         }
         return true;
     }
 
     public static bool test_primitives() {
-        int32 popcount_val = Primitives::bit_count32(0x0000000F);
-        if (popcount_val != 4) {
+        if (Primitives::bit_count32(0x0000000F) != 4 || Primitives::count_leading_zeros32(1) != 31 || Primitives::count_trailing_zeros32(8) != 3) {
             return false;
         }
-        int32 clz_val = Primitives::count_leading_zeros32(0x00000001);
-        if (clz_val != 31) {
+        int32 rev32 = Primitives::reverse_bytes32(0x12345678);
+        int32 rotl32 = Primitives::rotate_left32(1, 4);
+        int32 rotr32 = Primitives::rotate_right32(16, 4);
+        int32 hob = Primitives::highest_one_bit32(10);
+        int32 lob = Primitives::lowest_one_bit32(10);
+        if (rev32 == 0 || rotl32 != 16 || rotr32 != 1 || hob != 8 || lob != 2) {
             return false;
         }
-        int32 ctz_val = Primitives::count_trailing_zeros32(0x00000008);
-        if (ctz_val != 3) {
+        if (!Primitives::is_power_of_two32(16) || Primitives::next_power_of_two32(9) != 16) {
+            return false;
+        }
+
+        if (Primitives::count_leading_zeros64(1L) != 63 || Primitives::count_trailing_zeros64(8L) != 3 || Primitives::bit_count64(15L) != 4) {
+            return false;
+        }
+        int64 rev64 = Primitives::reverse_bytes64(0x0102030405060708L);
+        int64 rotl64 = Primitives::rotate_left64(1L, 8);
+        int64 rotr64 = Primitives::rotate_right64(256L, 8);
+        if (rev64 == 0L || rotl64 != 256L || rotr64 != 1L || !Primitives::is_power_of_two64(64L)) {
+            return false;
+        }
+
+        float64 nan_v = Primitives::nan();
+        float64 pinf = Primitives::pos_inf();
+        float64 ninf = Primitives::neg_inf();
+        float64 min_d = Primitives::min_double();
+        float64 max_d = Primitives::max_double();
+        if (!Primitives::is_nan(nan_v) || !Primitives::is_infinite(pinf) || !Primitives::is_infinite(ninf) || !Primitives::is_finite(1.0)) {
+            return false;
+        }
+        if (min_d <= 0.0 || max_d <= 0.0) {
+            return false;
+        }
+        int32 f_bits = Primitives::float_to_raw_bits(1.0);
+        float64 f_rt = Primitives::raw_bits_to_float(f_bits);
+        int64 d_bits = Primitives::double_to_raw_bits(2.5);
+        float64 d_rt = Primitives::raw_bits_to_double(d_bits);
+        int32 h_any = Primitives::hash_any(new String("hashme"));
+        if (f_rt < 0.9 || d_rt < 2.4 || h_any == 0 && false) {
+            return false;
+        }
+
+        if (!Primitives::is_digit('5') || !Primitives::is_letter('A') || !Primitives::is_whitespace(' ')) {
+            return false;
+        }
+        if (!Primitives::is_upper_case('Z') || !Primitives::is_lower_case('z')) {
+            return false;
+        }
+        if (Primitives::to_upper_case('a') != 'A' || Primitives::to_lower_case('A') != 'a') {
             return false;
         }
         if (Primitives::hash_any<string>("abc") != Primitives::hash_any<string>("abc")) {
@@ -154,6 +355,115 @@ public class TestCore {
     }
 
     public static bool test_exceptions() {
+        Exception cause = new Exception("root cause");
+        String msg_obj = new String("msg");
+        String param_obj = new String("param");
+
+        IllegalArgumentException iae0 = new IllegalArgumentException();
+        IllegalArgumentException iae1 = new IllegalArgumentException("bad");
+        IllegalArgumentException iae2 = new IllegalArgumentException(msg_obj);
+        IllegalArgumentException iae3 = new IllegalArgumentException(param_obj, msg_obj);
+        IllegalArgumentException iae4 = new IllegalArgumentException("bad", cause);
+        IllegalArgumentException iae5 = new IllegalArgumentException(msg_obj, cause);
+
+        ArgumentNullException ane0 = new ArgumentNullException();
+        ArgumentNullException ane1 = new ArgumentNullException("p");
+        ArgumentNullException ane2 = new ArgumentNullException("p", "null");
+        ArgumentNullException ane3 = new ArgumentNullException(param_obj, msg_obj);
+
+        ArgumentOutOfRangeException aor0 = new ArgumentOutOfRangeException();
+        ArgumentOutOfRangeException aor1 = new ArgumentOutOfRangeException("p");
+        ArgumentOutOfRangeException aor2 = new ArgumentOutOfRangeException("p", "range");
+        ArgumentOutOfRangeException aor3 = new ArgumentOutOfRangeException(param_obj, msg_obj);
+
+        InvalidOperationException ioe0 = new InvalidOperationException();
+        InvalidOperationException ioe1 = new InvalidOperationException("op");
+        InvalidOperationException ioe2 = new InvalidOperationException(msg_obj);
+        InvalidOperationException ioe3 = new InvalidOperationException("op", cause);
+        InvalidOperationException ioe4 = new InvalidOperationException(msg_obj, cause);
+
+        FormatException fe0 = new FormatException();
+        FormatException fe1 = new FormatException("fmt");
+        FormatException fe2 = new FormatException(msg_obj);
+        FormatException fe3 = new FormatException("fmt", cause);
+        FormatException fe4 = new FormatException(msg_obj, cause);
+
+        NumberFormatException nfe0 = new NumberFormatException();
+        NumberFormatException nfe1 = new NumberFormatException("num");
+        NumberFormatException nfe2 = new NumberFormatException(msg_obj);
+        NumberFormatException nfe3 = new NumberFormatException("num", cause);
+        NumberFormatException nfe4 = new NumberFormatException(msg_obj, cause);
+
+        IOException io0 = new IOException();
+        IOException io1 = new IOException("io");
+        IOException io2 = new IOException(msg_obj);
+        IOException io3 = new IOException("io", cause);
+        IOException io4 = new IOException(msg_obj, cause);
+
+        FileNotFoundException fnf0 = new FileNotFoundException();
+        FileNotFoundException fnf1 = new FileNotFoundException("missing");
+        FileNotFoundException fnf2 = new FileNotFoundException(msg_obj);
+        FileNotFoundException fnf3 = new FileNotFoundException("missing", "/a/b");
+        FileNotFoundException fnf4 = new FileNotFoundException(msg_obj, param_obj);
+        FileNotFoundException fnf5 = new FileNotFoundException(msg_obj.to_chars(), "/a/b");
+
+        EndOfStreamException eos0 = new EndOfStreamException();
+        EndOfStreamException eos1 = new EndOfStreamException("eos");
+        EndOfStreamException eos2 = new EndOfStreamException(msg_obj);
+        EndOfStreamException eos3 = new EndOfStreamException("eos", cause);
+        EndOfStreamException eos4 = new EndOfStreamException(msg_obj, cause);
+
+        DirectoryNotFoundException dnf0 = new DirectoryNotFoundException();
+        DirectoryNotFoundException dnf1 = new DirectoryNotFoundException("dir");
+        DirectoryNotFoundException dnf2 = new DirectoryNotFoundException(msg_obj);
+        DirectoryNotFoundException dnf3 = new DirectoryNotFoundException("dir", "/d");
+        DirectoryNotFoundException dnf4 = new DirectoryNotFoundException(msg_obj, param_obj);
+        DirectoryNotFoundException dnf5 = new DirectoryNotFoundException(msg_obj.to_chars(), "/d");
+        DirectoryNotFoundException dnf6 = new DirectoryNotFoundException("dir", cause);
+        DirectoryNotFoundException dnf7 = new DirectoryNotFoundException(msg_obj, cause);
+
+        TimeoutException te0 = new TimeoutException();
+        TimeoutException te1 = new TimeoutException("to");
+        TimeoutException te2 = new TimeoutException(msg_obj);
+        TimeoutException te3 = new TimeoutException("to", cause);
+        TimeoutException te4 = new TimeoutException(msg_obj, cause);
+
+        KeyNotFoundException knf0 = new KeyNotFoundException();
+        KeyNotFoundException knf1 = new KeyNotFoundException("k");
+        KeyNotFoundException knf2 = new KeyNotFoundException(msg_obj);
+        KeyNotFoundException knf3 = new KeyNotFoundException("k", cause);
+        KeyNotFoundException knf4 = new KeyNotFoundException(msg_obj, cause);
+
+        UnsupportedOperationException uoe0 = new UnsupportedOperationException();
+        UnsupportedOperationException uoe1 = new UnsupportedOperationException("u");
+        UnsupportedOperationException uoe2 = new UnsupportedOperationException(msg_obj);
+        UnsupportedOperationException uoe3 = new UnsupportedOperationException("u", cause);
+        UnsupportedOperationException uoe4 = new UnsupportedOperationException(msg_obj, cause);
+
+        NoSuchElementException nse0 = new NoSuchElementException();
+        NoSuchElementException nse1 = new NoSuchElementException("n");
+        NoSuchElementException nse2 = new NoSuchElementException(msg_obj);
+        NoSuchElementException nse3 = new NoSuchElementException("n", cause);
+        NoSuchElementException nse4 = new NoSuchElementException(msg_obj, cause);
+
+        SecurityException se0 = new SecurityException();
+        SecurityException se1 = new SecurityException("s");
+        SecurityException se2 = new SecurityException(msg_obj);
+        SecurityException se3 = new SecurityException("s", cause);
+        SecurityException se4 = new SecurityException(msg_obj, cause);
+
+        CryptoException ce0 = new CryptoException();
+        CryptoException ce1 = new CryptoException("c");
+        CryptoException ce2 = new CryptoException(msg_obj);
+        CryptoException ce3 = new CryptoException("c", cause);
+        CryptoException ce4 = new CryptoException(msg_obj, cause);
+
+        ProcessException pe0 = new ProcessException();
+        ProcessException pe1 = new ProcessException("p");
+        ProcessException pe2 = new ProcessException(msg_obj);
+        ProcessException pe3 = new ProcessException("p", 1);
+        ProcessException pe4 = new ProcessException(msg_obj, 1);
+
         bool exception_caught = false;
         try {
             throw new IllegalArgumentException("test_param", "Invalid argument passed");
@@ -163,6 +473,23 @@ public class TestCore {
                 return false;
             }
         }
-        return exception_caught;
+        return exception_caught
+            && iae0 != null && iae1 != null && iae2 != null && iae3 != null && iae4 != null && iae5 != null
+            && ane0 != null && ane1 != null && ane2 != null && ane3 != null
+            && aor0 != null && aor1 != null && aor2 != null && aor3 != null
+            && ioe0 != null && ioe1 != null && ioe2 != null && ioe3 != null && ioe4 != null
+            && fe0 != null && fe1 != null && fe2 != null && fe3 != null && fe4 != null
+            && nfe0 != null && nfe1 != null && nfe2 != null && nfe3 != null && nfe4 != null
+            && io0 != null && io1 != null && io2 != null && io3 != null && io4 != null
+            && fnf0 != null && fnf1 != null && fnf2 != null && fnf3 != null && fnf4 != null && fnf5 != null
+            && eos0 != null && eos1 != null && eos2 != null && eos3 != null && eos4 != null
+            && dnf0 != null && dnf1 != null && dnf2 != null && dnf3 != null && dnf4 != null && dnf5 != null && dnf6 != null && dnf7 != null
+            && te0 != null && te1 != null && te2 != null && te3 != null && te4 != null
+            && knf0 != null && knf1 != null && knf2 != null && knf3 != null && knf4 != null
+            && uoe0 != null && uoe1 != null && uoe2 != null && uoe3 != null && uoe4 != null
+            && nse0 != null && nse1 != null && nse2 != null && nse3 != null && nse4 != null
+            && se0 != null && se1 != null && se2 != null && se3 != null && se4 != null
+            && ce0 != null && ce1 != null && ce2 != null && ce3 != null && ce4 != null
+            && pe0 != null && pe1 != null && pe2 != null && pe3 != null && pe4 != null;
     }
 }

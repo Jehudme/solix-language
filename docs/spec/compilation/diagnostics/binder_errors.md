@@ -35,13 +35,8 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0230`** | `CircularAlias` | Pass 1 | `alias` definition references itself directly or transitively. |
 | **`E0231`** | `UnresolvedAliasTarget` | Pass 1 | Target type named on the right-hand side of `alias` cannot be resolved. |
 | **`E0232`** | `CannotResolveImport` | Pass 1 | `import` path does not match any local package or visible external dependency. |
-| **`E0233`** | `DuplicateLocalVariable` | Pass 3 (reserved) | Local variable name declared more than once in the same lexical block. |
-| **`E0234`** | `DuplicateParameterName` | Pass 1 / Pass 3 (reserved) | Function or method declares two parameters with the same identifier. |
 | **`E0245`** | `DuplicateEnumVariant` | Pass 2 | Two variants in the same `enum` declaration share the same name. |
 | **`E0255`** | `UnknownTypeInDeclaration` | Pass 2 / Pass 3 | Declared variable, field, parameter, or return type cannot be resolved. |
-| **`E0256`** | `DuplicateFieldDeclaration` | Pass 2 (reserved) | Class declares two fields with the same name. |
-| **`E0257`** | `DuplicateMethodDeclaration` | Pass 2 (reserved) | Class declares two methods with identical overload signatures. |
-| **`E0258`** | `DuplicateConstructorDeclaration` | Pass 2 (reserved) | Class declares two constructors with identical parameter signatures. |
 | **`E0319`** | `CyclicStaticFieldDependency` | Post-Pass (`binder.rs`) | Static field initializers form a circular initialization dependency across classes. |
 | **`E0321`** | `SymbolCollidesWithPackageName` | Pass 1 | Top-level declaration name collides with an active package namespace root. |
 
@@ -53,20 +48,16 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0210`** | `CannotAssignToConst` | Pass 3 | Assignment or compound update targets a `const` variable or field. |
 | **`E0220`** | `InvalidOperatorOverload` | Pass 2 / Pass 3 | Operator overload has invalid parameter arity, signature, or return type. |
 | **`E0221`** | `NonIndexableType` | Pass 3 | Array/index subscript `expr[i]` applied to a non-array, non-string, non-indexable type. |
-| **`E0222`** | `NonCallableType` | Pass 3 (reserved) | Call syntax `expr(...)` applied to a value that is not a function, method, or lambda. |
-| **`E0223`** | `CannotInferType` | Pass 3 (reserved) | `var` declaration or untyped expression lacks sufficient context for type inference. |
+| **`E0222`** | `NonCallableType` | Pass 3 | Call syntax `expr(...)` applied to a value that is not a function, method, or lambda. |
 | **`E0240`** | `FieldInitializerTypeMismatch` | Pass 3 | Class or static field initializer expression does not match the field's declared type. |
 | **`E0241`** | `MemberAccessOnNonCompositeType` | Pass 3 | Field or method access attempted on a primitive or non-composite value. |
 | **`E0246`** | `EnumExplicitValueNotInteger` | Pass 2 | Explicit `enum` variant discriminant expression is not an integer literal. |
-| **`E0247`** | `UnaryOperatorTypeMismatch` | Pass 3 (reserved) | Unary operator (`-`, `!`, `~`, `++`, `--`) applied to an incompatible operand type. |
 | **`E0248`** | `BinaryOperatorTypeMismatch` | Pass 3 | Binary arithmetic, relational, or logical operator applied to incompatible operand types. |
-| **`E0249`** | `LogicalConditionNotBoolean` | Pass 3 (reserved) | Condition in `if`, `while`, `for`, or `?:` does not evaluate to `bool`. |
 | **`E0250`** | `ArrayLengthNotInteger` | Pass 3 | Size expression inside `new Type[len]` is not an integer type. |
-| **`E0251`** | `IndexExpressionNotInteger` | Pass 3 (reserved) | Subscript index expression inside `arr[idx]` is not an integer type. |
 | **`E0252`** | `TupleIndexOutOfRange` | Pass 3 | Constant tuple index `t.N` is `>=` the tuple's element count. |
 | **`E0253`** | `CannotAssignToReadOnly` | Pass 3 | Assignment targets a read-only binding, property, or immutable receiver. |
 | **`E0254`** | `VoidTypeNotAllowedHere` | Pass 2 / Pass 3 | `void` used as a variable, field, parameter, array element, or generic argument type. |
-| **`E0269`** | `InvalidCastType` | Pass 3 | `cast(expr, TargetType)` attempts conversion between unrelated, incompatible types. |
+| **`E0269`** | `InvalidCastType` | Pass 3 | `cast(expr, TargetType)` attempts conversion between unrelated classes or incompatible primitive/reference types. |
 | **`E0270`** | `InvalidTypeForInstanceOf` | Pass 3 | Right-hand side of `instanceof` is not a class or interface type. |
 | **`E0286`** | `ParameterDefaultValueMismatch` | Pass 3 | Default parameter expression does not match the parameter's declared type. |
 | **`E0287`** | `InvalidExpressionInConstantContext` | Pass 3 | Non-constant expression used where a compile-time constant is required. |
@@ -85,13 +76,10 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0218`** | `SuperConstructorMustBeFirst` | Pass 3 | `: super(...)` invocation appears after other statements in a constructor body. |
 | **`E0228`** | `InvalidSuperCall` | Pass 3 | `super` used inside a class with no declared superclass. |
 | **`E0235`** | `CannotInheritFromFinalClass` | Pass 2 | Class attempts to `extends` a class marked `final`. |
-| **`E0236`** | `SuperclassMustBeClass` | Pass 2 (reserved) | Type specified after `extends` is not a class. |
 | **`E0237`** | `ImplementedTypeMustBeInterface` | Pass 2 | Type specified in an `implements` clause is not an `interface`. |
-| **`E0242`** | `SuperConstructorArgumentMismatch` | Pass 3 | `: super(...)` call supplies the wrong number or types of arguments for the base constructor. |
-| **`E0259`** | `ConstructorChainingCycle` | Pass 2 / Pass 3 (reserved) | Recursive `: this(...)` constructor delegation forms a cycle. |
+| **`E0242`** | `SuperConstructorArgumentMismatch` | Pass 3 | `: super(...)` call supplies the wrong number or types of arguments for the base constructor, or omits `: super(...)` when the base class has no zero-argument constructor. |
 | **`E0264`** | `AbstractMethodInNonAbstractClass` | Pass 2 | Non-`abstract` class declares an `abstract` method. |
-| **`E0265`** | `NonAbstractClassMissingAbstractImpl` | Pass 2 (reserved) | Concrete subclass fails to implement an inherited `abstract` method. |
-| **`E0266`** | `InterfaceFieldNotConstant` | Pass 2 (reserved) | Interface declares a field that is not a compile-time constant. |
+| **`E0265`** | `NonAbstractClassMissingAbstractImpl` | Pass 2 | Concrete (non-`abstract`) class fails to implement an inherited `abstract` method. |
 | **`E0267`** | `FinalMethodOverridden` | Pass 2 | Subclass attempts to override a base method marked `final`. |
 | **`E0282`** | `OverrideWithoutBaseMethod` | Pass 2 | Method marked `override` does not match any method in its superclass chain. |
 | **`E0283`** | `OverrideNonVirtualMethod` | Pass 2 | Method marked `override` targets a base method not declared `virtual`. |
@@ -109,20 +97,13 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0227`** | `InstanceAccessViaScopeResolution` | Pass 3 | Instance member accessed with `::` instead of instance `.` member access. |
 | **`E0229`** | `InvalidWeakModifier` | Pass 2 | `weak` modifier applied to a primitive or value-type field instead of a reference type. |
 | **`E0260`** | `ThisUsedOutsideInstanceMethod` | Pass 3 | `this` referenced in a `static` method or package-level free function. |
-| **`E0261`** | `SuperUsedOutsideSubclass` | Pass 3 (reserved) | `super` referenced outside a subclass context. |
-| **`E0262`** | `StaticMethodAccessViaInstance` | Pass 3 (reserved) | Static method invoked through an instance reference rather than `Class::method()`. |
 | **`E0263`** | `InstanceMethodAccessViaStatic` | Pass 3 | Instance method invoked statically via `Class::method()` without an object receiver. |
-| **`E0268`** | `NarrowingVisibilityInOverride` | Pass 2 (reserved) | Overriding method reduces access visibility relative to the base method. |
-| **`E0273`** | `DuplicateAccessModifier` | Pass 2 (reserved) | Duplicate access modifier on a declaration. |
+| **`E0268`** | `NarrowingVisibilityInOverride` | Pass 2 | Overriding method reduces access visibility relative to the base method. |
 | **`E0274`** | `ConflictingModifierCombination` | Pass 2 | Mutually exclusive modifiers combined (e.g., `abstract` + `final`, `static` + `virtual`). |
 | **`E0275`** | `ModifierNotApplicableToDeclaration` | Pass 2 | Modifier cannot be applied to the target declaration kind. |
 | **`E0276`** | `VirtualOnNonMethod` | Pass 2 | `virtual` applied to a field, class, or free function instead of a class method. |
 | **`E0277`** | `OverrideOnNonMethod` | Pass 2 | `override` applied to a declaration other than a class method. |
 | **`E0278`** | `NativeOnNonMethodOrFunction` | Pass 2 | `native` applied to a declaration other than a function or method. |
-| **`E0279`** | `InlineOnNonMethodOrFunction` | Pass 2 (reserved) | `inline` applied to a declaration other than a function or method. |
-| **`E0280`** | `StaticOnConstructorOrDestructor` | Pass 2 (reserved) | `static` applied to a constructor or destructor. |
-| **`E0281`** | `VisibilityOnDestructor` | Pass 2 (reserved) | Access visibility modifier applied to a destructor. |
-| **`E0285`** | `ExternSymbolMissingSignature` | Pass 2 (reserved) | `extern` declaration omits an explicit type signature. |
 
 ### 5. Control Flow, Dataflow, Switch & Exceptions
 
@@ -135,7 +116,6 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0225`** | `NonConstantCaseValue` | Pass 3 | `switch` `case` expression cannot be evaluated as a compile-time constant. |
 | **`E0243`** | `MainMethodSignatureInvalid` | Post-Pass (`binder.rs`) | Entry point `main` does not return `void`/`int32` or has params other than `()` / `(string[])` / `(char[][])`. |
 | **`E0244`** | `MultipleMainMethodsFound` | Post-Pass (`binder.rs`) | More than one `main` entry point declared across the package. |
-| **`E0271`** | `DeadCodeAfterReturnOrThrow` | Pass 3 (reserved) | Unreachable statement follows an unconditional `return` or `throw`. |
 | **`E0272`** | `UninitializedVariableUsed` | Pass 3 | Local variable read before being definitely initialized on all incoming paths. |
 | **`E0292`** | `SwitchClassMissingEqualityOperator` | Pass 3 | `switch` on a class instance uses value cases without `operator ==` or `operator !=`. |
 | **`E0293`** | `IncompatibleSwitchCaseType` | Pass 3 | `case` expression type is incompatible with the `switch` discriminant type. |
@@ -153,7 +133,7 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 
 | Code | `BindingError` Variant | Phase / Pass | Trigger Summary |
 | :--- | :--- | :--- | :--- |
-| **`E0214`** | `OverloadAmbiguity` | Pass 3 (reserved) | Multiple overload candidates match the call's argument types equally well. |
+| **`E0214`** | `OverloadAmbiguity` | Pass 3 | Multiple overload candidates match the call's argument types equally well. |
 | **`E0215`** | `NoMatchingOverload` | Pass 3 | No declared overload matches the supplied argument count and types. |
 | **`E0216`** | `GenericArityMismatch` | Monomorphizer | Generic class/interface/function instantiated with the wrong number of type arguments. |
 | **`E0238`** | `ArgumentCountMismatch` | Pass 3 | Call supplies fewer or more arguments than the callee's parameter list allows. |

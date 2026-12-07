@@ -140,7 +140,7 @@ pub fn execute_build(args: BuildArgs) -> Result<()> {
     let manifest_data =
         ProjectManifest::from_file(&manifest_path).map_err(|error| anyhow::anyhow!("{error}"))?;
 
-    let effective_profile = resolve_cli_profile(&args);
+    let effective_profile = args.resolved_profile();
     let resolved_profile = manifest_data
         .resolve_profile(effective_profile)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -167,20 +167,6 @@ pub fn execute_build(args: BuildArgs) -> Result<()> {
         &resolved_profile,
         &solix_bin,
     )
-}
-
-fn resolve_cli_profile(args: &BuildArgs) -> &str {
-    if let Some(ref prof) = args.profile {
-        prof.as_str()
-    } else if args.release {
-        "release"
-    } else if args.test {
-        "test"
-    } else if args.debug {
-        "debug"
-    } else {
-        "release"
-    }
 }
 
 fn execute_declarative_build(
@@ -215,6 +201,9 @@ fn execute_declarative_build(
         println!("  [check] Pre-flight environment verification passed.");
         return Ok(());
     }
+
+    let store_dir = resolve_package_store_dir(args.pkg_dir.as_deref());
+    let _ = crate::assets::ensure_bundled_packages_installed(&store_dir);
 
     let build_root = project_root.join("build");
     let cache_dir = build_root.join(".cache");
@@ -439,7 +428,7 @@ fn execute_declarative_build(
 
     if args.install {
         crate::commands::pkg::install_package_artifact(
-            &output_slxarc,
+            &output_slxp,
             Some(project_root.to_path_buf()),
             args.force,
             Some(&resolved_profile.name),
@@ -1199,7 +1188,7 @@ fn compile_cargo_native(
 
     let ffi_rust_source_dir = resolve_ffi_rust_source_dir(project_root);
     let uses_git_solix_ffi = cargo_uses_git_solix_ffi(&cargo_manifest);
-    let cargo_target_dir = resolve_cargo_target_cache_dir(cache_dir, true);
+    let cargo_target_dir = resolve_cargo_target_cache_dir(cache_dir, true).join(&entry.name);
     let cross_config_cache_dir = cache_dir.join("cross");
     let native_crate_dir = cargo_manifest.parent().unwrap_or(project_root);
     let existing_cross_toml = native_crate_dir.join("Cross.toml");
@@ -1731,10 +1720,8 @@ fn compile_cmake_native(
             );
         }
 
-        let mut staged_count = count_shared_libs_in_dir(&stage_triple_dir);
-        if staged_count == 0 {
-            staged_count += copy_shared_libs_recursive(&cmake_build_dir, &stage_triple_dir)?;
-        }
+        copy_shared_libs_recursive(&cmake_build_dir, &stage_triple_dir)?;
+        let staged_count = count_shared_libs_in_dir(&stage_triple_dir);
         if staged_count == 0 {
             bail!(
                 "Docker CMake build succeeded for '{}' ({triple}) but emitted no shared library (.so/.dll/.dylib)",
@@ -1746,12 +1733,47 @@ fn compile_cmake_native(
     Ok(())
 }
 
+fn is_versioned_so_name(lower_name: &str) -> bool {
+    if let Some(dot_so_pos) = lower_name.find(".so.") {
+        let suffix = &lower_name[dot_so_pos + 4..];
+        !suffix.is_empty()
+            && suffix
+                .split('.')
+                .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+    } else {
+        false
+    }
+}
+
 fn is_shared_library_file(path: &Path) -> bool {
     let Some(name_str) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
     let lower = name_str.to_ascii_lowercase();
-    lower.ends_with(".so") || lower.ends_with(".dll") || lower.ends_with(".dylib")
+    lower.ends_with(".so")
+        || is_versioned_so_name(&lower)
+        || lower.ends_with(".dll")
+        || lower.ends_with(".dylib")
+}
+
+fn copy_shared_lib_entry(src_path: &Path, dest_path: &Path) -> Result<()> {
+    if fs::symlink_metadata(dest_path).is_ok() {
+        let _ = fs::remove_file(dest_path);
+    }
+
+    #[cfg(unix)]
+    if let Ok(meta) = fs::symlink_metadata(src_path)
+        && meta.file_type().is_symlink()
+        && let Ok(link_target) = fs::read_link(src_path)
+        && !link_target.is_absolute()
+        && link_target.components().count() == 1
+    {
+        std::os::unix::fs::symlink(&link_target, dest_path)?;
+        return Ok(());
+    }
+
+    fs::copy(src_path, dest_path)?;
+    Ok(())
 }
 
 fn copy_shared_libs_flat(source_dir: &Path, dest_dir: &Path) -> Result<usize> {
@@ -1767,7 +1789,7 @@ fn copy_shared_libs_flat(source_dir: &Path, dest_dir: &Path) -> Result<usize> {
             && is_shared_library_file(&src_path)
             && let Some(file_name) = src_path.file_name()
         {
-            fs::copy(&src_path, dest_dir.join(file_name))?;
+            copy_shared_lib_entry(&src_path, &dest_dir.join(file_name))?;
             copied += 1;
         }
     }
@@ -1806,7 +1828,7 @@ fn copy_shared_libs_recursive(source_dir: &Path, dest_dir: &Path) -> Result<usiz
             && is_shared_library_file(&src_path)
             && let Some(file_name) = src_path.file_name()
         {
-            fs::copy(&src_path, dest_dir.join(file_name))?;
+            copy_shared_lib_entry(&src_path, &dest_dir.join(file_name))?;
             copied += 1;
         }
     }
@@ -1839,7 +1861,7 @@ fn copy_project_tree_filtered(source_dir: &Path, dest_dir: &Path, only_libs: boo
                 true
             };
             if should_copy {
-                fs::copy(&src_path, &dst_path)?;
+                copy_shared_lib_entry(&src_path, &dst_path)?;
             }
         }
     }
@@ -1875,6 +1897,7 @@ fn stage_dependency_native_libraries(
     }
 
     let store_dir = resolve_package_store_dir(pkg_dir_override);
+    let _ = crate::assets::ensure_bundled_packages_installed(&store_dir);
     if !store_dir.is_dir() {
         return Ok(());
     }
@@ -2470,26 +2493,26 @@ fn execute_legacy_python_build(
     }
 
     if args.install {
-        let archive_candidate = project_root
-            .join("build")
-            .join(effective_profile)
-            .join(format!("{}.slxarc", manifest_data.configuration.name));
+        let profile_dir = project_root.join("build").join(effective_profile);
+        let root_build_dir = project_root.join("build");
+        let pkg_name = &manifest_data.configuration.name;
+        let candidates = [
+            profile_dir.join(format!("{pkg_name}.slxp")),
+            root_build_dir.join(format!("{pkg_name}.slxp")),
+            profile_dir.join(format!("{pkg_name}.slxarc")),
+            root_build_dir.join(format!("{pkg_name}.slxarc")),
+        ];
 
-        let archive_path = if archive_candidate.exists() {
-            archive_candidate
-        } else {
-            let fallback_archive = project_root
-                .join("build")
-                .join(format!("{}.slxarc", manifest_data.configuration.name));
-            if fallback_archive.exists() {
-                fallback_archive
-            } else {
-                bail!(
-                    "Cannot install build output: archive not found at '{}'",
-                    archive_candidate.display()
-                );
-            }
-        };
+        let archive_path = candidates
+            .iter()
+            .find(|candidate| candidate.exists())
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Cannot install build output: package artifact not found at '{}'",
+                    candidates[0].display()
+                )
+            })?;
 
         crate::commands::pkg::install_package_artifact(
             &archive_path,

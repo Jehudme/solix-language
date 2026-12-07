@@ -60,6 +60,13 @@ pub fn execute_clean(args: CleanArgs) -> Result<()> {
         )
     })?;
 
+    if solix_common::project::find_manifest_path(&project_root).is_none() {
+        anyhow::bail!(
+            "No manifest.yaml found in '{}'; refusing to clean an unrecognized directory.",
+            project_root.display()
+        );
+    }
+
     let build_directory = project_root.join("build");
     if !build_directory.exists() {
         println!(

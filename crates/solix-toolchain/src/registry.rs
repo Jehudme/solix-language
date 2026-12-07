@@ -675,33 +675,18 @@ pub fn parse_package_spec(specification: &str) -> (String, Option<String>, Optio
     }
 
     // No colon present: check for '@' (version delimiter)
-    let (name_part, version_filter) =
-        if let Some((left_part, right_part)) = trimmed_spec.split_once('@') {
-            (left_part.trim(), Some(right_part.trim().to_string()))
-        } else {
-            (trimmed_spec, None)
-        };
-
-    // Legacy fallback check: does name_part end with '-debug', '-release', or '-test'?
-    if let Some(base_name) = name_part.strip_suffix("-debug") {
-        (
-            base_name.to_string(),
-            Some("debug".to_string()),
-            version_filter,
-        )
-    } else if let Some(base_name) = name_part.strip_suffix("-release") {
-        (
-            base_name.to_string(),
-            Some("release".to_string()),
-            version_filter,
-        )
-    } else if let Some(base_name) = name_part.strip_suffix("-test") {
-        (
-            base_name.to_string(),
-            Some("test".to_string()),
-            version_filter,
-        )
+    if let Some((left_part, right_part)) = trimmed_spec.split_once('@') {
+        let left_trimmed = left_part.trim();
+        let version = Some(right_part.trim().to_string());
+        for profile in ["debug", "release", "test"] {
+            if let Some(base) = left_trimmed.strip_suffix(&format!("-{profile}"))
+                && !base.is_empty()
+            {
+                return (base.to_string(), Some(profile.to_string()), version);
+            }
+        }
+        (left_trimmed.to_string(), None, version)
     } else {
-        (name_part.to_string(), None, version_filter)
+        (trimmed_spec.to_string(), None, None)
     }
 }

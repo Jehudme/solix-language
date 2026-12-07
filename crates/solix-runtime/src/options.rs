@@ -22,6 +22,8 @@ pub const DEFAULT_MAX_CALL_STACK_DEPTH: usize = 65_536;
 pub struct RuntimeOptions {
     /// Optional symbol override for the entry point function (e.g. `"main"` or `"my_module::run"`).
     pub entry_point: Option<String>,
+    /// Permits `bool` return types on entry points (used by `solix test` for `test_*` functions).
+    pub allow_bool_entry_point: bool,
     /// In-memory binary programs loaded directly into the runtime context.
     pub binaries: Vec<BinaryProgram>,
     /// File paths of `.slxb` compiled binaries to load upon context creation.
@@ -90,6 +92,7 @@ impl PartialEq for OutputSink {
 impl PartialEq for RuntimeOptions {
     fn eq(&self, other: &Self) -> bool {
         self.entry_point == other.entry_point
+            && self.allow_bool_entry_point == other.allow_bool_entry_point
             && self.binaries == other.binaries
             && self.binary_paths == other.binary_paths
             && self.native_libraries == other.native_libraries
@@ -114,6 +117,7 @@ impl Default for RuntimeOptions {
     fn default() -> Self {
         Self {
             entry_point: None,
+            allow_bool_entry_point: false,
             binaries: Vec::new(),
             binary_paths: Vec::new(),
             native_libraries: Vec::new(),
@@ -164,6 +168,13 @@ impl RuntimeOptions {
     #[must_use]
     pub fn with_optional_entry_point(mut self, symbol: Option<String>) -> Self {
         self.entry_point = symbol;
+        self
+    }
+
+    /// Permits `bool` return types for test-runner entry points (`solix test`).
+    #[must_use]
+    pub fn with_allow_bool_entry_point(mut self, allow: bool) -> Self {
+        self.allow_bool_entry_point = allow;
         self
     }
 

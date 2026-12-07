@@ -2,8 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+use solix_runtime::exceptions::RuntimeErrorCode;
 use solix_runtime::value::model::Value;
-use solix_tests::common::{assert_compile_error, compile_and_run};
+use solix_tests::common::{assert_compile_error, assert_runtime_error, compile_and_run};
 
 #[test]
 fn test_case_3_1_specific_catch_hierarchy() {
@@ -332,4 +333,74 @@ fn test_nested_finally_early_return_still_runs_outer_finally() {
     "#;
     let (execution_result, _) = compile_and_run(source_code);
     assert_eq!(execution_result, Value::I32(0));
+}
+
+#[test]
+fn test_issue_467_catchable_vm_traps_in_try_catch() {
+    let source_code = r#"
+        class Base {}
+        class SubA extends Base { public int32 val = 1; }
+        class SubB extends Base { public int32 other = 2; }
+
+        class Main {
+            public static int32 div_zero(int32 zero) {
+                return 10 / zero;
+            }
+
+            public static int32 main() {
+                int32 caught = 0;
+
+                try {
+                    int32 x = Main::div_zero(0);
+                } catch (ArithmeticException arith) {
+                    caught += 1;
+                }
+
+                try {
+                    int32[] arr = new int32[2];
+                    int32 bad = arr[5];
+                } catch (IndexOutOfBoundsException oob) {
+                    caught += 10;
+                }
+
+                try {
+                    SubA missing = null;
+                    int32 v = missing.val;
+                } catch (NullPointerException npe) {
+                    caught += 100;
+                }
+
+                try {
+                    Base b = new SubB();
+                    SubA a = (SubA)b;
+                } catch (InvalidCastException ice) {
+                    caught += 1000;
+                }
+
+                try {
+                    SubA[] sub_arr = new SubA[1];
+                    Base[] base_arr = sub_arr;
+                    base_arr[0] = new SubB();
+                } catch (ArrayStoreException ase) {
+                    caught += 10000;
+                }
+
+                return caught;
+            }
+        }
+    "#;
+    let (execution_result, _) = compile_and_run(source_code);
+    assert_eq!(execution_result, Value::I32(11111));
+}
+
+#[test]
+fn test_issue_467_uncaught_traps_preserve_runtime_error_codes() {
+    assert_runtime_error(
+        "int32 main() { int32 z = 0; return 10 / z; }",
+        RuntimeErrorCode::DivideByZero,
+    );
+    assert_runtime_error(
+        "int32 main() { int32[] arr = new int32[1]; return arr[9]; }",
+        RuntimeErrorCode::IndexOutOfBounds,
+    );
 }

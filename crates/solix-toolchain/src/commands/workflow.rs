@@ -211,17 +211,33 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         let exec_result = virtual_machine
             .initialize_statics()
             .and_then(|()| virtual_machine.push_frame(resolved_func_id, 0, &[]))
-            .and_then(|()| virtual_machine.run_loop(0));
+            .and_then(|()| virtual_machine.run_loop(0))
+            .map(|()| virtual_machine.last_return_value);
         let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
 
         match exec_result {
-            Ok(_) => {
-                passed_count += 1;
-                println!("  [PASS] {func_name} ({elapsed_ms:.2}ms)");
+            Ok(return_value) => {
+                let non_zero_exit = virtual_machine.exit_code.is_some_and(|code| code != 0);
+                let non_zero_return = matches!(return_value, solix_runtime::Value::I32(code) if code != 0)
+                    || matches!(return_value, solix_runtime::Value::I64(code) if code != 0)
+                    || matches!(return_value, solix_runtime::Value::Bool(false));
+                if non_zero_exit || non_zero_return {
+                    failed_count += 1;
+                    let failure_reason = if let Some(code) = virtual_machine.exit_code {
+                        format!("exited with status code {code}")
+                    } else {
+                        format!("returned {return_value}")
+                    };
+                    eprintln!("  [FAIL] {func_name} ({elapsed_ms:.2}ms): {failure_reason}");
+                } else {
+                    passed_count += 1;
+                    println!("  [PASS] {func_name} ({elapsed_ms:.2}ms)");
+                }
             }
             Err(runtime_err) => {
                 failed_count += 1;
-                eprintln!("  [FAIL] {func_name} ({elapsed_ms:.2}ms): {runtime_err}");
+                let formatted = virtual_machine.format_runtime_error(&runtime_err);
+                eprintln!("  [FAIL] {func_name} ({elapsed_ms:.2}ms): {formatted}");
             }
         }
     }

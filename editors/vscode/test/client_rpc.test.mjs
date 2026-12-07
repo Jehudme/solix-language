@@ -8,7 +8,8 @@
 import * as childProcess from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
-import { fileURLToPath } from 'url';
+import * as os from 'os';
+import { fileURLToPath, pathToFileURL } from 'url';
 import * as rpc from 'vscode-jsonrpc/node';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,12 @@ function locateSolixBinary() {
 
 async function runClientRpcSuite() {
     console.log('=== Running Solix Headless JSON-RPC Client Integration Suite ===');
+
+    const tempWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'solix-lsp-rpc-'));
+    fs.mkdirSync(path.join(tempWorkspace, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(tempWorkspace, 'resources', 'sprite.png'), '');
+    const rootUri = pathToFileURL(tempWorkspace).href;
+    const documentUri = pathToFileURL(path.join(tempWorkspace, 'test.slx')).href;
 
     const { binaryPath, isToolchain } = locateSolixBinary();
     const commandArguments = isToolchain ? ['lsp', '--stdio'] : [];
@@ -106,7 +113,7 @@ async function runClientRpcSuite() {
         console.log('Step 1: Sending initialize request...');
         const initResponse = await connection.sendRequest('initialize', {
             processId: process.pid,
-            rootUri: 'file:///workspace',
+            rootUri,
             capabilities: {
                 textDocument: {
                     hover: { contentFormat: ['markdown', 'plaintext'] },
@@ -138,7 +145,6 @@ async function runClientRpcSuite() {
 
         // Step 3: Open Document Overlay
         console.log('Step 2: Sending textDocument/didOpen...');
-        const documentUri = 'file:///workspace/test.slx';
         const sourceText = [
             'class Helper {',
             '    public static int32 compute() {',
@@ -396,6 +402,267 @@ async function runClientRpcSuite() {
         }
         console.log("  ✓ Quick Fix Insert 'return 0;' for E0212 verified.");
 
+        // Step 8f: completionItem/resolve
+        console.log('Step 8f: Testing completionItem/resolve...');
+        const resolveTarget = (scopedCompletion?.items ?? [])[0];
+        if (!resolveTarget) {
+            throw new Error('Expected at least one completion item to resolve');
+        }
+        const resolvedItem = await connection.sendRequest('completionItem/resolve', resolveTarget);
+        if (!resolvedItem || resolvedItem.label !== resolveTarget.label) {
+            throw new Error(`Expected completionItem/resolve to return item '${resolveTarget.label}', got: ${JSON.stringify(resolvedItem)}`);
+        }
+        console.log('  ✓ completionItem/resolve verified.');
+
+        // Step 8g: Comprehensive navigation, hierarchy, semantic tokens, symbols, hints, folding, links, formatting
+        console.log('Step 8g: Testing typeDefinition, implementation, documentHighlight, hierarchies, hints, semanticTokens, symbols, folding, selection, links, range/onType formatting...');
+        const richSource = [
+            'interface IWorker {',
+            '    void work();',
+            '}',
+            'class BaseWorker implements IWorker {',
+            '    override void work() {}',
+            '}',
+            'class SpecialWorker extends BaseWorker {',
+            '    public static int32 compute(int32 left, int32 right) {',
+            '        return left + right;',
+            '    }',
+            '}',
+            'void helper_fn() {}',
+            'void main() {',
+            '    helper_fn();',
+            '    SpecialWorker worker = new SpecialWorker();',
+            '    int32 sum = SpecialWorker::compute(3, 4);',
+            '    string asset = "res://sprite.png";',
+            '}',
+            '',
+        ].join('\n');
+        await sendDidChangeAndSync(documentUri, 11, richSource);
+
+        // textDocument/typeDefinition on `worker` (line 14: `    SpecialWorker worker = new SpecialWorker();`)
+        const typeDefResult = await connection.sendRequest('textDocument/typeDefinition', {
+            textDocument: { uri: documentUri },
+            position: { line: 14, character: 19 },
+        });
+        if (!typeDefResult) {
+            throw new Error(`Expected typeDefinition for worker, got: ${JSON.stringify(typeDefResult)}`);
+        }
+
+        // textDocument/implementation on `IWorker` (line 0: `interface IWorker {`)
+        const implResult = await connection.sendRequest('textDocument/implementation', {
+            textDocument: { uri: documentUri },
+            position: { line: 0, character: 11 },
+        });
+        if (!Array.isArray(implResult) || implResult.length === 0) {
+            throw new Error(`Expected non-empty implementation results for IWorker, got: ${JSON.stringify(implResult)}`);
+        }
+
+        // textDocument/documentHighlight on `SpecialWorker` (line 14: `    SpecialWorker worker = ...`)
+        const highlightResult = await connection.sendRequest('textDocument/documentHighlight', {
+            textDocument: { uri: documentUri },
+            position: { line: 14, character: 6 },
+        });
+        if (!Array.isArray(highlightResult) || highlightResult.length < 2) {
+            throw new Error(`Expected >= 2 documentHighlight entries for SpecialWorker, got: ${JSON.stringify(highlightResult)}`);
+        }
+
+        // textDocument/prepareCallHierarchy + callHierarchy/incomingCalls + callHierarchy/outgoingCalls
+        const callPrepHelper = await connection.sendRequest('textDocument/prepareCallHierarchy', {
+            textDocument: { uri: documentUri },
+            position: { line: 11, character: 6 }, // helper_fn
+        });
+        if (!Array.isArray(callPrepHelper) || callPrepHelper.length === 0) {
+            throw new Error(`Expected prepareCallHierarchy item for helper_fn, got: ${JSON.stringify(callPrepHelper)}`);
+        }
+        const incoming = await connection.sendRequest('callHierarchy/incomingCalls', {
+            item: callPrepHelper[0],
+        });
+        if (!Array.isArray(incoming) || !incoming.some((call) => call.from?.name === 'main')) {
+            throw new Error(`Expected incomingCalls for helper_fn to include main, got: ${JSON.stringify(incoming)}`);
+        }
+
+        const callPrepMain = await connection.sendRequest('textDocument/prepareCallHierarchy', {
+            textDocument: { uri: documentUri },
+            position: { line: 12, character: 6 }, // main
+        });
+        if (!Array.isArray(callPrepMain) || callPrepMain.length === 0) {
+            throw new Error(`Expected prepareCallHierarchy item for main, got: ${JSON.stringify(callPrepMain)}`);
+        }
+        const outgoing = await connection.sendRequest('callHierarchy/outgoingCalls', {
+            item: callPrepMain[0],
+        });
+        if (!Array.isArray(outgoing) || !outgoing.some((call) => call.to?.name === 'helper_fn')) {
+            throw new Error(`Expected outgoingCalls for main to include helper_fn, got: ${JSON.stringify(outgoing)}`);
+        }
+
+        // textDocument/prepareTypeHierarchy + typeHierarchy/supertypes + typeHierarchy/subtypes
+        const typePrepBase = await connection.sendRequest('textDocument/prepareTypeHierarchy', {
+            textDocument: { uri: documentUri },
+            position: { line: 3, character: 7 }, // BaseWorker
+        });
+        if (!Array.isArray(typePrepBase) || typePrepBase.length === 0) {
+            throw new Error(`Expected prepareTypeHierarchy item for BaseWorker, got: ${JSON.stringify(typePrepBase)}`);
+        }
+        const subTypes = await connection.sendRequest('typeHierarchy/subtypes', {
+            item: typePrepBase[0],
+        });
+        if (!Array.isArray(subTypes) || !subTypes.some((item) => item.name === 'SpecialWorker')) {
+            throw new Error(`Expected subtypes of BaseWorker to include SpecialWorker, got: ${JSON.stringify(subTypes)}`);
+        }
+
+        const typePrepSpecial = await connection.sendRequest('textDocument/prepareTypeHierarchy', {
+            textDocument: { uri: documentUri },
+            position: { line: 6, character: 7 }, // SpecialWorker
+        });
+        if (!Array.isArray(typePrepSpecial) || typePrepSpecial.length === 0) {
+            throw new Error(`Expected prepareTypeHierarchy item for SpecialWorker, got: ${JSON.stringify(typePrepSpecial)}`);
+        }
+        const superTypes = await connection.sendRequest('typeHierarchy/supertypes', {
+            item: typePrepSpecial[0],
+        });
+        if (!Array.isArray(superTypes) || !superTypes.some((item) => item.name === 'BaseWorker')) {
+            throw new Error(`Expected supertypes of SpecialWorker to include BaseWorker, got: ${JSON.stringify(superTypes)}`);
+        }
+
+        // textDocument/inlayHint
+        const inlayHintsResult = await connection.sendRequest('textDocument/inlayHint', {
+            textDocument: { uri: documentUri },
+            range: {
+                start: { line: 12, character: 0 },
+                end: { line: 18, character: 0 },
+            },
+        });
+        if (!Array.isArray(inlayHintsResult) || inlayHintsResult.length === 0) {
+            throw new Error(`Expected non-empty inlayHint results, got: ${JSON.stringify(inlayHintsResult)}`);
+        }
+
+        // textDocument/semanticTokens/full & textDocument/semanticTokens/range
+        const semFull = await connection.sendRequest('textDocument/semanticTokens/full', {
+            textDocument: { uri: documentUri },
+        });
+        if (!semFull || !Array.isArray(semFull.data) || semFull.data.length === 0) {
+            throw new Error(`Expected non-empty semanticTokens/full data, got: ${JSON.stringify(semFull)}`);
+        }
+        const semRange = await connection.sendRequest('textDocument/semanticTokens/range', {
+            textDocument: { uri: documentUri },
+            range: {
+                start: { line: 6, character: 0 },
+                end: { line: 11, character: 0 },
+            },
+        });
+        if (!semRange || !Array.isArray(semRange.data) || semRange.data.length === 0) {
+            throw new Error(`Expected non-empty semanticTokens/range data, got: ${JSON.stringify(semRange)}`);
+        }
+
+        // textDocument/documentSymbol & workspace/symbol
+        const docSymbols = await connection.sendRequest('textDocument/documentSymbol', {
+            textDocument: { uri: documentUri },
+        });
+        if (!Array.isArray(docSymbols) || !docSymbols.some((sym) => sym.name === 'SpecialWorker')) {
+            throw new Error(`Expected documentSymbol to include SpecialWorker, got: ${JSON.stringify(docSymbols)}`);
+        }
+        const wsSymbols = await connection.sendRequest('workspace/symbol', {
+            query: 'SpecialWorker',
+        });
+        if (!Array.isArray(wsSymbols) || !wsSymbols.some((sym) => sym.name === 'SpecialWorker')) {
+            throw new Error(`Expected workspace/symbol to include SpecialWorker, got: ${JSON.stringify(wsSymbols)}`);
+        }
+
+        // textDocument/foldingRange, textDocument/selectionRange, textDocument/documentLink
+        const foldRanges = await connection.sendRequest('textDocument/foldingRange', {
+            textDocument: { uri: documentUri },
+        });
+        if (!Array.isArray(foldRanges) || foldRanges.length === 0) {
+            throw new Error(`Expected non-empty foldingRange results, got: ${JSON.stringify(foldRanges)}`);
+        }
+
+        const selRanges = await connection.sendRequest('textDocument/selectionRange', {
+            textDocument: { uri: documentUri },
+            positions: [{ line: 8, character: 16 }],
+        });
+        if (!Array.isArray(selRanges) || selRanges.length !== 1 || !selRanges[0].parent) {
+            throw new Error(`Expected selectionRange with parent chain, got: ${JSON.stringify(selRanges)}`);
+        }
+
+        const docLinks = await connection.sendRequest('textDocument/documentLink', {
+            textDocument: { uri: documentUri },
+        });
+        if (!Array.isArray(docLinks) || docLinks.length === 0) {
+            throw new Error(`Expected documentLink for res://sprite.png, got: ${JSON.stringify(docLinks)}`);
+        }
+
+        // textDocument/rangeFormatting & textDocument/onTypeFormatting
+        const unformattedRangeSource = 'class RangeFmt{\nint32   y=20;\n}\n';
+        await sendDidChangeAndSync(documentUri, 12, unformattedRangeSource);
+
+        const rangeFormatEdits = await connection.sendRequest('textDocument/rangeFormatting', {
+            textDocument: { uri: documentUri },
+            range: {
+                start: { line: 1, character: 0 },
+                end: { line: 1, character: 13 },
+            },
+            options: { tabSize: 4, insertSpaces: true },
+        });
+        if (!Array.isArray(rangeFormatEdits) || rangeFormatEdits.length === 0) {
+            throw new Error(`Expected non-empty rangeFormatting edits, got: ${JSON.stringify(rangeFormatEdits)}`);
+        }
+
+        const onTypeEdits = await connection.sendRequest('textDocument/onTypeFormatting', {
+            textDocument: { uri: documentUri },
+            position: { line: 2, character: 1 },
+            ch: '}',
+            options: { tabSize: 4, insertSpaces: true },
+        });
+        if (!Array.isArray(onTypeEdits)) {
+            throw new Error(`Expected array from onTypeFormatting, got: ${JSON.stringify(onTypeEdits)}`);
+        }
+        console.log('  ✓ All navigation, hierarchy, semantic tokens, symbols, hints, folding, selection, links, and formatting RPCs verified.');
+
+        // Step 8h: textDocument/didSave, workspace/didChangeWatchedFiles, textDocument/didClose
+        console.log('Step 8h: Testing didSave, didChangeWatchedFiles, and didClose...');
+        const saveUri = 'file:///workspace/save_test.slx';
+        const saveOpenPromise = waitForDiagnostics(saveUri, 1);
+        connection.sendNotification('textDocument/didOpen', {
+            textDocument: {
+                uri: saveUri,
+                languageId: 'solix',
+                version: 1,
+                text: 'void main() {\n    int32 ok = 1;\n}\n',
+            },
+        });
+        await saveOpenPromise;
+
+        const saveErrorText = 'void main() {\n    int32 bad = "oops";\n}\n';
+        const saveDiagPromise = waitForDiagnostics(saveUri, 2);
+        connection.sendNotification('textDocument/didChange', {
+            textDocument: { uri: saveUri, version: 2 },
+            contentChanges: [{ text: saveErrorText }],
+        });
+        connection.sendNotification('textDocument/didSave', {
+            textDocument: { uri: saveUri },
+            text: saveErrorText,
+        });
+        const saveDiag = await saveDiagPromise;
+        if (!saveDiag.diagnostics || saveDiag.diagnostics.length === 0) {
+            throw new Error('Expected diagnostics published immediately after didSave');
+        }
+
+        connection.sendNotification('workspace/didChangeWatchedFiles', {
+            changes: [{ uri: documentUri, type: 2 }],
+        });
+
+        connection.sendNotification('textDocument/didClose', {
+            textDocument: { uri: saveUri },
+        });
+        const hoverAfterClose = await connection.sendRequest('textDocument/hover', {
+            textDocument: { uri: saveUri },
+            position: { line: 0, character: 6 },
+        });
+        if (hoverAfterClose === undefined) {
+            throw new Error('Expected valid JSON-RPC response for hover after didClose');
+        }
+        console.log('  ✓ didSave, didChangeWatchedFiles, and didClose verified.');
+
         // Step 9: Clean Shutdown
         console.log('Step 8: Sending shutdown request...');
         if (serverProcess.stdin) {
@@ -410,9 +677,11 @@ async function runClientRpcSuite() {
         connection.dispose();
 
         serverProcess.kill();
+        fs.rmSync(tempWorkspace, { recursive: true, force: true });
         console.log('=== Headless JSON-RPC Client Suite: ALL CHECKS PASSED ===');
     } catch (suiteError) {
         serverProcess.kill();
+        fs.rmSync(tempWorkspace, { recursive: true, force: true });
         console.error('Test Suite Failed:', suiteError);
         process.exit(1);
     }

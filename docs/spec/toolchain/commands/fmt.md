@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/fmt.rs`](../../../../crates/solix-toolchain/src/commands/fmt.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-04` |
+| **Last Verified** | `2026-12-06` |
 
 ## Summary
 
@@ -32,7 +32,7 @@ Positional arguments:
 
 ## Behavioral Workflow
 
-1. **File Discovery:** Expands every entry in `[FILES...]`. Directories are traversed recursively for `.slx` files, automatically skipping hidden directories starting with `.` (such as `.git`, `.vscode`, `.cache`) as well as `build`, `target`, and `node_modules`.
+1. **File Discovery:** Expands every entry in `[FILES...]`. Directories are traversed recursively for `.slx` files (with canonical-path cycle detection to guard against circular symlinks), automatically skipping hidden directories starting with `.` (such as `.git`, `.vscode`, `.cache`) as well as `build`, `target`, and `node_modules`.
 2. **Formatting Comparison:** Reads each `.slx` file as UTF-8 and invokes `solix_lsp::format_source`. Files that already match byte-for-byte are untouched and produce no output.
 3. **Write vs. Check Mode & Exit Codes:** Without `--check`, non-conforming files are rewritten in place, `Formatted: <path>` is printed for each changed file, and the command exits `0`. With `--check`, files remain unmodified, `Would format: <path>` is printed for each diff, and the command exits `1` if any file needed formatting (or `0` if all files already conformed).
 

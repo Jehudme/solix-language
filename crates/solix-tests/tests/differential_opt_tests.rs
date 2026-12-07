@@ -155,7 +155,7 @@ fn build_structured_program(
             int32 score(int32 limit);
         }}
 
-        class FuzzError {{
+        class FuzzError extends Exception {{
             public string detail;
             public FuzzError(string detail_msg) {{
                 this.detail = detail_msg;
@@ -277,7 +277,7 @@ fn test_differential_o0_vs_o3_recursion_closures_inheritance_exceptions() {
             int32 apply(int32 val);
         }
 
-        class MathError {
+        class MathError extends Exception {
             public string reason;
             public MathError(string msg) {
                 this.reason = msg;

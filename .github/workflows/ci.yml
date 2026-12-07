@@ -314,6 +314,8 @@ jobs:
         run: |
           python3 scripts/ci/verify_docs.py
           python3 scripts/ci/verify_doc_links.py
+          python3 scripts/ci/verify_error_code_tests.py
+          python3 scripts/ci/verify_stdlib_test_coverage.py
           python3 scripts/docs/build_docs_site.py
 
       - name: Run Python governance, wiki & security unit tests
@@ -429,6 +431,7 @@ jobs:
           fi
           export SOLIX_BIN
           cargo test --workspace --all-targets
+          cargo test --manifest-path libraries/solixlib/natives/solixlib_native/Cargo.toml
 
       - name: Run C/C++ FFI SDK CTest suite (ffi/c)
         shell: bash
@@ -482,10 +485,16 @@ jobs:
             SOLIX_EXE="./target/debug/solix"
           fi
           "$SOLIX_EXE" list
-          "$SOLIX_EXE" build examples/breakout --profile debug
-          "$SOLIX_EXE" build examples/breakout --profile release --target host
-          "$SOLIX_EXE" build examples/breakout --profile test
+          for example in pong invader breakout; do
+            "$SOLIX_EXE" build "examples/$example" --profile debug
+            "$SOLIX_EXE" build "examples/$example" --profile release --target host
+            "$SOLIX_EXE" build "examples/$example" --profile test
+          done
           "$SOLIX_EXE" run examples/breakout/build/test/breakout.slxp
+          "$SOLIX_EXE" build examples/ffi_dual_backend --profile debug
+          "$SOLIX_EXE" build examples/ffi_dual_backend --profile cmake_backend
+          "$SOLIX_EXE" build examples/ffi_dual_backend --profile rust_backend
+          "$SOLIX_EXE" build examples/ffi_dual_backend --profile release --target host
 
       - name: Run FFI C/C++/Rust matrix and dual-backend example suite
         shell: bash
@@ -526,6 +535,14 @@ jobs:
           npm ci
           npm run compile
           npm test
+
+      - name: Run headless VS Code Extension Host E2E suite
+        if: runner.os == 'Linux'
+        working-directory: editors/vscode
+        shell: bash
+        env:
+          SOLIX_BIN: ${{ github.workspace }}/target/debug/solix
+        run: xvfb-run -a npm run test:e2e
 
   coverage:
     name: Workspace Code Coverage Gate

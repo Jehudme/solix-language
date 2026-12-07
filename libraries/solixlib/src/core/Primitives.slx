@@ -178,10 +178,13 @@ public class Primitives {
         if (value == null) {
             return 0;
         }
-        if (value instanceof IHashable) {
-            return ((IHashable)value).hash_code();
+        if (value instanceof string) {
+            return Primitives::native_hash_string((string)value);
         }
-        return (new String("" + value)).hash_code();
+        if (value instanceof solix::core::IHashable) {
+            return ((solix::core::IHashable)value).hash_code();
+        }
+        return Primitives::native_hash_any((int64)value);
     }
 
     // Char utilities
@@ -250,4 +253,5 @@ public class Primitives {
     private static native float64 native_raw_bits_to_double(int64 bits);
 
     private static native int32 native_hash_any(int64 value);
+    private static native int32 native_hash_string(string text);
 }

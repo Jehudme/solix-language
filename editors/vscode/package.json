@@ -254,6 +254,13 @@
                     "profile": {
                         "type": "string",
                         "description": "Build profile to target (debug, release, test)"
+                    },
+                    "args": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "description": "Additional arguments to pass to the Solix subcommand"
                     }
                 }
             }
@@ -340,6 +347,7 @@
         "test:client-rpc": "node test/client_rpc.test.mjs",
         "test:dap-rpc": "node test/dap_rpc.test.mjs",
         "test": "npm run test:unit && npm run test:contract && npm run test:grammar && npm run test:client-rpc && npm run test:dap-rpc",
+        "test:e2e": "npm run compile && tsc -p ./ && node build/out/test/runTest.js",
         "package": "node -e \"require('fs').mkdirSync('build',{recursive:true})\" && vsce package --no-dependencies -o build/solix-language.vsix"
     },
     "dependencies": {

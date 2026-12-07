@@ -205,6 +205,25 @@ impl RuntimeContext {
                 }
             }
 
+            let is_builtin_prelude_symbol = |raw_symbol: &str| -> bool {
+                [
+                    "solix::core::Exception",
+                    "solix::core::RuntimeException",
+                    "solix::core::ArithmeticException",
+                    "solix::core::NullPointerException",
+                    "solix::core::IndexOutOfBoundsException",
+                    "solix::core::InvalidCastException",
+                    "solix::core::ArrayStoreException",
+                    "solix::core::OutOfMemoryException",
+                    "solix::core::StackOverflowError",
+                    "solix::core::AssertionError",
+                ]
+                .iter()
+                .any(|prefix| {
+                    raw_symbol == *prefix || raw_symbol.starts_with(&format!("{prefix}::"))
+                })
+            };
+
             let dedup_symbol_key = |raw_symbol: &str| -> String {
                 if !normalized_pkg.is_empty()
                     && !actual_hash16.is_empty()
@@ -250,7 +269,9 @@ impl RuntimeContext {
                 if !is_generic_instantiation && !is_generic_template {
                     let dedup_key = dedup_symbol_key(&class.symbol);
                     if let Some(first_module) = defined_classes.get(&dedup_key) {
-                        if first_module != &binary_label {
+                        if first_module != &binary_label
+                            && !is_builtin_prelude_symbol(&class.symbol)
+                        {
                             return Err(RuntimeError::DuplicateSymbolDefinition {
                                 kind: "class".to_string(),
                                 symbol: class.symbol.clone(),
@@ -283,7 +304,8 @@ impl RuntimeContext {
                 if !is_synthetic && !is_generic_instantiation && !is_generic_template {
                     let dedup_key = dedup_symbol_key(&func.symbol);
                     if let Some(first_module) = defined_functions.get(&dedup_key) {
-                        if first_module != &binary_label {
+                        if first_module != &binary_label && !is_builtin_prelude_symbol(&func.symbol)
+                        {
                             return Err(RuntimeError::DuplicateSymbolDefinition {
                                 kind: "function".to_string(),
                                 symbol: func.symbol.clone(),
@@ -884,6 +906,12 @@ impl RuntimeContext {
                 continue;
             }
 
+            if options.sandboxed {
+                return Err(RuntimeError::SecurityViolation {
+                    action: format!("loading native shared library '{}'", library_path.display()),
+                });
+            }
+
             if options.verify_checksums {
                 let expected_checksum = options.binaries.iter().find_map(|binary_program| {
                     solix_common::project::resolve_expected_native_checksum(
@@ -1382,6 +1410,25 @@ impl RuntimeContext {
             {
                 return Some(found_id);
             }
+            // Fallback to arity-aware base match for symbols stored without `(params)` (e.g. `@op_+`)
+            // or generic template methods whose parameter signature uses uninstantiated type params.
+            for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
+                let func_sym = func.symbol.replace('.', "::");
+                let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
+                let is_ctor = solix_common::is_ctor_symbol(cand_base);
+                let is_op = cand_base.contains("::@op_");
+                let fn_arity = if is_ctor || is_op {
+                    func.param_count.saturating_sub(1) as usize
+                } else {
+                    func.param_count as usize
+                };
+                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
+                    return Some(func_idx as u32);
+                }
+            }
             if hashed_scope.is_some() {
                 return None;
             }
@@ -1400,7 +1447,8 @@ impl RuntimeContext {
                 let func_sym = func.symbol.replace('.', "::");
                 let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
                 let is_ctor = solix_common::is_ctor_symbol(cand_base);
-                let fn_arity = if is_ctor {
+                let is_op = cand_base.contains("::@op_");
+                let fn_arity = if is_ctor || is_op {
                     func.param_count.saturating_sub(1) as usize
                 } else {
                     func.param_count as usize
@@ -1411,6 +1459,25 @@ impl RuntimeContext {
             }
             if let Some(&found_id) = self.symbol_to_function_id.get(base_symbol) {
                 return Some(found_id);
+            }
+            // Fallback to arity-aware base match for symbols stored without `(params)` (e.g. `@op_+`)
+            // or generic template methods whose parameter signature uses uninstantiated type params.
+            for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
+                let func_sym = func.symbol.replace('.', "::");
+                let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
+                let is_ctor = solix_common::is_ctor_symbol(cand_base);
+                let is_op = cand_base.contains("::@op_");
+                let fn_arity = if is_ctor || is_op {
+                    func.param_count.saturating_sub(1) as usize
+                } else {
+                    func.param_count as usize
+                };
+                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
+                    return Some(func_idx as u32);
+                }
             }
             if hashed_scope.is_some() {
                 return None;
@@ -1512,7 +1579,8 @@ impl RuntimeContext {
             return Some(info);
         }
         if solix_common::parse_hashed_symbol_prefix(symbol).is_some() {
-            return None;
+            let unhashed_fqn = solix_common::strip_hashed_symbol_prefixes(symbol);
+            return self.symbol_to_vtable_id.get(&unhashed_fqn).copied();
         }
         let simple = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
         if let Some(&info) = self.symbol_to_vtable_id.get(simple) {
@@ -1681,9 +1749,18 @@ pub fn is_sandbox_restricted_symbol(symbol: &str) -> bool {
 }
 
 fn cand_base_matches(cand_base: &str, normalized_base: &str) -> bool {
-    cand_base == normalized_base
+    if cand_base == normalized_base
         || normalized_base.ends_with(&format!("::{cand_base}"))
         || cand_base.ends_with(&format!("::{normalized_base}"))
+    {
+        return true;
+    }
+    let cand_erased = cand_base.split('<').next().unwrap_or(cand_base);
+    let norm_erased = normalized_base.split('<').next().unwrap_or(normalized_base);
+    (cand_erased != cand_base || norm_erased != normalized_base)
+        && (cand_erased == norm_erased
+            || norm_erased.ends_with(&format!("::{cand_erased}"))
+            || cand_erased.ends_with(&format!("::{norm_erased}")))
 }
 
 fn verify_and_resolve_runtime_dependencies(
@@ -2067,6 +2144,7 @@ fn mark_scalar_for_loops(instructions: &mut [Instruction]) {
                 || raw == OpCode::SubF64 as u8
                 || raw == OpCode::MulF64 as u8
                 || raw == OpCode::DivF64 as u8
+                || raw == OpCode::ModF64 as u8
                 || raw == OpCode::NegF64 as u8
                 || raw == OpCode::MulAddF64 as u8;
             if is_pure_alu {

@@ -46,3 +46,6 @@ mod test_multi_binary_dynamic_linking;
 
 #[path = "runtime/test_stdlib_collections_weak_arc.rs"]
 mod test_stdlib_collections_weak_arc;
+
+#[path = "runtime/test_runtime_trap_coverage.rs"]
+mod test_runtime_trap_coverage;

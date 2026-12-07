@@ -1,0 +1,155 @@
+import raylib.*;
+
+public class TestImageCpu {
+    public static int32 run_all_tests() {
+        if (!TestImageCpu::test_gen_images()) { return 1; }
+        if (!TestImageCpu::test_image_transforms_and_colors()) { return 2; }
+        if (!TestImageCpu::test_image_drawing()) { return 3; }
+        if (!TestImageCpu::test_image_io_and_palette()) { return 4; }
+        return 0;
+    }
+
+    public static bool test_gen_images() {
+        Image i1 = GenImageColor(8, 8, Color::RED);
+        Image i2 = GenImageGradientLinear(8, 8, 0, Color::RED, Color::BLUE);
+        Image i3 = GenImageGradientRadial(8, 8, (float32)0.5, Color::WHITE, Color::BLACK);
+        Image i4 = GenImageGradientSquare(8, 8, (float32)0.5, Color::WHITE, Color::BLACK);
+        Image i5 = GenImageChecked(8, 8, 2, 2, Color::WHITE, Color::BLACK);
+        Image i6 = GenImageWhiteNoise(8, 8, (float32)0.5);
+        Image i7 = GenImagePerlinNoise(8, 8, 0, 0, (float32)1.0);
+        Image i8 = GenImageCellular(8, 8, 4);
+        Image i9 = GenImageText(8, 8, "Hi");
+        if (!IsImageValid(i1) || !IsImageValid(i2) || !IsImageValid(i3) || !IsImageValid(i4)
+            || !IsImageValid(i5) || !IsImageValid(i6) || !IsImageValid(i7) || !IsImageValid(i8)
+            || !IsImageValid(i9)) {
+            return false;
+        }
+        if (GetImageColor(i1, 0, 0) != Color::RED) { return false; }
+        UnloadImage(i1);
+        UnloadImage(i2);
+        UnloadImage(i3);
+        UnloadImage(i4);
+        UnloadImage(i5);
+        UnloadImage(i6);
+        UnloadImage(i7);
+        UnloadImage(i8);
+        UnloadImage(i9);
+        return true;
+    }
+
+    public static bool test_image_transforms_and_colors() {
+        Image base = GenImageColor(8, 8, Color::RED);
+        Image copy = ImageCopy(base);
+        Image sub = ImageFromImage(base, new Rectangle(0, 0, 4, 4));
+        Image ch = ImageFromChannel(base, 0);
+        if (!IsImageValid(copy) || !IsImageValid(sub) || !IsImageValid(ch)) { return false; }
+
+        ImageFormat(copy, PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        ImageToPOT(copy, Color::BLANK);
+        ImageCrop(copy, new Rectangle(0, 0, 6, 6));
+        ImageAlphaClear(copy, Color::BLANK, (float32)0.1);
+        ImageAlphaCrop(copy, (float32)0.1);
+        Image mask = GenImageColor(6, 6, Color::WHITE);
+        ImageAlphaMask(copy, mask);
+        UnloadImage(mask);
+        ImageAlphaPremultiply(copy);
+        ImageBlurGaussian(copy, 1);
+
+        float32[] kernel = new float32[9];
+        kernel[0] = (float32)0.0; kernel[1] = (float32)0.0; kernel[2] = (float32)0.0;
+        kernel[3] = (float32)0.0; kernel[4] = (float32)1.0; kernel[5] = (float32)0.0;
+        kernel[6] = (float32)0.0; kernel[7] = (float32)0.0; kernel[8] = (float32)0.0;
+        ImageKernelConvolution(copy, kernel, 9);
+
+        ImageResize(copy, 8, 8);
+        ImageResizeNN(copy, 4, 4);
+        ImageResizeCanvas(copy, 6, 6, 1, 1, Color::BLACK);
+        ImageMipmaps(copy);
+        ImageDither(copy, 4, 4, 4, 4);
+        ImageFlipVertical(copy);
+        ImageFlipHorizontal(copy);
+        ImageRotate(copy, 90);
+        ImageRotateCW(copy);
+        ImageRotateCCW(copy);
+        ImageColorTint(copy, Color::WHITE);
+        ImageColorInvert(copy);
+        ImageColorGrayscale(copy);
+        ImageColorContrast(copy, 10);
+        ImageColorBrightness(copy, 10);
+        ImageColorReplace(copy, Color::BLACK, Color::BLUE);
+
+        UnloadImage(base);
+        UnloadImage(copy);
+        UnloadImage(sub);
+        UnloadImage(ch);
+        return true;
+    }
+
+    public static bool test_image_drawing() {
+        Image dst = GenImageColor(32, 32, Color::BLACK);
+        Image src = GenImageColor(4, 4, Color::WHITE);
+        ImageClearBackground(dst, Color::DARKGRAY);
+        ImageDrawPixel(dst, 1, 1, Color::RED);
+        ImageDrawPixelV(dst, new Vector2(2, 2), Color::GREEN);
+        ImageDrawLine(dst, 0, 0, 10, 10, Color::BLUE);
+        ImageDrawLineV(dst, new Vector2(0, 5), new Vector2(10, 5), Color::YELLOW);
+        ImageDrawLineEx(dst, new Vector2(0, 8), new Vector2(10, 8), 2, Color::ORANGE);
+
+        Vector2[] pts = new Vector2[3];
+        pts[0] = new Vector2(1, 1);
+        pts[1] = new Vector2(5, 1);
+        pts[2] = new Vector2(3, 5);
+        ImageDrawLineStrip(dst, pts, 3, Color::PINK);
+        ImageDrawTriangle(dst, pts[0], pts[1], pts[2], Color::RED);
+        ImageDrawTriangleGradient(dst, pts[0], pts[1], pts[2], Color::RED, Color::GREEN, Color::BLUE);
+        ImageDrawTriangleLines(dst, pts[0], pts[1], pts[2], Color::WHITE);
+        ImageDrawTriangleFan(dst, pts, 3, Color::LIME);
+        ImageDrawTriangleStrip(dst, pts, 3, Color::SKYBLUE);
+
+        ImageDrawRectangle(dst, 12, 2, 6, 6, Color::PURPLE);
+        ImageDrawRectangleV(dst, new Vector2(12, 10), new Vector2(6, 6), Color::VIOLET);
+        ImageDrawRectangleRec(dst, new Rectangle(20, 2, 6, 6), Color::GOLD);
+        ImageDrawRectanglePro(dst, new Rectangle(20, 12, 6, 6), Vector2::ZERO, (float32)0.0, Color::BEIGE);
+        ImageDrawRectangleLines(dst, 2, 12, 6, 6, Color::WHITE);
+        ImageDrawRectangleLinesEx(dst, new Rectangle(2, 20, 6, 6), 1, Color::BROWN);
+        ImageDrawRectangleGradientEx(dst, new Rectangle(10, 20, 6, 6), Color::RED, Color::GREEN, Color::BLUE, Color::WHITE);
+
+        ImageDrawCircle(dst, 16, 16, 4, Color::MAGENTA);
+        ImageDrawCircleV(dst, new Vector2(24, 24), 4, Color::MAROON);
+        ImageDrawCircleLines(dst, 16, 16, 5, Color::WHITE);
+        ImageDrawCircleLinesV(dst, new Vector2(24, 24), 5, Color::BLACK);
+        ImageDrawCircleGradient(dst, new Vector2(8, 24), (float32)4.0, Color::WHITE, Color::BLACK);
+
+        ImageDrawImage(dst, src, 0, 0, Color::WHITE);
+        ImageDrawImageEx(dst, src, new Vector2(4, 4), (float32)0.0, (float32)1.0, Color::WHITE);
+        ImageDrawImageRec(dst, src, new Rectangle(0, 0, 4, 4), new Vector2(8, 8), Color::WHITE);
+        ImageDrawImagePro(dst, src, new Rectangle(0, 0, 4, 4), new Rectangle(12, 12, 4, 4), Vector2::ZERO, (float32)0.0, Color::WHITE);
+
+        UnloadImage(src);
+        UnloadImage(dst);
+        return true;
+    }
+
+    public static bool test_image_io_and_palette() {
+        Image img = GenImageChecked(8, 8, 2, 2, Color::RED, Color::BLUE);
+        uint64 colors = LoadImageColors(img);
+        if (colors == (uint64)0) { return false; }
+        UnloadImageColors(colors);
+
+        int32[] pal_count = new int32[1];
+        uint64 pal = LoadImagePalette(img, 8, pal_count);
+        if (pal == (uint64)0 || pal_count[0] <= 0) { return false; }
+        UnloadImagePalette(pal);
+
+        Rectangle alpha_rec = GetImageAlphaBorder(img, (float32)0.5);
+        if (alpha_rec.width <= (float32)0.0) { return false; }
+
+        int32[] file_size = new int32[1];
+        uint64 mem_png = ExportImageToMemory(img, ".png", file_size);
+        if (mem_png == (uint64)0 || file_size[0] <= 0) { return false; }
+        MemFree(mem_png);
+
+        UnloadImage(img);
+        return true;
+    }
+}

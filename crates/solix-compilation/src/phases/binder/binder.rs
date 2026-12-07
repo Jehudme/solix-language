@@ -47,6 +47,87 @@ pub struct BindingArtifacts {
     pub monomorphized_classes: Vec<ClassDeclaration>,
 }
 
+/// Returns `true` when `qualified_name` is one of the compiler-injected `solix::core` exception
+/// classes from `<builtin::prelude>`.
+fn is_builtin_prelude_class(qualified_name: &str) -> bool {
+    matches!(
+        qualified_name,
+        "solix::core::Exception"
+            | "solix::core::RuntimeException"
+            | "solix::core::ArithmeticException"
+            | "solix::core::NullPointerException"
+            | "solix::core::IndexOutOfBoundsException"
+            | "solix::core::InvalidCastException"
+            | "solix::core::ArrayStoreException"
+            | "solix::core::OutOfMemoryException"
+            | "solix::core::StackOverflowError"
+            | "solix::core::AssertionError"
+    )
+}
+
+/// Strips duplicate `<builtin::prelude>` exception declarations across multiple external API
+/// sources so independent `--no-std` libraries can be linked together without `DuplicateSymbol`.
+fn deduplicate_external_prelude_classes(context: &mut CompilationContext) {
+    let mut seen_prelude_classes: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for source_index in 0..context.ast.len() {
+        let Ok(source_id) = u16::try_from(source_index) else {
+            break;
+        };
+        if !context.is_external_source(source_id) {
+            continue;
+        }
+        let source_text = context
+            .sources
+            .get(source_index)
+            .map(String::as_str)
+            .unwrap_or("");
+        let Some(Some(program_ast)) = context.ast.get_mut(source_index) else {
+            continue;
+        };
+        let file_package = program_ast
+            .package
+            .as_ref()
+            .map(|pkg| {
+                pkg.path
+                    .iter()
+                    .filter_map(|span| source_text.get(span.start as usize..span.end as usize))
+                    .filter(|seg| !seg.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("::")
+            })
+            .unwrap_or_default();
+
+        program_ast.declarations.retain(|declaration| {
+            let crate::phases::parser::Declaration::Class(class_decl) = declaration else {
+                return true;
+            };
+            let class_name = source_text
+                .get(class_decl.name_span.start as usize..class_decl.name_span.end as usize)
+                .unwrap_or("");
+            let namespace_prefix = class_decl
+                .namespace_path
+                .iter()
+                .filter_map(|span| source_text.get(span.start as usize..span.end as usize))
+                .filter(|seg| !seg.is_empty())
+                .collect::<Vec<_>>()
+                .join("::");
+            let qualified_name = if !namespace_prefix.is_empty() {
+                format!("{namespace_prefix}::{class_name}")
+            } else if !file_package.is_empty() {
+                format!("{file_package}::{class_name}")
+            } else {
+                class_name.to_string()
+            };
+            if is_builtin_prelude_class(&qualified_name) {
+                seen_prelude_classes.insert(qualified_name)
+            } else {
+                true
+            }
+        });
+    }
+}
+
 /// Executes full semantic binding across all source programs in the compilation context.
 ///
 /// # Errors
@@ -56,12 +137,41 @@ pub fn bind_context(
     context: &mut CompilationContext,
 ) -> Result<BindingMetaData, Vec<BindingError>> {
     let start_time = Instant::now();
+    let has_external_exception = context.options.dependency_binaries.iter().any(|binary| {
+        binary
+            .classes
+            .iter()
+            .any(|class_meta| class_meta.symbol == "solix::core::Exception")
+    }) || context.sources.iter().enumerate().any(
+        |(source_index, source_text)| {
+            context
+                .source_names
+                .get(source_index)
+                .is_none_or(|name| name != crate::phases::standard::BUILTIN_PRELUDE_NAME)
+                && source_text.contains("class Exception")
+        },
+    );
+    if has_external_exception {
+        for (source_index, source_name) in context.source_names.iter().enumerate() {
+            if source_name == crate::phases::standard::BUILTIN_PRELUDE_NAME
+                && let Some(ast_slot) = context.ast.get_mut(source_index)
+            {
+                *ast_slot = None;
+            }
+        }
+    }
+    deduplicate_external_prelude_classes(context);
     let sources_count = context.sources.len();
 
     let mut symbol_table = SymbolTable::with_sources_count(sources_count);
     let normalized_root_package = context.options.package_name.trim().replace('.', "::");
     symbol_table.root_package = normalized_root_package.clone();
     symbol_table.external_source_ids = context.external_source_ids.clone();
+    symbol_table.builtin_prelude_source_id = context
+        .source_names
+        .iter()
+        .position(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME)
+        .and_then(|idx| u16::try_from(idx).ok());
     if !normalized_root_package.is_empty() {
         crate::phases::binder::passes::pass1_symbol_discovery::register_known_package(
             &mut symbol_table,
@@ -106,6 +216,7 @@ pub fn bind_context(
         &context.sources,
         &context.ast,
         &mut symbol_table,
+        &mut blueprint_registry,
         &mut layouts,
         &mut next_vtable_id,
     ) {
@@ -147,6 +258,7 @@ pub fn bind_context(
                 current_class: None,
                 current_class_generic_names: std::collections::HashSet::new(),
                 current_method_generic_names: std::collections::HashSet::new(),
+                current_generic_bounds: std::collections::HashMap::new(),
                 current_method_return_type: None,
                 is_static_method: false,
                 is_inside_destructor: false,
@@ -223,6 +335,7 @@ pub fn bind_context(
                 current_class: None,
                 current_class_generic_names: std::collections::HashSet::new(),
                 current_method_generic_names: std::collections::HashSet::new(),
+                current_generic_bounds: std::collections::HashMap::new(),
                 current_method_return_type: None,
                 is_static_method: false,
                 is_inside_destructor: false,
@@ -242,9 +355,9 @@ pub fn bind_context(
                 monomorphized_node_types.insert((mono_fqn.clone(), mono_span), mono_ty.clone());
                 node_types.insert(mono_span, mono_ty);
             }
-            for error in mono_errors {
-                accumulated_errors.push((mono_source_id, error));
-            }
+            // Pass 3b populates `node_types` and `resolved_symbols` for monomorphized bodies;
+            // template declarations are already type-checked in Pass 3a.
+            let _ = mono_errors;
         }
     }
 

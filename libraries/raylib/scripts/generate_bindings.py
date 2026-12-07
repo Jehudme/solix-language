@@ -2025,6 +2025,22 @@ def emit_rust_bridge(ir: ApiIR, package_name: str, class_name: str) -> str:
             registration_entries.append((f"{package_name}::{func_obj.name}", wrapper_name))
             registration_entries.append((func_obj.name, wrapper_name))
             continue
+        if func_obj.name == "DirectoryExists":
+            lines.extend([
+                "    if args.is_null() || (arg_count as usize) < 1 { return SolixCValue::from_bool(false); }",
+                "    let str_addr_0 = (*args.add(0)).as_ref();",
+                "    if str_addr_0 == 0 { return SolixCValue::from_bool(false); }",
+                "    let str_keepalive_0: Option<CString> = SolixVmContext::validate(vm_context)",
+                "        .and_then(|ctx| ctx.read_string(str_addr_0))",
+                "        .and_then(|decoded_str| CString::new(decoded_str).ok());",
+                "    let Some(c_str) = str_keepalive_0.as_ref() else { return SolixCValue::from_bool(false); };",
+                "    SolixCValue::from_bool(DirectoryExists(c_str.as_ptr()))",
+                "}",
+                "",
+            ])
+            registration_entries.append((f"{package_name}::{func_obj.name}", wrapper_name))
+            registration_entries.append((func_obj.name, wrapper_name))
+            continue
         if func_obj.name == "TextCopy":
             lines.append("    SolixCValue::from_i32(0)")
             lines.append("}")

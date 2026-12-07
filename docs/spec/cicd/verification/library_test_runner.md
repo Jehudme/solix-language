@@ -6,11 +6,11 @@
 | **Architecture** | `cicd` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`scripts/ci/run_library_tests_with_recovery.py`](../../../../scripts/ci/run_library_tests_with_recovery.py) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-07` |
 
 ## Summary
 
-The standard library test runner executes `solix build ... --profile test` across every bundled Solix package under `libraries/` (including `solixlib`), while automatically recovering from stale bytecode caches when compiler or VM runtime internals change. In multi-phase CI pipelines, cached library `build/` directories may have been compiled against an older bytecode layout or native ABI before a pull request modified `crates/solix-compilation` or `crates/solix-runtime`.
+The standard library test runner executes `solix test ...` across every bundled Solix package under `libraries/` (including `solixlib` and `raylib`), building the `test` profile and running all discovered `test_*` / `TestRunner::test` entry points while automatically recovering from stale bytecode caches when compiler or VM runtime internals change. In multi-phase CI pipelines, cached library `build/` directories may have been compiled against an older bytecode layout or native ABI before a pull request modified `crates/solix-compilation` or `crates/solix-runtime`.
 
 Instead of forcing an unconditional clean rebuild on every run or failing noisily on harmless cache skew, [`run_library_tests_with_recovery.py`](../../../../scripts/ci/run_library_tests_with_recovery.py) implements a two-phase execution and recovery loop per library. It first attempts to run tests with any existing cached artifacts; only if that initial attempt exits non-zero does it wipe the library's `build/` directory and recompile cleanly from source before deciding whether the test suite genuinely failed.
 
@@ -40,9 +40,9 @@ Any immediate subdirectory lacking `manifest.yaml` is skipped cleanly with a dia
 
 ## Two-Phase Test and Recovery Algorithm
 
-For each discovered library, `test_library_with_recovery` invokes `<solix-binary> build <library_dir> --profile test --pkg-dir <ephemeral_pkg_dir>` and captures both `stdout` and `stderr`. If this initial invocation returns exit code `0`, the library is marked as passing immediately without discarding any cached artifacts.
+For each discovered library, `test_library_with_recovery` invokes `<solix-binary> test <library_dir> --pkg-dir <ephemeral_pkg_dir>` and captures both `stdout` and `stderr`. If this initial invocation returns exit code `0`, the library is marked as passing immediately without discarding any cached artifacts.
 
-When the initial run returns a non-zero exit code, the runner logs a warning alongside the captured `stdout` and `stderr` output, diagnosing the failure as a potential stale cache or bytecode ABI mismatch. It then removes `<library_dir>/build` recursively using `shutil.rmtree(..., ignore_errors=True)` and re-executes the exact same `solix build <library_dir> --profile test --pkg-dir <ephemeral_pkg_dir>` command from clean source.
+When the initial run returns a non-zero exit code, the runner logs a warning alongside the captured `stdout` and `stderr` output, diagnosing the failure as a potential stale cache or bytecode ABI mismatch. It then removes `<library_dir>/build` recursively using `shutil.rmtree(..., ignore_errors=True)` and re-executes the exact same `solix test <library_dir> --pkg-dir <ephemeral_pkg_dir>` command from clean source.
 
 > [!IMPORTANT]
 > If the clean recompilation pass succeeds with exit code `0`, the runner logs a notice confirming that the initial failure was caused by stale prebuilt bytecode matching an older runtime ABI and treats the library as passing. If the clean recompilation still fails, the runner logs both `stderr` and `stdout` as a fatal error and records the library name in `failed_libraries`.

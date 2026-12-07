@@ -1,0 +1,101 @@
+package solix.core;
+
+public class Exception {
+    public string message;
+    public Exception cause;
+
+    public Exception() {
+        this.message = "";
+        this.cause = null;
+    }
+
+    public Exception(string message) {
+        this.message = message;
+        this.cause = null;
+    }
+
+    public Exception(string message, Exception cause) {
+        this.message = message;
+        this.cause = cause;
+    }
+
+    public string get_message() {
+        return this.message;
+    }
+
+    public Exception get_cause() {
+        return this.cause;
+    }
+}
+
+public class RuntimeException extends Exception {
+    public RuntimeException() : super("") {}
+    public RuntimeException(string message) : super(message) {}
+    public RuntimeException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class ArithmeticException extends RuntimeException {
+    public ArithmeticException() : super("Arithmetic error occurred.") {}
+    public ArithmeticException(string message) : super(message) {}
+    public ArithmeticException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class NullPointerException extends RuntimeException {
+    public NullPointerException() : super("Null reference encountered.") {}
+    public NullPointerException(string message) : super(message) {}
+    public NullPointerException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class IndexOutOfBoundsException extends RuntimeException {
+    public int32 requested_index;
+    public int32 lower_bound;
+    public int32 upper_bound;
+
+    public IndexOutOfBoundsException() : super("Index was outside the bounds of the array or collection.") {
+        this.requested_index = 0;
+        this.lower_bound = 0;
+        this.upper_bound = 0;
+    }
+
+    public IndexOutOfBoundsException(string message) : super(message) {
+        this.requested_index = 0;
+        this.lower_bound = 0;
+        this.upper_bound = 0;
+    }
+
+    public IndexOutOfBoundsException(string message, int32 requested_index, int32 lower_bound, int32 upper_bound) : super(message) {
+        this.requested_index = requested_index;
+        this.lower_bound = lower_bound;
+        this.upper_bound = upper_bound;
+    }
+}
+
+public class InvalidCastException extends RuntimeException {
+    public InvalidCastException() : super("Specified cast is not valid.") {}
+    public InvalidCastException(string message) : super(message) {}
+    public InvalidCastException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class ArrayStoreException extends RuntimeException {
+    public ArrayStoreException() : super("Attempted to store an element of the wrong type into an array.") {}
+    public ArrayStoreException(string message) : super(message) {}
+    public ArrayStoreException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class OutOfMemoryException extends RuntimeException {
+    public OutOfMemoryException() : super("Insufficient memory to continue execution of the program.") {}
+    public OutOfMemoryException(string message) : super(message) {}
+    public OutOfMemoryException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class StackOverflowError extends RuntimeException {
+    public StackOverflowError() : super("Call stack overflow.") {}
+    public StackOverflowError(string message) : super(message) {}
+    public StackOverflowError(string message, Exception cause) : super(message, cause) {}
+}
+
+public class AssertionError extends RuntimeException {
+    public AssertionError() : super("Assertion failed.") {}
+    public AssertionError(string message) : super(message) {}
+    public AssertionError(string message, Exception cause) : super(message, cause) {}
+}

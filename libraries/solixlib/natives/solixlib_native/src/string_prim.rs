@@ -626,6 +626,26 @@ pub unsafe extern "C-unwind" fn primitives_native_hash_any(
     SolixCValue::i32_val(if final_i32 == 0 { 1 } else { final_i32 })
 }
 
+pub unsafe extern "C-unwind" fn primitives_native_hash_string(
+    vm_context: *mut c_void,
+    args: *const SolixCValue,
+    arg_count: u32,
+    _out_error: *mut SolixCValue,
+) -> SolixCValue {
+    if arg_count == 0 || args.is_null() {
+        return SolixCValue::i32_val(0);
+    }
+    let text_address = unsafe { (*args.add(0)).as_ref() };
+    let utf8_bytes = unsafe { read_solix_bytes(vm_context, text_address) };
+    let mut hash_state: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in &utf8_bytes {
+        hash_state ^= u64::from(*byte);
+        hash_state = hash_state.wrapping_mul(0x0100_0000_01b3);
+    }
+    let final_i32 = ((hash_state ^ (hash_state >> 32)) as i32) & 0x7FFF_FFFF;
+    SolixCValue::i32_val(if final_i32 == 0 { 1 } else { final_i32 })
+}
+
 // --- C++ std::format-Style Engine ---
 
 fn parse_as_integer(raw_text: &str) -> i64 {
@@ -1344,6 +1364,14 @@ pub unsafe fn register_string_prim_natives(
                 "Primitives::native_hash_any",
             ],
             primitives_native_hash_any,
+        ),
+        (
+            &[
+                "Primitives_native_hash_string",
+                "solix_core_Primitives_native_hash_string",
+                "Primitives::native_hash_string",
+            ],
+            primitives_native_hash_string,
         ),
         (
             &[

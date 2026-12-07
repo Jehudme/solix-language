@@ -179,6 +179,7 @@ pub enum OpCode {
     SetFieldF64 = 0xEC,
     CallVirtualDirect = 0xED,
     GteU64 = 0xEE,
+    ModF64 = 0xEF,
 }
 
 impl OpCode {
@@ -341,6 +342,7 @@ impl OpCode {
             0xEC => Some(Self::SetFieldF64),
             0xED => Some(Self::CallVirtualDirect),
             0xEE => Some(Self::GteU64),
+            0xEF => Some(Self::ModF64),
 
             _ => None,
         }
@@ -519,6 +521,7 @@ impl OpCode {
             Self::SetFieldI32 => "SET_FIELD_I32",
             Self::SetFieldF64 => "SET_FIELD_F64",
             Self::CallVirtualDirect => "CALL_VIRTUAL_DIRECT",
+            Self::ModF64 => "MOD_F64",
         }
     }
 }

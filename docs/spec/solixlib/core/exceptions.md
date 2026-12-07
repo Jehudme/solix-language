@@ -10,9 +10,9 @@
 
 ## Summary
 
-The `Exceptions.slx` module in `package solix.core;` defines the root `Exception` class and 24 concrete standard exception subclasses used across the Solix Standard Library (`solixlib`) and user applications. Rather than encoding error conditions as untyped integer codes or bare strings, Solix models recoverable runtime, I/O, security, cryptographic, and process failures as strongly typed class instances that can be thrown, caught, inspected, and chained with `try`/`catch`/`finally` blocks.
+The `Exceptions.slx` module in `package solix.core;` extends the compiler's built-in prelude exception hierarchy (`Exception`, `RuntimeException`, `ArithmeticException`, `NullPointerException`, `IndexOutOfBoundsException`, `InvalidCastException`, `ArrayStoreException`, `OutOfMemoryException`, `StackOverflowError`, and `AssertionError`, embedded via `prelude.slx`) with standard-library domain exceptions (`IllegalArgumentException`, `ArgumentNullException`, `ArgumentOutOfRangeException`, `InvalidOperationException`, `FormatException`, `NumberFormatException`, `IOException`, `FileNotFoundException`, `DirectoryNotFoundException`, `EndOfStreamException`, `TimeoutException`, `KeyNotFoundException`, `UnsupportedOperationException`, `NoSuchElementException`, `SecurityException`, `CryptoException`, `ProcessException`). Rather than encoding error conditions as untyped integer codes or bare strings, Solix models recoverable runtime, I/O, security, cryptographic, and process failures as strongly typed class instances that can be thrown, caught, inspected, and chained with `try`/`catch`/`finally` blocks.
 
-Every exception class in this module is implemented entirely in pure Solix bytecode with zero `__native_solixlib` FFI backing. Under deterministic Automatic Reference Counting (ARC), `Exception` stores a `string message` value and an optional strong reference `Exception cause` pointing to an underlying inner exception. When an exception is caught and allowed to go out of scope, ARC deterministically decrements the reference count of the exception and recursively releases its `cause` chain, `target_path` `String` buffers, and any attached payloads without requiring a custom destructor.
+Every exception class in this hierarchy is implemented entirely in pure Solix bytecode with zero `__native_solixlib` FFI backing. Under deterministic Automatic Reference Counting (ARC), the built-in root `Exception` stores a `string message` value and an optional strong reference `Exception cause` pointing to an underlying inner exception. When an exception is caught and allowed to go out of scope, ARC deterministically decrements the reference count of the exception and recursively releases its `cause` chain, `target_path` `String` buffers, and any attached payloads without requiring a custom destructor.
 
 > [!NOTE]
 > Control-flow syntax for `try`, `catch`, `finally`, and `throw` is specified in the language layer, while [Error Handling Guide](../../../guide/08_error_handling.md) demonstrates idiomatic exception handling. For non-throwing typed error propagation without stack unwinding, use [`Result<T, E>`](result.md) or [`Optional<T>`](optional.md).
@@ -21,16 +21,16 @@ Every exception class in this module is implemented entirely in pure Solix bytec
 
 | Method / Member | Returns | Throws / Traps | Description |
 | :--- | :--- | :--- | :--- |
-| `Exception.message` / `Exception.cause` | `string` / `Exception` | — | Public message text and optional causal inner exception. |
-| `Exception(...)` (5 overloads) | `Exception` | — | Constructs root exception with optional `string`/`String` message and `Exception cause`. |
-| `get_message()` / `get_cause()` / `to_string()` | `string` / `Exception` / `String` | — | Inspects message, inner cause, or boxed `String` representation. |
-| `RuntimeException` & 15 runtime subclasses | `RuntimeException` | — | Standard recoverable runtime errors (`IllegalArgumentException`, `ArgumentNullException`, `ArgumentOutOfRangeException`, `IndexOutOfBoundsException`, `NullPointerException`, `InvalidOperationException`, `ArithmeticException`, `FormatException`, `NumberFormatException`, `InvalidCastException`, `UnsupportedOperationException`, `KeyNotFoundException`, `NoSuchElementException`, `TimeoutException`, `OutOfMemoryException`). |
+| `Exception.message` / `Exception.cause` | `string` / `Exception` | — | Public message text and optional causal inner exception (from built-in prelude). |
+| `Exception(...)` (3 overloads) | `Exception` | — | Constructs root exception with optional `string` message and `Exception cause` (from built-in prelude). |
+| `get_message()` / `get_cause()` | `string` / `Exception` | — | Inspects message or inner cause (from built-in prelude). |
+| `RuntimeException` & VM runtime subclasses | `RuntimeException` | — | Built-in VM/runtime exceptions (`ArithmeticException`, `NullPointerException`, `IndexOutOfBoundsException`, `InvalidCastException`, `ArrayStoreException`, `OutOfMemoryException`, `StackOverflowError`, `AssertionError`) plus `solixlib` runtime subclasses (`IllegalArgumentException`, `ArgumentNullException`, `ArgumentOutOfRangeException`, `InvalidOperationException`, `FormatException`, `NumberFormatException`, `KeyNotFoundException`, `UnsupportedOperationException`, `NoSuchElementException`, `TimeoutException`). |
 | `IOException` / `FileNotFoundException` / `DirectoryNotFoundException` / `EndOfStreamException` | `IOException` | — | I/O exception hierarchy carrying optional `target_path` metadata on path subclasses. |
-| `SecurityException` / `CryptoException` / `ProcessException` / `AssertionError` | `Exception` | — | Domain-specific security, cryptographic, subprocess, and assertion exceptions. |
+| `SecurityException` / `CryptoException` / `ProcessException` | `Exception` | — | Domain-specific security, cryptographic, and subprocess exceptions. |
 
 ## Root `Exception` Contract and Causal Chaining
 
-`Exception` sits at the root of the `solix.core` exception hierarchy. It exposes two public fields—`public string message` and `public Exception cause`—alongside five overloaded constructors and three accessor methods. Constructors accepting a primitive `string` assign `this.message` directly, whereas constructors accepting a boxed [`String`](string.md) extract `message.data` when non-null or default to `""` when `message` is `null`.
+`Exception` sits at the root of the `solix.core` exception hierarchy (defined in the compiler's built-in `prelude.slx` so standalone `--no-std` programs can use `Exception` and VM runtime exceptions without importing `solixlib`). It exposes two public fields—`public string message` and `public Exception cause`—alongside three overloaded constructors (`()`, `(string message)`, `(string message, Exception cause)`) and `get_message()` / `get_cause()` accessors. Subclasses in `solixlib` that accept boxed [`String`](string.md) messages forward `(message != null) ? message.data : ""` to `super(...)`.
 
 ```solix
 public class Exception {
@@ -40,20 +40,17 @@ public class Exception {
     public Exception()
     public Exception(string message)
     public Exception(string message, Exception cause)
-    public Exception(String message)
-    public Exception(String message, Exception cause)
 
     public string get_message()
     public Exception get_cause()
-    public String to_string()
 }
 ```
 
-Calling `get_message()` returns the raw `string` message stored on the instance, `get_cause()` returns the chained inner `Exception` (or `null` if none was supplied), and `to_string()` wraps `this.message` in a new [`String`](string.md) object. Because `cause` is a standard strong ARC reference, callers should only chain previously caught or newly constructed exceptions as causes; forming a cyclic `cause` graph would prevent immediate ARC deallocation until cycle collection runs.
+Calling `get_message()` returns the raw `string` message stored on the instance, and `get_cause()` returns the chained inner `Exception` (or `null` if none was supplied). Because `cause` is a standard strong ARC reference, callers should only chain previously caught or newly constructed exceptions as causes; forming a cyclic `cause` graph would prevent immediate ARC deallocation until cycle collection runs.
 
 ## Unchecked `RuntimeException` Hierarchy
 
-`RuntimeException` extends `Exception` directly and serves as the common base class for programming, contract-violation, arithmetic, parsing, and collection-lookup errors. It exposes the same five constructor overloads as `Exception`, defaulting its zero-argument constructor to an empty message `""`.
+`RuntimeException` extends `Exception` directly and serves as the common base class for programming, contract-violation, arithmetic, parsing, and collection-lookup errors. It exposes the three core constructor overloads (`()`, `(string message)`, `(string message, Exception cause)`) in `prelude.slx`, defaulting its zero-argument constructor to an empty message `""`.
 
 `IllegalArgumentException` extends `RuntimeException` to report invalid method arguments and adds a `public string parameter_name` field alongside seven constructors. In addition to the standard zero-argument (`"Illegal argument provided."`), single-message, and message-plus-cause overloads, it provides two-parameter overloads `(string parameter_name, string message)` and `(String parameter_name, String message)` so callers can identify which parameter failed validation. Three specialized argument exceptions inherit from `IllegalArgumentException`:
 

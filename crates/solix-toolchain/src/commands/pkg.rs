@@ -23,6 +23,38 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Validates that a package, profile, or version identifier is a safe single path segment.
+fn validate_safe_store_segment(value: &str, kind: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || Path::new(trimmed).is_absolute()
+    {
+        bail!(
+            "Invalid {kind} identifier '{value}': path separators and traversal segments are forbidden."
+        );
+    }
+    Ok(())
+}
+
+/// Copies `src` to `dst` unless both resolve to the exact same canonical file on disk.
+fn copy_file_if_distinct(src: &Path, dst: &Path) -> Result<()> {
+    if dst.exists()
+        && let (Ok(canon_src), Ok(canon_dst)) = (src.canonicalize(), dst.canonicalize())
+        && canon_src == canon_dst
+    {
+        return Ok(());
+    }
+    fs::copy(src, dst)
+        .with_context(|| format!("Failed to copy '{}' to '{}'", src.display(), dst.display()))?;
+    Ok(())
+}
+
 /// Resolves the store directory for standalone binaries (~/.solix/bin/ or $SOLIX_BIN_DIR or override).
 pub fn resolve_bin_store_dir(pkg_dir_override: Option<&Path>) -> PathBuf {
     if let Some(custom_dir) = pkg_dir_override {
@@ -161,6 +193,10 @@ pub(crate) fn install_package_artifact_with_options(
             "release"
         });
 
+        validate_safe_store_segment(package_name, "package")?;
+        validate_safe_store_segment(effective_profile, "profile")?;
+        validate_safe_store_segment(&package_version.to_string(), "version")?;
+
         let folder_name = format!("{package_name}-{effective_profile}@{package_version}");
         let target_dir = store_directory.join(&folder_name);
         let target_file = target_dir.join(format!("{package_name}.slxb"));
@@ -184,12 +220,7 @@ pub(crate) fn install_package_artifact_with_options(
             )
         })?;
 
-        fs::copy(&resolved_artifact, &target_file).with_context(|| {
-            format!(
-                "Failed to copy package binary to '{}'",
-                target_file.display()
-            )
-        })?;
+        copy_file_if_distinct(&resolved_artifact, &target_file)?;
 
         let file_size = fs::metadata(&target_file)?.len();
 
@@ -276,6 +307,10 @@ pub(crate) fn install_package_artifact_with_options(
             "release"
         };
 
+        validate_safe_store_segment(package_name, "package")?;
+        validate_safe_store_segment(effective_profile, "profile")?;
+        validate_safe_store_segment(&package_version.to_string(), "version")?;
+
         let folder_name = format!("{package_name}-{effective_profile}@{package_version}");
         let target_dir = store_directory.join(&folder_name);
         let target_ext = if is_slxp { "slxp" } else { "slxarc" };
@@ -300,16 +335,11 @@ pub(crate) fn install_package_artifact_with_options(
             )
         })?;
 
-        fs::copy(&resolved_artifact, &target_file).with_context(|| {
-            format!(
-                "Failed to copy package archive to '{}'",
-                target_file.display()
-            )
-        })?;
+        copy_file_if_distinct(&resolved_artifact, &target_file)?;
 
         let dual_ext = if is_slxp { "slxarc" } else { "slxp" };
         let dual_file = target_dir.join(format!("{package_name}.{dual_ext}"));
-        let _ = fs::copy(&resolved_artifact, &dual_file);
+        let _ = copy_file_if_distinct(&resolved_artifact, &dual_file);
 
         let file_size = fs::metadata(&target_file)?.len();
 
@@ -804,6 +834,13 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
     let mut registry = PackageRegistry::load_or_sync(&store_directory)?;
 
     let (package_name, profile_filter, spec_version_part) = parse_package_spec(specification);
+    validate_safe_store_segment(&package_name, "package")?;
+    if let Some(ref prof) = profile_filter {
+        validate_safe_store_segment(prof, "profile")?;
+    }
+    if let Some(ref ver) = spec_version_part {
+        validate_safe_store_segment(ver, "version")?;
+    }
     let version_target_ref = spec_version_part.as_deref();
     let profile_target_ref = profile_filter.as_deref();
 
@@ -830,8 +867,20 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
             );
 
             if should_remove && entry_path.exists() {
-                let _ = fs::remove_dir_all(&entry_path);
-                any_folder_removed = true;
+                let is_archive_folder = fs::read_dir(&entry_path).is_ok_and(|entries| {
+                    entries.flatten().any(|item| {
+                        item.path().extension().is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("slxp")
+                                || ext.eq_ignore_ascii_case("slxb")
+                                || ext.eq_ignore_ascii_case("slxarc")
+                                || ext.eq_ignore_ascii_case("slxpac")
+                        })
+                    })
+                });
+                if is_archive_folder {
+                    let _ = fs::remove_dir_all(&entry_path);
+                    any_folder_removed = true;
+                }
             }
         }
     }
@@ -891,6 +940,13 @@ pub fn execute_uninstall_binaries(args: UninstallBinariesArgs) -> Result<()> {
     let mut registry = PackageRegistry::load_or_sync(&store_directory)?;
 
     let (binary_name, profile_filter, spec_version_part) = parse_package_spec(specification);
+    validate_safe_store_segment(&binary_name, "binary")?;
+    if let Some(ref prof) = profile_filter {
+        validate_safe_store_segment(prof, "profile")?;
+    }
+    if let Some(ref ver) = spec_version_part {
+        validate_safe_store_segment(ver, "version")?;
+    }
 
     let removed_records = registry.unregister_matching(
         &binary_name,
@@ -942,6 +998,13 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
     let mut registry = PackageRegistry::load_or_sync(&store_directory)?;
 
     let (package_name, profile_filter, spec_version_part) = parse_package_spec(specification);
+    validate_safe_store_segment(&package_name, "package")?;
+    if let Some(ref prof) = profile_filter {
+        validate_safe_store_segment(prof, "profile")?;
+    }
+    if let Some(ref ver) = spec_version_part {
+        validate_safe_store_segment(ver, "version")?;
+    }
     let version_target_ref = spec_version_part.as_deref();
     let profile_target_ref = profile_filter.as_deref();
 
@@ -964,8 +1027,20 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
             );
 
             if should_remove && entry_path.exists() {
-                let _ = fs::remove_dir_all(&entry_path);
-                any_folder_removed = true;
+                let is_archive_folder = fs::read_dir(&entry_path).is_ok_and(|entries| {
+                    entries.flatten().any(|item| {
+                        item.path().extension().is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("slxp")
+                                || ext.eq_ignore_ascii_case("slxb")
+                                || ext.eq_ignore_ascii_case("slxarc")
+                                || ext.eq_ignore_ascii_case("slxpac")
+                        })
+                    })
+                });
+                if is_archive_folder {
+                    let _ = fs::remove_dir_all(&entry_path);
+                    any_folder_removed = true;
+                }
             }
         }
     }
@@ -1155,8 +1230,9 @@ pub fn execute_list(args: ListArgs) -> Result<()> {
                 "", "", "", "", "", "", "", "", "", ""
             );
             for package in &filtered_packages {
-                let short_sha256 = if package.sha256.len() >= 12 {
-                    format!("{}...", &package.sha256[..12])
+                let short_sha256 = if package.sha256.chars().count() >= 12 {
+                    let prefix: String = package.sha256.chars().take(12).collect();
+                    format!("{prefix}...")
                 } else {
                     package.sha256.clone()
                 };
@@ -1170,8 +1246,9 @@ pub fn execute_list(args: ListArgs) -> Result<()> {
                 } else {
                     package.platforms.join(", ")
                 };
-                let platforms_display = if raw_platforms.len() > 28 {
-                    format!("{}...", &raw_platforms[..25])
+                let platforms_display = if raw_platforms.chars().count() > 28 {
+                    let prefix: String = raw_platforms.chars().take(25).collect();
+                    format!("{prefix}...")
                 } else {
                     raw_platforms
                 };

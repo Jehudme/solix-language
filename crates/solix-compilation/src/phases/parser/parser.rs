@@ -1677,14 +1677,20 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         );
         let parameters = self.parse_parameter_list()?;
 
-        let super_call_args = if self
+        let (super_call_args, is_this_delegation) = if self
             .cursor
             .match_token(TokenKind::PunctuationColon)
             .is_some()
         {
             if self.cursor.check(TokenKind::KeywordSuper) {
                 self.cursor.advance();
-                Some(self.parse_argument_list()?)
+                (Some(self.parse_argument_list()?), false)
+            } else if self.cursor.check(TokenKind::Identifier)
+                && self.get_lexeme(self.cursor.current_span()) == "this"
+                && self.cursor.peek_next_kind() == TokenKind::PunctuationOpenParen
+            {
+                self.cursor.advance();
+                (Some(self.parse_argument_list()?), true)
             } else {
                 return Err(ParsingError::MalformedConstructorChaining {
                     span: self.cursor.current_span().to_source_span(),
@@ -1695,7 +1701,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 span: self.cursor.current_span().to_source_span(),
             });
         } else {
-            None
+            (None, false)
         };
 
         let is_extern = self.inside_extern_class || modifiers.contains(&Modifier::Extern);
@@ -1728,6 +1734,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             modifiers,
             parameters,
             super_call_args,
+            is_this_delegation,
             body,
         })
     }
@@ -3687,6 +3694,11 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         span,
                         instance_type: inst_type,
                         arguments,
+                    })
+                } else if matches!(inst_type, TypeAnnotation::Primitive { .. }) {
+                    self.consume_open_bracket()?;
+                    Err(ParsingError::ExpectedOpenBracket {
+                        span: self.cursor.current_span().to_source_span(),
                     })
                 } else {
                     Err(ParsingError::ExpectedConstructorCallOrSize {

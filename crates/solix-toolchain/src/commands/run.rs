@@ -35,19 +35,25 @@ fn parse_byte_size(size_str: &str) -> Result<usize> {
             .trim()
             .parse()
             .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        Ok(byte_value * 1024 * 1024 * 1024)
+        byte_value
+            .checked_mul(1024 * 1024 * 1024)
+            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
     } else if let Some(num_str) = upper.strip_suffix("MB") {
         let byte_value: usize = num_str
             .trim()
             .parse()
             .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        Ok(byte_value * 1024 * 1024)
+        byte_value
+            .checked_mul(1024 * 1024)
+            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
     } else if let Some(num_str) = upper.strip_suffix("KB") {
         let byte_value: usize = num_str
             .trim()
             .parse()
             .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        Ok(byte_value * 1024)
+        byte_value
+            .checked_mul(1024)
+            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
     } else if let Some(num_str) = upper.strip_suffix('B') {
         let byte_value: usize = num_str
             .trim()
@@ -96,14 +102,31 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
             .join("build")
             .join(&effective_profile)
             .join(format!("{package_name}.slxarc"));
-        let root_binaries = resolved_target.join("binaries.slxb");
 
-        let artifact_to_run = if slxp_candidate.exists() {
-            slxp_candidate
+        let existing_artifact = if slxp_candidate.exists() {
+            Some(&slxp_candidate)
         } else if slxarc_candidate.exists() {
-            slxarc_candidate
-        } else if root_binaries.exists() {
-            root_binaries
+            Some(&slxarc_candidate)
+        } else {
+            None
+        };
+        let needs_rebuild = match existing_artifact {
+            Some(artifact) => is_package_artifact_stale(
+                &resolved_target,
+                &manifest_path,
+                &manifest,
+                &effective_profile,
+                artifact,
+            ),
+            None => true,
+        };
+
+        let artifact_to_run = if !needs_rebuild {
+            if slxp_candidate.exists() {
+                slxp_candidate
+            } else {
+                slxarc_candidate
+            }
         } else {
             crate::commands::execute_build(BuildArgs {
                 path: resolved_target.clone(),
@@ -136,7 +159,13 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                     .join(format!("{package_name}.slxp"))
             }
         };
-        let entry_point = args.entry.or_else(|| manifest.main_entrypoint());
+        let entry_point = args.entry.or_else(|| {
+            manifest
+                .resolve_profile(&effective_profile)
+                .ok()
+                .and_then(|profile_cfg| profile_cfg.entrypoint)
+                .or_else(|| manifest.main_entrypoint())
+        });
         (artifact_to_run, entry_point)
     } else {
         (resolved_target, args.entry)
@@ -218,6 +247,30 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     let total_start = std::time::Instant::now();
     let binary_load_timer = std::time::Instant::now();
     let effective_profile_arg = args.resolved_profile();
+
+    if args.binaries.len() == 1 && args.binaries[0].is_dir() {
+        return execute_run_package(RunPackageArgs {
+            target: args.binaries[0].clone(),
+            entry: args.entry,
+            profile: args.profile,
+            debug: args.debug,
+            release: args.release,
+            test: args.test,
+            args: args.args,
+            heap_size: args.heap_size,
+            max_stack: args.max_stack,
+            cycle_collector: args.cycle_collector,
+            cycle_threshold: args.cycle_threshold,
+            cycle_budget_us: args.cycle_budget_us,
+            pkg_dir: args.pkg_dir,
+            safe: args.safe,
+            jit: args.jit,
+            verbose: args.verbose,
+            metrics: args.metrics,
+            metrics_json: args.metrics_json,
+            no_verify: args.no_verify,
+        });
+    }
 
     if args.binaries.is_empty() {
         let current_dir = std::env::current_dir()?;
@@ -318,7 +371,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         runtime_options = runtime_options.with_entry_point(entry);
     }
 
-    let mut temp_cache_dir: Option<tempfile::TempDir> = None;
+    let mut temp_cache_dirs: Vec<tempfile::TempDir> = Vec::new();
     let mut loaded_binary_programs = Vec::new();
 
     // Mount extra libraries passed via -l, --lib
@@ -336,7 +389,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             || extension.eq_ignore_ascii_case("slxarc")
             || extension.eq_ignore_ascii_case("slxpac")
         {
-            let cache_root = ensure_temp_cache_dir(&mut temp_cache_dir)?;
+            let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
             let loaded_archive = SlxarcArchive::extract_and_load(lib_path, cache_root)
                 .with_context(|| {
                     format!(
@@ -467,7 +520,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             || extension.eq_ignore_ascii_case("slxarc")
             || extension.eq_ignore_ascii_case("slxpac")
         {
-            let cache_root = ensure_temp_cache_dir(&mut temp_cache_dir)?;
+            let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
             let is_slxpac = extension.eq_ignore_ascii_case("slxpac");
             let is_slxp = extension.eq_ignore_ascii_case("slxp");
             let kind_string = if is_slxp {
@@ -542,6 +595,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             loaded_binary_programs.extend(loaded_archive.secondary_binaries);
         } else {
             if extension.eq_ignore_ascii_case("slxb") {
+                ensure_bundled();
                 runtime_options = runtime_options.with_container_kind("slxb");
             }
             binary_paths.push(target_path);
@@ -642,7 +696,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 };
                 compilation_options = compilation_options
                     .with_link_mode(link_mode)
-                    .with_inline_threshold(resolved_profile.inline_threshold)
+                    .with_inline_threshold(if args.inline_threshold != 8 {
+                        args.inline_threshold
+                    } else {
+                        resolved_profile.inline_threshold
+                    })
                     .with_debug_symbols(resolved_profile.debug_symbols)
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
                     .with_jit_mode(resolved_profile.jit_mode);
@@ -674,6 +732,23 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             ensure_bundled();
         }
 
+        let selected_build_profile = match effective_profile_arg.as_deref() {
+            Some("debug") => solix_compilation::CompilationContext::BuildProfile::Debug,
+            Some("test") => solix_compilation::CompilationContext::BuildProfile::Test,
+            _ => solix_compilation::CompilationContext::BuildProfile::Release,
+        };
+        if parent_manifest.is_none() {
+            compilation_options = compilation_options
+                .with_debug_symbols(!matches!(
+                    selected_build_profile,
+                    solix_compilation::CompilationContext::BuildProfile::Release
+                ))
+                .with_bytecode_optimization(matches!(
+                    selected_build_profile,
+                    solix_compilation::CompilationContext::BuildProfile::Release
+                ));
+        }
+
         if let Some(entry) = &args.entry {
             compilation_options = compilation_options.with_entry_point(Some(entry.clone()));
         }
@@ -689,7 +764,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 compilation_options.with_dependency_binary(binary_program.clone());
         }
 
-        let mut pipeline = CompilationPipeline::standard();
+        let mut pipeline = CompilationPipeline::for_profile(selected_build_profile);
         let mut compilation_context = CompilationContext::new(compilation_options);
 
         let compile_result = pipeline.execute(&mut compilation_context);
@@ -701,6 +776,10 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 &diagnostics,
             );
             bail!("Compilation aborted due to previous error(s)");
+        }
+
+        for dynamic_lib in compilation_context.options.dynamic_libraries {
+            runtime_options = runtime_options.with_native_library(dynamic_lib);
         }
 
         let artifacts = compilation_context
@@ -727,11 +806,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     let entry_id = vm.context.entry_point_function_id.ok_or_else(|| {
         if let Some(ref requested_entry) = args.entry {
             anyhow::anyhow!(
-                "Runtime error: [E0301] Specified entrypoint symbol '{requested_entry}' was not found in the loaded program or container."
+                "Runtime error: [E0351] Specified entrypoint symbol '{requested_entry}' was not found in the loaded program or container."
             )
         } else if let Some(ref configured_entry) = vm.context.options.entry_point {
             anyhow::anyhow!(
-                "Runtime error: [E0301] Specified entrypoint symbol '{configured_entry}' was not found in the loaded program or container."
+                "Runtime error: [E0351] Specified entrypoint symbol '{configured_entry}' was not found in the loaded program or container."
             )
         } else {
             anyhow::anyhow!(
@@ -872,10 +951,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             &runtime_error
         {
             bail!(
-                "Runtime error: [E0301] Specified entrypoint symbol '{symbol}' was not found in the loaded program or container."
+                "Runtime error: [E0351] Specified entrypoint symbol '{symbol}' was not found in the loaded program or container."
             );
         }
-        bail!("Runtime error: {runtime_error}");
+        let formatted_error = vm.format_runtime_error(&runtime_error);
+        bail!("Runtime error: {formatted_error}");
     }
 
     if args.verbose {
@@ -892,19 +972,68 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     Ok(exit_code)
 }
 
-/// Lazily initializes the temporary archive extraction directory on first archive use.
-fn ensure_temp_cache_dir(
-    cache_dir_slot: &mut Option<tempfile::TempDir>,
-) -> Result<&std::path::Path> {
-    if cache_dir_slot.is_none() {
-        let created = tempfile::Builder::new()
-            .prefix("solix_run_")
-            .tempdir()
-            .with_context(|| "Failed to create temporary directory for run extraction")?;
-        *cache_dir_slot = Some(created);
-    }
-    cache_dir_slot
-        .as_ref()
+/// Allocates a fresh temporary directory for extracting an archive without collisions.
+fn allocate_temp_cache_dir(cache_dirs: &mut Vec<tempfile::TempDir>) -> Result<&std::path::Path> {
+    let created = tempfile::Builder::new()
+        .prefix("solix_run_")
+        .tempdir()
+        .with_context(|| "Failed to create temporary directory for run extraction")?;
+    cache_dirs.push(created);
+    cache_dirs
+        .last()
         .map(tempfile::TempDir::path)
         .ok_or_else(|| anyhow::anyhow!("Temporary cache directory unavailable"))
+}
+
+/// Checks whether a cached package artifact is older than `manifest.yaml` or any source file.
+fn is_package_artifact_stale(
+    project_root: &std::path::Path,
+    manifest_path: &std::path::Path,
+    manifest: &solix_common::project::ProjectManifest,
+    profile_name: &str,
+    artifact_path: &std::path::Path,
+) -> bool {
+    let Ok(artifact_meta) = fs::metadata(artifact_path) else {
+        return true;
+    };
+    let Ok(artifact_mtime) = artifact_meta.modified() else {
+        return true;
+    };
+    if let Ok(manifest_meta) = fs::metadata(manifest_path)
+        && let Ok(manifest_mtime) = manifest_meta.modified()
+        && manifest_mtime > artifact_mtime
+    {
+        return true;
+    }
+    let source_roots = manifest
+        .resolve_profile(profile_name)
+        .ok()
+        .map(|prof| prof.sources)
+        .unwrap_or_else(|| vec!["src".to_string()]);
+    for source_rel in source_roots {
+        let candidate = project_root.join(source_rel);
+        if path_contains_newer_file(&candidate, artifact_mtime) {
+            return true;
+        }
+    }
+    false
+}
+
+fn path_contains_newer_file(path: &std::path::Path, threshold: std::time::SystemTime) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.is_file() {
+        return meta.modified().is_ok_and(|mtime| mtime > threshold);
+    }
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            if path_contains_newer_file(&entry.path(), threshold) {
+                return true;
+            }
+        }
+    }
+    false
 }

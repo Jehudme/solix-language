@@ -1,6 +1,7 @@
 package solix.tests;
 
 import solix.core.String;
+import solix.core.Exception;
 import solix.core.FormatException;
 import solix.crypto.Hash;
 import solix.crypto.Base64;
@@ -27,15 +28,32 @@ public class TestCrypto {
             return false;
         }
 
+        String sha256_str = Hash::sha256_hex("hello");
+        if (!sha256_str.equals(sha256_result)) {
+            return false;
+        }
+
         // SHA-1 of "hello" = aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d
         String sha1_result = Hash::sha1_hex(new String("hello"));
-        if (!sha1_result.equals(new String("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"))) {
+        String sha1_str = Hash::sha1_hex("hello");
+        if (!sha1_result.equals(new String("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d")) || !sha1_str.equals(sha1_result)) {
             return false;
         }
 
         // MD5 of "hello" = 5d41402abc4b2a76b9719d911017c592
         String md5_result = Hash::md5_hex(new String("hello"));
-        if (!md5_result.equals(new String("5d41402abc4b2a76b9719d911017c592"))) {
+        String md5_str = Hash::md5_hex("hello");
+        if (!md5_result.equals(new String("5d41402abc4b2a76b9719d911017c592")) || !md5_str.equals(md5_result)) {
+            return false;
+        }
+
+        int8[] raw_input = new int8[2];
+        raw_input[0] = (int8)104;
+        raw_input[1] = (int8)105;
+        int8[] sha256_raw = Hash::sha256(raw_input);
+        int8[] sha1_raw = Hash::sha1(raw_input);
+        int8[] md5_raw = Hash::md5(raw_input);
+        if (sha256_raw.length != 32 || sha1_raw.length != 20 || md5_raw.length != 16) {
             return false;
         }
 
@@ -66,12 +84,25 @@ public class TestCrypto {
     public static bool test_base64() {
         // Base64 of "Hello World" = SGVsbG8gV29ybGQ=
         String encoded_base64 = Base64::encode_string(new String("Hello World"));
-        if (!encoded_base64.equals(new String("SGVsbG8gV29ybGQ="))) {
+        String encoded_str = Base64::encode_string("Hello World");
+        if (!encoded_base64.equals(new String("SGVsbG8gV29ybGQ=")) || !encoded_str.equals(encoded_base64)) {
             return false;
         }
 
         String decoded_base64 = Base64::decode_to_string(encoded_base64);
-        if (!decoded_base64.equals(new String("Hello World"))) {
+        String decoded_str = Base64::decode_to_string("SGVsbG8gV29ybGQ=");
+        if (!decoded_base64.equals(new String("Hello World")) || !decoded_str.equals(decoded_base64)) {
+            return false;
+        }
+
+        int8[] b64_raw = new int8[3];
+        b64_raw[0] = (int8)65;
+        b64_raw[1] = (int8)66;
+        b64_raw[2] = (int8)67;
+        String b64_enc = Base64::encode(b64_raw);
+        int8[] b64_dec_obj = Base64::decode(b64_enc);
+        int8[] b64_dec_str = Base64::decode("QUJD");
+        if (b64_dec_obj.length != 3 || b64_dec_str.length != 3 || b64_dec_obj[0] != (int8)65 || b64_dec_str[2] != (int8)67) {
             return false;
         }
 
@@ -101,10 +132,11 @@ public class TestCrypto {
         }
 
         int8[] decoded_from_hex = Hex::decode(hex_encoded);
-        if (decoded_from_hex.length != 4) {
+        int8[] decoded_from_str = Hex::decode("cafebabe");
+        if (decoded_from_hex.length != 4 || decoded_from_str.length != 4) {
             return false;
         }
-        if (decoded_from_hex[0] != (int8)0xCA || decoded_from_hex[1] != (int8)0xFE) {
+        if (decoded_from_hex[0] != (int8)0xCA || decoded_from_hex[1] != (int8)0xFE || decoded_from_str[0] != (int8)0xCA) {
             return false;
         }
 

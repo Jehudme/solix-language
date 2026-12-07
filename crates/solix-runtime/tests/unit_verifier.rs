@@ -351,6 +351,26 @@ fn test_verifier_rejects_pack_closure_target_function_out_of_bounds() {
 }
 
 #[test]
+fn test_issue_466_verifier_rejects_load_f64_pool_out_of_bounds() {
+    let mut binary_program = BinaryProgram::new();
+    let mut main_function = CompiledFunction::new("main", 0, 0, 2);
+    main_function
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadF64, 0, 0, 5));
+    main_function
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+    binary_program.functions.push(main_function);
+
+    let runtime_options = RuntimeOptions::new().with_binary(binary_program);
+    let context_result = RuntimeContext::new(runtime_options);
+    assert!(
+        matches!(context_result, Err(RuntimeError::BinaryLoadError { .. })),
+        "Expected BinaryLoadError for out-of-bounds LoadF64 pool index, got: {context_result:?}"
+    );
+}
+
+#[test]
 fn test_issue_444_verifier_rejects_load_f64_forloop_flags_window_overflow_and_call_virtual_direct()
 {
     // 1. LoadF64 out-of-bounds constant pool index

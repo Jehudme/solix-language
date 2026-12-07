@@ -230,10 +230,44 @@ impl GenericBlueprintRegistry {
                 );
                 let satisfies = concrete_type == &bound_type
                     || concrete_type.is_assignable_to(&bound_type, &|src_name, tgt_name| {
-                        symbol_table
-                            .resolve_symbol(blueprint.source_id, src_name)
-                            .and_then(|src_symbol_id| layouts.get(&src_symbol_id))
-                            .is_some_and(|layout| layout.itable_methods.contains_key(tgt_name))
+                        let find_layout = |name: &str| {
+                            symbol_table
+                                .resolve_symbol(blueprint.source_id, name)
+                                .and_then(|sym_id| layouts.get(&sym_id))
+                                .or_else(|| {
+                                    let normalized = name.replace('.', "::");
+                                    layouts.values().find(|layout| {
+                                        layout.class_name == name
+                                            || layout.class_name == normalized
+                                            || layout.class_name.rsplit("::").next() == Some(name)
+                                    })
+                                })
+                        };
+                        let Some(src_layout) = find_layout(src_name) else {
+                            return false;
+                        };
+                        if src_layout.itable_methods.contains_key(tgt_name) {
+                            return true;
+                        }
+                        if let Some(tgt_layout) = find_layout(tgt_name) {
+                            let target_vtable_id = tgt_layout.vtable_id;
+                            let mut current_vtable_id = Some(src_layout.vtable_id);
+                            let mut steps = 0usize;
+                            while let Some(vtable_id) = current_vtable_id {
+                                if vtable_id == target_vtable_id {
+                                    return true;
+                                }
+                                steps += 1;
+                                if steps > layouts.len() {
+                                    break;
+                                }
+                                current_vtable_id = layouts
+                                    .values()
+                                    .find(|candidate| candidate.vtable_id == vtable_id)
+                                    .and_then(|candidate| candidate.base_vtable_id);
+                            }
+                        }
+                        false
                     });
                 if !satisfies && bound_type != Type::Error {
                     let param_name = if generic_param.name_span.end as usize
@@ -323,6 +357,26 @@ impl GenericBlueprintRegistry {
                                 .get(&super_mangled)
                                 .copied()
                                 .or_else(|| {
+                                    if type_arguments.iter().all(|arg| {
+                                        !matches!(
+                                            arg,
+                                            Type::GenericParameter { .. } | Type::Unresolved(_)
+                                        )
+                                    }) {
+                                        self.monomorphize_class(
+                                            symbol_name,
+                                            type_arguments,
+                                            symbol_table,
+                                            layouts,
+                                            source_texts,
+                                            next_vtable_id,
+                                        )
+                                        .ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or_else(|| {
                                     symbol_table.resolve_symbol(blueprint.source_id, &super_mangled)
                                 })
                                 .or_else(|| {
@@ -377,6 +431,19 @@ impl GenericBlueprintRegistry {
         let mut class_layout =
             ClassLayout::new(class_symbol_id, mangled_name.clone(), current_vtable_id);
         let mut current_field_offset = 8usize; // After 8-byte vtable pointer / header
+        if let Some(super_id) = resolved_parent_symbol
+            && let Some(super_layout) = layouts.get(&super_id).cloned()
+        {
+            class_layout.base_vtable_id = Some(super_layout.vtable_id);
+            class_layout.field_offsets = super_layout.field_offsets;
+            class_layout.field_types = super_layout.field_types;
+            class_layout.reference_field_offsets = super_layout.reference_field_offsets;
+            class_layout.weak_field_offsets = super_layout.weak_field_offsets;
+            class_layout.vtable_methods = super_layout.vtable_methods;
+            class_layout.method_slots = super_layout.method_slots;
+            class_layout.itable_methods = super_layout.itable_methods;
+            current_field_offset = super_layout.instance_size_bytes.max(8);
+        }
         let mut child_symbol_ids = Vec::new();
 
         let source_text = source_texts

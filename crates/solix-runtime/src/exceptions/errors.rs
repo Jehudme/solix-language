@@ -44,17 +44,9 @@ pub enum RuntimeError {
     #[error("entry point '{symbol}' not found in loaded binaries")]
     EntryPointNotFound { symbol: String },
 
-    /// Invalid instruction word or unrecognized opcode.
-    #[error("invalid instruction at PC {pc}: raw value 0x{raw:016X}")]
-    InvalidInstruction { pc: u32, raw: u64 },
-
     /// Unrecognized opcode byte encountered.
     #[error("unrecognized opcode byte 0x{opcode:02X} at PC {pc}")]
     InvalidOpCode { pc: u32, opcode: u8 },
-
-    /// Invalid field byte offset within an object layout.
-    #[error("invalid field offset {offset} for object of instance size {object_size}")]
-    InvalidFieldOffset { offset: usize, object_size: usize },
 
     /// Invalid VTable access or missing vtable entry.
     #[error("invalid vtable access for vtable ID {vtable_id}")]
@@ -64,13 +56,13 @@ pub enum RuntimeError {
     #[error("invalid static slot offset {offset} (total static partition size {total_static})")]
     InvalidStaticOffset { offset: u32, total_static: u32 },
 
+    /// Global static symbol could not be resolved in loaded binaries.
+    #[error("unresolved static symbol '{symbol}' in loaded binaries")]
+    UnresolvedStaticSymbol { symbol: String },
+
     /// Binary parsing or loading failure.
     #[error("binary load error: {reason}")]
     BinaryLoadError { reason: String },
-
-    /// Graceful process termination via Exit opcode.
-    #[error("process exited with status code {code}")]
-    Exit { code: i32 },
 
     /// Unhandled user exception thrown in Solix code.
     #[error("unhandled exception: {message}")]
@@ -175,12 +167,8 @@ pub enum RuntimeErrorCode {
     FunctionNotFound = 7,
     /// Entry point symbol not found.
     EntryPointNotFound = 8,
-    /// Invalid instruction word.
-    InvalidInstruction = 9,
     /// Unrecognized opcode byte.
     InvalidOpCode = 10,
-    /// Invalid field byte offset.
-    InvalidFieldOffset = 11,
     /// Invalid static variable slot offset.
     InvalidStaticOffset = 12,
     /// Binary parsing or loading failure.
@@ -199,8 +187,6 @@ pub enum RuntimeErrorCode {
     MemoryLeak = 19,
     /// Invalid entry point method signature.
     InvalidEntryPointSignature = 20,
-    /// Explicit exit with non-zero code.
-    ExplicitExit = 21,
     /// Native shared library load or invocation failure.
     SharedLibraryError = 22,
     /// Dependency resolution or SemVer compatibility failure.
@@ -235,9 +221,7 @@ impl RuntimeErrorCode {
             Self::InvalidCast => "R0006",
             Self::FunctionNotFound => "R0007",
             Self::EntryPointNotFound => "R0008",
-            Self::InvalidInstruction => "R0009",
             Self::InvalidOpCode => "R0010",
-            Self::InvalidFieldOffset => "R0011",
             Self::InvalidStaticOffset => "R0012",
             Self::BinaryLoadError => "R0013",
             Self::UserException => "R0014",
@@ -247,7 +231,6 @@ impl RuntimeErrorCode {
             Self::AssertionFailed => "R0018",
             Self::MemoryLeak => "R0019",
             Self::InvalidEntryPointSignature => "R0020",
-            Self::ExplicitExit => "R0021",
             Self::SharedLibraryError => "R0022",
             Self::DependencyError => "R0023",
             Self::DuplicateSymbolDefinition => "R0024",
@@ -283,19 +266,12 @@ impl RuntimeError {
             Self::InvalidCast { .. } => RuntimeErrorCode::InvalidCast,
             Self::FunctionNotFound { .. } => RuntimeErrorCode::FunctionNotFound,
             Self::EntryPointNotFound { .. } => RuntimeErrorCode::EntryPointNotFound,
-            Self::InvalidInstruction { .. } => RuntimeErrorCode::InvalidInstruction,
             Self::InvalidOpCode { .. } => RuntimeErrorCode::InvalidOpCode,
-            Self::InvalidFieldOffset { .. } => RuntimeErrorCode::InvalidFieldOffset,
             Self::InvalidVTableAccess { .. } => RuntimeErrorCode::InvalidCast,
-            Self::InvalidStaticOffset { .. } => RuntimeErrorCode::InvalidStaticOffset,
-            Self::BinaryLoadError { .. } => RuntimeErrorCode::BinaryLoadError,
-            Self::Exit { code } => {
-                if *code == 0 {
-                    RuntimeErrorCode::Success
-                } else {
-                    RuntimeErrorCode::ExplicitExit
-                }
+            Self::InvalidStaticOffset { .. } | Self::UnresolvedStaticSymbol { .. } => {
+                RuntimeErrorCode::InvalidStaticOffset
             }
+            Self::BinaryLoadError { .. } => RuntimeErrorCode::BinaryLoadError,
             Self::UserException { .. } => RuntimeErrorCode::UserException,
             Self::NativeFunctionError { .. } => RuntimeErrorCode::NativeFunctionError,
             Self::SecurityViolation { .. } => RuntimeErrorCode::SecurityViolation,

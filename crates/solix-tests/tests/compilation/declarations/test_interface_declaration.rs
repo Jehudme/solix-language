@@ -283,3 +283,38 @@ fn test_case_4_4_interface_declared_inside_function_body() {
     "#;
     assert_compile_error(code, "E0116");
 }
+
+#[test]
+fn test_issue_472_nested_enum_and_nested_interface() {
+    let code = r#"
+        class Outer {
+            public enum Status {
+                Ok,
+                Fail
+            }
+
+            public interface ICallback {
+                int32 run(int32 x);
+            }
+        }
+
+        class Impl implements Outer::ICallback {
+            public int32 run(int32 x) {
+                return x + 10;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                Outer::Status s = Outer::Status::Ok;
+                if (s == Outer::Status::Fail) {
+                    return 1;
+                }
+                Outer::ICallback cb = new Impl();
+                return cb.run(32);
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(42));
+}

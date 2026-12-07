@@ -23,7 +23,7 @@ use zip::write::SimpleFileOptions;
 
 fn compile_fixture_binary() -> BinaryProgram {
     let source = r#"
-        class SampleFault {
+        class SampleFault extends Exception {
             public string detail;
             public SampleFault(string detail_msg) {
                 this.detail = detail_msg;
