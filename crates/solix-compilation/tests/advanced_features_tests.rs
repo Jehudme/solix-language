@@ -1048,3 +1048,27 @@ void main() {}
     solix_compilation::phases::binder::bind(&mut ctx)
         .expect("Top-level imported class field member access must bind cleanly");
 }
+
+#[test]
+fn test_negative_constructor_narrowing_numeric_rejected() {
+    let source = r#"
+class Bucket {
+    public int32 capacity;
+    public Bucket(int32 capacity) {
+        this.capacity = capacity;
+    }
+}
+void main() {
+    float32 raw = 16.5f;
+    Bucket b = new Bucket(raw);
+}
+"#;
+    let mut ctx =
+        CompilationContext::new(CompilationOptions::new().with_source("bad_ctor.slx", source));
+    ctx.lex_source(0).expect("lex");
+    ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut ctx).is_err(),
+        "Passing float32 to int32 constructor without explicit cast must be rejected at compile time"
+    );
+}
