@@ -4458,9 +4458,18 @@ impl<'ctx> Emitter<'ctx> {
     }
 
     pub(crate) fn resolve_vtable_id(&self, type_name: &str) -> u32 {
+        let local_vtable_id = |layout: &ClassLayout| {
+            // Extern classes receive their real vtable_id from the dependency binary at load time;
+            // returning 0 prevents AllocArray from baking in an unrelocated local stub vtable_id.
+            if layout.is_extern {
+                0
+            } else {
+                layout.vtable_id
+            }
+        };
         if let Some(layouts) = self.class_layouts {
             if let Some(layout) = layouts.get(type_name) {
-                return layout.vtable_id;
+                return local_vtable_id(layout);
             }
             let base_name = type_name.split('<').next().unwrap_or(type_name);
             let simple_base = base_name.rsplit(['.', ':']).next().unwrap_or(base_name);
@@ -4470,7 +4479,7 @@ impl<'ctx> Emitter<'ctx> {
                 .unwrap_or_default();
             let simple = format!("{simple_base}{generic_part}");
             if let Some(layout) = layouts.get(&simple) {
-                return layout.vtable_id;
+                return local_vtable_id(layout);
             }
             let enclosing_pkg = self.enclosing_class.as_deref().and_then(|cls| {
                 let base = cls.split('<').next().unwrap_or(cls);
@@ -4479,7 +4488,7 @@ impl<'ctx> Emitter<'ctx> {
             if let Some(pkg) = enclosing_pkg {
                 let qualified_simple = format!("{pkg}::{simple}");
                 if let Some(layout) = layouts.get(&qualified_simple) {
-                    return layout.vtable_id;
+                    return local_vtable_id(layout);
                 }
             }
         }

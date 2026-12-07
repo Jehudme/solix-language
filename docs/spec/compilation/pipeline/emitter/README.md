@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/phases/emitter/`](../../../../../crates/solix-compilation/src/phases/emitter/) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-07` |
 
 ## Summary
 

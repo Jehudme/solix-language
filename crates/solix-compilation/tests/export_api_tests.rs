@@ -534,7 +534,7 @@ public class Main {
 #[test]
 fn test_issue_442_external_slxp_generic_list_size_and_for_each() {
     let lib_source = r#"
-package solixlib::collections;
+package solixlib.collections;
 
 public class List<T> {
     private T[] data;
@@ -634,5 +634,80 @@ public class Main {
     assert!(
         consumer_result.is_ok(),
         "External .slxp List<Entity> size/add/for_each/map/deduction must compile: {consumer_result:?}"
+    );
+}
+
+#[test]
+fn test_external_slxp_generic_hashmap_with_helper_entry_class() {
+    let lib_source = r#"
+package solixlib.collections;
+
+class Entry<K, V> {
+    public K key;
+    public V val;
+    public Entry(K key, V val) {
+        this.key = key;
+        this.val = val;
+    }
+}
+
+public class Map<K, V> {
+    private Entry<K, V>[] buckets;
+
+    public Map() {
+        this.buckets = new Entry<K, V>[4];
+    }
+
+    public void put(K key, V val) {
+        this.buckets[0] = new Entry<K, V>(key, val);
+    }
+}
+"#;
+    let lib_options = CompilationOptions::new()
+        .with_profile(BuildProfile::Release)
+        .with_package_metadata("solixlib", "1.0.0", "Std Collections")
+        .with_source("Map.slx", lib_source);
+    let mut lib_context = CompilationContext::new(lib_options);
+    CompilationPipeline::standard()
+        .execute(&mut lib_context)
+        .expect("solixlib::collections must compile");
+    let lib_program = lib_context
+        .emission_artifacts
+        .expect("lib artifacts")
+        .program;
+
+    let consumer_source = r#"
+package game;
+import solixlib.collections.*;
+class Item {}
+public class Main {
+    public static void main() {
+        Map<string, Item> m = new Map<string, Item>();
+        m.put("a", new Item());
+    }
+}
+"#;
+    let consumer_options = CompilationOptions::new()
+        .with_source("Main.slx", consumer_source)
+        .with_dependency_binary(lib_program);
+    let mut consumer_context = CompilationContext::new(consumer_options);
+    CompilationPipeline::standard()
+        .execute(&mut consumer_context)
+        .expect("consumer must compile");
+    let consumer_program = consumer_context
+        .emission_artifacts
+        .expect("consumer artifacts")
+        .program;
+    assert!(
+        consumer_program
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.contains("Entry<string, game::Item>")),
+        "Entry<string, game::Item> must be monomorphized into consumer_program.classes: {:?}",
+        consumer_program
+            .classes
+            .iter()
+            .map(|c| &c.symbol)
+            .collect::<Vec<_>>()
     );
 }
