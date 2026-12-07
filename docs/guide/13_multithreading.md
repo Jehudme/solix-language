@@ -1,0 +1,64 @@
+# Chapter 13: Multithreading & Cancellation
+
+Solix provides native OS-backed multithreading through `solix.core.Thread` in the prelude, combining C++ `std::jthread`-style RAII lifecycle semantics with two-stage cooperative/forced cancellation, safepoint polling, and OS signal shutdown.
+
+## Creating and Launching Threads: `start()` vs `run()`
+
+`solix.core.Thread` distinguishes between **parallel OS execution** and **synchronous VM-thread execution**:
+
+- **`thread.start()`**: Spawns a new Rust OS thread with its own VM register stack, call frames, and 32 KiB Thread-Local Allocation Buffer (TLAB) inside the shared `VirtualHeap`.
+- **`thread.run()`**: Creates and runs the VM thread synchronously on the caller's OS thread without spawning a new OS thread.
+
+```solix
+public class Main {
+    public static int32 main() {
+        Thread worker = new Thread("worker-1", () => {
+            println("running on thread " + Thread::current_id());
+        });
+        worker.start();
+        worker.join();
+        return 0;
+    }
+}
+```
+
+## RAII Destructor (`~Thread()`)
+
+When a joinable, owning `Thread` instance goes out of scope (and is not detached), its destructor `~Thread()` automatically requests a cooperative stop and joins the underlying thread before returning, preventing dangling background threads.
+
+## Two-Stage Cancellation (`ThreadInterruptedException` & `ThreadAbortError`)
+
+Stopping a thread uses a two-stage escalation model:
+
+1. **Stage 1 — `ThreadInterruptedException` (Catchable):** Triggered by `thread.stop()`, `thread.request_stop()`, `Thread::stop_all()`, or the first `SIGINT`/`SIGTERM`. Delivered at periodic safepoint polls (every 256 backward jumps or call boundaries) and when parked in `Thread::sleep`, `Thread::sleep_until`, or `Thread::join`. Guest code can `catch (ThreadInterruptedException err)` to flush buffers, close handles, and exit cleanly.
+2. **Stage 2 — `ThreadAbortError` (Uncatchable):** Escalates automatically if a caught Stage 1 handler fails to exit within **either** the safepoint opcode budget (`thread.set_stop_budget(ticks)` / `--thread-stop-budget`, default `10000`) **or** the wall-clock fallback (`thread.set_stop_timeout(ms)` / `--thread-stop-timeout-ms`, default `5000`), or on a second `SIGINT`/`SIGTERM` or `thread.force_abort()`. Attempting to `catch (ThreadAbortError ...)` is rejected at compile time with [`E0329`](../spec/compilation/diagnostics/binder_errors.md#e0329--uncatchableexceptiontype).
+
+```solix
+Thread worker = new Thread("graceful", () => {
+    try {
+        while (true) {
+            Thread::sleep(50L);
+        }
+    } catch (ThreadInterruptedException err) {
+        println("cleaning up before exit");
+    }
+});
+worker.start();
+Thread::sleep(20L);
+worker.stop();
+```
+
+## Runtime Attributes, Queries & Deadlock Detection
+
+- **Runtime Priority & Name:** `set_name(string)`, `get_name()`, `set_priority(ThreadPriority)`, `get_priority()`, and `set_affinity(int32[])` can be updated at runtime.
+- **Static Queries:** `Thread::current()`, `Thread::current_id()`, `Thread::hardware_concurrency()`, `Thread::active_count()`, `Thread::all_threads()`, `Thread::find_by_id(int64)`, `Thread::stop_all()`, and `Thread::set_default_uncaught_handler(...)`.
+- **Deadlock & State Errors:** Self-join, double `start()`, joining a detached thread, or circular wait-for chains (`A -> B -> A`) throw `ThreadStateException` ([`R0030`](../spec/runtime/errors/runtime_traps.md#r0030--threadstateerror) / [`R0032`](../spec/runtime/errors/runtime_traps.md#r0032--threaddeadlock)).
+
+---
+
+## References
+
+- [Runtime Traps](../spec/runtime/errors/runtime_traps.md) — `R0028`–`R0032` thread runtime trap codes.
+- [Binder Diagnostics](../spec/compilation/diagnostics/binder_errors.md) — `E0329` uncatchable `ThreadAbortError` compile-time diagnostic.
+- [`solix run` Command](../spec/toolchain/commands/run.md) — `--thread-stop-timeout-ms`, `--thread-stop-budget`, `--no-signal-handlers`, and OS signal shutdown.
+- [Guide Index](README.md) — Returns to the Solix User Guide chapter table.

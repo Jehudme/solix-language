@@ -23,6 +23,7 @@ To keep each lesson concise and approachable, these guides intentionally avoid d
 | 10 | [Generics](10_generics.md) | Generic classes, methods & collections | [Generic Spec](../spec/language/statements/declarations/generic.md) |
 | 11 | [Native Extensions in Rust](11_native_rust.md) | Authoring a native library with `solix-ffi` | [Rust FFI SDK](../spec/runtime/ffi/rust_sdk.md) |
 | 12 | [Native Extensions in C](12_native_c.md) | Authoring a native library with `solix_ffi.h` | [C FFI SDK](../spec/runtime/ffi/c_sdk.md) |
+| 13 | [Multithreading & Cancellation](13_multithreading.md) | `solix.core.Thread`, `start()` vs `run()`, RAII cleanup, and two-stage cancellation | [Runtime Traps](../spec/runtime/errors/runtime_traps.md) |
 
 ## Next & Further Reading
 - [Master Documentation Hub](../README.md)
