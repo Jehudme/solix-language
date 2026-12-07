@@ -53,6 +53,9 @@ pub struct Emitter<'ctx> {
         Option<&'ctx crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
     /// Per-file import alias / imported leaf -> canonical qualified symbol map (`alpha_bonus -> lib_alpha::compute_bonus`).
     pub import_aliases: Option<&'ctx HashMap<String, String>>,
+    /// External array element class symbols indexed by `(function_symbol, instruction_pc)`.
+    pub extern_array_elem_symbols:
+        Option<&'ctx std::cell::RefCell<HashMap<(String, usize), String>>>,
     /// Local variable names initialized with guaranteed non-null references and never reassigned.
     pub non_null_locals: HashSet<String>,
     /// Local variable names that may be reassigned or declared nullable within the current function.
@@ -85,6 +88,7 @@ impl<'ctx> Emitter<'ctx> {
             package_prefix: None,
             external_mangler: None,
             import_aliases: None,
+            extern_array_elem_symbols: None,
             non_null_locals: HashSet::new(),
             unsafe_non_null_locals: HashSet::new(),
         }
@@ -1111,6 +1115,38 @@ impl<'ctx> Emitter<'ctx> {
                 } else {
                     elem_size
                 };
+                let extern_sym = if !has_concrete_query_array && !generic_substitutions.is_empty() {
+                    if resolved_element_name.contains("[]") {
+                        None
+                    } else {
+                        self.resolve_extern_class_symbol(&resolved_element_name)
+                    }
+                } else {
+                    match &array_type {
+                        Type::Array {
+                            element_type: array_element_type,
+                            depth: 1,
+                        } => self
+                            .resolve_extern_class_symbol_for_type(array_element_type)
+                            .or_else(|| self.resolve_extern_class_symbol(&resolved_element_name)),
+                        Type::Array { depth, .. } if *depth > 1 => None,
+                        _ => self.resolve_extern_class_symbol(&resolved_element_name),
+                    }
+                };
+                let (type_tag, src2_val) = if let Some(mangled_sym) = extern_sym {
+                    if let Some(map_cell) = self.extern_array_elem_symbols {
+                        map_cell.borrow_mut().insert(
+                            (
+                                self.function.symbol.clone(),
+                                self.function.instructions.len(),
+                            ),
+                            mangled_sym,
+                        );
+                    }
+                    (0x80, 0)
+                } else {
+                    (type_tag, src2_val)
+                };
                 self.emit_instruction(
                     Instruction::format_a(OpCode::AllocArray, type_tag, dst, r_size, src2_val),
                     Some(*span),
@@ -1157,6 +1193,27 @@ impl<'ctx> Emitter<'ctx> {
                     vtable_id as u16
                 } else {
                     elem_size
+                };
+                let extern_sym = match &array_type {
+                    Type::Array {
+                        element_type,
+                        depth: 1,
+                    } => self.resolve_extern_class_symbol_for_type(element_type),
+                    _ => None,
+                };
+                let (type_tag, src2_val) = if let Some(mangled_sym) = extern_sym {
+                    if let Some(map_cell) = self.extern_array_elem_symbols {
+                        map_cell.borrow_mut().insert(
+                            (
+                                self.function.symbol.clone(),
+                                self.function.instructions.len(),
+                            ),
+                            mangled_sym,
+                        );
+                    }
+                    (0x80, 0)
+                } else {
+                    (type_tag, src2_val)
                 };
                 self.emit_instruction(
                     Instruction::format_a(OpCode::AllocArray, type_tag, dst, r_len, src2_val),
@@ -4460,6 +4517,82 @@ impl<'ctx> Emitter<'ctx> {
                 }
                 8
             }
+        }
+    }
+
+    /// Attaches an external array element class symbol recorder for static-linker resolution.
+    #[must_use]
+    pub fn with_extern_array_elem_symbols(
+        mut self,
+        extern_array_elem_symbols: &'ctx std::cell::RefCell<HashMap<(String, usize), String>>,
+    ) -> Self {
+        self.extern_array_elem_symbols = Some(extern_array_elem_symbols);
+        self
+    }
+
+    pub(crate) fn resolve_extern_class_symbol(&self, type_name: &str) -> Option<String> {
+        let layouts = self.class_layouts?;
+        let find_layout = || -> Option<&ClassLayout> {
+            if let Some(layout) = layouts.get(type_name) {
+                return Some(layout);
+            }
+            let base_name = type_name.split('<').next().unwrap_or(type_name);
+            let simple_base = base_name.rsplit(['.', ':']).next().unwrap_or(base_name);
+            let generic_part = type_name
+                .split_once('<')
+                .map(|(_, args)| format!("<{args}"))
+                .unwrap_or_default();
+            let simple = format!("{simple_base}{generic_part}");
+            if let Some(layout) = layouts.get(&simple) {
+                return Some(layout);
+            }
+            let enclosing_pkg = self.enclosing_class.as_deref().and_then(|cls| {
+                let base = cls.split('<').next().unwrap_or(cls);
+                base.rsplit_once("::").map(|(pkg, _)| pkg)
+            });
+            if let Some(pkg) = enclosing_pkg {
+                let qualified_simple = format!("{pkg}::{simple}");
+                if let Some(layout) = layouts.get(&qualified_simple) {
+                    return Some(layout);
+                }
+            }
+            None
+        };
+        let layout = find_layout()?;
+        if layout.is_extern {
+            Some(self.mangle_extern_class_symbol(&layout.class_name))
+        } else {
+            None
+        }
+    }
+
+    fn resolve_extern_class_symbol_for_type(&self, ty: &Type) -> Option<String> {
+        match ty.unwrap_alias() {
+            Type::Class {
+                symbol_name,
+                type_arguments,
+            } => {
+                if !type_arguments.is_empty() {
+                    let specialized_name = if !symbol_name.contains('<') {
+                        format!(
+                            "{symbol_name}<{}>",
+                            type_arguments
+                                .iter()
+                                .map(|arg| arg.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    } else {
+                        symbol_name.clone()
+                    };
+                    if let Some(sym) = self.resolve_extern_class_symbol(&specialized_name) {
+                        return Some(sym);
+                    }
+                }
+                self.resolve_extern_class_symbol(symbol_name)
+            }
+            Type::Interface { symbol_name, .. } => self.resolve_extern_class_symbol(symbol_name),
+            _ => None,
         }
     }
 

@@ -120,6 +120,8 @@ struct StaticLinker<'program> {
     next_vtable_id: u32,
     call_extern_rewrites: HashMap<(usize, usize), usize>,
     alloc_extern_rewrites: HashMap<(usize, usize), u32>,
+    extern_array_elem_symbols: HashMap<(usize, usize), String>,
+    alloc_array_extern_rewrites: HashMap<(usize, usize), u32>,
     call_interface_ifaces: HashMap<(usize, usize), u32>,
     tuple_instanceof_vts: HashMap<(usize, usize), u32>,
 }
@@ -164,6 +166,8 @@ impl<'program> StaticLinker<'program> {
             next_vtable_id,
             call_extern_rewrites: HashMap::new(),
             alloc_extern_rewrites: HashMap::new(),
+            extern_array_elem_symbols: HashMap::new(),
+            alloc_array_extern_rewrites: HashMap::new(),
             call_interface_ifaces: HashMap::new(),
             tuple_instanceof_vts: HashMap::new(),
         }
@@ -1159,13 +1163,45 @@ impl<'program> StaticLinker<'program> {
                         self.enqueue_class_methods(vtable_id);
                     }
                 } else if raw_op == OpCode::AllocArray as u8 && (instruction.flags() & 0x80) != 0 {
-                    let vtable_id = if instruction.src2() > 0 {
-                        u32::from(instruction.src2())
+                    if let Some(class_symbol) = self
+                        .extern_array_elem_symbols
+                        .get(&(func_idx, inst_pc))
+                        .cloned()
+                    {
+                        let _ = self.find_hash_matched_dep(&class_symbol)?;
+                        let existing_vt =
+                            if solix_common::parse_hashed_symbol_prefix(&class_symbol).is_some() {
+                                None
+                            } else {
+                                self.program
+                                    .classes
+                                    .iter()
+                                    .find(|candidate| {
+                                        class_symbol_matches(&candidate.symbol, &class_symbol)
+                                    })
+                                    .map(|candidate| candidate.vtable_id)
+                            };
+                        let target_vt = if let Some(vt) = existing_vt {
+                            Some(vt)
+                        } else if let Some((dep_idx, dep_vt)) = self.find_dep_class(&class_symbol) {
+                            self.import_dep_class(dep_idx, dep_vt)
+                        } else {
+                            None
+                        };
+                        if let Some(resolved_vt) = target_vt {
+                            self.alloc_array_extern_rewrites
+                                .insert((func_idx, inst_pc), resolved_vt);
+                            self.enqueue_class_methods(resolved_vt);
+                        }
                     } else {
-                        u32::from(instruction.flags() & 0x7F)
-                    };
-                    if vtable_id > 0 {
-                        self.enqueue_class_methods(vtable_id);
+                        let vtable_id = if instruction.src2() > 0 {
+                            u32::from(instruction.src2())
+                        } else {
+                            u32::from(instruction.flags() & 0x7F)
+                        };
+                        if vtable_id > 0 {
+                            self.enqueue_class_methods(vtable_id);
+                        }
                     }
                 } else if raw_op == OpCode::CallInterface as u8 {
                     let iface_id = self
@@ -1240,7 +1276,10 @@ impl<'program> StaticLinker<'program> {
     }
 
     fn rewrite_external_instructions(&mut self) {
-        if self.call_extern_rewrites.is_empty() && self.alloc_extern_rewrites.is_empty() {
+        if self.call_extern_rewrites.is_empty()
+            && self.alloc_extern_rewrites.is_empty()
+            && self.alloc_array_extern_rewrites.is_empty()
+        {
             return;
         }
         let mut class_info_by_vtable: HashMap<u32, (usize, bool)> = HashMap::new();
@@ -1277,6 +1316,21 @@ impl<'program> StaticLinker<'program> {
                     instruction.dst(),
                     target_vt as u16,
                     instance_size as u16,
+                );
+            }
+        }
+
+        for (&(func_idx, inst_pc), &target_vt) in &self.alloc_array_extern_rewrites {
+            if let Some(function) = self.program.functions.get_mut(func_idx)
+                && let Some(instruction) = function.instructions.get_mut(inst_pc)
+            {
+                let new_flags = 0x80 | ((target_vt as u8) & 0x7F);
+                *instruction = Instruction::format_a(
+                    OpCode::AllocArray,
+                    new_flags,
+                    instruction.dst(),
+                    instruction.src1(),
+                    target_vt as u16,
                 );
             }
         }
@@ -1632,11 +1686,31 @@ pub fn apply_reachability_and_static_linking(
     dependency_programs: &[BinaryProgram],
     is_static_mode: bool,
 ) -> Result<(), solix_common::diagnostics::EmissionError> {
+    apply_reachability_and_static_linking_with_extern_arrays(
+        program,
+        dependency_programs,
+        is_static_mode,
+        HashMap::new(),
+    )
+}
+
+/// Applies reachability analysis and static linking, also resolving external `AllocArray` element
+/// class symbols emitted for consumer-monomorphized generic arrays of dependency classes.
+///
+/// # Errors
+/// Returns `EmissionError` if compacted `vtable_id`s exceed opcode encoding bounds.
+pub fn apply_reachability_and_static_linking_with_extern_arrays(
+    program: &mut BinaryProgram,
+    dependency_programs: &[BinaryProgram],
+    is_static_mode: bool,
+    extern_array_elem_symbols: HashMap<(usize, usize), String>,
+) -> Result<(), solix_common::diagnostics::EmissionError> {
     if !is_static_mode {
         return Ok(());
     }
 
     let mut linker = StaticLinker::new(program, dependency_programs);
+    linker.extern_array_elem_symbols = extern_array_elem_symbols;
     linker.seed_roots();
     linker.discover_reachable()?;
     linker.rewrite_external_instructions();
