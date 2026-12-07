@@ -2,7 +2,7 @@
     "name": "solix",
     "displayName": "Solix",
     "description": "Official language support for Solix v3 (Language Server, TextMate grammar, formatting, and task runner)",
-    "version": "3.4.1",
+    "version": "3.5.0",
     "publisher": "solix",
     "license": "MIT",
     "repository": {
@@ -275,13 +275,13 @@
                 ],
                 "pattern": [
                     {
-                        "regexp": "^\\s*[╭┌]─\\[(.+):(\\d+):(\\d+)\\]$",
+                        "regexp": "^\\s*[\u256d\u250c]\u2500\\[(.+):(\\d+):(\\d+)\\]$",
                         "file": 1,
                         "line": 2,
                         "column": 3
                     },
                     {
-                        "regexp": "^\\s*×\\s*(.+)$",
+                        "regexp": "^\\s*\u00d7\\s*(.+)$",
                         "message": 1
                     }
                 ]
