@@ -40,6 +40,9 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         args: Vec::new(),
         pkg_dir: None,
         no_verify: false,
+        thread_stop_timeout_ms: 5000,
+        thread_stop_budget: 10000,
+        no_signal_handlers: false,
     };
 
     let mut parsing_trailing_args = false;

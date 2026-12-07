@@ -307,6 +307,9 @@ mod vm_context_wrapper_tests {
             cycle_threshold: 0,
             collected_count: 0,
         };
+        extern "C" fn mock_is_stop_requested(_vm: *mut c_void) -> i32 {
+            0
+        }
         let mut ctx = SolixVmContext {
             magic: SOLIX_VM_CONTEXT_MAGIC,
             vm_ptr: (&mut host as *mut MockHostVm).cast::<c_void>(),
@@ -335,6 +338,7 @@ mod vm_context_wrapper_tests {
             write_field_u64_by_index: mock_write_field_u64,
             read_field_u64_by_offset: mock_read_field_u64,
             write_field_u64_by_offset: mock_write_field_u64,
+            is_stop_requested: mock_is_stop_requested,
         };
 
         let validated =

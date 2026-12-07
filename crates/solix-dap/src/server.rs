@@ -451,10 +451,33 @@ impl DapServer {
             }
 
             Command::Threads => {
-                let threads_list = vec![Thread {
-                    id: 1,
-                    name: "Solix Main Thread".to_string(),
-                }];
+                let threads_list = if let Some(vm_ref) = virtual_machine.as_ref() {
+                    let ids = vm_ref.thread_manager.all_thread_ids();
+                    if ids.is_empty() {
+                        vec![Thread {
+                            id: 1,
+                            name: "Solix Main Thread".to_string(),
+                        }]
+                    } else {
+                        ids.into_iter()
+                            .map(|tid| {
+                                let name = vm_ref
+                                    .thread_manager
+                                    .get_thread(tid)
+                                    .map_or_else(|| format!("Thread-{tid}"), |handle| handle.get_name());
+                                Thread {
+                                    id: tid as i64,
+                                    name,
+                                }
+                            })
+                            .collect()
+                    }
+                } else {
+                    vec![Thread {
+                        id: 1,
+                        name: "Solix Main Thread".to_string(),
+                    }]
+                };
                 server.respond(request.success(ResponseBody::Threads(ThreadsResponse {
                     threads: threads_list,
                 })))?;

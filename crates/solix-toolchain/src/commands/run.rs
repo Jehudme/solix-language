@@ -194,6 +194,9 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         args: args.args,
         pkg_dir: args.pkg_dir,
         no_verify: args.no_verify,
+        thread_stop_timeout_ms: args.thread_stop_timeout_ms,
+        thread_stop_budget: args.thread_stop_budget,
+        no_signal_handlers: args.no_signal_handlers,
     })
 }
 
@@ -225,6 +228,9 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         args: args.args,
         pkg_dir: args.pkg_dir,
         no_verify: args.no_verify,
+        thread_stop_timeout_ms: args.thread_stop_timeout_ms,
+        thread_stop_budget: args.thread_stop_budget,
+        no_signal_handlers: args.no_signal_handlers,
     })
 }
 
@@ -269,6 +275,9 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             metrics: args.metrics,
             metrics_json: args.metrics_json,
             no_verify: args.no_verify,
+            thread_stop_timeout_ms: args.thread_stop_timeout_ms,
+            thread_stop_budget: args.thread_stop_budget,
+            no_signal_handlers: args.no_signal_handlers,
         });
     }
 
@@ -298,6 +307,9 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 metrics: args.metrics,
                 metrics_json: args.metrics_json,
                 no_verify: args.no_verify,
+                thread_stop_timeout_ms: args.thread_stop_timeout_ms,
+                thread_stop_budget: args.thread_stop_budget,
+                no_signal_handlers: args.no_signal_handlers,
             });
         }
         bail!("No binary container or source files provided to execute");
@@ -349,6 +361,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         .with_safe_mode(args.safe)
         .with_jit_override(jit_override)
         .with_metrics_tracking(is_json_metrics || is_text_metrics)
+        .with_thread_stop_timeout_ms(args.thread_stop_timeout_ms)
+        .with_thread_stop_budget(args.thread_stop_budget)
         .with_solver(solver.clone())
         .with_native_function("println", builtin_println)
         .with_native_function("print", builtin_print)
@@ -821,8 +835,19 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     vm.validate_cli_entry_point(entry_id)
         .map_err(|error| anyhow::anyhow!("Invalid entry point signature: {error}"))?;
 
+    // Install OS termination signal bridge (Stage 1 interrupt -> timeout -> Stage 2 abort)
+    let _signal_guard = if args.no_signal_handlers {
+        None
+    } else {
+        Some(install_vm_signal_watcher(
+            Arc::clone(&vm.thread_manager),
+            args.thread_stop_timeout_ms.max(0) as u64,
+        ))
+    };
+
     // Run virtual machine
     let run_result = vm.run();
+    drop(_signal_guard);
     let total_process_wall_time_us = total_start.elapsed().as_micros() as u64;
     let exit_code = vm.exit_code.unwrap_or(0);
 
@@ -1036,4 +1061,142 @@ fn path_contains_newer_file(path: &std::path::Path, threshold: std::time::System
         }
     }
     false
+}
+
+struct SignalWatcherGuard {
+    done_flag: Arc<std::sync::atomic::AtomicBool>,
+    stop_notify: Arc<tokio::sync::Notify>,
+    watcher_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SignalWatcherGuard {
+    fn drop(&mut self) {
+        self.done_flag
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.stop_notify.notify_one();
+        if let Some(handle) = self.watcher_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn install_vm_signal_watcher(
+    thread_manager: Arc<solix_runtime::vm::ThreadManager>,
+    stop_timeout_ms: u64,
+) -> SignalWatcherGuard {
+    let done_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_notify = Arc::new(tokio::sync::Notify::new());
+    let done_clone = Arc::clone(&done_flag);
+    let notify_clone = Arc::clone(&stop_notify);
+
+    let watcher_handle = std::thread::Builder::new()
+        .name("solix-signal-watcher".to_string())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async move {
+                let mut signal_count: u8 = 0;
+                let mut escalation_deadline: Option<tokio::time::Instant> = None;
+
+                #[cfg(unix)]
+                let mut sigint = tokio::signal::unix::signal(
+                    tokio::signal::unix::SignalKind::interrupt(),
+                )
+                .ok();
+                #[cfg(unix)]
+                let mut sigterm = tokio::signal::unix::signal(
+                    tokio::signal::unix::SignalKind::terminate(),
+                )
+                .ok();
+                #[cfg(unix)]
+                let mut sighup = tokio::signal::unix::signal(
+                    tokio::signal::unix::SignalKind::hangup(),
+                )
+                .ok();
+
+                while !done_clone.load(std::sync::atomic::Ordering::Acquire) {
+                    let wait_for_signal = async {
+                        #[cfg(unix)]
+                        {
+                            tokio::select! {
+                                _ = async {
+                                    if let Some(ref mut stream) = sigint {
+                                        let _ = stream.recv().await;
+                                    } else {
+                                        std::future::pending::<()>().await;
+                                    }
+                                } => {}
+                                _ = async {
+                                    if let Some(ref mut stream) = sigterm {
+                                        let _ = stream.recv().await;
+                                    } else {
+                                        std::future::pending::<()>().await;
+                                    }
+                                } => {}
+                                _ = async {
+                                    if let Some(ref mut stream) = sighup {
+                                        let _ = stream.recv().await;
+                                    } else {
+                                        std::future::pending::<()>().await;
+                                    }
+                                } => {}
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            let _ = tokio::signal::ctrl_c().await;
+                        }
+                    };
+
+                    if let Some(deadline) = escalation_deadline {
+                        tokio::select! {
+                            _ = notify_clone.notified() => break,
+                            _ = tokio::time::sleep_until(deadline) => {
+                                thread_manager.escalate_abort_all();
+                                escalation_deadline = None;
+                            }
+                            _ = wait_for_signal => {
+                                signal_count = signal_count.saturating_add(1);
+                                if signal_count == 2 {
+                                    thread_manager.escalate_abort_all();
+                                    escalation_deadline = None;
+                                } else if signal_count >= 3 {
+                                    std::process::exit(130);
+                                }
+                            }
+                        }
+                    } else {
+                        tokio::select! {
+                            _ = notify_clone.notified() => break,
+                            _ = wait_for_signal => {
+                                signal_count = signal_count.saturating_add(1);
+                                if signal_count == 1 {
+                                    thread_manager.request_shutdown_all(-1, -1);
+                                    escalation_deadline = Some(
+                                        tokio::time::Instant::now()
+                                            + std::time::Duration::from_millis(stop_timeout_ms),
+                                    );
+                                } else if signal_count == 2 {
+                                    thread_manager.escalate_abort_all();
+                                    escalation_deadline = None;
+                                } else {
+                                    std::process::exit(130);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        })
+        .ok();
+
+    SignalWatcherGuard {
+        done_flag,
+        stop_notify,
+        watcher_handle,
+    }
 }

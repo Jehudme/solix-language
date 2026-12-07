@@ -133,6 +133,8 @@ pub struct SolixVmContext {
         byte_offset: u32,
         raw_value: u64,
     ),
+    /// Returns `1` if the calling VM thread has a pending stop/abort request, else `0`.
+    pub is_stop_requested: unsafe extern "C" fn(vm_ptr: *mut c_void) -> i32,
 }
 
 impl SolixVmContext {
@@ -428,6 +430,15 @@ impl SolixVmContext {
         unsafe {
             (self.write_field_u64_by_offset)(self.vm_ptr, object_address, byte_offset, raw_value);
         }
+    }
+
+    /// Returns `true` if the calling VM thread has a pending cooperative stop or forced abort.
+    ///
+    /// # Safety
+    /// `self.vm_ptr` must point to a valid, live VM instance.
+    #[must_use]
+    pub unsafe fn is_stop_requested(&self) -> bool {
+        unsafe { (self.is_stop_requested)(self.vm_ptr) != 0 }
     }
 
     /// Allocates an error string on the VM heap and populates `*out_error`.

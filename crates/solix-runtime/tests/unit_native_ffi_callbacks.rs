@@ -46,6 +46,7 @@ fn make_test_context(vm_pointer: *mut c_void) -> SolixVmContext {
         write_field_u64_by_index: solix_vm_write_field_u64_by_index,
         read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
         write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
+        is_stop_requested: solix_runtime::native::ffi::solix_vm_is_stop_requested,
     }
 }
 
