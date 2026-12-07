@@ -65,15 +65,29 @@ pub fn builtin_print(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, R
         parts.push(format_vm_value(vm, arg));
     }
     let text = parts.join(" ");
-    if let Some(sink_handler) = &vm.output_sink {
-        (sink_handler.0)(&text, false);
+    if vm.heap.is_multithreaded() {
+        let _out_guard = vm
+            .thread_manager
+            .shared_stdout_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(sink_handler) = &vm.output_sink {
+            (sink_handler.0)(&text, false);
+        } else {
+            print!("{text}");
+        }
+        vm.thread_manager.record_stdout(text, true);
     } else {
-        print!("{text}");
-    }
-    if let Some(last) = vm.stdout.last_mut() {
-        last.push_str(&text);
-    } else {
-        vm.stdout.push(text);
+        if let Some(sink_handler) = &vm.output_sink {
+            (sink_handler.0)(&text, false);
+        } else {
+            print!("{text}");
+        }
+        if let Some(last) = vm.stdout.last_mut() {
+            last.push_str(&text);
+        } else {
+            vm.stdout.push(text);
+        }
     }
     Ok(Value::Null)
 }
@@ -85,12 +99,26 @@ pub fn builtin_println(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
         parts.push(format_vm_value(vm, arg));
     }
     let line = parts.join(" ");
-    if let Some(sink_handler) = &vm.output_sink {
-        (sink_handler.0)(&line, true);
+    if vm.heap.is_multithreaded() {
+        let _out_guard = vm
+            .thread_manager
+            .shared_stdout_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(sink_handler) = &vm.output_sink {
+            (sink_handler.0)(&line, true);
+        } else {
+            println!("{line}");
+        }
+        vm.thread_manager.record_stdout(line, false);
     } else {
-        println!("{line}");
+        if let Some(sink_handler) = &vm.output_sink {
+            (sink_handler.0)(&line, true);
+        } else {
+            println!("{line}");
+        }
+        vm.stdout.push(line);
     }
-    vm.stdout.push(line);
     Ok(Value::Null)
 }
 

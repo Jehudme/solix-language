@@ -513,13 +513,23 @@ pub(crate) fn try_invoke_jit(
         return None;
     }
     let idx = func_id as usize;
-    if vm.jit_engine.is_none() {
-        let engine = JitEngine::try_new(vm)?;
-        vm.jit_engine = Some(Box::new(engine));
+    {
+        let mut engine_guard = vm
+            .jit_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if engine_guard.is_none() {
+            let engine = JitEngine::try_new(vm)?;
+            *engine_guard = Some(Box::new(engine));
+        }
     }
 
     let (should_compile, slot_ptr, sig_opt) = {
-        let engine = vm.jit_engine.as_mut()?;
+        let mut engine_guard = vm
+            .jit_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let engine = engine_guard.as_mut()?;
         let slot = engine.slots.get_mut(idx)?;
         if slot.state == JitCompileState::Unsupported {
             return None;
@@ -565,7 +575,11 @@ pub(crate) fn try_invoke_jit(
         match value_to_jit_bits(val, reg_ty) {
             Ok(bits) => raw_args[arg_idx] = bits,
             Err(_) => {
-                if let Some(engine) = vm.jit_engine.as_mut()
+                let mut engine_guard = vm
+                    .jit_engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(engine) = engine_guard.as_mut()
                     && let Some(slot) = engine.slots.get_mut(idx)
                 {
                     slot.state = JitCompileState::Unsupported;
@@ -1044,7 +1058,11 @@ fn resolve_jit_target_ptr(
     let idx = func_id as usize;
     let func_jit_mode = vm.effective_jit_mode(func_id);
     let should_compile = {
-        let Some(engine) = vm.jit_engine.as_mut() else {
+        let mut engine_guard = vm
+            .jit_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(engine) = engine_guard.as_mut() else {
             return std::ptr::null();
         };
         let Some(slot) = engine.slots.get_mut(idx) else {

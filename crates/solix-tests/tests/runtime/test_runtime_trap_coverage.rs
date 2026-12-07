@@ -376,7 +376,7 @@ fn test_trap_r0016_security_violation_sandboxed() {
     .expect("valid sandboxed context");
     let mut vm = VirtualMachine::new(context);
     let c_ptr: NativeCFunctionPtr = dummy_c_abi_callback;
-    vm.native_registry.register_c("c_ext_fn", c_ptr);
+    std::sync::Arc::make_mut(&mut vm.native_registry).register_c("c_ext_fn", c_ptr);
 
     let err = vm
         .run()

@@ -11,6 +11,9 @@ pub mod fast;
     not(target_family = "wasm")
 ))]
 pub mod jit;
+pub mod platform_thread;
+pub mod thread;
 
 pub use debug::{DebugSignal, VmDebugHook};
 pub use engine::{VirtualMachine, VmTelemetry};
+pub use thread::{ThreadManager, ThreadPriority, ThreadState, VmThreadHandle};

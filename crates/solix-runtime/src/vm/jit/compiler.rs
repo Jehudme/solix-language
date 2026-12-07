@@ -19,19 +19,30 @@ pub(crate) fn ensure_compiled(
     vm: &mut VirtualMachine,
     func_id: u32,
 ) -> Option<(*const u8, JitFuncSig)> {
+    let jit_engine_arc = std::sync::Arc::clone(&vm.jit_engine);
+    let mut engine_guard = jit_engine_arc
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let engine = engine_guard.as_mut()?;
+    ensure_compiled_locked(vm, engine, func_id)
+}
+
+fn ensure_compiled_locked(
+    vm: &VirtualMachine,
+    engine: &mut crate::vm::jit::JitEngine,
+    func_id: u32,
+) -> Option<(*const u8, JitFuncSig)> {
     let idx = func_id as usize;
     if vm.effective_jit_mode(func_id) == crate::options::JitMode::Off {
-        if let Some(engine) = vm.jit_engine.as_mut()
-            && let Some(slot) = engine.slots.get_mut(idx)
-        {
+        if let Some(slot) = engine.slots.get_mut(idx) {
             slot.state = JitCompileState::Unsupported;
         }
         return None;
     }
-    let state = vm.jit_engine.as_ref()?.slots.get(idx)?.state;
+    let state = engine.slots.get(idx)?.state;
     match state {
         JitCompileState::Compiled => {
-            let slot = &vm.jit_engine.as_ref()?.slots[idx];
+            let slot = &engine.slots[idx];
             return Some((slot.ptr, slot.sig.clone()?));
         }
         JitCompileState::Unsupported => return None,
@@ -45,9 +56,7 @@ pub(crate) fn ensure_compiled(
         || compiled_fn.param_count as usize > 4
         || !compiled_fn.exception_handlers.is_empty()
     {
-        if let Some(engine) = vm.jit_engine.as_mut() {
-            engine.slots[idx].state = JitCompileState::Unsupported;
-        }
+        engine.slots[idx].state = JitCompileState::Unsupported;
         return None;
     }
 
@@ -56,14 +65,11 @@ pub(crate) fn ensure_compiled(
         &compiled_fn,
         vm.context.get_constant_pool(meta.binary_id),
     ) else {
-        if let Some(engine) = vm.jit_engine.as_mut() {
-            engine.slots[idx].state = JitCompileState::Unsupported;
-        }
+        engine.slots[idx].state = JitCompileState::Unsupported;
         return None;
     };
 
     let clif_sig = {
-        let engine = vm.jit_engine.as_ref()?;
         let ptr_ty = engine.module.target_config().pointer_type();
         let call_conv = engine.module.isa().default_call_conv();
         let mut clif_sig = Signature::new(call_conv);
@@ -76,7 +82,6 @@ pub(crate) fn ensure_compiled(
     };
 
     let clif_func_id = {
-        let engine = vm.jit_engine.as_mut()?;
         let fn_name = format!("solix_jit_fn_{func_id}");
         let id = engine
             .module
@@ -114,20 +119,16 @@ pub(crate) fn ensure_compiled(
         if vm.effective_jit_mode(target_id) == crate::options::JitMode::Off {
             continue;
         }
-        let should_precompile = vm
-            .jit_engine
-            .as_ref()
-            .and_then(|engine| engine.slots.get(target_id as usize))
+        let should_precompile = engine
+            .slots
+            .get(target_id as usize)
             .is_some_and(|slot| slot.state == JitCompileState::Pending && slot.clif_id.is_none());
         if should_precompile {
-            let _ = ensure_compiled(vm, target_id);
+            let _ = ensure_compiled_locked(vm, engine, target_id);
         }
     }
 
-    let mut clif_ctx = {
-        let engine = vm.jit_engine.as_mut()?;
-        engine.module.make_context()
-    };
+    let mut clif_ctx = engine.module.make_context();
     clif_ctx.func.signature = clif_sig;
 
     let const_pool = vm.context.get_constant_pool(meta.binary_id);
@@ -137,24 +138,20 @@ pub(crate) fn ensure_compiled(
         .get(func_id as usize)
         .map(Vec::as_slice);
     let mut fb_ctx = FunctionBuilderContext::new();
-    let build_ok = {
-        let engine = vm.jit_engine.as_mut()?;
-        translate_function(
-            &compiled_fn,
-            meta.binary_id as u32,
-            const_pool,
-            const_pool_cache,
-            monomorphic_caches,
-            &sig_info,
-            clif_func_id,
-            &mut clif_ctx.func,
-            &mut fb_ctx,
-            engine,
-        )
-    };
+    let build_ok = translate_function(
+        &compiled_fn,
+        meta.binary_id as u32,
+        const_pool,
+        const_pool_cache,
+        monomorphic_caches,
+        &sig_info,
+        clif_func_id,
+        &mut clif_ctx.func,
+        &mut fb_ctx,
+        engine,
+    );
 
     if build_ok.is_err() {
-        let engine = vm.jit_engine.as_mut()?;
         engine.slots[idx].state = JitCompileState::Unsupported;
         engine.slots[idx].clif_id = None;
         engine.slots[idx].sig = None;
@@ -163,7 +160,6 @@ pub(crate) fn ensure_compiled(
     }
 
     let compiled_ptr = {
-        let engine = vm.jit_engine.as_mut()?;
         if engine
             .module
             .define_function(clif_func_id, &mut clif_ctx)

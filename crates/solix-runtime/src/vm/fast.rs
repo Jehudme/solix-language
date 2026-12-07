@@ -6140,14 +6140,16 @@ impl VirtualMachine {
 
                     OpCode::GetStaticDirect => {
                         let slot = inst.imm32() as usize;
-                        if slot >= self.static_slots.len() {
-                            return Err(VmTrap::invalid_static_offset(
-                                slot as u32,
-                                self.static_slots.len() as u32,
-                            ));
-                        }
-                        // SAFETY: Slot is verified in bounds
-                        let static_val = unsafe { *self.static_slots.get_unchecked(slot) };
+                        let static_val = if let Some(val) = self.read_static_slot(slot) {
+                            val
+                        } else {
+                            let total = if self.heap.is_multithreaded() {
+                                self.thread_manager.shared_static_slots.len()
+                            } else {
+                                self.static_slots.len()
+                            };
+                            return Err(VmTrap::invalid_static_offset(slot as u32, total as u32));
+                        };
                         // SAFETY: Destination register is within frame window
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = static_val;
@@ -6156,14 +6158,16 @@ impl VirtualMachine {
 
                     OpCode::GetStatic => {
                         let slot = (current_static_base + inst.imm32()) as usize;
-                        if slot >= self.static_slots.len() {
-                            return Err(VmTrap::invalid_static_offset(
-                                slot as u32,
-                                self.static_slots.len() as u32,
-                            ));
-                        }
-                        // SAFETY: Slot is verified in bounds
-                        let static_val = unsafe { *self.static_slots.get_unchecked(slot) };
+                        let static_val = if let Some(val) = self.read_static_slot(slot) {
+                            val
+                        } else {
+                            let total = if self.heap.is_multithreaded() {
+                                self.thread_manager.shared_static_slots.len()
+                            } else {
+                                self.static_slots.len()
+                            };
+                            return Err(VmTrap::invalid_static_offset(slot as u32, total as u32));
+                        };
                         // SAFETY: Destination register is within frame window
                         unsafe {
                             *reg_base.add(inst.dst() as usize) = static_val;

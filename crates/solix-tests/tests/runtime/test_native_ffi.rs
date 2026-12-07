@@ -98,7 +98,7 @@ fn test_register_and_invoke_custom_native_host_callback() {
     let context = RuntimeContext::new(options).unwrap();
     let mut vm = VirtualMachine::new(context);
 
-    vm.native_registry
+    std::sync::Arc::make_mut(&mut vm.native_registry)
         .register("host_mult", custom_host_multiply);
 
     let result = vm.run().expect("Execution failed");
