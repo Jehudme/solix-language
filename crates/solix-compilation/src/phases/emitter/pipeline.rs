@@ -52,6 +52,7 @@ struct PipelineEmitEnv<'ctx> {
     monomorphized_node_types: &'ctx HashMap<(String, Span), Type>,
     external_mangler: &'ctx ExternalSymbolMangler,
     import_aliases_by_source: &'ctx HashMap<u16, HashMap<String, String>>,
+    extern_array_elem_symbols: &'ctx std::cell::RefCell<HashMap<(String, usize), String>>,
 }
 
 impl<'ctx> PipelineEmitEnv<'ctx> {
@@ -79,7 +80,8 @@ impl<'ctx> PipelineEmitEnv<'ctx> {
             .with_node_types(self.node_types)
             .with_monomorphized_node_types(self.monomorphized_node_types)
             .with_synthesized_functions(synthesized_lambdas)
-            .with_external_mangler(self.external_mangler);
+            .with_external_mangler(self.external_mangler)
+            .with_extern_array_elem_symbols(self.extern_array_elem_symbols);
         if let Some(aliases) = self.import_aliases_by_source.get(&function_source_id) {
             emitter = emitter.with_import_aliases(aliases);
         }
@@ -627,6 +629,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         }
     }
 
+    let extern_array_elem_symbols_by_name = std::cell::RefCell::new(HashMap::new());
     let emit_env = PipelineEmitEnv {
         root_package: &root_package,
         sources: &context.sources,
@@ -640,6 +643,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         monomorphized_node_types: &monomorphized_node_types,
         external_mangler: &external_mangler,
         import_aliases_by_source: &import_aliases_by_source,
+        extern_array_elem_symbols: &extern_array_elem_symbols_by_name,
     };
 
     // 4. Compile functions for each source file
@@ -1423,10 +1427,30 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     }
 
     let is_static_mode = context.options.link_mode == crate::CompilationContext::LinkMode::Static;
-    super::reachability::apply_reachability_and_static_linking(
+    let recorded_extern_arrays = extern_array_elem_symbols_by_name.into_inner();
+    let mut extern_array_elem_symbols: HashMap<(usize, usize), String> = HashMap::new();
+    if !recorded_extern_arrays.is_empty() {
+        let mut func_indices_by_symbol: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (func_idx, func) in program.functions.iter().enumerate() {
+            func_indices_by_symbol
+                .entry(func.symbol.as_str())
+                .or_default()
+                .push(func_idx);
+        }
+        for ((func_symbol, inst_pc), extern_class_symbol) in recorded_extern_arrays {
+            if let Some(indices) = func_indices_by_symbol.get(func_symbol.as_str()) {
+                for &func_idx in indices {
+                    extern_array_elem_symbols
+                        .insert((func_idx, inst_pc), extern_class_symbol.clone());
+                }
+            }
+        }
+    }
+    super::reachability::apply_reachability_and_static_linking_with_extern_arrays(
         &mut program,
         &context.options.dependency_binaries,
         is_static_mode,
+        extern_array_elem_symbols,
     )?;
 
     program.package_name = context.options.package_name.clone();
