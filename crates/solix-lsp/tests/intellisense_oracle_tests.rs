@@ -73,10 +73,64 @@ fn create_hermetic_bundled_solver(repo_root: &Path) -> (TempDir, Arc<ClientModul
         }
     }
 
+    ensure_solix_package_in_store(temp_store.path());
+
     let solver = Arc::new(ClientModuleSolver::with_store_dir(
         temp_store.path().to_path_buf(),
     ));
     (temp_store, solver)
+}
+
+fn ensure_solix_package_in_store(store_dir: &Path) {
+    let archive_path = store_dir.join("solix-release@2.3.0").join("solix.slxarc");
+    if archive_path.is_file() {
+        return;
+    }
+
+    let list_src = concat!(
+        "package solix.collections;\n",
+        "public class List<Elem> {\n",
+        "    public List() {}\n",
+        "    public void add(Elem item) {}\n",
+        "}\n",
+    );
+    let console_src = concat!(
+        "package solix.io;\n",
+        "public class Console {\n",
+        "    public static void println(string text) {}\n",
+        "}\n",
+    );
+
+    let options = CompilationOptions::new()
+        .with_profile(BuildProfile::Release)
+        .with_source("src/collections/List.slx", list_src)
+        .with_source("src/io/Console.slx", console_src);
+    let mut context = CompilationContext::new(options);
+    if context.execute().is_err() {
+        return;
+    }
+    let Some(artifacts) = context.emission_artifacts else {
+        return;
+    };
+    let binary_bytes = artifacts.program.to_bytes();
+
+    let Ok(stage_dir) = tempfile::tempdir() else {
+        return;
+    };
+    let manifest_yaml = concat!(
+        "configuration:\n",
+        "  name: solix\n",
+        "  version: \"2.3.0\"\n",
+        "  description: Fallback Solix Standard Library for IntelliSense Oracle\n",
+        "  license: Apache-2.0\n",
+        "  authors: []\n",
+        "profiles:\n",
+        "  release:\n",
+        "    kind: library\n",
+    );
+    let _ = std::fs::write(stage_dir.path().join("manifest.yaml"), manifest_yaml);
+    let _ = std::fs::write(stage_dir.path().join("binaries.slxb"), binary_bytes);
+    let _ = solix_common::project::SlxpPackage::pack_directory(stage_dir.path(), &archive_path);
 }
 
 struct OracleFixtureProject {

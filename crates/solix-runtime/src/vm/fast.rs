@@ -3816,6 +3816,58 @@ impl VirtualMachine {
             }
 
             if let Some(handler) = matched_handler {
+                let exc_reg_is_tracked = exc_reg.is_some_and(|reg_idx| {
+                    func.reference_registers.contains(&reg_idx)
+                        && func
+                            .instructions
+                            .iter()
+                            .skip(handler.handler_pc as usize)
+                            .find_map(|inst| {
+                                let raw = inst.raw_opcode();
+                                if raw == solix_common::bytecode::OpCode::DecRef as u8
+                                    && inst.dst() == reg_idx
+                                {
+                                    Some(true)
+                                } else {
+                                    let is_non_write = raw
+                                        == solix_common::bytecode::OpCode::IncRef as u8
+                                        || raw == solix_common::bytecode::OpCode::DecRef as u8
+                                        || raw == solix_common::bytecode::OpCode::SetField as u8
+                                        || raw == solix_common::bytecode::OpCode::SetFieldI32 as u8
+                                        || raw == solix_common::bytecode::OpCode::SetFieldF64 as u8
+                                        || raw == solix_common::bytecode::OpCode::SetArray as u8
+                                        || raw == solix_common::bytecode::OpCode::SetStatic as u8
+                                        || raw
+                                            == solix_common::bytecode::OpCode::SetStaticDirect
+                                                as u8
+                                        || raw
+                                            == solix_common::bytecode::OpCode::SetStaticGlobal
+                                                as u8
+                                        || raw == solix_common::bytecode::OpCode::Throw as u8
+                                        || raw == solix_common::bytecode::OpCode::Return as u8
+                                        || raw == solix_common::bytecode::OpCode::ReturnValue as u8
+                                        || raw == solix_common::bytecode::OpCode::Exit as u8
+                                        || raw == solix_common::bytecode::OpCode::Jump as u8
+                                        || raw == solix_common::bytecode::OpCode::JumpIfTrue as u8
+                                        || raw == solix_common::bytecode::OpCode::JumpIfFalse as u8
+                                        || raw
+                                            == solix_common::bytecode::OpCode::JumpIfI32Imm as u8
+                                        || raw == solix_common::bytecode::OpCode::ForLoopI32 as u8
+                                        || raw == solix_common::bytecode::OpCode::Switch as u8
+                                        || (raw
+                                            >= solix_common::bytecode::OpCode::JumpIfLtI32 as u8
+                                            && raw
+                                                <= solix_common::bytecode::OpCode::JumpIfNeqI32
+                                                    as u8);
+                                    if !is_non_write && inst.dst() == reg_idx {
+                                        Some(false)
+                                    } else {
+                                        None
+                                    }
+                                }
+                            })
+                            .unwrap_or(false)
+                });
                 let exception_address = if let Value::Ref(target_addr) = exc_val {
                     target_addr
                 } else {
@@ -3850,7 +3902,11 @@ impl VirtualMachine {
                     && exception_address > 0
                     && exc_reg != Some(handler.catch_reg)
                 {
-                    let _ = crate::memory::arc::inc_ref(&mut self.heap, exception_address);
+                    if exc_reg_is_tracked {
+                        let _ = crate::memory::arc::inc_ref(&mut self.heap, exception_address);
+                    } else if let Some(reg_idx) = exc_reg {
+                        self.register_stack[curr_reg_base + reg_idx as usize] = Value::Null;
+                    }
                 }
                 self.register_stack[curr_reg_base + handler.catch_reg as usize] = exc_val;
                 let frame = self.current_frame_mut_fast()?;
@@ -3867,7 +3923,10 @@ impl VirtualMachine {
                 if let Value::Ref(addr) = reg_val
                     && addr > 0
                 {
-                    if is_throwing_frame && addr == exception_address {
+                    if is_throwing_frame
+                        && addr == exception_address
+                        && (exc_reg.is_none() || exc_reg == Some(ref_reg))
+                    {
                         self.register_stack[curr_reg_base + ref_reg as usize] = Value::Null;
                         continue;
                     }
