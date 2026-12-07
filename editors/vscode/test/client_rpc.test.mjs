@@ -8,7 +8,8 @@
 import * as childProcess from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
-import { fileURLToPath } from 'url';
+import * as os from 'os';
+import { fileURLToPath, pathToFileURL } from 'url';
 import * as rpc from 'vscode-jsonrpc/node';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,12 @@ function locateSolixBinary() {
 
 async function runClientRpcSuite() {
     console.log('=== Running Solix Headless JSON-RPC Client Integration Suite ===');
+
+    const tempWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'solix-lsp-rpc-'));
+    fs.mkdirSync(path.join(tempWorkspace, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(tempWorkspace, 'resources', 'sprite.png'), '');
+    const rootUri = pathToFileURL(tempWorkspace).href;
+    const documentUri = pathToFileURL(path.join(tempWorkspace, 'test.slx')).href;
 
     const { binaryPath, isToolchain } = locateSolixBinary();
     const commandArguments = isToolchain ? ['lsp', '--stdio'] : [];
@@ -106,7 +113,7 @@ async function runClientRpcSuite() {
         console.log('Step 1: Sending initialize request...');
         const initResponse = await connection.sendRequest('initialize', {
             processId: process.pid,
-            rootUri: 'file:///workspace',
+            rootUri,
             capabilities: {
                 textDocument: {
                     hover: { contentFormat: ['markdown', 'plaintext'] },
@@ -138,7 +145,6 @@ async function runClientRpcSuite() {
 
         // Step 3: Open Document Overlay
         console.log('Step 2: Sending textDocument/didOpen...');
-        const documentUri = 'file:///workspace/test.slx';
         const sourceText = [
             'class Helper {',
             '    public static int32 compute() {',
@@ -671,9 +677,11 @@ async function runClientRpcSuite() {
         connection.dispose();
 
         serverProcess.kill();
+        fs.rmSync(tempWorkspace, { recursive: true, force: true });
         console.log('=== Headless JSON-RPC Client Suite: ALL CHECKS PASSED ===');
     } catch (suiteError) {
         serverProcess.kill();
+        fs.rmSync(tempWorkspace, { recursive: true, force: true });
         console.error('Test Suite Failed:', suiteError);
         process.exit(1);
     }

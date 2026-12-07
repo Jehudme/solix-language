@@ -147,8 +147,12 @@ impl VmDebugHook for DapController {
                 let normalized_current = current_file_path.replace('\\', "/");
                 let normalized_breakpoint = line_breakpoint.source_path.replace('\\', "/");
                 let matches_file = normalized_current == normalized_breakpoint
-                    || normalized_current.ends_with(&format!("/{normalized_breakpoint}"))
-                    || normalized_breakpoint.ends_with(&format!("/{normalized_current}"));
+                    || normalized_current.ends_with(&format!(
+                        "/{}",
+                        normalized_breakpoint.trim_start_matches('/')
+                    ))
+                    || normalized_breakpoint
+                        .ends_with(&format!("/{}", normalized_current.trim_start_matches('/')));
 
                 let matches_line = instruction_pc == line_breakpoint.instruction_pc;
 

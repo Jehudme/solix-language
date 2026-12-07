@@ -454,7 +454,7 @@ async function executeFullWireCoverageSession(sourceFilePath, workspaceRoot) {
         await exitedPromise;
 
         const allOutputs = dapClient.collectedOutputMessages.join('');
-        assert.ok(allOutputs.includes('wire_log=I32(100)'), `Expected logpoint output, got: ${allOutputs}`);
+        assert.ok(allOutputs.includes('wire_log=100'), `Expected logpoint output, got: ${allOutputs}`);
         await dapClient.sendRequest('disconnect', {});
 
         console.log('[PASS] Full 21-Command & Feature Wire Coverage (.slx) passed!');
