@@ -2382,9 +2382,10 @@ fn index_function_symbols(
                     }
                 }
                 ClassMember::Constructor(constructor_declaration) => {
-                    if constructor_declaration
-                        .modifiers
-                        .contains(&Modifier::Extern)
+                    if is_extern_class
+                        || constructor_declaration
+                            .modifiers
+                            .contains(&Modifier::Extern)
                     {
                         continue;
                     }
@@ -2426,6 +2427,9 @@ fn index_function_symbols(
                     }
                 }
                 ClassMember::Destructor(_) => {
+                    if is_extern_class {
+                        continue;
+                    }
                     let full_sym = format!("{class_name}::{DTOR_SYMBOL}");
                     let func_id = *next_func_id;
                     *next_func_id += 1;
@@ -2438,6 +2442,10 @@ fn index_function_symbols(
                     }
                 }
                 ClassMember::Operator(operator_declaration) => {
+                    if is_extern_class || operator_declaration.modifiers.contains(&Modifier::Extern)
+                    {
+                        continue;
+                    }
                     let op_name =
                         op_member_name(operator_declaration.operator_token.as_static_str());
                     let param_sig = operator_declaration
@@ -2484,7 +2492,7 @@ fn index_function_symbols(
             .members
             .iter()
             .any(|member| matches!(member, ClassMember::Constructor(_)));
-        if !has_explicit_ctor {
+        if !is_extern_class && !has_explicit_ctor {
             let full_sym_arity = format!("{class_name}::{CTOR_SYMBOL}/0");
             let full_sym = format!("{class_name}::{CTOR_SYMBOL}");
             let func_id = *next_func_id;
@@ -2653,7 +2661,7 @@ fn compile_source_functions(
                     }
                 }
                 ClassMember::Constructor(ctor) => {
-                    if ctor.modifiers.contains(&Modifier::Extern) {
+                    if is_extern_class || ctor.modifiers.contains(&Modifier::Extern) {
                         continue;
                     }
                     let param_sig = ctor
@@ -2680,6 +2688,9 @@ fn compile_source_functions(
                     output.push(func);
                 }
                 ClassMember::Destructor(dtor) => {
+                    if is_extern_class {
+                        continue;
+                    }
                     let full_sym = format!("{qualified_cls_name}::{DTOR_SYMBOL}");
                     let func = compile_destructor(
                         &full_sym,
@@ -2693,6 +2704,9 @@ fn compile_source_functions(
                     output.push(func);
                 }
                 ClassMember::Operator(op) => {
+                    if is_extern_class || op.modifiers.contains(&Modifier::Extern) {
+                        continue;
+                    }
                     let op_name = op_member_name(op.operator_token.as_static_str());
                     let full_sym = format!("{qualified_cls_name}::{op_name}");
                     let func = compile_operator(
@@ -2714,7 +2728,7 @@ fn compile_source_functions(
             .members
             .iter()
             .any(|member| matches!(member, ClassMember::Constructor(_)));
-        if !has_explicit_ctor {
+        if !is_extern_class && !has_explicit_ctor {
             let full_sym = format!("{qualified_cls_name}::{CTOR_SYMBOL}");
             let func = compile_default_constructor(
                 &full_sym,
@@ -3103,10 +3117,41 @@ fn compile_constructor(
 
         let mut loop_stack = Vec::<LoopContext>::new();
 
-        // Superclass constructor chaining: explicit super(...) or implicit zero-arg super()
+        // Constructor chaining: `: this(...)`, explicit `: super(...)`, or implicit zero-arg `super()`
         let super_args: &[Expression] = ctor.super_call_args.as_deref().unwrap_or(&[]);
         let simple_cls = extract_simple_class_name(cls_name);
-        if let Some(layout) = class_layouts
+        if ctor.is_this_delegation {
+            let window_size = 1 + super_args.len();
+            let arg_base = emitter.allocator.alloc_window(window_size)?;
+            emitter.emit_instruction(
+                Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
+                Some(ctor.span),
+            );
+            for (arg_index, arg) in super_args.iter().enumerate() {
+                emitter.emit_expression(arg, Some(arg_base + 1 + arg_index as u16))?;
+            }
+            let dummy = emitter.allocator.alloc_temp()?;
+            if let Some(this_func_id) = emitter.resolve_typed_function_id(
+                &[cls_name, simple_cls.as_str()],
+                CTOR_SYMBOL,
+                super_args,
+                ctor.span,
+                true,
+            ) {
+                emitter.emit_instruction(
+                    Instruction::format_call(
+                        OpCode::CallDirect,
+                        dummy,
+                        this_func_id as u16,
+                        arg_base,
+                        window_size as u8,
+                    ),
+                    Some(ctor.span),
+                );
+            }
+            emitter.allocator.free_temp(dummy);
+            emitter.allocator.free_window(arg_base, window_size);
+        } else if let Some(layout) = class_layouts
             .get(cls_name)
             .or_else(|| class_layouts.get(&simple_cls))
             && let Some(base_vtable_id) = layout.base_vtable_id

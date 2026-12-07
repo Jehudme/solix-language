@@ -15,7 +15,7 @@ Operator overload declarations let classes define custom domain semantics for bu
 Solix constrains operator overloading to member functions on nominal classes rather than free global functions (`E0118`) and prohibits overloading short-circuit logical, assignment, or arbitrary punctuation operators (`E0135`). Dispatching operators exclusively through the left-hand class receiver preserves unambiguous left-to-right [Binary Expression](../../expressions/binary.md) evaluation, integrates cleanly with class vtable/method layouts and generic monomorphization, and allows statements such as `switch` on class instances to resolve `operator ==` and `operator !=` directly (`E0292` when absent).
 
 > [!NOTE]
-> Even though the parser token whitelist recognizes unary/bitwise/index tokens (`&`, `~`, `!`, `++`, `--`, `[`) alongside binary arithmetic and comparison operators, Pass 2 and Pass 3 currently enforce single-parameter binary operator semantics (`E0220` if `parameters.len() != 1`) and dispatch infix binary operators (`+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`) on `Type::Class` receivers.
+> Operator declarations support binary arithmetic/comparison/bitwise operators (`+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `|`, `^`, `<<`, `>>`) with 1 parameter, index subscripting (`[]`) with 1 parameter, and unary operators (`!`, `~`, `++`, `--`, unary `-`) with 0 parameters, resolved across class inheritance chains.
 
 Across the compiler, `ParserState::parse_operator_declaration` parses optional return-type placement (leading `RetType operator +(...)` or trailing `operator +(...) => RetType`) and restricts modifiers to `public` and `inline`, Pass 2 registers `<Class>::@op_<token>` into `SymbolTable` and `ClassLayout`, Pass 3 resolves operator expressions and `switch` equality checks against class members, and [`emitter.rs`](../../../../../crates/solix-compilation/src/phases/emitter/emitter.rs) lowers overloaded infix expressions to `CallDirect` (or `CallExtern` for external classes) passing `(left, right)` in a 2-register call window.
 
@@ -25,7 +25,7 @@ Across the compiler, `ParserState::parse_operator_declaration` parses optional r
 op_decl   ::= { modifier } [ type_annotation ] "operator" op_token
               "(" [ param_list ] ")" [ "=>" type_annotation ] ( block | ";" ) ;
 op_token  ::= "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">="
-            | "&" | "~" | "!" | "++" | "--" | "[" ;
+            | "&" | "|" | "^" | "<<" | ">>" | "~" | "!" | "++" | "--" | "[]" ;
 ```
 
 In [`parser.rs`](../../../../../crates/solix-compilation/src/phases/parser/parser.rs), `parse_class_member` invokes `parse_operator_declaration` from two paths: directly when `TokenKind::KeywordOperator` follows modifiers (in which case `=> RetType` may follow the parameter list, defaulting to `void` if omitted), or after `parse_type_annotation()` when a leading return type precedes `operator` (the idiomatic `public Vector2 operator +(Vector2 rhs)` form). After consuming `operator`, the parser reads a single `operator_token` and checks it against the overloadable token set `{+, -, *, /, %, ==, !=, <, <=, >, >=, &, ~, !, ++, --, [}`; any disallowed token such as `&&`, `||`, `=`, or `+=` immediately fails parsing with `E0135` (`InvalidOperatorOverload`).

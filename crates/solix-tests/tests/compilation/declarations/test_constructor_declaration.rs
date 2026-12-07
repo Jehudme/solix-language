@@ -223,3 +223,40 @@ fn test_issue_460_missing_super_when_base_requires_args_emits_diagnostic() {
     "#;
     assert_compile_error(code, "E02");
 }
+
+#[test]
+fn test_issue_472_this_constructor_delegation() {
+    let code = r#"
+        class Base {
+            public int32 base_val;
+            public Base(int32 base_val) {
+                this.base_val = base_val;
+            }
+        }
+
+        class Sub extends Base {
+            public int32 x;
+            public int32 y = 5;
+
+            public Sub() : this(10) {
+                this.y = this.y + 2;
+            }
+
+            public Sub(int32 x) : this(x, 20) {
+            }
+
+            public Sub(int32 x, int32 base_val) : super(base_val) {
+                this.x = x;
+            }
+        }
+
+        class Main {
+            public static int32 main() {
+                Sub s = new Sub();
+                return s.base_val + s.x + s.y;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(37));
+}

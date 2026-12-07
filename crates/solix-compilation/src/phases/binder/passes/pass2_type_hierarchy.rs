@@ -1961,12 +1961,32 @@ pub fn execute_pass2_type_hierarchy(
                         })
                         .collect();
 
-                    if parameter_types.len() != 1 {
+                    let valid_arity = match operator_declaration.operator_token {
+                        TokenKind::OperatorLogicalNot
+                        | TokenKind::OperatorBitwiseNot
+                        | TokenKind::OperatorIncrement
+                        | TokenKind::OperatorDecrement => parameter_types.is_empty(),
+                        TokenKind::OperatorMinus => {
+                            parameter_types.is_empty() || parameter_types.len() == 1
+                        }
+                        _ => parameter_types.len() == 1,
+                    };
+                    if !valid_arity {
+                        let reason = match operator_declaration.operator_token {
+                            TokenKind::OperatorLogicalNot
+                            | TokenKind::OperatorBitwiseNot
+                            | TokenKind::OperatorIncrement
+                            | TokenKind::OperatorDecrement => {
+                                "Unary operator declared in class must take 0 parameters"
+                            }
+                            TokenKind::OperatorMinus => {
+                                "Operator '-' declared in class must take 0 (unary) or 1 (binary) parameter"
+                            }
+                            _ => "Binary operator declared in class must take exactly 1 parameter",
+                        };
                         accumulated_errors.push(BindingError::InvalidOperatorOverload {
                             operator_name: operator_name.clone(),
-                            reason:
-                                "Binary operator declared in class must take exactly 1 parameter"
-                                    .to_string(),
+                            reason: reason.to_string(),
                             span: operator_declaration.span.to_source_span(),
                         });
                     }

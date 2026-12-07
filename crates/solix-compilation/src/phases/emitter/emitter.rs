@@ -955,10 +955,7 @@ impl<'ctx> Emitter<'ctx> {
                     Some(*span),
                 );
                 if self.query_type(object.span()).is_reference_type()
-                    && matches!(
-                        object.as_ref(),
-                        Expression::MethodCall { .. } | Expression::NewInstance { .. }
-                    )
+                    && !self.is_borrowed_reference(object)
                 {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, r_obj, 0, 0),
@@ -970,6 +967,44 @@ impl<'ctx> Emitter<'ctx> {
             }
 
             Expression::ArrayAccess { span, array, index } => {
+                let array_type = self.query_type(array.span()).unwrap_alias().clone();
+                if let Type::Class {
+                    ref symbol_name, ..
+                } = array_type
+                {
+                    let is_string = symbol_name == "std.string"
+                        || symbol_name == "string"
+                        || symbol_name == "std::string";
+                    if !is_string {
+                        let op_name = solix_common::op_member_name("[]");
+                        if let Some(func_id) =
+                            self.resolve_inherited_operator_func_id(symbol_name, &op_name, &[index])
+                        {
+                            let arg_base = self.allocator.alloc_window(2)?;
+                            self.emit_expression(array, Some(arg_base))?;
+                            self.emit_expression(index, Some(arg_base + 1))?;
+                            let dst = self.resolve_dst(target_reg)?;
+                            self.emit_instruction(
+                                Instruction::format_call(
+                                    OpCode::CallDirect,
+                                    dst,
+                                    func_id as u16,
+                                    arg_base,
+                                    2,
+                                ),
+                                Some(*span),
+                            );
+                            if self.is_reference_expr(array) && !self.is_borrowed_reference(array) {
+                                self.emit_instruction(
+                                    Instruction::format_a(OpCode::DecRef, 0, arg_base, 0, 0),
+                                    Some(*span),
+                                );
+                            }
+                            self.allocator.free_window(arg_base, 2);
+                            return Ok(dst);
+                        }
+                    }
+                }
                 let r_arr = self.emit_expression(array, None)?;
                 let r_idx = self.emit_expression(index, None)?;
                 let dst = self.resolve_dst(target_reg)?;
@@ -2506,7 +2541,14 @@ impl<'ctx> Emitter<'ctx> {
                         .iter()
                         .find_map(|candidate| ids.get(candidate))
                 })
-                .copied();
+                .copied()
+                .or_else(|| {
+                    self.resolve_inherited_operator_func_id(
+                        symbol_name,
+                        &operator_member,
+                        std::slice::from_ref(&right),
+                    )
+                });
             let is_builtin_string_class = matches!(simple_class_name, "string" | "String")
                 && (symbol_name == "std.string"
                     || symbol_name == "std::string"
@@ -2925,6 +2967,60 @@ impl<'ctx> Emitter<'ctx> {
         }
     }
 
+    fn resolve_inherited_operator_func_id(
+        &self,
+        class_name: &str,
+        operator_member: &str,
+        args: &[&Expression],
+    ) -> Option<u32> {
+        let layouts = self.class_layouts?;
+        let function_ids = self.function_ids?;
+        let simple = class_name.rsplit(['.', ':']).next().unwrap_or(class_name);
+        let mut current_layout = layouts
+            .get(class_name)
+            .or_else(|| layouts.get(simple))
+            .cloned()?;
+        let mut steps = 0usize;
+        loop {
+            let cur_name = current_layout.class_name.as_str();
+            let cur_simple = cur_name.rsplit(['.', ':']).next().unwrap_or(cur_name);
+            let cur_colon = cur_name.replace('.', "::");
+            let cur_dot = cur_name.replace("::", ".");
+            if let Some(arg) = args.first() {
+                let arg_type = self.query_type(arg.span()).to_string();
+                let arg_simple = arg_type.rsplit(['.', ':']).next().unwrap_or(&arg_type);
+                for prefix in [cur_colon.as_str(), cur_dot.as_str(), cur_name, cur_simple] {
+                    for ty_name in [arg_type.as_str(), arg_simple] {
+                        let key = format!("{prefix}::{operator_member}({ty_name})");
+                        if let Some(&func_id) = function_ids.get(&key) {
+                            return Some(func_id);
+                        }
+                    }
+                }
+            }
+            for prefix in [cur_colon.as_str(), cur_dot.as_str(), cur_name, cur_simple] {
+                let arity_key = format!("{prefix}::{operator_member}/{}", args.len());
+                if let Some(&func_id) = function_ids.get(&arity_key) {
+                    return Some(func_id);
+                }
+                let plain_key = format!("{prefix}::{operator_member}");
+                if let Some(&func_id) = function_ids.get(&plain_key) {
+                    return Some(func_id);
+                }
+            }
+            let base_vtable_id = current_layout.base_vtable_id?;
+            steps += 1;
+            if steps > layouts.len() {
+                break;
+            }
+            current_layout = layouts
+                .values()
+                .find(|candidate| candidate.vtable_id == base_vtable_id)
+                .cloned()?;
+        }
+        None
+    }
+
     fn emit_unary(
         &mut self,
         dst: u16,
@@ -2933,6 +3029,30 @@ impl<'ctx> Emitter<'ctx> {
         is_prefix: bool,
         span: Span,
     ) -> Result<(), EmissionError> {
+        if let Type::Class {
+            ref symbol_name, ..
+        } = self.query_type(operand.span()).unwrap_alias().clone()
+        {
+            let op_name = solix_common::op_member_name(operator.as_static_str());
+            if let Some(func_id) =
+                self.resolve_inherited_operator_func_id(symbol_name, &op_name, &[])
+            {
+                let arg_base = self.allocator.alloc_window(1)?;
+                self.emit_expression(operand, Some(arg_base))?;
+                self.emit_instruction(
+                    Instruction::format_call(OpCode::CallDirect, dst, func_id as u16, arg_base, 1),
+                    Some(span),
+                );
+                if self.is_reference_expr(operand) && !self.is_borrowed_reference(operand) {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, arg_base, 0, 0),
+                        Some(span),
+                    );
+                }
+                self.allocator.free_window(arg_base, 1);
+                return Ok(());
+            }
+        }
         match operator {
             TokenKind::OperatorLogicalNot => {
                 let r_op = self.emit_expression(operand, None)?;

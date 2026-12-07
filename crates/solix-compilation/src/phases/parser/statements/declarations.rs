@@ -161,8 +161,11 @@ pub struct ConstructorDeclaration {
     pub modifiers: Vec<Modifier>,
     /// Formal constructor parameters.
     pub parameters: Vec<Parameter>,
-    /// Optional super-constructor invocation arguments (`: super(...)`).
+    /// Optional super- or self-constructor invocation arguments (`: super(...)` or `: this(...)`).
     pub super_call_args: Option<Vec<Expression>>,
+    /// Whether the constructor chaining clause targets `this(...)` instead of `super(...)`.
+    #[serde(default)]
+    pub is_this_delegation: bool,
     /// Constructor body block.
     pub body: BlockStatement,
 }

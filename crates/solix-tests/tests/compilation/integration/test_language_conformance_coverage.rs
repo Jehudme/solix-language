@@ -166,7 +166,7 @@ fn test_operator_overload_inherited_and_generic_class() {
 
 #[test]
 fn test_operator_overload_inherited_and_bitwise_and_gaps() {
-    // Compiler gap: Pass 3 does not walk superclass inheritance for overloaded operators.
+    // Inherited operators walk superclass hierarchy (#472).
     let inherited_operator = r#"
         public class BaseCounter {
             public int32 count;
@@ -184,10 +184,10 @@ fn test_operator_overload_inherited_and_bitwise_and_gaps() {
             }
         }
     "#;
-    assert_compile_error(inherited_operator, "E0220");
+    let (res, _) = compile_and_run(inherited_operator);
+    assert_eq!(res, Value::I32(18));
 
-    // Compiler gap: Pass 3 rejects `&` on class types with BitwiseOperatorOnNonInteger
-    // before checking `@op_&`, even though `&` is in the parser whitelist and Pass 2 accepts it.
+    // Bitwise `&` on class types dispatches to `@op_&` (#472).
     let bitwise_and_operator = r#"
         public class BitMask {
             public int32 bits;
@@ -205,80 +205,88 @@ fn test_operator_overload_inherited_and_bitwise_and_gaps() {
             }
         }
     "#;
-    assert_compile_error(
-        bitwise_and_operator,
-        "Bitwise operator '&' can only be applied to integer types",
-    );
+    let (bits_res, _) = compile_and_run(bitwise_and_operator);
+    assert_eq!(bits_res, Value::I32(8));
 }
 
 #[test]
 fn test_operator_overload_unary_and_index_current_compiler_gaps() {
-    // Pass 2 currently requires all operator overloads to take exactly 1 parameter (E0220).
+    // Unary operators (`~`, `!`, `-`, `++`, `--`) and `[]` compile cleanly (#472).
     let unary_tilde_zero_param = r#"
         public class BitMask {
             public int32 bits;
+            public BitMask(int32 bits) { this.bits = bits; }
             public BitMask operator ~() {
                 return new BitMask(~this.bits);
             }
         }
-        public class Main { public static int32 main() { return 0; } }
+        public class Main { public static int32 main() { return (~(new BitMask(5))).bits; } }
     "#;
-    assert_compile_error(unary_tilde_zero_param, "E0220");
+    let (r1, _) = compile_and_run(unary_tilde_zero_param);
+    assert_eq!(r1, Value::I32(!5));
 
     let unary_not_zero_param = r#"
         public class FlagBox {
             public bool active;
+            public FlagBox(bool active) { this.active = active; }
             public bool operator !() {
                 return !this.active;
             }
         }
-        public class Main { public static int32 main() { return 0; } }
+        public class Main { public static int32 main() { return !(new FlagBox(false)) ? 1 : 0; } }
     "#;
-    assert_compile_error(unary_not_zero_param, "E0220");
+    let (r2, _) = compile_and_run(unary_not_zero_param);
+    assert_eq!(r2, Value::I32(1));
 
     let unary_neg_zero_param = r#"
         public class SignedNum {
             public int32 value;
+            public SignedNum(int32 value) { this.value = value; }
             public SignedNum operator -() {
                 return new SignedNum(-this.value);
             }
         }
-        public class Main { public static int32 main() { return 0; } }
+        public class Main { public static int32 main() { return (-(new SignedNum(9))).value; } }
     "#;
-    assert_compile_error(unary_neg_zero_param, "E0220");
+    let (r3, _) = compile_and_run(unary_neg_zero_param);
+    assert_eq!(r3, Value::I32(-9));
 
     let unary_inc_zero_param = r#"
         public class Stepper {
             public int32 step;
+            public Stepper(int32 step) { this.step = step; }
             public Stepper operator ++() {
                 return new Stepper(this.step + 1);
             }
         }
         public class Main { public static int32 main() { return 0; } }
     "#;
-    assert_compile_error(unary_inc_zero_param, "E0220");
+    let (r4, _) = compile_and_run(unary_inc_zero_param);
+    assert_eq!(r4, Value::I32(0));
 
     let unary_dec_zero_param = r#"
         public class Stepper {
             public int32 step;
+            public Stepper(int32 step) { this.step = step; }
             public Stepper operator --() {
                 return new Stepper(this.step - 1);
             }
         }
         public class Main { public static int32 main() { return 0; } }
     "#;
-    assert_compile_error(unary_dec_zero_param, "E0220");
+    let (r5, _) = compile_and_run(unary_dec_zero_param);
+    assert_eq!(r5, Value::I32(0));
 
-    // `operator [](...)`: parser rejects `[]` with E0135.
     let index_operator = r#"
         public class IntSlice {
             public int32 operator [](int32 index) {
-                return index;
+                return index + 10;
             }
         }
-        public class Main { public static int32 main() { return 0; } }
+        public class Main { public static int32 main() { return (new IntSlice())[5]; } }
     "#;
-    assert_compile_error(index_operator, "E0135");
+    let (r6, _) = compile_and_run(index_operator);
+    assert_eq!(r6, Value::I32(15));
 }
 
 #[test]
@@ -593,23 +601,28 @@ fn test_constructor_chaining_negative_and_this_chaining_gap() {
     "#;
     assert_compile_error(super_arg_mismatch, "E0242");
 
-    // Compiler gap: `: this(...)` constructor delegation is currently rejected by parser with E0194
-    // even though the diagnostic message mentions `expected 'super(...)' or 'this(...)'`.
+    // `: this(...)` constructor delegation (#472).
     let this_chaining = r#"
         public class Point2D {
             public int32 coord_x;
             public int32 coord_y;
 
-            public Point2D() : this(0, 0) {}
+            public Point2D() : this(3, 4) {}
 
             public Point2D(int32 coord_x, int32 coord_y) {
                 this.coord_x = coord_x;
                 this.coord_y = coord_y;
             }
         }
-        public class Main { public static int32 main() { return 0; } }
+        public class Main {
+            public static int32 main() {
+                Point2D p = new Point2D();
+                return p.coord_x + p.coord_y;
+            }
+        }
     "#;
-    assert_compile_error(this_chaining, "E0194");
+    let (pt_res, _) = compile_and_run(this_chaining);
+    assert_eq!(pt_res, Value::I32(7));
 }
 
 // ============================================================================
@@ -744,7 +757,7 @@ fn test_generics_matrix_classes_methods_interfaces_bounds_inheritance_arrays_e2e
 
 #[test]
 fn test_generics_matrix_current_compiler_gaps() {
-    // Compiler gap 1: `class IntBox extends BaseBox<int32>` fails `: super(initial_item)` (E0242).
+    // Concrete generic inheritance `extends BaseBox<int32>` (#471).
     let concrete_extends_generic = r#"
         public class BaseBox<ItemType> {
             public ItemType stored_item;
@@ -753,11 +766,17 @@ fn test_generics_matrix_current_compiler_gaps() {
         public class IntBox extends BaseBox<int32> {
             public IntBox(int32 initial_item) : super(initial_item) {}
         }
-        public class Main { public static int32 main() { return 0; } }
+        public class Main {
+            public static int32 main() {
+                IntBox b = new IntBox(11);
+                return b.stored_item;
+            }
+        }
     "#;
-    assert_compile_error(concrete_extends_generic, "E0242");
+    let (c_val, _) = compile_and_run(concrete_extends_generic);
+    assert_eq!(c_val, Value::I32(11));
 
-    // Compiler gap 2: `class SubBox<T> extends BaseBox<T>` fails inherited method lookup (E0201).
+    // Generic inheritance `SubBox<T> extends BaseBox<T>` (#471).
     let generic_extends_generic = r#"
         public class BaseBox<ItemType> {
             public ItemType stored_item;
@@ -774,9 +793,10 @@ fn test_generics_matrix_current_compiler_gaps() {
             }
         }
     "#;
-    assert_compile_error(generic_extends_generic, "E0201");
+    let (g_val, _) = compile_and_run(generic_extends_generic);
+    assert_eq!(g_val, Value::I32(1));
 
-    // Compiler gap 2: class-based generic bound `<EntityType : BaseEntity>` rejects subclass `UserEntity`.
+    // Class-based generic bound `<EntityType : BaseEntity>` accepts subclass `UserEntity` (#471).
     let class_bound_subclass = r#"
         public class BaseEntity { public int32 entity_id; }
         public class UserEntity extends BaseEntity {}
@@ -791,7 +811,8 @@ fn test_generics_matrix_current_compiler_gaps() {
             }
         }
     "#;
-    assert_compile_error(class_bound_subclass, "E0297");
+    let (b_val, _) = compile_and_run(class_bound_subclass);
+    assert_eq!(b_val, Value::I32(0));
 
     // `Box<int32>[]` array store compiles and executes cleanly.
     let generic_array_store = r#"

@@ -211,6 +211,37 @@ fn get_qualified_member_path(expression: &Expression, source_text: &str) -> Opti
 }
 
 impl<'ctx> TypeCheckingVisitor<'ctx> {
+    fn resolve_inherited_operator_return_type(
+        &self,
+        class_name: &str,
+        operator_name: &str,
+    ) -> Option<Type> {
+        let mut current_class_id = self
+            .symbol_table
+            .resolve_symbol(self.source_id, class_name)?;
+        let mut visited = HashSet::new();
+        while let Some(class_entry) = self.symbol_table.get_symbol(current_class_id) {
+            if !visited.insert(current_class_id) {
+                break;
+            }
+            for &child_id in &class_entry.members {
+                if let Some(child_entry) = self.symbol_table.get_symbol(child_id)
+                    && child_entry.name == operator_name
+                    && let Type::FunctionPointer {
+                        ref return_type, ..
+                    } = child_entry.symbol_type
+                {
+                    return Some(*return_type.clone());
+                }
+            }
+            match class_entry.parent_symbol {
+                Some(parent_id) => current_class_id = parent_id,
+                None => break,
+            }
+        }
+        None
+    }
+
     fn is_read_only_symbol(&self, symbol_entry: &SymbolEntry) -> bool {
         if self.symbol_table.scope_stack.iter().any(|lexical_scope| {
             lexical_scope
@@ -530,22 +561,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         } = left_type
                         {
                             let op_name = solix_common::op_member_name(operator.as_static_str());
-                            if let Some(class_id) = self
-                                .symbol_table
-                                .resolve_symbol(self.source_id, symbol_name)
-                                && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
+                            if let Some(ret_type) =
+                                self.resolve_inherited_operator_return_type(symbol_name, &op_name)
                             {
-                                for &child_id in &class_entry.members {
-                                    if let Some(child_entry) =
-                                        self.symbol_table.get_symbol(child_id)
-                                        && child_entry.name == op_name
-                                        && let Type::FunctionPointer {
-                                            ref return_type, ..
-                                        } = child_entry.symbol_type
-                                    {
-                                        return *return_type.clone();
-                                    }
-                                }
+                                return ret_type;
                             }
                             self.errors.push(BindingError::InvalidOperatorOverload {
                                 operator_name: op_name,
@@ -589,7 +608,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 }
                             );
 
-                        // Check if left class implements operator == or !=
+                        // Check if left class (or superclass) implements operator == or !=
                         if !is_null_comparison
                             && let Type::Class {
                                 ref symbol_name, ..
@@ -597,22 +616,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                         {
                             let operator_name =
                                 solix_common::op_member_name(operator.as_static_str());
-                            if let Some(class_id) = self
-                                .symbol_table
-                                .resolve_symbol(self.source_id, symbol_name)
-                                && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
+                            if let Some(return_type) = self
+                                .resolve_inherited_operator_return_type(symbol_name, &operator_name)
                             {
-                                for &child_id in &class_entry.members {
-                                    if let Some(child_entry) =
-                                        self.symbol_table.get_symbol(child_id)
-                                        && child_entry.name == operator_name
-                                        && let Type::FunctionPointer {
-                                            ref return_type, ..
-                                        } = child_entry.symbol_type
-                                    {
-                                        return *return_type.clone();
-                                    }
-                                }
+                                return return_type;
                             }
                         }
 
@@ -641,29 +648,17 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     | TokenKind::OperatorLessEqual
                     | TokenKind::OperatorGreaterThan
                     | TokenKind::OperatorGreaterEqual => {
-                        // Check if left class implements operator <, <=, >, or >=
+                        // Check if left class (or superclass) implements operator <, <=, >, or >=
                         if let Type::Class {
                             ref symbol_name, ..
                         } = left_type
                         {
                             let operator_name =
                                 solix_common::op_member_name(operator.as_static_str());
-                            if let Some(class_id) = self
-                                .symbol_table
-                                .resolve_symbol(self.source_id, symbol_name)
-                                && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
+                            if let Some(return_type) = self
+                                .resolve_inherited_operator_return_type(symbol_name, &operator_name)
                             {
-                                for &child_id in &class_entry.members {
-                                    if let Some(child_entry) =
-                                        self.symbol_table.get_symbol(child_id)
-                                        && child_entry.name == operator_name
-                                        && let Type::FunctionPointer {
-                                            ref return_type, ..
-                                        } = child_entry.symbol_type
-                                    {
-                                        return *return_type.clone();
-                                    }
-                                }
+                                return return_type;
                             }
                         }
 
@@ -703,6 +698,18 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     | TokenKind::OperatorBitwiseXor
                     | TokenKind::OperatorShiftLeft
                     | TokenKind::OperatorShiftRight => {
+                        if let Type::Class {
+                            ref symbol_name, ..
+                        } = left_type
+                        {
+                            let operator_name =
+                                solix_common::op_member_name(operator.as_static_str());
+                            if let Some(return_type) = self
+                                .resolve_inherited_operator_return_type(symbol_name, &operator_name)
+                            {
+                                return return_type;
+                            }
+                        }
                         let mut has_error = false;
                         if !left_type.is_integer() && left_type != Type::Error {
                             self.errors.push(BindingError::BitwiseOperatorOnNonInteger {
@@ -732,6 +739,17 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 ..
             } => {
                 let operand_type = self.evaluate_expression_type(operand);
+                if let Type::Class {
+                    ref symbol_name, ..
+                } = operand_type
+                {
+                    let operator_name = solix_common::op_member_name(operator.as_static_str());
+                    if let Some(return_type) =
+                        self.resolve_inherited_operator_return_type(symbol_name, &operator_name)
+                    {
+                        return return_type;
+                    }
+                }
                 match operator {
                     TokenKind::OperatorLogicalNot => {
                         if operand_type != Type::Primitive(PrimitiveKind::Bool)
@@ -890,6 +908,20 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                             || symbol_name == "std::string" =>
                     {
                         Type::Primitive(PrimitiveKind::Char)
+                    }
+                    Type::Class { symbol_name, .. } => {
+                        let op_name = solix_common::op_member_name("[]");
+                        if let Some(ret_type) =
+                            self.resolve_inherited_operator_return_type(&symbol_name, &op_name)
+                        {
+                            ret_type
+                        } else {
+                            self.errors.push(BindingError::NonIndexableType {
+                                found: symbol_name,
+                                span: span.to_source_span(),
+                            });
+                            Type::Error
+                        }
                     }
                     _ => {
                         self.errors.push(BindingError::NonIndexableType {
@@ -3544,12 +3576,15 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         }
 
         if let Some(super_args) = &node.super_call_args {
-            let parent_class_id = self
-                .current_class
-                .and_then(|class_id| self.symbol_table.get_symbol(class_id))
-                .and_then(|class_entry| class_entry.parent_symbol);
+            let target_class_id = if node.is_this_delegation {
+                self.current_class
+            } else {
+                self.current_class
+                    .and_then(|class_id| self.symbol_table.get_symbol(class_id))
+                    .and_then(|class_entry| class_entry.parent_symbol)
+            };
 
-            if let Some(base_class_id) = parent_class_id {
+            if let Some(base_class_id) = target_class_id {
                 let evaluated_super_arg_types: Vec<Type> = super_args
                     .iter()
                     .map(|arg| self.evaluate_expression_type(arg))

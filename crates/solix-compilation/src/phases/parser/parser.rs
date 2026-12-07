@@ -1677,14 +1677,20 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         );
         let parameters = self.parse_parameter_list()?;
 
-        let super_call_args = if self
+        let (super_call_args, is_this_delegation) = if self
             .cursor
             .match_token(TokenKind::PunctuationColon)
             .is_some()
         {
             if self.cursor.check(TokenKind::KeywordSuper) {
                 self.cursor.advance();
-                Some(self.parse_argument_list()?)
+                (Some(self.parse_argument_list()?), false)
+            } else if self.cursor.check(TokenKind::Identifier)
+                && self.get_lexeme(self.cursor.current_span()) == "this"
+                && self.cursor.peek_next_kind() == TokenKind::PunctuationOpenParen
+            {
+                self.cursor.advance();
+                (Some(self.parse_argument_list()?), true)
             } else {
                 return Err(ParsingError::MalformedConstructorChaining {
                     span: self.cursor.current_span().to_source_span(),
@@ -1695,7 +1701,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 span: self.cursor.current_span().to_source_span(),
             });
         } else {
-            None
+            (None, false)
         };
 
         let is_extern = self.inside_extern_class || modifiers.contains(&Modifier::Extern);
@@ -1728,6 +1734,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             modifiers,
             parameters,
             super_call_args,
+            is_this_delegation,
             body,
         })
     }
@@ -1809,10 +1816,15 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 | TokenKind::OperatorGreaterThan
                 | TokenKind::OperatorGreaterEqual
                 | TokenKind::PunctuationAmpersand
+                | TokenKind::OperatorBitwiseOr
+                | TokenKind::OperatorBitwiseXor
+                | TokenKind::OperatorShiftLeft
+                | TokenKind::OperatorShiftRight
                 | TokenKind::OperatorBitwiseNot
                 | TokenKind::OperatorLogicalNot
                 | TokenKind::OperatorIncrement
                 | TokenKind::OperatorDecrement
+                | TokenKind::PunctuationArrayBrackets
                 | TokenKind::PunctuationOpenBracket
         );
         if !is_overloadable {
@@ -1820,6 +1832,20 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 span: operator_span.to_source_span(),
             });
         }
+        let operator_token = if operator_token == TokenKind::PunctuationOpenBracket {
+            if self
+                .cursor
+                .match_token(TokenKind::PunctuationCloseBracket)
+                .is_none()
+            {
+                return Err(ParsingError::InvalidOperatorOverload {
+                    span: operator_span.to_source_span(),
+                });
+            }
+            TokenKind::PunctuationArrayBrackets
+        } else {
+            operator_token
+        };
 
         let parameters = self.parse_parameter_list()?;
 

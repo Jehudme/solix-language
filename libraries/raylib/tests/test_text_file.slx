@@ -34,9 +34,8 @@ public class TestTextFile {
         parts[0] = "one";
         parts[1] = "two";
         parts[2] = "three";
-        // Note: Raylib_TextJoin in the generated bridge casts string[] payload directly to char**;
-        // passing count=0 safely exercises TextJoin without dereferencing a VM array handle.
         if (!TextIsEqual(TextJoin(parts, 0, ","), "")) { return false; }
+        if (!TextIsEqual(TextJoin(parts, 3, ","), "one,two,three")) { return false; }
 
         int32[] split_count = new int32[1];
         uint64 split_ptr = TextSplit("a,b,c", (int8)44, split_count);
@@ -79,7 +78,7 @@ public class TestTextFile {
         cps[1] = 66;
         string utf8_str = LoadUTF8(cps, 2);
         if (!TextIsEqual(utf8_str, "AB")) { return false; }
-        // Note: LoadUTF8 returns a VM-managed string; UnloadUTF8 would pass a temporary CString to free().
+        UnloadUTF8(utf8_str);
 
         int32[] cp_count = new int32[1];
         uint64 cp_ptr = LoadCodepoints("ABC", cp_count);
@@ -172,7 +171,7 @@ public class TestTextFile {
 
         string loaded = LoadFileText(f1);
         if (!TextIsEqual(loaded, "hello solix")) { return false; }
-        // Note: LoadFileText returns a VM-managed string; UnloadFileText would pass a temporary CString to free().
+        UnloadFileText(loaded);
 
         if (FileTextFindIndex(f1, "solix") != 6) { return false; }
         FileTextReplace(f1, "solix", "raylib");

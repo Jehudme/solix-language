@@ -23,12 +23,12 @@ Across the compiler pipeline, `ParserState::parse_constructor_declaration` valid
 
 ```ebnf
 ctor_decl ::= { modifier } ClassIdent "(" [ param_list ] ")"
-              [ ":" "super" "(" [ arg_list ] ")" ] ( block | ";" ) ;
+              [ ":" ( "super" | "this" ) "(" [ arg_list ] ")" ] ( block | ";" ) ;
 ```
 
 In [`parser.rs`](../../../../../crates/solix-compilation/src/phases/parser/parser.rs), `parse_class_member` recognizes a constructor before attempting `parse_type_annotation()` whenever an identifier is followed immediately by `(` (excluding function-pointer syntax `RetType(*)(...)`). If the identifier matches `self.enclosing_class_name`, the parser consumes it and calls `parse_constructor_declaration`; otherwise it emits `E0133` (`ConstructorNameMismatch`). Writing a return type such as `void ClassName()` falls through to typed member parsing, where the parser detects that the parsed member name equals `self.enclosing_class_name` before `(` and records `E0134` (`ConstructorReturnType`). Declaring constructor syntax at file top level or inside a function body triggers `E0119` (`ConstructorOutsideClass`), and interface bodies cannot declare constructors because `parse_interface_declaration` parses only typed method signatures (`E0105`).
 
-After `parse_parameter_list()`, `parse_constructor_declaration` checks for `: super(...)`. If `:` (`TokenKind::PunctuationColon`) is present, the next token must be `super` (`TokenKind::KeywordSuper`), otherwise emitting `E0194` (`MalformedConstructorChaining`); if `super` appears immediately after `)` without `:`, the parser emits `E0168` (`ExpectedColonAfterSuper`). The body must be a `{ ... }` block for concrete constructors, or `;` when `extern` (from either the constructor or an enclosing `extern class`) is present; providing a `{ ... }` body on a non-`inline`, non-variadic `extern` constructor inside a non-generic class emits `E0137` (`ExternWithBody`).
+After `parse_parameter_list()`, `parse_constructor_declaration` checks for `: super(...)` or `: this(...)`. If `:` (`TokenKind::PunctuationColon`) is present, the next token must be `super` (`TokenKind::KeywordSuper`) or `this`, otherwise emitting `E0194` (`MalformedConstructorChaining`); if `super` appears immediately after `)` without `:`, the parser emits `E0168` (`ExpectedColonAfterSuper`). The body must be a `{ ... }` block for concrete constructors, or `;` when `extern` (from either the constructor or an enclosing `extern class`) is present; providing a `{ ... }` body on a non-`inline`, non-variadic `extern` constructor inside a non-generic class emits `E0137` (`ExternWithBody`).
 
 ## Contextual Rules, Modifiers, and Type Semantics
 

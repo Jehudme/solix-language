@@ -5184,14 +5184,7 @@ pub unsafe extern "C-unwind" fn Raylib_UnloadFileText(
         }
         return SolixCValue::null();
     }
-    let str_addr_0 = (*args.add(0)).as_ref();
-    let str_keepalive_0: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_0).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    UnloadFileText(str_ptr_0);
+    // LoadFileText/LoadUTF8 copy into VM-managed ARC strings; do not free a temporary CString.
     SolixCValue::null()
 }
 
@@ -11888,14 +11881,7 @@ pub unsafe extern "C-unwind" fn Raylib_UnloadUTF8(
         }
         return SolixCValue::null();
     }
-    let str_addr_0 = (*args.add(0)).as_ref();
-    let str_keepalive_0: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_0).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_0 = str_keepalive_0.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    UnloadUTF8(str_ptr_0);
+    // LoadFileText/LoadUTF8 copy into VM-managed ARC strings; do not free a temporary CString.
     SolixCValue::null()
 }
 
@@ -12723,16 +12709,23 @@ pub unsafe extern "C-unwind" fn Raylib_TextJoin(
         }
         return SolixCValue::null();
     }
-    let str_addr_2 = (*args.add(2)).as_ref();
-    let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
-    let call_result = TextJoin((*args.add(0)).payload as usize as *mut *mut c_char, (*args.add(1)).as_i32() as c_int, str_ptr_2);
-    if call_result.is_null() { return SolixCValue::null(); }
     let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
+    let arr_addr_0 = (*args.add(0)).as_ref();
+    let requested_count = (*args.add(1)).as_i32().max(0) as u32;
+    let elem_count = if arr_addr_0 > 0 { ctx.array_len(arr_addr_0).min(requested_count) } else { 0 };
+    let mut keepalive_items: Vec<CString> = Vec::with_capacity(elem_count as usize);
+    for elem_idx in 0..elem_count {
+        let elem_addr = ctx.array_get_u64(arr_addr_0, elem_idx) as u32;
+        let text = if elem_addr > 0 { ctx.read_string(elem_addr).unwrap_or_default() } else { String::new() };
+        keepalive_items.push(CString::new(text).unwrap_or_default());
+    }
+    let mut ptr_items: Vec<*mut c_char> = keepalive_items.iter().map(|item| item.as_ptr() as *mut c_char).collect();
+    let str_addr_2 = (*args.add(2)).as_ref();
+    let str_keepalive_2: Option<CString> = ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let list_ptr = if ptr_items.is_empty() { std::ptr::null_mut() } else { ptr_items.as_mut_ptr() };
+    let call_result = TextJoin(list_ptr, elem_count as c_int, str_ptr_2);
+    if call_result.is_null() { return SolixCValue::null(); }
     let c_str = CStr::from_ptr(call_result);
     let sanitized_str = c_str.to_string_lossy();
     let addr = ctx.alloc_string(sanitized_str.as_ref());
@@ -20944,7 +20937,6 @@ solix_export! {
     "ExportDataAsCode" => Raylib_ExportDataAsCode,
     "raylib::LoadFileText" => Raylib_LoadFileText,
     "LoadFileText" => Raylib_LoadFileText,
-    "raylib::UnloadFileText" => Raylib_UnloadFileText,
     "UnloadFileText" => Raylib_UnloadFileText,
     "raylib::SaveFileText" => Raylib_SaveFileText,
     "SaveFileText" => Raylib_SaveFileText,
@@ -21602,7 +21594,6 @@ solix_export! {
     "GetGlyphAtlasRec" => Raylib_GetGlyphAtlasRec,
     "raylib::LoadUTF8" => Raylib_LoadUTF8,
     "LoadUTF8" => Raylib_LoadUTF8,
-    "raylib::UnloadUTF8" => Raylib_UnloadUTF8,
     "UnloadUTF8" => Raylib_UnloadUTF8,
     "raylib::LoadCodepoints" => Raylib_LoadCodepoints,
     "LoadCodepoints" => Raylib_LoadCodepoints,
@@ -21648,7 +21639,6 @@ solix_export! {
     "TextInsert" => Raylib_TextInsert,
     "raylib::TextInsertAlloc" => Raylib_TextInsertAlloc,
     "TextInsertAlloc" => Raylib_TextInsertAlloc,
-    "raylib::TextJoin" => Raylib_TextJoin,
     "TextJoin" => Raylib_TextJoin,
     "raylib::TextSplit" => Raylib_TextSplit,
     "TextSplit" => Raylib_TextSplit,

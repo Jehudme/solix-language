@@ -159,3 +159,88 @@ fn test_case_4_8_raylib_value_type_structural_equality() {
     let (res, _) = compile_and_run(code);
     assert_eq!(res, Value::I32(0));
 }
+
+#[test]
+fn test_issue_472_unary_index_bitwise_and_inherited_operators() {
+    let code = r#"
+        class BaseBits {
+            public int32 v;
+
+            public BaseBits(int32 v) {
+                this.v = v;
+            }
+
+            public BaseBits operator+(BaseBits other) {
+                return new BaseBits(this.v + other.v);
+            }
+
+            public BaseBits operator-() {
+                return new BaseBits(-this.v);
+            }
+
+            public bool operator!() {
+                return this.v == 0;
+            }
+
+            public BaseBits operator~() {
+                return new BaseBits(~this.v);
+            }
+
+            public BaseBits operator&(BaseBits other) {
+                return new BaseBits(this.v & other.v);
+            }
+
+            public BaseBits operator|(BaseBits other) {
+                return new BaseBits(this.v | other.v);
+            }
+
+            public BaseBits operator^(BaseBits other) {
+                return new BaseBits(this.v ^ other.v);
+            }
+
+            public BaseBits operator<<(int32 shift) {
+                return new BaseBits(this.v << shift);
+            }
+
+            public BaseBits operator>>(int32 shift) {
+                return new BaseBits(this.v >> shift);
+            }
+
+            public int32 operator[](int32 idx) {
+                return this.v + idx * 10;
+            }
+        }
+
+        class DerivedBits extends BaseBits {
+            public DerivedBits(int32 v) : super(v) {}
+        }
+
+        class Main {
+            public static int32 main() {
+                BaseBits a = new BaseBits(6);
+                BaseBits b = new BaseBits(3);
+                BaseBits neg = -a;
+                if (neg.v != -6) return 1;
+                if (!a) return 2;
+                BaseBits zero = new BaseBits(0);
+                if (!(!zero)) return 3;
+                BaseBits inv = ~a;
+                if (inv.v != ~6) return 4;
+                if ((a & b).v != 2) return 5;
+                if ((a | b).v != 7) return 6;
+                if ((a ^ b).v != 5) return 7;
+                if ((a << 2).v != 24) return 8;
+                if ((a >> 1).v != 3) return 9;
+                if (a[4] != 46) return 10;
+
+                DerivedBits d1 = new DerivedBits(10);
+                DerivedBits d2 = new DerivedBits(15);
+                if ((d1 + d2).v != 25) return 11;
+                if (d1[2] != 30) return 12;
+                return 0;
+            }
+        }
+    "#;
+    let (res, _) = compile_and_run(code);
+    assert_eq!(res, Value::I32(0));
+}
