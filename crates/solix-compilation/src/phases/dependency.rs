@@ -882,6 +882,9 @@ fn try_deserialize_indexed_ast(
                 let is_needed = entry.always_keep
                     || needed_symbols.contains(&entry.simple_name)
                     || needed_symbols.contains(&entry.qualified_name)
+                    || (!entry.namespace.is_empty()
+                        && entry.namespace != package_name
+                        && needed_symbols.contains(&entry.namespace))
                     || entry.namespace.starts_with(&core_namespace_prefix);
                 if is_needed {
                     selected[entry_idx] = true;

@@ -171,6 +171,9 @@ public class TestRunner {
             return 28;
         }
         managed_img.dispose();
+        if (managed_img.is_valid()) {
+            return 34;
+        }
 
         // Test 16: C typedef alias interoperability (Camera3D <-> Camera, Vector4 <-> Quaternion)
         Camera3D cam_3d = new Camera3D();
@@ -204,6 +207,59 @@ public class TestRunner {
         if (gl_ver < 0) {
             return 33;
         }
+
+        // Test 18: Issue #448 regressions (from_hex int64, +Inf sqrt, TextJoin/TextCopy/Unload, fixed-array writeback, empty arrays)
+        Color full_red = Color::from_hex(0xFF0000FF);
+        if (full_red.r != (uint8)255 || full_red.g != (uint8)0
+            || full_red.b != (uint8)0 || full_red.a != (uint8)255) {
+            return 35;
+        }
+
+        float32 inf_len = new Vector2((float32)1e39, (float32)1e39).length();
+        if (!(inf_len > (float32)3.4028234e38)) {
+            return 36;
+        }
+
+        string[] join_parts = new string[3];
+        join_parts[0] = "a";
+        join_parts[1] = "b";
+        join_parts[2] = "c";
+        string joined = TextJoin(join_parts, 3, ",");
+        if (joined != "a,b,c") {
+            return 37;
+        }
+        string empty_joined = TextJoin(new string[0], 0, ",");
+        if (empty_joined != "") {
+            return 38;
+        }
+        if (TextCopy("dst", "src") != 0) {
+            return 39;
+        }
+        int32[] append_pos = new int32[1];
+        append_pos[0] = 0;
+        TextAppend("dst", "src", append_pos);
+        UnloadFileText("temp");
+        UnloadUTF8("temp");
+
+        float3 v3f = Vector3ToFloatV(new Vector3(1, 2, 3));
+        if (v3f.v[0] != (float32)1.0 || v3f.v[1] != (float32)2.0 || v3f.v[2] != (float32)3.0) {
+            return 40;
+        }
+        float16 m16 = MatrixToFloatV(Matrix::identity());
+        if (m16.v[0] != (float32)1.0 || m16.v[5] != (float32)1.0 || m16.v[15] != (float32)1.0) {
+            return 41;
+        }
+
+        Matrix mat_plus_null = identity_mat + null;
+        mat_plus_null.m0 = (float32)99.0;
+        if (identity_mat.m0 != (float32)1.0) {
+            return 42;
+        }
+
+        if (CheckCollisionPointPoly(new Vector2(0, 0), new Vector2[0], 0)) {
+            return 43;
+        }
+        SetWindowIcons(new Image[0], 0);
 
         // =========================================================================
         // Modular Headless Test Suites (executed before any InitWindow call)
@@ -246,7 +302,6 @@ public class TestRunner {
         if (mod_res != 0) {
             return 700 + mod_res;
         }
-
         return 0;
     }
 }

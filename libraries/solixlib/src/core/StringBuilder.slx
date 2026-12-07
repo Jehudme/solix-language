@@ -63,32 +63,14 @@ public class StringBuilder implements IStringable {
         if (text == null || text.data == null) {
             return this;
         }
-        string raw_text = text.data;
-        if (raw_text.length == 0 || this.count > 1073741824 - raw_text.length) {
-            return this;
-        }
-        this.ensure_capacity(this.count + raw_text.length);
-        int32 copy_index = 0;
-        while (copy_index < raw_text.length) {
-            this.buffer[this.count + copy_index] = raw_text[copy_index];
-            copy_index = copy_index + 1;
-        }
-        this.count = this.count + raw_text.length;
-        return this;
+        return this.append(text.to_chars());
     }
 
     public StringBuilder append(string text) {
-        if (text == null || text.length == 0 || this.count > 1073741824 - text.length) {
+        if (text == null || text.length == 0) {
             return this;
         }
-        this.ensure_capacity(this.count + text.length);
-        int32 copy_index = 0;
-        while (copy_index < text.length) {
-            this.buffer[this.count + copy_index] = text[copy_index];
-            copy_index = copy_index + 1;
-        }
-        this.count = this.count + text.length;
-        return this;
+        return this.append((new String(text)).to_chars());
     }
 
     public StringBuilder append(char[] characters) {
@@ -159,8 +141,9 @@ public class StringBuilder implements IStringable {
         if (text == null || text.length == 0) {
             return this;
         }
-        int32 text_length = text.length;
-        if (this.count > 1073741824 - text_length) {
+        char[] text_chars = (new String(text)).to_chars();
+        int32 text_length = text_chars.length;
+        if (text_length == 0 || this.count > 1073741824 - text_length) {
             return this;
         }
         this.ensure_capacity(this.count + text_length);
@@ -171,7 +154,7 @@ public class StringBuilder implements IStringable {
         }
         int32 insert_index = 0;
         while (insert_index < text_length) {
-            this.buffer[index + insert_index] = text[insert_index];
+            this.buffer[index + insert_index] = text_chars[insert_index];
             insert_index = insert_index + 1;
         }
         this.count = this.count + text_length;
@@ -182,7 +165,7 @@ public class StringBuilder implements IStringable {
         if (start_index < 0 || length_to_remove <= 0 || start_index >= this.count) {
             return this;
         }
-        if (start_index + length_to_remove > this.count) {
+        if (length_to_remove > this.count - start_index) {
             length_to_remove = this.count - start_index;
         }
         int32 copy_index = start_index;

@@ -56,34 +56,37 @@ public class BufferedReader {
         if (this.closed_flag) {
             throw new IOException("Reader is closed");
         }
-        StringBuilder line_builder = new StringBuilder();
-        bool has_characters = false;
+        MemoryStream byte_buffer = new MemoryStream(64);
+        bool has_bytes = false;
 
         while (true) {
-            int32 current_char = this.read();
-            if (current_char == -1) {
-                if (has_characters) {
-                    return line_builder.to_string();
+            int32 current_byte = this.read();
+            if (current_byte == -1) {
+                if (has_bytes) {
+                    return String::from_utf8_bytes(byte_buffer.to_array());
                 } else {
                     return null;
                 }
             }
-            has_characters = true;
-            if (current_char == 10) { // '\n'
-                return line_builder.to_string();
-            } else if (current_char == 13) { // '\r'
+            has_bytes = true;
+            if (current_byte == 10) { // '\n'
+                return String::from_utf8_bytes(byte_buffer.to_array());
+            } else if (current_byte == 13) { // '\r'
+                if (this.buffer_position >= this.buffer_length) {
+                    this.fill_buffer();
+                }
                 if (this.buffer_position < this.buffer_length) {
-                    int32 next_char = (int32)this.internal_buffer[this.buffer_position];
-                    if (next_char < 0) {
-                        next_char = next_char + 256;
+                    int32 next_byte = (int32)this.internal_buffer[this.buffer_position];
+                    if (next_byte < 0) {
+                        next_byte = next_byte + 256;
                     }
-                    if (next_char == 10) {
+                    if (next_byte == 10) {
                         this.buffer_position = this.buffer_position + 1;
                     }
                 }
-                return line_builder.to_string();
+                return String::from_utf8_bytes(byte_buffer.to_array());
             } else {
-                line_builder.append_char((char)current_char);
+                byte_buffer.write_byte(current_byte);
             }
         }
         return null;
@@ -91,12 +94,18 @@ public class BufferedReader {
 
     private void fill_buffer() {
         this.buffer_position = 0;
+        if (this.underlying_stream == null) {
+            this.buffer_length = 0;
+            return;
+        }
         this.buffer_length = this.underlying_stream.read(this.internal_buffer, 0, this.buffer_capacity);
     }
 
     public void close() {
         if (!this.closed_flag) {
-            this.underlying_stream.close();
+            if (this.underlying_stream != null) {
+                this.underlying_stream.close();
+            }
             this.closed_flag = true;
         }
     }

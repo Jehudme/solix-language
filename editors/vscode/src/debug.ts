@@ -77,7 +77,19 @@ function waitForTcpPort(port: number, timeoutMs: number = 3000): Promise<void> {
  * Spawns the Solix Debug Adapter via Integrated Terminal TCP mode or headless stdio.
  */
 export class SolixDebugAdapterDescriptorFactory implements vscode.DebugAdapterDescriptorFactory {
-    constructor(private readonly solixBinaryPath: string) {}
+    private readonly sessionTerminals = new Map<string, vscode.Terminal>();
+
+    constructor(private readonly solixBinaryPath: string) {
+        if (typeof vscode.debug.onDidTerminateDebugSession === 'function') {
+            vscode.debug.onDidTerminateDebugSession((session) => {
+                const term = this.sessionTerminals.get(session.id);
+                if (term) {
+                    term.dispose();
+                    this.sessionTerminals.delete(session.id);
+                }
+            });
+        }
+    }
 
     public async createDebugAdapterDescriptor(
         session: vscode.DebugSession,
@@ -105,8 +117,10 @@ export class SolixDebugAdapterDescriptorFactory implements vscode.DebugAdapterDe
             name: 'Solix Debug',
             cwd,
         });
+        this.sessionTerminals.set(session.id, terminal);
         terminal.show(true);
-        const launchCommand = process.platform === 'win32'
+        const shellLower = (vscode.env.shell || '').toLowerCase();
+        const launchCommand = process.platform === 'win32' && (shellLower.includes('powershell') || shellLower.includes('pwsh'))
             ? `& "${this.solixBinaryPath}" dap --port ${port}`
             : `"${this.solixBinaryPath}" dap --port ${port}`;
         terminal.sendText(launchCommand);
@@ -221,9 +235,13 @@ export class SolixInlineValuesProvider implements vscode.InlineValuesProvider {
         _token: vscode.CancellationToken
     ): vscode.ProviderResult<vscode.InlineValue[]> {
         const inlineValues: vscode.InlineValue[] = [];
-        const stoppedLine = context.stoppedLocation.end.line;
+        const maxLine = typeof document.lineCount === 'number'
+            ? Math.max(0, document.lineCount - 1)
+            : context.stoppedLocation.end.line;
+        const startLine = Math.max(0, Math.min(viewPort.start.line, maxLine));
+        const stoppedLine = Math.max(startLine, Math.min(context.stoppedLocation.end.line, maxLine));
 
-        for (let currentLine = viewPort.start.line; currentLine <= stoppedLine; currentLine += 1) {
+        for (let currentLine = startLine; currentLine <= stoppedLine; currentLine += 1) {
             const rawLineText = document.lineAt(currentLine).text;
             const sanitizedLine = rawLineText
                 .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (match) => ' '.repeat(match.length))

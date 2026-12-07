@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`editors/vscode/src/extension.ts`](../../../../../editors/vscode/src/extension.ts), [`editors/vscode/package.json`](../../../../../editors/vscode/package.json) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-05` |
 
 ## Summary
 
@@ -30,7 +30,7 @@ Those six settings govern binary resolution, server launch arguments, version ga
 Binary resolution separates the general `solix` toolchain binary (`findToolchainBinary`) from the LSP server binary (`findSolixBinaries`) so developers can point `solix.lsp.path` at a standalone `solix-lsp` development build without disrupting `build`, `run`, or `dap` invocations. `findToolchainBinary` checks `solix.toolchain.path` first; if unset or blank, it probes `getBinaryCandidates(os.homedir())` in order—`~/.local/bin/solix`, `~/.cargo/bin/solix`, and `~/.solix/bin/solix` (using `solix.exe` on `win32`)—and finally falls back to bare `solix` (or `solix.exe`) on the system `PATH`.
 
 `findSolixBinaries` resolves `lspBinaryPath` using a four-step precedence chain:
-1. If `solix.lsp.path` is non-empty, it uses that path directly and sets `isToolchain` to `false` only when the path ends with `solix-lsp` or `solix-lsp.exe`, suppressing `solix.lsp.arguments` for standalone server binaries.
+1. If `solix.lsp.path` is non-empty, it uses that path directly and sets `isToolchain` to `false` only when the path ends with `solix-lsp` or `solix-lsp.exe` (case-insensitive), suppressing `solix.lsp.arguments` for standalone server binaries.
 2. Otherwise, if `solix.toolchain.path` is non-empty and passes `isLspCapableToolchain` (a synchronous `spawnSync(binaryPath, ['lsp', '--help'])` with a `2000` ms timeout returning exit status `0`), it reuses that toolchain binary for LSP.
 3. Otherwise, it scans the standard user binary locations (`~/.local/bin`, `~/.cargo/bin`, `~/.solix/bin`) for an existing file that passes `isLspCapableToolchain`.
 4. Finally, it falls back to `solix` (or `solix.exe`) on `PATH` with `isToolchain: true`.
@@ -42,7 +42,7 @@ Once `toolchainBinaryPath` is selected, `activate` runs `solix --version` synchr
 
 ## Language Client Lifecycle & File Synchronization
 
-After binary discovery, `activate` constructs `ServerOptions` targeting `lspBinaryPath` with `serverArguments` (`solix.lsp.arguments` when `isToolchain` is true, or `[]` for standalone `solix-lsp`) and injects `RUST_BACKTRACE: '1'` into the child process environment so Rust panics produce diagnostic traces in the output channel. `LanguageClientOptions` restricts document synchronization to `{ scheme: 'file', language: 'solix' }`, routes server logs to `outputChannel`, and attaches a workspace `FileSystemWatcher` matching `**/{*.slx,manifest.yaml,manifest.yml,manifest.toml}` so manifest edits and source file changes propagate to the server.
+After binary discovery, `activate` constructs `ServerOptions` targeting `lspBinaryPath` with `serverArguments` (`solix.lsp.arguments` when `isToolchain` is true, or `[]` for standalone `solix-lsp`) and injects `RUST_BACKTRACE: '1'` into the child process environment so Rust panics produce diagnostic traces in the output channel. `LanguageClientOptions` registers document synchronization for `{ scheme: 'file', language: 'solix' }`, `{ scheme: 'untitled', language: 'solix' }`, and `{ scheme: 'solix-api', language: 'solix' }`, routes server logs to `outputChannel`, and attaches a workspace `FileSystemWatcher` matching `**/{*.slx,manifest.yaml,manifest.yml,manifest.toml}` so manifest edits and source file changes propagate to the server.
 
 A right-aligned `StatusBarItem` (priority `100`, bound to `solix.restartServer`) tracks `LanguageClient.onDidChangeState` transitions: `State.Starting` displays `$(sync~spin) Solix LSP`, `State.Running` displays `$(check) Solix LSP`, and `State.Stopped` displays `$(circle-slash) Solix LSP`. Calling `languageClient.start()` initializes the JSON-RPC connection asynchronously and displays an error notification if startup fails. On extension shutdown, `deactivate()` disposes `statusBarItem` and awaits `languageClient.stop()`.
 

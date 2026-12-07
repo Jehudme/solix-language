@@ -178,6 +178,16 @@ impl DapServer {
                 let stop_on_entry =
                     extract_launch_boolean(launch_arguments, "stopOnEntry").unwrap_or(false);
                 *stop_on_entry_flag = stop_on_entry;
+                let test_mode =
+                    extract_launch_boolean(launch_arguments, "testMode").unwrap_or(false);
+                let requested_profile =
+                    extract_launch_string(launch_arguments, "profile").or_else(|| {
+                        if test_mode {
+                            Some("test".to_string())
+                        } else {
+                            None
+                        }
+                    });
 
                 if let Some(target_program) = parsed_program_path {
                     let target_path = PathBuf::from(&target_program);
@@ -185,17 +195,20 @@ impl DapServer {
                         *launch_project_root = find_enclosing_project_root(&target_path);
                     }
 
-                    let (runtime_options, extracted_temp_dir) = match setup_runtime_for_target(
-                        &target_path,
-                        pending_console_outputs.clone(),
-                        is_tcp_terminal_mode,
-                    ) {
-                        Ok(result) => result,
-                        Err(setup_error) => {
-                            server.respond(request.error(&setup_error.to_string()))?;
-                            return Ok(true);
-                        }
-                    };
+                    let (runtime_options, extracted_temp_dir) =
+                        match setup_runtime_for_target_with_profile(
+                            &target_path,
+                            pending_console_outputs.clone(),
+                            is_tcp_terminal_mode,
+                            requested_profile.as_deref(),
+                            test_mode,
+                        ) {
+                            Ok(result) => result,
+                            Err(setup_error) => {
+                                server.respond(request.error(&setup_error.to_string()))?;
+                                return Ok(true);
+                            }
+                        };
                     *session_temp_dir = extracted_temp_dir;
 
                     let runtime_context = match RuntimeContext::new(runtime_options) {
@@ -812,101 +825,232 @@ impl DapServer {
 
             Command::SetVariable(ref set_variable_arguments) => {
                 let updated_value_string = set_variable_arguments.value.clone();
-                let parsed_value = parse_literal_to_value(&updated_value_string);
+                let mut mutated_ok = false;
+                let mut final_value = Value::Null;
+                let mut error_msg: Option<String> = None;
 
                 if let Some(vm_ref) = virtual_machine.as_mut() {
-                    let requested_scope = reference_manager
-                        .resolve_reference(set_variable_arguments.variables_reference)
-                        .cloned();
-                    if let Some(scope_type) = requested_scope {
-                        match scope_type {
-                            VariableScopeType::FrameLocals(frame_idx) => {
-                                let mut resolved_register = None;
-                                if let Some(frame) = vm_ref.call_frames.get(frame_idx) {
-                                    if let Some(compiled_func) =
-                                        vm_ref.context.all_functions.get(frame.function_id as usize)
-                                    {
-                                        for local_var in &compiled_func.local_variables {
-                                            if local_var.name == set_variable_arguments.name {
-                                                resolved_register = Some(local_var.register);
-                                                break;
+                    match parse_literal_to_value(&updated_value_string, vm_ref) {
+                        Ok(parsed_value) => {
+                            final_value = parsed_value;
+                            let requested_scope = reference_manager
+                                .resolve_reference(set_variable_arguments.variables_reference)
+                                .cloned();
+                            if let Some(scope_type) = requested_scope {
+                                match scope_type {
+                                    VariableScopeType::FrameLocals(frame_idx) => {
+                                        let mut resolved_register = None;
+                                        if let Some(frame) = vm_ref.call_frames.get(frame_idx)
+                                            && let Some(compiled_func) = vm_ref
+                                                .context
+                                                .all_functions
+                                                .get(frame.function_id as usize)
+                                        {
+                                            for local_var in &compiled_func.local_variables {
+                                                if local_var.name == set_variable_arguments.name
+                                                    && frame.pc >= local_var.start_pc
+                                                    && frame.pc <= local_var.end_pc
+                                                {
+                                                    resolved_register = Some(local_var.register);
+                                                    break;
+                                                }
+                                            }
+                                            if resolved_register.is_none() {
+                                                for local_var in &compiled_func.local_variables {
+                                                    if local_var.name == set_variable_arguments.name
+                                                    {
+                                                        resolved_register =
+                                                            Some(local_var.register);
+                                                        break;
+                                                    }
+                                                }
                                             }
                                         }
+                                        if resolved_register.is_none()
+                                            && set_variable_arguments.name.starts_with('r')
+                                        {
+                                            resolved_register = set_variable_arguments.name[1..]
+                                                .parse::<u16>()
+                                                .ok();
+                                        }
+                                        if let Some(reg_num) = resolved_register {
+                                            if vm_ref
+                                                .mutate_register(frame_idx, reg_num, parsed_value)
+                                                .is_ok()
+                                            {
+                                                mutated_ok = true;
+                                            } else {
+                                                error_msg = Some(format!(
+                                                    "Failed to mutate local '{}'",
+                                                    set_variable_arguments.name
+                                                ));
+                                            }
+                                        } else {
+                                            error_msg = Some(format!(
+                                                "Variable '{}' not found in frame",
+                                                set_variable_arguments.name
+                                            ));
+                                        }
                                     }
-                                }
-                                if resolved_register.is_none()
-                                    && set_variable_arguments.name.starts_with('r')
-                                {
-                                    resolved_register =
-                                        set_variable_arguments.name[1..].parse::<u16>().ok();
-                                }
-                                if let Some(reg_num) = resolved_register {
-                                    let _ =
-                                        vm_ref.mutate_register(frame_idx, reg_num, parsed_value);
-                                }
-                            }
-                            VariableScopeType::VmRegisters(frame_idx) => {
-                                if set_variable_arguments.name.starts_with('r') {
-                                    if let Ok(reg_num) =
-                                        set_variable_arguments.name[1..].parse::<u16>()
-                                    {
-                                        let _ = vm_ref.mutate_register(
-                                            frame_idx,
-                                            reg_num,
-                                            parsed_value,
+                                    VariableScopeType::VmRegisters(frame_idx) => {
+                                        if let Some(reg_str) =
+                                            set_variable_arguments.name.strip_prefix('r')
+                                            && let Ok(reg_num) = reg_str.parse::<u16>()
+                                            && vm_ref
+                                                .mutate_register(frame_idx, reg_num, parsed_value)
+                                                .is_ok()
+                                        {
+                                            mutated_ok = true;
+                                        } else {
+                                            error_msg = Some(format!(
+                                                "Invalid register '{}'",
+                                                set_variable_arguments.name
+                                            ));
+                                        }
+                                    }
+                                    VariableScopeType::ObjectFields(object_addr) => {
+                                        if let Ok(vtable_id) = vm_ref.heap.read_u32(object_addr)
+                                            && let Some(compiled_class) = vm_ref
+                                                .context
+                                                .vtable_lookup
+                                                .get(vtable_id as usize)
+                                                .and_then(|class_opt| class_opt.as_ref())
+                                        {
+                                            for (field_offset, field_name, field_type) in
+                                                &compiled_class.field_names
+                                            {
+                                                if field_name == &set_variable_arguments.name {
+                                                    let field_addr =
+                                                        object_addr + (*field_offset as u32);
+                                                    let write_res =
+                                                        match (field_type.as_str(), parsed_value) {
+                                                            (
+                                                                "bool" | "int8" | "uint8" | "char",
+                                                                Value::Bool(flag),
+                                                            ) => vm_ref.heap.write_u8(
+                                                                field_addr,
+                                                                u8::from(flag),
+                                                            ),
+                                                            (
+                                                                "bool" | "int8" | "uint8" | "char",
+                                                                Value::I32(val),
+                                                            ) => vm_ref
+                                                                .heap
+                                                                .write_u8(field_addr, val as u8),
+                                                            (
+                                                                "int16" | "uint16",
+                                                                Value::I32(val),
+                                                            ) => vm_ref
+                                                                .heap
+                                                                .write_u16(field_addr, val as u16),
+                                                            (
+                                                                "int32" | "uint32",
+                                                                Value::I32(val),
+                                                            ) => vm_ref
+                                                                .heap
+                                                                .write_u32(field_addr, val as u32),
+                                                            ("float32", Value::F64(val)) => {
+                                                                vm_ref.heap.write_u32(
+                                                                    field_addr,
+                                                                    (val as f32).to_bits(),
+                                                                )
+                                                            }
+                                                            ("float32", Value::I32(val)) => {
+                                                                vm_ref.heap.write_u32(
+                                                                    field_addr,
+                                                                    (val as f32).to_bits(),
+                                                                )
+                                                            }
+                                                            ("float64", Value::F64(val)) => {
+                                                                vm_ref.heap.write_u64(
+                                                                    field_addr,
+                                                                    val.to_bits(),
+                                                                )
+                                                            }
+                                                            ("float64", Value::I32(val)) => {
+                                                                vm_ref.heap.write_u64(
+                                                                    field_addr,
+                                                                    f64::from(val).to_bits(),
+                                                                )
+                                                            }
+                                                            (_, Value::I64(val)) => vm_ref
+                                                                .heap
+                                                                .write_u64(field_addr, val as u64),
+                                                            (_, Value::I32(val)) => vm_ref
+                                                                .heap
+                                                                .write_u32(field_addr, val as u32),
+                                                            (_, Value::Bool(flag)) => {
+                                                                vm_ref.heap.write_u8(
+                                                                    field_addr,
+                                                                    u8::from(flag),
+                                                                )
+                                                            }
+                                                            (_, Value::Null) => {
+                                                                vm_ref.heap.write_u64(field_addr, 0)
+                                                            }
+                                                            (_, Value::Ref(heap_addr)) => {
+                                                                vm_ref.heap.write_u64(
+                                                                    field_addr,
+                                                                    u64::from(heap_addr),
+                                                                )
+                                                            }
+                                                            _ => Ok(()),
+                                                        };
+                                                    if write_res.is_ok() {
+                                                        mutated_ok = true;
+                                                    } else {
+                                                        error_msg = Some(format!(
+                                                            "Failed to write field '{field_name}'"
+                                                        ));
+                                                    }
+                                                    break;
+                                                }
+                                            }
+                                            if !mutated_ok && error_msg.is_none() {
+                                                error_msg = Some(format!(
+                                                    "Field '{}' not found",
+                                                    set_variable_arguments.name
+                                                ));
+                                            }
+                                        } else {
+                                            error_msg =
+                                                Some("Invalid object reference".to_string());
+                                        }
+                                    }
+                                    _ => {
+                                        error_msg = Some(
+                                            "setVariable is not supported for this scope"
+                                                .to_string(),
                                         );
                                     }
                                 }
+                            } else {
+                                error_msg = Some("Unknown variablesReference".to_string());
                             }
-                            VariableScopeType::ObjectFields(object_addr) => {
-                                if let Ok(vtable_id) = vm_ref.heap.read_u32(object_addr) {
-                                    if let Some(compiled_class) = vm_ref
-                                        .context
-                                        .vtable_lookup
-                                        .get(vtable_id as usize)
-                                        .and_then(|class_opt| class_opt.as_ref())
-                                    {
-                                        for (field_offset, field_name, _) in
-                                            &compiled_class.field_names
-                                        {
-                                            if field_name == &set_variable_arguments.name {
-                                                let field_target_address =
-                                                    object_addr + (*field_offset as u32);
-                                                let _ = match parsed_value {
-                                                    Value::I32(int_val) => vm_ref.heap.write_u32(
-                                                        field_target_address,
-                                                        int_val as u32,
-                                                    ),
-                                                    Value::I64(long_val) => vm_ref.heap.write_u64(
-                                                        field_target_address,
-                                                        long_val as u64,
-                                                    ),
-                                                    Value::Bool(bool_val) => vm_ref.heap.write_u8(
-                                                        field_target_address,
-                                                        if bool_val { 1 } else { 0 },
-                                                    ),
-                                                    _ => Ok(()),
-                                                };
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
+                        }
+                        Err(parse_err) => {
+                            error_msg = Some(parse_err);
                         }
                     }
+                } else {
+                    error_msg = Some("Virtual machine not running".to_string());
                 }
 
-                server.respond(request.success(ResponseBody::SetVariable(
-                    SetVariableResponse {
-                        value: updated_value_string,
-                        type_field: Some(parsed_value.type_name().to_string()),
-                        variables_reference: None,
-                        named_variables: None,
-                        indexed_variables: None,
-                    },
-                )))?;
+                if let Some(err) = error_msg {
+                    server.respond(request.error(&err))?;
+                } else if mutated_ok {
+                    server.respond(request.success(ResponseBody::SetVariable(
+                        SetVariableResponse {
+                            value: updated_value_string,
+                            type_field: Some(final_value.type_name().to_string()),
+                            variables_reference: None,
+                            named_variables: None,
+                            indexed_variables: None,
+                        },
+                    )))?;
+                } else {
+                    server.respond(request.error("Unable to set variable"))?;
+                }
             }
 
             Command::Evaluate(ref evaluate_arguments) => {
@@ -1376,6 +1520,23 @@ pub fn setup_runtime_for_target(
     pending_console_outputs: Arc<Mutex<Vec<String>>>,
     is_tcp_terminal_mode: bool,
 ) -> anyhow::Result<(RuntimeOptions, Option<tempfile::TempDir>)> {
+    setup_runtime_for_target_with_profile(
+        target_path,
+        pending_console_outputs,
+        is_tcp_terminal_mode,
+        None,
+        false,
+    )
+}
+
+/// Sets up binary programs and runtime options with explicit profile and test-mode routing.
+pub fn setup_runtime_for_target_with_profile(
+    target_path: &Path,
+    pending_console_outputs: Arc<Mutex<Vec<String>>>,
+    is_tcp_terminal_mode: bool,
+    requested_profile: Option<&str>,
+    test_mode: bool,
+) -> anyhow::Result<(RuntimeOptions, Option<tempfile::TempDir>)> {
     let store_directory = resolve_package_store_dir(None);
     let solver = Arc::new(ClientModuleSolver::with_store_dir(store_directory));
 
@@ -1444,6 +1605,62 @@ pub fn setup_runtime_for_target(
             })
             .filter(|manifest| !manifest.configuration.name.is_empty());
 
+        let selected_profile_name =
+            requested_profile.unwrap_or(if test_mode { "test" } else { "debug" });
+        let resolved_profile_opt = manifest_package.as_ref().and_then(|manifest| {
+            if manifest.profiles.contains_key(selected_profile_name) {
+                manifest.resolve_profile(selected_profile_name).ok()
+            } else if test_mode && manifest.profiles.contains_key("test") {
+                manifest.resolve_profile("test").ok()
+            } else if manifest.profiles.contains_key("release") {
+                manifest.resolve_profile("release").ok()
+            } else {
+                None
+            }
+        });
+
+        if let Some(ref root_dir) = project_root {
+            let mut extra_dirs = Vec::new();
+            if test_mode {
+                extra_dirs.push(root_dir.join("tests"));
+            }
+            if let Some(ref prof) = resolved_profile_opt {
+                for src_entry in &prof.sources {
+                    let src_path = Path::new(src_entry);
+                    let dir = if src_path.extension().is_some() || src_entry.contains('*') {
+                        src_path
+                            .parent()
+                            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                    } else {
+                        src_path.to_path_buf()
+                    };
+                    extra_dirs.push(if dir.is_absolute() {
+                        dir
+                    } else {
+                        root_dir.join(dir)
+                    });
+                }
+            }
+            for extra_dir in extra_dirs {
+                if extra_dir.is_dir() {
+                    let mut extra_paths = Vec::new();
+                    collect_slx_files_recursive(&extra_dir, &mut extra_paths);
+                    extra_paths.sort();
+                    for extra_path in extra_paths {
+                        if extra_path != target_path
+                            && !collected_sources
+                                .iter()
+                                .any(|(name, _)| name == &extra_path.display().to_string())
+                            && let Ok(extra_content) = fs::read_to_string(&extra_path)
+                        {
+                            collected_sources
+                                .push((extra_path.display().to_string(), extra_content));
+                        }
+                    }
+                }
+            }
+        }
+
         let package_name = if let Some(ref manifest) = manifest_package {
             manifest.configuration.name.clone()
         } else {
@@ -1460,14 +1677,15 @@ pub fn setup_runtime_for_target(
             .map_or("0.1.0", |manifest| manifest.configuration.version.as_str());
 
         let mut compilation_options = CompilationOptions::new()
-            .with_profile(solix_compilation::BuildProfile::Debug)
+            .with_profile(if test_mode {
+                solix_compilation::BuildProfile::Test
+            } else {
+                solix_compilation::BuildProfile::Debug
+            })
             .with_package_metadata(&package_name, package_version, "")
             .with_solver(solver);
         if let Some(ref manifest) = manifest_package {
-            let debug_profile = manifest
-                .resolve_profile("debug")
-                .or_else(|_| manifest.resolve_profile("release"));
-            if let Ok(resolved_profile) = debug_profile {
+            if let Some(resolved_profile) = resolved_profile_opt {
                 compilation_options = compilation_options
                     .with_target_kind(resolved_profile.kind)
                     .with_entry_point(resolved_profile.entrypoint.clone());
@@ -1720,23 +1938,44 @@ fn format_runtime_value_with_vm(virtual_machine: Option<&VirtualMachine>, value:
     }
 }
 
+fn allocate_heap_string(vm: &mut VirtualMachine, text: &str) -> Result<u32, String> {
+    let bytes = text.as_bytes();
+    let addr = vm
+        .heap
+        .allocate(bytes.len(), BlockTag::String)
+        .map_err(|err| err.message())?;
+    vm.heap
+        .write_bytes(addr, bytes)
+        .map_err(|err| err.message())?;
+    Ok(addr)
+}
+
 /// Parses a string literal into a typed runtime `Value`.
-fn parse_literal_to_value(literal_text: &str) -> Value {
+fn parse_literal_to_value(
+    literal_text: &str,
+    virtual_machine: &mut VirtualMachine,
+) -> Result<Value, String> {
     let trimmed = literal_text.trim();
     if trimmed == "true" {
-        Value::Bool(true)
+        Ok(Value::Bool(true))
     } else if trimmed == "false" {
-        Value::Bool(false)
+        Ok(Value::Bool(false))
     } else if trimmed == "null" {
-        Value::Null
+        Ok(Value::Null)
+    } else if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        allocate_heap_string(virtual_machine, inner).map(Value::Ref)
+    } else if trimmed.len() == 3 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        let ch = trimmed.chars().nth(1).unwrap_or('\0');
+        Ok(Value::I32(ch as i32))
     } else if let Ok(int_val) = trimmed.parse::<i32>() {
-        Value::I32(int_val)
+        Ok(Value::I32(int_val))
     } else if let Ok(long_val) = trimmed.parse::<i64>() {
-        Value::I64(long_val)
+        Ok(Value::I64(long_val))
     } else if let Ok(float_val) = trimmed.parse::<f64>() {
-        Value::F64(float_val)
+        Ok(Value::F64(float_val))
     } else {
-        Value::I32(0)
+        Err(format!("Invalid literal value: '{trimmed}'"))
     }
 }
 

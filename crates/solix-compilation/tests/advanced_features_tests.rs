@@ -7,6 +7,7 @@ use solix_common::span::Span;
 use solix_common::tokens::TokenKind;
 use solix_common::types::{PrimitiveKind, Type};
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+use solix_compilation::CompilationPipeline;
 use solix_compilation::phases::binder::layout::ClassLayout;
 use solix_compilation::phases::binder::symbols::SymbolId;
 use solix_compilation::phases::emitter::{ConstantPoolBuilder, Emitter, RegisterAllocator};
@@ -441,7 +442,7 @@ int32 main() {
         "Derived ctor compiled"
     );
     assert!(
-        symbols.contains(&"Derived::@op_+"),
+        symbols.iter().any(|s| s.starts_with("Derived::@op_+")),
         "Derived operator+ compiled"
     );
     assert!(symbols.contains(&"main"), "main compiled");
@@ -762,5 +763,248 @@ void test() {
     assert!(
         errors.iter().any(|e| e.error_code() == "E0203"),
         "Expected error code E0203 (TypeMismatch for throw)"
+    );
+}
+
+#[test]
+fn test_issue_441_generic_ctor_validation_and_same_arity_overloads() {
+    let valid_overloads = r#"
+public class Pair {
+    public int32 kind;
+
+    public Pair(int32 a, int32 b) {
+        this.kind = a + b;
+    }
+
+    public Pair(string a, string b) {
+        this.kind = 99;
+    }
+}
+
+public class Box<T> {
+    public T value;
+
+    public Box(T value) {
+        this.value = value;
+    }
+}
+
+int32 main() {
+    Pair p1 = new Pair(1, 2);
+    Pair p2 = new Pair("a", "b");
+    Box<int32> b = new Box<int32>(42);
+    return p1.kind + p2.kind + b.value;
+}
+"#;
+    let options = CompilationOptions::new().with_source("ctor_overloads.slx", valid_overloads);
+    let mut context = CompilationContext::new(options);
+    let mut pipeline = CompilationPipeline::standard();
+    let res = pipeline.execute(&mut context);
+    assert!(
+        res.is_ok(),
+        "Same-arity constructor overloads and valid generic constructor must compile: {res:?}"
+    );
+
+    let bad_generic_ctor = r#"
+public class Box<T> {
+    public T value;
+    public Box(T value) {
+        this.value = value;
+    }
+}
+
+void main() {
+    Box<int32> b = new Box<int32>("wrong");
+}
+"#;
+    let bad_options =
+        CompilationOptions::new().with_source("bad_generic_ctor.slx", bad_generic_ctor);
+    let mut bad_ctx = CompilationContext::new(bad_options);
+    bad_ctx.lex_source(0).expect("lex");
+    bad_ctx.parse_source(0).expect("parse");
+    let bad_res = solix_compilation::phases::binder::bind(&mut bad_ctx);
+    assert!(
+        bad_res.is_err(),
+        "Generic constructor with mismatched argument type must fail binding"
+    );
+
+    let dup_ctor = r#"
+public class Dup {
+    public Dup(int32 a) {}
+    public Dup(int32 b) {}
+}
+"#;
+    let dup_options = CompilationOptions::new().with_source("dup_ctor.slx", dup_ctor);
+    let mut dup_ctx = CompilationContext::new(dup_options);
+    dup_ctx.lex_source(0).expect("lex");
+    dup_ctx.parse_source(0).expect("parse");
+    let dup_res = solix_compilation::phases::binder::bind(&mut dup_ctx);
+    assert!(
+        dup_res.is_err(),
+        "Duplicate constructor with identical parameter types must fail binding"
+    );
+}
+
+#[test]
+fn test_issue_442_raw_generic_arity_and_deduction() {
+    let raw_missing = r#"
+public class Box<T> {
+    public T value;
+    public Box(T value) { this.value = value; }
+}
+
+void main() {
+    Box missing;
+}
+"#;
+    let mut missing_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("raw_missing.slx", raw_missing),
+    );
+    missing_ctx.lex_source(0).expect("lex");
+    missing_ctx.parse_source(0).expect("parse");
+    let missing_res = solix_compilation::phases::binder::bind(&mut missing_ctx);
+    assert!(
+        missing_res.is_err(),
+        "Raw unparameterized generic type without initializer must fail binding"
+    );
+
+    let unknown_generic = r#"
+void main() {
+    NonExistent<int32> bad;
+}
+"#;
+    let mut unknown_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("unknown_generic.slx", unknown_generic),
+    );
+    unknown_ctx.lex_source(0).expect("lex");
+    unknown_ctx.parse_source(0).expect("parse");
+    let unknown_res = solix_compilation::phases::binder::bind(&mut unknown_ctx);
+    assert!(
+        unknown_res.is_err(),
+        "Unknown generic class instantiation must fail binding"
+    );
+
+    let deduced_and_lambdas = r#"
+public class Entity {
+    public int32 hp;
+    public Entity(int32 hp) { this.hp = hp; }
+}
+
+public class Pool<ItemType> {
+    public ItemType first;
+    public Pool(ItemType item) { this.first = item; }
+    public int32 apply(int32(*)(ItemType) fn) { return fn(this.first); }
+}
+
+int32 main() {
+    Pool deduced = new Pool<Entity>(new Entity(25));
+    int32 a = deduced.apply((entity) => entity.hp);
+    int32 b = deduced.apply((Entity entity) => entity.hp * 2);
+    return a + b;
+}
+"#;
+    let mut ok_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("deduced.slx", deduced_and_lambdas),
+    );
+    let mut pipeline = CompilationPipeline::standard();
+    let ok_res = pipeline.execute(&mut ok_ctx);
+    assert!(
+        ok_res.is_ok(),
+        "Raw generic initializer deduction, arbitrary param names, and untyped/typed lambdas must compile: {ok_res:?}"
+    );
+}
+
+#[test]
+fn test_issue_443_soundness_and_codegen_fixes() {
+    let valid_code = r#"
+alias Row = int32[];
+
+public class Base {
+    public virtual int32 compute(int32 x) { return x; }
+}
+
+public class Mid extends Base {
+    public override int32 compute(int32 x) { return x + 1; }
+}
+
+public class Leaf extends Mid {
+    public override int32 compute(int32 x) { return x + 2; }
+}
+
+int32 id_fn(int32 v) { return v; }
+
+void take_cb<T>(T cb) {}
+
+int32 main() {
+    int32 val = 10;
+    int32 sub = (val) - 1;
+    int32 pos = +id_fn(sub);
+    Row[] matrix = new Row[2];
+    matrix[0] = new int32[3];
+    float64 rem = 5.5 % 2.0;
+    Leaf leaf = new Leaf();
+    take_cb<void(*)(int32)>((int32 x) => {});
+    return leaf.compute(pos) + (int32)rem;
+}
+"#;
+    let mut ok_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("issue_443_ok.slx", valid_code),
+    );
+    let mut pipeline = CompilationPipeline::standard();
+    let ok_res = pipeline.execute(&mut ok_ctx);
+    assert!(
+        ok_res.is_ok(),
+        "3-level transitive override, (val)-1, Row[] alias array, float %, unary +, and generic fn-ptr call must compile: {ok_res:?}"
+    );
+
+    // Negative: primitive array covariance (int32[] -> int64[]) must be rejected
+    let bad_array_cov = r#"
+void main() {
+    int32[] a = new int32[2];
+    int64[] b = a;
+}
+"#;
+    let mut arr_ctx = CompilationContext::new(
+        CompilationOptions::new().with_source("bad_arr_cov.slx", bad_array_cov),
+    );
+    arr_ctx.lex_source(0).expect("lex");
+    arr_ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut arr_ctx).is_err(),
+        "Primitive array covariance int32[] -> int64[] must be rejected"
+    );
+
+    // Negative: string++ must be rejected
+    let bad_inc = r#"
+void main() {
+    string s = "abc";
+    s++;
+}
+"#;
+    let mut inc_ctx =
+        CompilationContext::new(CompilationOptions::new().with_source("bad_inc.slx", bad_inc));
+    inc_ctx.lex_source(0).expect("lex");
+    inc_ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut inc_ctx).is_err(),
+        "Incrementing a non-numeric string must be rejected"
+    );
+
+    // Negative: interface signature mismatch must be rejected
+    let bad_iface = r#"
+interface IWorker {
+    void work(int32 count);
+}
+class Worker implements IWorker {
+    public void work(string count) {}
+}
+"#;
+    let mut iface_ctx =
+        CompilationContext::new(CompilationOptions::new().with_source("bad_iface.slx", bad_iface));
+    iface_ctx.lex_source(0).expect("lex");
+    iface_ctx.parse_source(0).expect("parse");
+    assert!(
+        solix_compilation::phases::binder::bind(&mut iface_ctx).is_err(),
+        "Interface method with mismatched parameter type must be rejected"
     );
 }

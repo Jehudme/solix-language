@@ -83,7 +83,18 @@ impl VirtualMachine {
                 }
             }
 
-            self.run_fast_step()?;
+            if let Err(runtime_error) = self.run_fast_step() {
+                let signal =
+                    hook.on_uncaught_exception(self, function_id, current_pc, &runtime_error)?;
+                match signal {
+                    DebugSignal::Pause => return Ok(DebugSignal::Pause),
+                    DebugSignal::Terminate => {
+                        self.halted = true;
+                        return Ok(DebugSignal::Terminate);
+                    }
+                    DebugSignal::Continue => return Err(runtime_error),
+                }
+            }
         }
 
         Ok(DebugSignal::Continue)
@@ -141,6 +152,13 @@ impl VirtualMachine {
             return Ok(field_results);
         }
 
+        let header = self.heap.read_header(object_address)?;
+        if header.tag != crate::memory::BlockTag::Object
+            && header.tag != crate::memory::BlockTag::ObjectPod
+        {
+            return Ok(field_results);
+        }
+
         // Read VTable ID stored at header offset
         let header_vtable_id = self.heap.read_u32(object_address)?;
         let compiled_class = self
@@ -155,12 +173,7 @@ impl VirtualMachine {
         for (byte_offset, field_name, field_type_name) in &compiled_class.field_names {
             let field_address = object_address + *byte_offset as u32;
             let field_value = if compiled_class.reference_field_offsets.contains(byte_offset) {
-                let heap_ref = self.heap.read_u32(field_address)?;
-                if heap_ref == 0 {
-                    Value::Null
-                } else {
-                    Value::Ref(heap_ref)
-                }
+                Value::from_raw_u64(self.heap.read_u64(field_address)?)
             } else {
                 match field_type_name.as_str() {
                     "int8" => Value::I32(i32::from(self.heap.read_u8(field_address)? as i8)),
@@ -214,22 +227,24 @@ impl VirtualMachine {
             return Ok(results);
         }
         let element_count = self.heap.read_u32(array_address)? as usize;
-        let element_type_tag = self.heap.read_u32(array_address + 4)?;
+        let element_size = self.heap.read_u8(array_address + 4)?.max(1) as usize;
+        let element_type_tag = self.heap.read_u8(array_address + 7)?;
         for element_index in 0..element_count.min(256) {
-            let element_offset = array_address + 8 + (element_index * 8) as u32;
+            let element_offset = array_address + 8 + (element_index * element_size) as u32;
             let element_value = match element_type_tag {
-                1..=5 => Value::I32(self.heap.read_u32(element_offset)? as i32),
+                0 => Value::from_raw_u64(self.heap.read_u64(element_offset)?),
+                1 => Value::I32(i32::from(self.heap.read_u8(element_offset)? as i8)),
+                2 => Value::I32(i32::from(self.heap.read_u16(element_offset)? as i16)),
+                3 | 5 => Value::I32(self.heap.read_u32(element_offset)? as i32),
+                4 => Value::I32(i32::from(self.heap.read_u8(element_offset)?)),
                 6 | 7 => Value::I64(self.heap.read_u64(element_offset)? as i64),
-                8 | 9 => Value::F64(f64::from_bits(self.heap.read_u64(element_offset)?)),
-                10 => Value::Bool(self.heap.read_u8(element_offset)? != 0),
-                _ => {
-                    let heap_reference = self.heap.read_u32(element_offset)?;
-                    if heap_reference == 0 {
-                        Value::Null
-                    } else {
-                        Value::Ref(heap_reference)
-                    }
-                }
+                8 => Value::F64(f64::from(f32::from_bits(
+                    self.heap.read_u32(element_offset)?,
+                ))),
+                9 | 10 => Value::F64(f64::from_bits(self.heap.read_u64(element_offset)?)),
+                11 => Value::Bool(self.heap.read_u8(element_offset)? != 0),
+                12 => Value::I32(self.heap.read_u32(element_offset)? as i32),
+                _ => Value::from_raw_u64(self.heap.read_u64(element_offset)?),
             };
             results.push((
                 format!("[{element_index}]"),

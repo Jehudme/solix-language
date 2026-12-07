@@ -1764,6 +1764,7 @@ fn eliminate_common_subexpressions(function: &mut CompiledFunction) -> bool {
 
         if raw == OpCode::CallDirect as u8
             || raw == OpCode::CallVirtual as u8
+            || raw == OpCode::CallVirtualDirect as u8
             || raw == OpCode::CallInterface as u8
             || raw == OpCode::CallCallable as u8
             || raw == OpCode::CallNativeDirect as u8
@@ -1934,6 +1935,7 @@ fn elide_fresh_null_set_fields(function: &mut CompiledFunction) {
             || raw == OpCode::Switch as u8
             || raw == OpCode::CallDirect as u8
             || raw == OpCode::CallVirtual as u8
+            || raw == OpCode::CallVirtualDirect as u8
             || raw == OpCode::CallInterface as u8
             || raw == OpCode::CallCallable as u8
             || raw == OpCode::CallSymbol as u8
@@ -3763,6 +3765,7 @@ fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(),
                 || raw == OpCode::Switch as u8
                 || raw == OpCode::CallDirect as u8
                 || raw == OpCode::CallVirtual as u8
+                || raw == OpCode::CallVirtualDirect as u8
                 || raw == OpCode::CallInterface as u8
                 || raw == OpCode::CallCallable as u8
                 || raw == OpCode::CallSymbol as u8
@@ -4965,6 +4968,7 @@ fn instruction_write_dst(instruction: &Instruction) -> Option<u16> {
     if raw == OpCode::CallDirect as u8
         || raw == OpCode::TailCallDirect as u8
         || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
         || raw == OpCode::CallInterface as u8
         || raw == OpCode::CallCallable as u8
         || raw == OpCode::CallNativeDirect as u8
@@ -4994,6 +4998,7 @@ fn can_rewrite_read_register(instruction: &Instruction, target_reg: u16) -> bool
     if raw == OpCode::CallDirect as u8
         || raw == OpCode::TailCallDirect as u8
         || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
         || raw == OpCode::CallInterface as u8
         || raw == OpCode::CallNativeDirect as u8
         || raw == OpCode::CallSymbol as u8
@@ -5470,6 +5475,7 @@ fn can_change_instruction_destination(instruction: &Instruction, new_dst: u16) -
     if raw == OpCode::CallDirect as u8
         || raw == OpCode::TailCallDirect as u8
         || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
         || raw == OpCode::CallInterface as u8
         || raw == OpCode::CallCallable as u8
         || raw == OpCode::CallNativeDirect as u8
@@ -5494,6 +5500,7 @@ fn rewrite_instruction_destination(instruction: &Instruction, new_dst: u16) -> I
     if raw == OpCode::CallDirect as u8
         || raw == OpCode::TailCallDirect as u8
         || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
         || raw == OpCode::CallInterface as u8
         || raw == OpCode::CallCallable as u8
         || raw == OpCode::CallNativeDirect as u8
@@ -5662,6 +5669,7 @@ fn instruction_reads_register(instruction: &Instruction, target_reg: u16) -> boo
     if raw == OpCode::CallDirect as u8
         || raw == OpCode::TailCallDirect as u8
         || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
         || raw == OpCode::CallInterface as u8
         || raw == OpCode::CallCallable as u8
         || raw == OpCode::CallNativeDirect as u8

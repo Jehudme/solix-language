@@ -113,7 +113,14 @@ impl SolixCValue {
             2 => Value::I32(self.payload as i32),
             3 => Value::I64(self.payload as i64),
             4 => Value::F64(f64::from_bits(self.payload)),
-            5 => Value::Ref(self.payload as u32),
+            5 => {
+                let addr = self.payload as u32;
+                if addr == 0 {
+                    Value::Null
+                } else {
+                    Value::Ref(addr)
+                }
+            }
             6 => Value::FnPtr(self.payload as u32),
             _ => Value::Null,
         }
@@ -122,6 +129,15 @@ impl SolixCValue {
 
 /// Magic identifier constant verifying a valid `SolixVmContext` structure.
 pub const SOLIX_VM_CONTEXT_MAGIC: u64 = 0x534F_4C49_5856_4D43; // "SOLIXVMC"
+
+/// Magic identifier constant verifying an internal `SolixVmHandle` wrapper.
+const SOLIX_VM_HANDLE_MAGIC: u64 = 0x534F_4C49_5856_4D48; // "SOLIXVMH"
+
+#[repr(C)]
+struct SolixVmHandle {
+    magic: u64,
+    vm_ptr: *mut VirtualMachine,
+}
 
 /// Context structure passed to native C callbacks providing safe field and heap accessor function pointers.
 #[repr(C)]
@@ -223,7 +239,7 @@ pub type NativeCFunctionPtr = unsafe extern "C-unwind" fn(
 pub type RegisterNativeCallback = unsafe extern "C" fn(
     collector_context: *mut c_void,
     symbol: *const c_char,
-    function_ptr: NativeCFunctionPtr,
+    function_ptr: Option<NativeCFunctionPtr>,
 );
 
 /// Optional batch registration hook exported by a shared library.
@@ -273,7 +289,11 @@ pub fn invoke_c_native(
     let converted_arguments: Vec<SolixCValue> =
         arguments.iter().map(SolixCValue::from_value).collect();
     let mut out_error = SolixCValue::null();
-    let vm_pointer = vm as *mut VirtualMachine as *mut c_void;
+    let mut vm_handle = SolixVmHandle {
+        magic: SOLIX_VM_HANDLE_MAGIC,
+        vm_ptr: vm as *mut VirtualMachine,
+    };
+    let vm_pointer = (&raw mut vm_handle).cast::<c_void>();
     let mut context_wrapper = SolixVmContext {
         magic: SOLIX_VM_CONTEXT_MAGIC,
         vm_ptr: vm_pointer,
@@ -327,9 +347,12 @@ pub fn invoke_c_native(
     if out_error.tag != 0 {
         let reason_text = if out_error.tag == 5 && out_error.payload != 0 {
             let error_address = out_error.payload as u32;
-            vm.heap
+            let text = vm
+                .heap
                 .read_string(error_address)
-                .unwrap_or_else(|_| "error signaled by native C callback".to_string())
+                .unwrap_or_else(|_| "error signaled by native C callback".to_string());
+            let _ = vm.release_reference(error_address);
+            text
         } else {
             "error signaled by native C callback".to_string()
         };
@@ -346,15 +369,18 @@ pub fn invoke_c_native(
 unsafe extern "C" fn collect_registration_callback(
     collector_context: *mut c_void,
     symbol_ptr: *const c_char,
-    function_ptr: NativeCFunctionPtr,
+    function_ptr: Option<NativeCFunctionPtr>,
 ) {
+    let Some(valid_fn_ptr) = function_ptr else {
+        return;
+    };
     if collector_context.is_null() || symbol_ptr.is_null() {
         return;
     }
     let collector = unsafe { &mut *(collector_context as *mut Vec<(String, NativeCFunctionPtr)>) };
     let c_str = unsafe { CStr::from_ptr(symbol_ptr) };
     if let Ok(symbol_string) = c_str.to_str() {
-        collector.push((symbol_string.to_string(), function_ptr));
+        collector.push((symbol_string.to_string(), valid_fn_ptr));
     }
 }
 
@@ -816,23 +842,36 @@ unsafe fn resolve_vm<'vm>(vm_context: *mut c_void) -> Option<&'vm mut VirtualMac
     if vm_context.is_null() {
         return None;
     }
-    let actual_vm_ptr = {
-        let context_pointer = vm_context as *mut SolixVmContext;
-        if !context_pointer.is_null()
-            && context_pointer.is_aligned()
-            && unsafe { (*context_pointer).magic } == SOLIX_VM_CONTEXT_MAGIC
-        {
-            unsafe { (*context_pointer).vm_ptr }
-        } else {
-            vm_context
+    let context_pointer = vm_context as *mut SolixVmContext;
+    if context_pointer.is_aligned() && unsafe { (*context_pointer).magic } == SOLIX_VM_CONTEXT_MAGIC
+    {
+        let inner_ptr = unsafe { (*context_pointer).vm_ptr };
+        if inner_ptr.is_null() {
+            return None;
         }
-    };
-    let vm_pointer = actual_vm_ptr as *mut VirtualMachine;
-    if actual_vm_ptr.is_null() || !vm_pointer.is_aligned() {
-        None
-    } else {
-        Some(unsafe { &mut *vm_pointer })
+        let handle_ptr = inner_ptr as *mut SolixVmHandle;
+        if handle_ptr.is_aligned() && unsafe { (*handle_ptr).magic } == SOLIX_VM_HANDLE_MAGIC {
+            let vm_ptr = unsafe { (*handle_ptr).vm_ptr };
+            if vm_ptr.is_null() || !vm_ptr.is_aligned() {
+                return None;
+            }
+            return Some(unsafe { &mut *vm_ptr });
+        }
+        let vm_ptr = inner_ptr as *mut VirtualMachine;
+        if !vm_ptr.is_aligned() {
+            return None;
+        }
+        return Some(unsafe { &mut *vm_ptr });
     }
+    let handle_ptr = vm_context as *mut SolixVmHandle;
+    if handle_ptr.is_aligned() && unsafe { (*handle_ptr).magic } == SOLIX_VM_HANDLE_MAGIC {
+        let vm_ptr = unsafe { (*handle_ptr).vm_ptr };
+        if vm_ptr.is_null() || !vm_ptr.is_aligned() {
+            return None;
+        }
+        return Some(unsafe { &mut *vm_ptr });
+    }
+    None
 }
 
 /// Reads bytes from a guest `string`, `char[]`, or `int8[]` into `out_buffer` (up to `capacity` bytes).
@@ -1276,17 +1315,24 @@ pub unsafe extern "C" fn solix_vm_array_get_u64(
     else {
         return 0;
     };
-    if type_tag == 9 {
-        let raw_u32 = vm_instance.heap.read_u32(slot_address).unwrap_or(0);
-        let float_val = f32::from_bits(raw_u32);
-        (float_val as f64).to_bits()
-    } else {
-        match element_size {
-            1 => vm_instance.heap.read_u8(slot_address).unwrap_or(0) as u64,
-            2 => vm_instance.heap.read_u16(slot_address).unwrap_or(0) as u64,
-            4 => vm_instance.heap.read_u32(slot_address).unwrap_or(0) as u64,
-            _ => vm_instance.heap.read_u64(slot_address).unwrap_or(0),
+    match type_tag {
+        1 => (vm_instance.heap.read_u8(slot_address).unwrap_or(0) as i8 as i64) as u64,
+        2 => (vm_instance.heap.read_u16(slot_address).unwrap_or(0) as i16 as i64) as u64,
+        3 => (vm_instance.heap.read_u32(slot_address).unwrap_or(0) as i32 as i64) as u64,
+        5 => vm_instance.heap.read_u8(slot_address).unwrap_or(0) as u64,
+        6 => vm_instance.heap.read_u16(slot_address).unwrap_or(0) as u64,
+        7 => vm_instance.heap.read_u32(slot_address).unwrap_or(0) as u64,
+        9 => {
+            let raw_u32 = vm_instance.heap.read_u32(slot_address).unwrap_or(0);
+            (f32::from_bits(raw_u32) as f64).to_bits()
         }
+        11 => u64::from(vm_instance.heap.read_u8(slot_address).unwrap_or(0) != 0),
+        _ => match element_size {
+            1 => (vm_instance.heap.read_u8(slot_address).unwrap_or(0) as i8 as i64) as u64,
+            2 => (vm_instance.heap.read_u16(slot_address).unwrap_or(0) as i16 as i64) as u64,
+            4 => (vm_instance.heap.read_u32(slot_address).unwrap_or(0) as i32 as i64) as u64,
+            _ => vm_instance.heap.read_u64(slot_address).unwrap_or(0),
+        },
     }
 }
 
@@ -1308,6 +1354,12 @@ pub unsafe extern "C" fn solix_vm_array_set_u64(
     if array_address == 0 {
         return;
     }
+    let Ok(arr_header) = vm_instance.heap.read_header(array_address) else {
+        return;
+    };
+    if arr_header.tag != BlockTag::ArrayRef {
+        return;
+    }
     let total_length = vm_instance.heap.read_u32(array_address).unwrap_or(0);
     if element_index >= total_length {
         return;
@@ -1327,6 +1379,65 @@ pub unsafe extern "C" fn solix_vm_array_set_u64(
     else {
         return;
     };
+    if (type_tag == 0 || type_tag >= 13) && element_size == 8 {
+        let new_addr = if raw_value == 0 || raw_value == Value::TAG_NULL {
+            0
+        } else if (raw_value & Value::TAG_MASK) == Value::TAG_REF
+            || raw_value <= u64::from(u32::MAX)
+        {
+            raw_value as u32
+        } else {
+            0
+        };
+        if (type_tag & 0x80) != 0 && new_addr > 0 {
+            let vtable_u16 = array_address
+                .checked_add(5)
+                .and_then(|vt_addr| vm_instance.heap.read_u16(vt_addr).ok())
+                .unwrap_or(0) as u32;
+            let target_vtable_id = if vtable_u16 > 0 {
+                vtable_u16
+            } else {
+                u32::from(type_tag & 0x7F)
+            };
+            if target_vtable_id > 0 {
+                let Ok(assigned_header) = vm_instance.heap.read_header(new_addr) else {
+                    return;
+                };
+                if assigned_header.tag != BlockTag::Object
+                    && assigned_header.tag != BlockTag::ObjectPod
+                {
+                    return;
+                }
+                let assigned_vtable_id = vm_instance.heap.read_u32(new_addr).unwrap_or(0);
+                if !vm_instance.is_instance_of(assigned_vtable_id, target_vtable_id) {
+                    return;
+                }
+            }
+        }
+        let old_raw = vm_instance.heap.read_u64(slot_address).unwrap_or(0);
+        let new_word = if type_tag == 0 && raw_value != 0 && (raw_value & Value::TAG_MASK) != 0 {
+            raw_value
+        } else if new_addr == 0 {
+            Value::Null.to_raw_u64()
+        } else {
+            Value::Ref(new_addr).to_raw_u64()
+        };
+        if new_addr > 0 && crate::memory::arc::inc_ref(&mut vm_instance.heap, new_addr).is_err() {
+            return;
+        }
+        if vm_instance.heap.write_u64(slot_address, new_word).is_err() {
+            if new_addr > 0 {
+                let _ = vm_instance.release_reference(new_addr);
+            }
+            return;
+        }
+        if let Value::Ref(old_addr) = Value::from_raw_u64(old_raw)
+            && old_addr > 0
+        {
+            let _ = vm_instance.release_reference(old_addr);
+        }
+        return;
+    }
     if type_tag == 9 {
         let float_val = f64::from_bits(raw_value) as f32;
         let _ = vm_instance
@@ -1446,14 +1557,44 @@ fn write_field_u64_impl(
                 .write_u8(field_addr, u8::from(raw_value != 0));
         }
         12 => {
-            let tagged_word = if raw_value == 0 {
-                Value::Null.to_raw_u64()
-            } else if (raw_value & Value::TAG_MASK) == Value::TAG_REF {
-                raw_value
+            let new_addr = if raw_value == 0 || raw_value == Value::TAG_NULL {
+                0
             } else {
-                Value::Ref(raw_value as u32).to_raw_u64()
+                raw_value as u32
             };
-            let _ = vm_instance.heap.write_u64(field_addr, tagged_word);
+            let tagged_word = if new_addr == 0 {
+                Value::Null.to_raw_u64()
+            } else {
+                Value::Ref(new_addr).to_raw_u64()
+            };
+            let vtable_id = vm_instance.heap.read_u32(object_address).unwrap_or(0);
+            let is_weak = vm_instance
+                .context
+                .get_class_by_vtable_id(vtable_id)
+                .is_some_and(|cls| cls.weak_field_offsets.contains(&(actual_offset as usize)));
+            if is_weak {
+                let _ = vm_instance.heap.write_u64(field_addr, tagged_word);
+                vm_instance
+                    .heap
+                    .record_weak_slot(object_address, field_addr, new_addr);
+                return;
+            }
+            let old_raw = vm_instance.heap.read_u64(field_addr).unwrap_or(0);
+            if new_addr > 0 && crate::memory::arc::inc_ref(&mut vm_instance.heap, new_addr).is_err()
+            {
+                return;
+            }
+            if vm_instance.heap.write_u64(field_addr, tagged_word).is_err() {
+                if new_addr > 0 {
+                    let _ = vm_instance.release_reference(new_addr);
+                }
+                return;
+            }
+            if let Value::Ref(old_addr) = Value::from_raw_u64(old_raw)
+                && old_addr > 0
+            {
+                let _ = vm_instance.release_reference(old_addr);
+            }
         }
         _ => {
             let _ = vm_instance.heap.write_u64(field_addr, raw_value);

@@ -46,7 +46,7 @@ public class MemoryStream implements IStream {
     private void ensure_internal_capacity(int32 minimum_capacity) {
         if (minimum_capacity > this.buffer_capacity) {
             int32 doubled_capacity = this.buffer_capacity * 2;
-            if (doubled_capacity < minimum_capacity) {
+            if (doubled_capacity < minimum_capacity || doubled_capacity <= 0) {
                 doubled_capacity = minimum_capacity;
             }
             int8[] expanded_buffer = new int8[doubled_capacity];
@@ -65,7 +65,7 @@ public class MemoryStream implements IStream {
         if (destination_buffer == null) {
             throw new ArgumentNullException("destination_buffer");
         }
-        if (target_offset < 0 || bytes_to_read < 0 || target_offset + bytes_to_read > destination_buffer.length) {
+        if (target_offset < 0 || bytes_to_read < 0 || target_offset > destination_buffer.length || bytes_to_read > destination_buffer.length - target_offset) {
             throw new ArgumentOutOfRangeException("target_offset or bytes_to_read out of bounds");
         }
         if (this.stream_position >= this.stream_length) {
@@ -88,11 +88,14 @@ public class MemoryStream implements IStream {
         if (source_buffer == null) {
             throw new ArgumentNullException("source_buffer");
         }
-        if (source_offset < 0 || bytes_to_write < 0 || source_offset + bytes_to_write > source_buffer.length) {
+        if (source_offset < 0 || bytes_to_write < 0 || source_offset > source_buffer.length || bytes_to_write > source_buffer.length - source_offset) {
             throw new ArgumentOutOfRangeException("source_offset or bytes_to_write out of bounds");
         }
         if (bytes_to_write == 0) {
             return;
+        }
+        if (bytes_to_write > 2147483647 - this.stream_position) {
+            throw new ArgumentOutOfRangeException("MemoryStream capacity overflow");
         }
 
         this.ensure_internal_capacity(this.stream_position + bytes_to_write);

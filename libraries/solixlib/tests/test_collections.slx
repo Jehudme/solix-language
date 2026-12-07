@@ -221,6 +221,12 @@ public class TestCollections {
         if (name_set.contains(new String("Banana"))) {
             return false;
         }
+        if (Collections::compare_values<int32>(1, 2) >= 0) {
+            return false;
+        }
+        if (Collections::compare_values<String>(new String("b"), new String("a")) <= 0) {
+            return false;
+        }
 
         return true;
     }

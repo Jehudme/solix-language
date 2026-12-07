@@ -2088,19 +2088,6 @@ impl SlxpPackage {
             }
         }
 
-        // Enforce recorded archive platform compatibility before loading or trusting binaries
-        if let Some(ref manifest) = manifest_option {
-            validate_archive_host_compatibility(manifest, &archive_path.display().to_string())?;
-        }
-
-        // Verify native library checksums against manifest and binary metadata (excluding resource files)
-        verify_extracted_native_checksums(
-            &candidate_native_libraries,
-            manifest_option.as_ref(),
-            &binaries,
-            &native_entry_names,
-        )?;
-
         for (entry_name, binary_bytes) in pending_bin_slxb {
             // `solix build` writes `bin/<pkg>.slxb` as a legacy copy alongside root `binaries.slxb`;
             // deduplicating by SHA-256 preserves legacy-only archives while preventing duplicate runtime loads.
@@ -2114,6 +2101,19 @@ impl SlxpPackage {
             })?;
             binaries.push(binary);
         }
+
+        // Enforce recorded archive platform compatibility before loading or trusting binaries
+        if let Some(ref manifest) = manifest_option {
+            validate_archive_host_compatibility(manifest, &archive_path.display().to_string())?;
+        }
+
+        // Verify native library checksums against manifest and decoded binary metadata (excluding resource files)
+        verify_extracted_native_checksums(
+            &candidate_native_libraries,
+            manifest_option.as_ref(),
+            &binaries,
+            &native_entry_names,
+        )?;
 
         // If no bin/*.slxb was discovered, probe root *.slxb entries as fallback
         if binaries.is_empty() {

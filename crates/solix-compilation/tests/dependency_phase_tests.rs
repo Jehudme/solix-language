@@ -43,10 +43,12 @@ fn create_dummy_library_binary(
                 ExportedParameter {
                     name: "first_value".to_string(),
                     param_type: Type::Primitive(PrimitiveKind::Int32),
+                    default_value: None,
                 },
                 ExportedParameter {
                     name: "second_value".to_string(),
                     param_type: Type::Primitive(PrimitiveKind::Int32),
+                    default_value: None,
                 },
             ],
             return_type: Type::Primitive(PrimitiveKind::Int32),

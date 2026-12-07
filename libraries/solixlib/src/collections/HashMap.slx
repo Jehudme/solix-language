@@ -92,19 +92,7 @@ public class HashMap<K, V> implements IMap<K, V>, IStringable {
         if (this.key_equality_fn != null) {
             return this.key_equality_fn(first_key, second_key);
         }
-        if (first_key == second_key) {
-            return true;
-        }
-        if (first_key == null || second_key == null) {
-            return false;
-        }
-        if (first_key instanceof String && second_key instanceof String) {
-            return ((String)first_key).equals((String)second_key);
-        }
-        if (first_key instanceof IEquatable) {
-            return ((IEquatable<K>)first_key).equals(second_key);
-        }
-        return false;
+        return Collections::are_equal<K>(first_key, second_key);
     }
 
     private bool check_values_equal(V first_value, V second_value) {

@@ -1,6 +1,9 @@
 package solix.collections;
 
+import solix.core.ArgumentNullException;
+
 public class Algorithms {
+    private static int64 shuffle_state = 2463534242L;
     public static void reverse<T>(List<T> list) {
         if (list == null) {
             return;
@@ -68,6 +71,10 @@ public class Algorithms {
     }
 
     private static int32 partition_int32(List<int32> list, int32 low_index, int32 high_index) {
+        int32 mid_index = low_index + (high_index - low_index) / 2;
+        int32 pivot_swap = list.get(mid_index);
+        list.set(mid_index, list.get(high_index));
+        list.set(high_index, pivot_swap);
         int32 pivot_value = list.get(high_index);
         int32 store_index = low_index - 1;
         int32 scan_index = low_index;
@@ -103,6 +110,10 @@ public class Algorithms {
     }
 
     private static int32 partition_int64(List<int64> list, int32 low_index, int32 high_index) {
+        int32 mid_index = low_index + (high_index - low_index) / 2;
+        int64 pivot_swap = list.get(mid_index);
+        list.set(mid_index, list.get(high_index));
+        list.set(high_index, pivot_swap);
         int64 pivot_value = list.get(high_index);
         int32 store_index = low_index - 1;
         int32 scan_index = low_index;
@@ -138,6 +149,10 @@ public class Algorithms {
     }
 
     private static int32 partition_float64(List<float64> list, int32 low_index, int32 high_index) {
+        int32 mid_index = low_index + (high_index - low_index) / 2;
+        float64 pivot_swap = list.get(mid_index);
+        list.set(mid_index, list.get(high_index));
+        list.set(high_index, pivot_swap);
         float64 pivot_value = list.get(high_index);
         int32 store_index = low_index - 1;
         int32 scan_index = low_index;
@@ -158,6 +173,9 @@ public class Algorithms {
 
     // $O(N \log N)$ QuickSort for generic types
     public static void sort<T>(List<T> list, int32(*)(T, T) comparator) {
+        if (comparator == null) {
+            throw new ArgumentNullException("comparator", "Comparator cannot be null");
+        }
         if (list == null || list.size() <= 1) {
             return;
         }
@@ -173,6 +191,10 @@ public class Algorithms {
     }
 
     private static int32 partition_generic<T>(List<T> list, int32 low_index, int32 high_index, int32(*)(T, T) comparator) {
+        int32 mid_index = low_index + (high_index - low_index) / 2;
+        T pivot_swap = list.get(mid_index);
+        list.set(mid_index, (T)list.get(high_index));
+        list.set(high_index, pivot_swap);
         T pivot_value = list.get(high_index);
         int32 store_index = low_index - 1;
         int32 scan_index = low_index;
@@ -234,6 +256,9 @@ public class Algorithms {
     }
 
     public static int32 binary_search<T>(List<T> list, T target_value, int32(*)(T, T) comparator) {
+        if (comparator == null) {
+            throw new ArgumentNullException("comparator", "Comparator cannot be null");
+        }
         if (list == null) {
             return -1;
         }
@@ -256,6 +281,9 @@ public class Algorithms {
     }
 
     public static T min<T>(List<T> list, int32(*)(T, T) comparator) {
+        if (comparator == null) {
+            throw new ArgumentNullException("comparator", "Comparator cannot be null");
+        }
         if (list == null || list.size() == 0) {
             return default(T);
         }
@@ -272,6 +300,9 @@ public class Algorithms {
     }
 
     public static T max<T>(List<T> list, int32(*)(T, T) comparator) {
+        if (comparator == null) {
+            throw new ArgumentNullException("comparator", "Comparator cannot be null");
+        }
         if (list == null || list.size() == 0) {
             return default(T);
         }
@@ -288,6 +319,9 @@ public class Algorithms {
     }
 
     public static bool equals<T>(List<T> first_list, List<T> second_list, bool(*)(T, T) equality_checker) {
+        if (equality_checker == null) {
+            throw new ArgumentNullException("equality_checker", "Equality checker cannot be null");
+        }
         if (first_list == null && second_list == null) {
             return true;
         }
@@ -308,6 +342,9 @@ public class Algorithms {
     }
 
     public static bool is_sorted<T>(List<T> list, int32(*)(T, T) comparator) {
+        if (comparator == null) {
+            throw new ArgumentNullException("comparator", "Comparator cannot be null");
+        }
         if (list == null || list.size() <= 1) {
             return true;
         }
@@ -327,8 +364,8 @@ public class Algorithms {
         }
         int32 current_index = list.size() - 1;
         while (current_index > 0) {
-            // Simple Linear Congruential shuffle step
-            int32 random_target = (current_index * 1103515245 + 12345) & 0x7FFFFFFF;
+            Algorithms::shuffle_state = Algorithms::shuffle_state * 6364136223846793005L + 1442695040888963407L;
+            int32 random_target = (int32)((Algorithms::shuffle_state >> 32) & 0x7FFFFFFFL);
             random_target = random_target % (current_index + 1);
             Algorithms::swap<T>(list, current_index, random_target);
             current_index = current_index - 1;

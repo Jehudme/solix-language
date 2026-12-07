@@ -42,6 +42,8 @@ pub struct GenericBlueprintRegistry {
     pub instantiated_classes: HashMap<String, SymbolId>,
     /// Instantiated monomorphized class ASTs synthesized at compile time.
     pub monomorphized_asts: Vec<ClassDeclaration>,
+    /// Concrete generic parameter substitutions keyed by monomorphized class symbol ID.
+    pub monomorphized_substitutions: HashMap<SymbolId, HashMap<String, Type>>,
     /// Current instantiation recursion depth to prevent compiler stack overflow.
     pub current_instantiation_depth: usize,
 }
@@ -316,9 +318,75 @@ impl GenericBlueprintRegistry {
                         .modifiers
                         .retain(|modifier| *modifier != Modifier::Extern);
                 }
+                ClassMember::Operator(operator_decl) => {
+                    operator_decl
+                        .modifiers
+                        .retain(|modifier| *modifier != Modifier::Extern);
+                }
                 _ => {}
             }
         }
+
+        let resolved_parent_symbol =
+            blueprint
+                .class_ast
+                .super_class
+                .as_ref()
+                .and_then(|super_annot| {
+                    let source_text = source_texts
+                        .get(blueprint.source_id as usize)
+                        .map(|text| text.as_str())
+                        .unwrap_or("");
+                    let super_type = resolve_type_annotation_with_subs(
+                        blueprint.source_id,
+                        source_text,
+                        super_annot,
+                        symbol_table,
+                        &substitutions,
+                    );
+                    if let Type::Class {
+                        ref symbol_name,
+                        ref type_arguments,
+                    } = super_type
+                    {
+                        if type_arguments.is_empty() {
+                            symbol_table.resolve_symbol(blueprint.source_id, symbol_name)
+                        } else {
+                            let super_mangled = Self::mangle_name(symbol_name, type_arguments);
+                            self.instantiated_classes
+                                .get(&super_mangled)
+                                .copied()
+                                .or_else(|| {
+                                    if type_arguments.iter().all(|arg| {
+                                        !matches!(
+                                            arg,
+                                            Type::GenericParameter { .. } | Type::Unresolved(_)
+                                        )
+                                    }) {
+                                        self.monomorphize_class(
+                                            symbol_name,
+                                            type_arguments,
+                                            symbol_table,
+                                            layouts,
+                                            source_texts,
+                                            next_vtable_id,
+                                        )
+                                        .ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or_else(|| {
+                                    symbol_table.resolve_symbol(blueprint.source_id, &super_mangled)
+                                })
+                                .or_else(|| {
+                                    symbol_table.resolve_symbol(blueprint.source_id, symbol_name)
+                                })
+                        }
+                    } else {
+                        None
+                    }
+                });
 
         // Register class symbol
         let class_symbol_entry = SymbolEntry {
@@ -329,10 +397,10 @@ impl GenericBlueprintRegistry {
             span: monomorphized_ast.span,
             modifiers: monomorphized_ast.modifiers.clone(),
             symbol_type: Type::Class {
-                symbol_name: mangled_name.clone(),
+                symbol_name: blueprint.fully_qualified_name.replace('.', "::"),
                 type_arguments: type_arguments.to_vec(),
             },
-            parent_symbol: None,
+            parent_symbol: resolved_parent_symbol,
             members: Vec::new(),
             is_static: false,
             is_const: false,
@@ -357,69 +425,31 @@ impl GenericBlueprintRegistry {
                 .insert(simple_mangled, class_symbol_id);
         }
 
-        let source_text = source_texts
-            .get(blueprint.source_id as usize)
-            .map(|text| text.as_str())
-            .unwrap_or("");
-
         let current_vtable_id = *next_vtable_id;
         *next_vtable_id += 1;
 
         let mut class_layout =
             ClassLayout::new(class_symbol_id, mangled_name.clone(), current_vtable_id);
         let mut current_field_offset = 8usize; // After 8-byte vtable pointer / header
-
-        if let Some(super_annot) = &monomorphized_ast.super_class {
-            let resolved_super = resolve_type_annotation_with_subs(
-                blueprint.source_id,
-                source_text,
-                super_annot,
-                symbol_table,
-                &substitutions,
-            );
-            if let Type::Class {
-                symbol_name: super_sym,
-                type_arguments: super_args,
-            } = resolved_super
-            {
-                let super_id_opt = if !super_args.is_empty() {
-                    let _ = self.monomorphize_class(
-                        &super_sym,
-                        &super_args,
-                        symbol_table,
-                        layouts,
-                        source_texts,
-                        next_vtable_id,
-                    );
-                    let super_mangled = Self::mangle_name(&super_sym, &super_args);
-                    self.instantiated_classes
-                        .get(&super_mangled)
-                        .copied()
-                        .or_else(|| {
-                            symbol_table.resolve_symbol(blueprint.source_id, &super_mangled)
-                        })
-                } else {
-                    symbol_table.resolve_symbol(blueprint.source_id, &super_sym)
-                };
-                if let Some(super_id) = super_id_opt {
-                    if let Some(cls_entry) = symbol_table.get_symbol_mut(class_symbol_id) {
-                        cls_entry.parent_symbol = Some(super_id);
-                    }
-                    if let Some(super_layout) = layouts.get(&super_id).cloned() {
-                        class_layout.base_vtable_id = Some(super_layout.vtable_id);
-                        class_layout.field_offsets = super_layout.field_offsets;
-                        class_layout.field_types = super_layout.field_types;
-                        class_layout.reference_field_offsets = super_layout.reference_field_offsets;
-                        class_layout.weak_field_offsets = super_layout.weak_field_offsets;
-                        class_layout.vtable_methods = super_layout.vtable_methods;
-                        class_layout.method_slots = super_layout.method_slots;
-                        class_layout.itable_methods = super_layout.itable_methods;
-                        current_field_offset = super_layout.instance_size_bytes.max(8);
-                    }
-                }
-            }
+        if let Some(super_id) = resolved_parent_symbol
+            && let Some(super_layout) = layouts.get(&super_id).cloned()
+        {
+            class_layout.base_vtable_id = Some(super_layout.vtable_id);
+            class_layout.field_offsets = super_layout.field_offsets;
+            class_layout.field_types = super_layout.field_types;
+            class_layout.reference_field_offsets = super_layout.reference_field_offsets;
+            class_layout.weak_field_offsets = super_layout.weak_field_offsets;
+            class_layout.vtable_methods = super_layout.vtable_methods;
+            class_layout.method_slots = super_layout.method_slots;
+            class_layout.itable_methods = super_layout.itable_methods;
+            current_field_offset = super_layout.instance_size_bytes.max(8);
         }
         let mut child_symbol_ids = Vec::new();
+
+        let source_text = source_texts
+            .get(blueprint.source_id as usize)
+            .map(|text| text.as_str())
+            .unwrap_or("");
 
         // Process members
         for member in &mut monomorphized_ast.members {
@@ -573,47 +603,28 @@ impl GenericBlueprintRegistry {
                     method_decl.resolved_symbol_id = Some(method_id.0);
 
                     if !method_decl.modifiers.contains(&Modifier::Static) {
-                        let sig_key = format!(
-                            "{method_name}({})",
-                            parameter_types
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect::<Vec<_>>()
-                                .join(",")
+                        let slot_idx = class_layout.vtable_methods.len();
+                        class_layout.vtable_methods.push(method_id);
+                        class_layout.method_slots.insert(
+                            format!(
+                                "{method_name}({})",
+                                parameter_types
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            ),
+                            slot_idx,
                         );
-                        let arity_key = format!("{method_name}/{}", parameter_types.len());
-                        if let Some(&existing_slot) = class_layout
+                        class_layout
                             .method_slots
-                            .get(&sig_key)
-                            .or_else(|| class_layout.method_slots.get(&arity_key))
-                        {
-                            if existing_slot < class_layout.vtable_methods.len() {
-                                class_layout.vtable_methods[existing_slot] = method_id;
-                            }
-                        } else {
-                            let slot_idx = class_layout.vtable_methods.len();
-                            class_layout.vtable_methods.push(method_id);
-                            class_layout.method_slots.insert(sig_key, slot_idx);
-                            class_layout.method_slots.insert(arity_key, slot_idx);
-                            class_layout
-                                .method_slots
-                                .insert(method_name.to_string(), slot_idx);
-                        }
+                            .insert(format!("{method_name}/{}", parameter_types.len()), slot_idx);
+                        class_layout
+                            .method_slots
+                            .insert(method_name.to_string(), slot_idx);
                     }
                 }
                 ClassMember::Constructor(constructor_decl) => {
-                    let parameter_names: Vec<String> = constructor_decl
-                        .parameters
-                        .iter()
-                        .map(|parameter| {
-                            let span = parameter.name_span;
-                            if (span.end as usize) <= source_text.len() {
-                                source_text[span.start as usize..span.end as usize].to_string()
-                            } else {
-                                String::new()
-                            }
-                        })
-                        .collect();
                     let parameter_types: Vec<Type> = constructor_decl
                         .parameters
                         .iter()
@@ -627,19 +638,38 @@ impl GenericBlueprintRegistry {
                             )
                         })
                         .collect();
+                    let param_sig = parameter_types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let parameter_names: Vec<String> = constructor_decl
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            let span = parameter.name_span;
+                            if (span.end as usize) <= source_text.len() {
+                                source_text[span.start as usize..span.end as usize].to_string()
+                            } else {
+                                String::new()
+                            }
+                        })
+                        .collect();
+                    let fully_qualified_ctor = if param_sig.is_empty() {
+                        format!("{mangled_name}::{}", solix_common::CTOR_SYMBOL)
+                    } else {
+                        format!("{mangled_name}::{}({param_sig})", solix_common::CTOR_SYMBOL)
+                    };
                     let constructor_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: solix_common::CTOR_SYMBOL.to_string(),
-                        fully_qualified_name: format!(
-                            "{mangled_name}::{}",
-                            solix_common::CTOR_SYMBOL
-                        ),
+                        fully_qualified_name: fully_qualified_ctor,
                         source_id: blueprint.source_id,
                         span: constructor_decl.span,
                         modifiers: constructor_decl.modifiers.clone(),
                         symbol_type: Type::FunctionPointer {
-                            return_type: Box::new(Type::Primitive(PrimitiveKind::Void)),
                             parameter_types,
+                            return_type: Box::new(Type::Primitive(PrimitiveKind::Void)),
                         },
                         parent_symbol: Some(class_symbol_id),
                         members: Vec::new(),
@@ -674,6 +704,31 @@ impl GenericBlueprintRegistry {
                     child_symbol_ids.push(destructor_id);
                 }
                 ClassMember::Operator(operator_decl) => {
+                    let return_type = resolve_type_annotation_with_subs(
+                        blueprint.source_id,
+                        source_text,
+                        &operator_decl.return_type,
+                        symbol_table,
+                        &substitutions,
+                    );
+                    let parameter_types: Vec<Type> = operator_decl
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            resolve_type_annotation_with_subs(
+                                blueprint.source_id,
+                                source_text,
+                                &parameter.param_type,
+                                symbol_table,
+                                &substitutions,
+                            )
+                        })
+                        .collect();
+                    let param_sig = parameter_types
+                        .iter()
+                        .map(|param_type| param_type.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
                     let parameter_names: Vec<String> = operator_decl
                         .parameters
                         .iter()
@@ -691,11 +746,14 @@ impl GenericBlueprintRegistry {
                     let operator_symbol = SymbolEntry {
                         id: SymbolId(0),
                         name: op_name.clone(),
-                        fully_qualified_name: format!("{mangled_name}::{op_name}"),
+                        fully_qualified_name: format!("{mangled_name}::{op_name}({param_sig})"),
                         source_id: blueprint.source_id,
                         span: operator_decl.span,
                         modifiers: operator_decl.modifiers.clone(),
-                        symbol_type: Type::Primitive(PrimitiveKind::Void),
+                        symbol_type: Type::FunctionPointer {
+                            return_type: Box::new(return_type),
+                            parameter_types: parameter_types.clone(),
+                        },
                         parent_symbol: Some(class_symbol_id),
                         members: Vec::new(),
                         is_static: false,
@@ -705,6 +763,16 @@ impl GenericBlueprintRegistry {
                     };
                     let operator_id = symbol_table.insert_symbol(operator_symbol);
                     child_symbol_ids.push(operator_id);
+
+                    let slot_idx = class_layout.vtable_methods.len();
+                    class_layout.vtable_methods.push(operator_id);
+                    class_layout
+                        .method_slots
+                        .insert(format!("{op_name}({param_sig})"), slot_idx);
+                    class_layout
+                        .method_slots
+                        .insert(format!("{op_name}/{}", parameter_types.len()), slot_idx);
+                    class_layout.method_slots.insert(op_name, slot_idx);
                 }
                 ClassMember::Enum(_) | ClassMember::Class(_) | ClassMember::Interface(_) => {}
             }
@@ -744,6 +812,8 @@ impl GenericBlueprintRegistry {
         }
 
         monomorphized_ast.resolved_symbol_id = Some(class_symbol_id.0);
+        self.monomorphized_substitutions
+            .insert(class_symbol_id, substitutions.clone());
         self.monomorphized_asts.push(monomorphized_ast);
 
         let mut collected_annotations = Vec::new();
@@ -821,9 +891,18 @@ pub fn resolve_type_annotation_with_subs(
             Type::Array {
                 element_type,
                 depth,
-            } => Type::Array {
-                element_type: Box::new(substitute(*element_type, substitutions)),
-                depth,
+            } => match substitute(*element_type, substitutions) {
+                Type::Array {
+                    element_type: inner_element,
+                    depth: inner_depth,
+                } => Type::Array {
+                    element_type: inner_element,
+                    depth: depth + inner_depth,
+                },
+                substituted_element => Type::Array {
+                    element_type: Box::new(substituted_element),
+                    depth,
+                },
             },
             Type::Tuple(elements) => Type::Tuple(
                 elements

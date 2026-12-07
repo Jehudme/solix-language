@@ -46,13 +46,26 @@ pub fn get_outgoing_references(
             let element_count = heap.read_u32(address).unwrap_or(0);
             let element_type_tag = heap.read_u8(address + 7).unwrap_or(0);
             let element_byte_size = heap.read_u8(address + 4).unwrap_or(8) as usize;
-            if (element_type_tag == 0 || element_type_tag >= 13) && element_byte_size == 8 {
-                for element_index in 0..element_count {
-                    let element_slot_address =
-                        address + 8 + (element_index as usize * element_byte_size) as u32;
-                    let child_address = heap.read_u64(element_slot_address).unwrap_or(0) as u32;
-                    if child_address > 0 {
-                        children.push(child_address);
+            if element_byte_size == 8 {
+                if element_type_tag >= 13 {
+                    for element_index in 0..element_count {
+                        let element_slot_address =
+                            address + 8 + (element_index as usize * element_byte_size) as u32;
+                        let child_address = heap.read_u64(element_slot_address).unwrap_or(0) as u32;
+                        if child_address > 0 {
+                            children.push(child_address);
+                        }
+                    }
+                } else if element_type_tag == 0 {
+                    for element_index in 0..element_count {
+                        let element_slot_address =
+                            address + 8 + (element_index as usize * element_byte_size) as u32;
+                        let raw_word = heap.read_u64(element_slot_address).unwrap_or(0);
+                        if let Value::Ref(child_address) = Value::from_raw_u64(raw_word)
+                            && child_address > 0
+                        {
+                            children.push(child_address);
+                        }
                     }
                 }
             }
@@ -130,7 +143,9 @@ fn mark_gray_tracked(
 
             let child_pointers = get_outgoing_references(heap, context, current_address);
             for child_address in child_pointers {
-                let mut child_header = heap.read_header(child_address)?;
+                let Ok(mut child_header) = heap.read_header(child_address) else {
+                    continue;
+                };
                 if child_header.ref_count != MAX_REF_COUNT && child_header.ref_count > 0 {
                     child_header.ref_count -= 1;
                     heap.write_header(child_address, child_header)?;
@@ -387,23 +402,46 @@ pub(crate) fn collect_cycles_deferred(
 
     let mut trial_decrements = std::collections::HashMap::new();
 
-    // Phase 1: MarkGray (Trial Deletion)
-    for root_address in &roots_to_process {
-        let current_header = heap.read_header(*root_address)?;
+    // Phase 1: MarkGray (Trial Deletion), honoring cycle_budget_us during traversal
+    let mut processed_root_count = 0usize;
+    for (idx, root_address) in roots_to_process.iter().enumerate() {
+        if idx > 0
+            && let Some(budget_limit) = budget_microseconds
+            && collection_start_time.elapsed().as_micros() as u64 >= budget_limit
+        {
+            deferred_roots.extend_from_slice(&roots_to_process[idx..]);
+            eprintln!(
+                "[W0340] Cycle collector exceeded time slice budget of {} us during traversal; deferred {} roots to next cycle.",
+                budget_limit,
+                deferred_roots.len()
+            );
+            break;
+        }
+        if active_destructors.is_some_and(|active_set| active_set.contains(root_address)) {
+            processed_root_count = idx + 1;
+            continue;
+        }
+        let Ok(current_header) = heap.read_header(*root_address) else {
+            processed_root_count = idx + 1;
+            continue;
+        };
         if current_header.color == GcColor::Purple {
             mark_gray_tracked(heap, context, *root_address, &mut trial_decrements)?;
         }
+        processed_root_count = idx + 1;
     }
 
+    let processed_roots = &roots_to_process[..processed_root_count];
+
     // Phase 2: Scan
-    for root_address in &roots_to_process {
+    for root_address in processed_roots {
         scan_tracked(heap, context, *root_address, &mut trial_decrements)?;
     }
 
     // Phase 3: CollectWhite (gather addresses before freeing so destructors run cleanly)
     let mut reclaimed_addresses = Vec::new();
     let mut freed_addresses = HashSet::new();
-    for root_address in &roots_to_process {
+    for root_address in processed_roots {
         collect_white_addresses(
             heap,
             context,

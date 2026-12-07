@@ -634,6 +634,18 @@ pub enum BindingError {
         span: SourceSpan,
     },
 
+    #[error("Class '{class_name}' must implement inherited abstract method '{missing_method}'")]
+    #[diagnostic(
+        code(solix::binder::non_abstract_class_missing_abstract_impl),
+        help("Implement all inherited abstract methods or mark the class 'abstract'.")
+    )]
+    NonAbstractClassMissingAbstractImpl {
+        class_name: String,
+        missing_method: String,
+        #[label("missing abstract method implementation")]
+        span: SourceSpan,
+    },
+
     #[error("Cannot override final method '{method_name}' from base class '{base_class}'")]
     #[diagnostic(
         code(solix::binder::final_method_overridden),
@@ -1229,6 +1241,7 @@ impl BindingError {
             Self::ThisUsedOutsideInstanceMethod { .. } => "E0260",
             Self::InstanceMethodAccessViaStatic { .. } => "E0263",
             Self::AbstractMethodInNonAbstractClass { .. } => "E0264",
+            Self::NonAbstractClassMissingAbstractImpl { .. } => "E0265",
             Self::FinalMethodOverridden { .. } => "E0267",
             Self::NarrowingVisibilityInOverride { .. } => "E0268",
             Self::InvalidCastType { .. } => "E0269",
@@ -1330,6 +1343,7 @@ impl BindingError {
             | Self::ThisUsedOutsideInstanceMethod { span }
             | Self::InstanceMethodAccessViaStatic { span, .. }
             | Self::AbstractMethodInNonAbstractClass { span, .. }
+            | Self::NonAbstractClassMissingAbstractImpl { span, .. }
             | Self::FinalMethodOverridden { span, .. }
             | Self::NarrowingVisibilityInOverride { span, .. }
             | Self::InvalidCastType { span, .. }

@@ -499,6 +499,7 @@ fn test_trap_r0023_dependency_error() {
             profile: None,
             sha256: String::new(),
             visibility: solix_common::DependencyVisibility::Private,
+            constraint_kind: solix_common::solver::VersionConstraintKind::Caret,
         });
 
     let err = RuntimeContext::new(RuntimeOptions::new().with_binary(binary))

@@ -175,6 +175,9 @@ public class Primitives {
 
     // Generic Hash Fallback
     public static int32 hash_any<T>(T value) {
+        if (value == null) {
+            return 0;
+        }
         if (value instanceof string) {
             return Primitives::native_hash_string((string)value);
         }

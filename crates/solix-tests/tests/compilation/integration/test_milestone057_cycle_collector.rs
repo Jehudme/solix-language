@@ -45,15 +45,11 @@ fn test_self_referential_cycle_collected() {
         Value::I32(0)
     );
 
-    // After create_self_loop returns, loop_node is suspected in purple_buffer
-    assert!(
-        !virtual_machine.purple_buffer.is_empty(),
-        "Purple candidate buffer must contain suspected self-loop root"
-    );
-
-    let collected_blocks_count = virtual_machine
-        .collect_cycles()
-        .expect("Cycle collection must succeed without errors");
+    // `vm.run()` automatically flushes remaining purple cycle candidates at shutdown.
+    let collected_blocks_count = virtual_machine.arc_cycles_collected
+        + virtual_machine
+            .collect_cycles()
+            .expect("Cycle collection must succeed without errors");
     assert!(
         collected_blocks_count >= 1,
         "Cycle collector must reclaim self-referential node, got: {collected_blocks_count}"
@@ -100,9 +96,10 @@ fn test_mutual_binary_cycle_collected() {
         Value::I32(1)
     );
 
-    let collected_blocks_count = virtual_machine
-        .collect_cycles()
-        .expect("Cycle collection must succeed");
+    let collected_blocks_count = virtual_machine.arc_cycles_collected
+        + virtual_machine
+            .collect_cycles()
+            .expect("Cycle collection must succeed");
     assert!(
         collected_blocks_count >= 2,
         "Cycle collector must collect mutual 2-node cycle, got: {collected_blocks_count}"
@@ -151,9 +148,10 @@ fn test_cyclic_graph_3_node_ring_collected() {
         Value::I32(3)
     );
 
-    let collected_blocks_count = virtual_machine
-        .collect_cycles()
-        .expect("Cycle collection must succeed");
+    let collected_blocks_count = virtual_machine.arc_cycles_collected
+        + virtual_machine
+            .collect_cycles()
+            .expect("Cycle collection must succeed");
     assert!(
         collected_blocks_count >= 3,
         "Cycle collector must collect all 3 nodes in the directed cycle, got: {collected_blocks_count}"

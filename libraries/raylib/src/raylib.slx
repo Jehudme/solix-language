@@ -1677,7 +1677,25 @@ public class Matrix {
 
     public Matrix operator+(Matrix other) {
         Matrix result = new Matrix();
-        if (other == null) { return this; }
+        if (other == null) {
+            result.m0 = this.m0;
+            result.m4 = this.m4;
+            result.m8 = this.m8;
+            result.m12 = this.m12;
+            result.m1 = this.m1;
+            result.m5 = this.m5;
+            result.m9 = this.m9;
+            result.m13 = this.m13;
+            result.m2 = this.m2;
+            result.m6 = this.m6;
+            result.m10 = this.m10;
+            result.m14 = this.m14;
+            result.m3 = this.m3;
+            result.m7 = this.m7;
+            result.m11 = this.m11;
+            result.m15 = this.m15;
+            return result;
+        }
         result.m0 = this.m0 + other.m0;
         result.m4 = this.m4 + other.m4;
         result.m8 = this.m8 + other.m8;
@@ -1699,7 +1717,25 @@ public class Matrix {
 
     public Matrix operator-(Matrix other) {
         Matrix result = new Matrix();
-        if (other == null) { return this; }
+        if (other == null) {
+            result.m0 = this.m0;
+            result.m4 = this.m4;
+            result.m8 = this.m8;
+            result.m12 = this.m12;
+            result.m1 = this.m1;
+            result.m5 = this.m5;
+            result.m9 = this.m9;
+            result.m13 = this.m13;
+            result.m2 = this.m2;
+            result.m6 = this.m6;
+            result.m10 = this.m10;
+            result.m14 = this.m14;
+            result.m3 = this.m3;
+            result.m7 = this.m7;
+            result.m11 = this.m11;
+            result.m15 = this.m15;
+            return result;
+        }
         result.m0 = this.m0 - other.m0;
         result.m4 = this.m4 - other.m4;
         result.m8 = this.m8 - other.m8;
@@ -1912,6 +1948,14 @@ public class Color {
     }
 
     public static Color from_hex(int32 rgba_hex) {
+        uint8 red_byte = (uint8)((rgba_hex >> 24) & 255);
+        uint8 green_byte = (uint8)((rgba_hex >> 16) & 255);
+        uint8 blue_byte = (uint8)((rgba_hex >> 8) & 255);
+        uint8 alpha_byte = (uint8)(rgba_hex & 255);
+        return new Color(red_byte, green_byte, blue_byte, alpha_byte);
+    }
+
+    public static Color from_hex(int64 rgba_hex) {
         uint8 red_byte = (uint8)((rgba_hex >> 24) & 255);
         uint8 green_byte = (uint8)((rgba_hex >> 16) & 255);
         uint8 blue_byte = (uint8)((rgba_hex >> 8) & 255);
@@ -2247,8 +2291,8 @@ public class Camera3D {
     public Camera3D() {
         this.position = new Vector3();
         this.target = new Vector3();
-        this.up = new Vector3();
-        this.fovy = (float32)0.0;
+        this.up = new Vector3((float32)0.0, (float32)1.0, (float32)0.0);
+        this.fovy = (float32)45.0;
         this.projection = 0;
     }
 
@@ -2257,6 +2301,46 @@ public class Camera3D {
         this.target = init_target;
         this.up = init_up;
         this.fovy = init_fovy;
+        this.projection = init_projection;
+    }
+
+    public Camera3D(Vector3 init_position, Vector3 init_target) {
+        this.position = init_position;
+        this.target = init_target;
+        this.up = new Vector3((float32)0.0, (float32)1.0, (float32)0.0);
+        this.fovy = (float32)45.0;
+        this.projection = 0;
+    }
+
+    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up) {
+        this.position = init_position;
+        this.target = init_target;
+        this.up = init_up;
+        this.fovy = (float32)45.0;
+        this.projection = 0;
+    }
+
+    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, float32 init_fovy) {
+        this.position = init_position;
+        this.target = init_target;
+        this.up = init_up;
+        this.fovy = init_fovy;
+        this.projection = 0;
+    }
+
+    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, float64 init_fovy, int32 init_projection = 0) {
+        this.position = init_position;
+        this.target = init_target;
+        this.up = init_up;
+        this.fovy = (float32)init_fovy;
+        this.projection = init_projection;
+    }
+
+    public Camera3D(Vector3 init_position, Vector3 init_target, Vector3 init_up, int32 init_fovy, int32 init_projection = 0) {
+        this.position = init_position;
+        this.target = init_target;
+        this.up = init_up;
+        this.fovy = (float32)init_fovy;
         this.projection = init_projection;
     }
 }
@@ -2276,7 +2360,7 @@ public class Camera2D {
         this.offset = new Vector2();
         this.target = new Vector2();
         this.rotation = (float32)0.0;
-        this.zoom = (float32)0.0;
+        this.zoom = (float32)1.0;
     }
 
     public Camera2D(Vector2 init_offset, Vector2 init_target, float32 init_rotation, float32 init_zoom) {
@@ -2284,6 +2368,27 @@ public class Camera2D {
         this.target = init_target;
         this.rotation = init_rotation;
         this.zoom = init_zoom;
+    }
+
+    public Camera2D(Vector2 init_offset, Vector2 init_target) {
+        this.offset = init_offset;
+        this.target = init_target;
+        this.rotation = (float32)0.0;
+        this.zoom = (float32)1.0;
+    }
+
+    public Camera2D(Vector2 init_offset, Vector2 init_target, float32 init_rotation) {
+        this.offset = init_offset;
+        this.target = init_target;
+        this.rotation = init_rotation;
+        this.zoom = (float32)1.0;
+    }
+
+    public Camera2D(Vector2 init_offset, Vector2 init_target, float64 init_rotation, float64 init_zoom = 1.0) {
+        this.offset = init_offset;
+        this.target = init_target;
+        this.rotation = (float32)init_rotation;
+        this.zoom = (float32)init_zoom;
     }
 }
 
@@ -2409,14 +2514,26 @@ public class Transform {
 
     public Transform() {
         this.translation = new Vector3();
-        this.rotation = new Quaternion();
-        this.scale = new Vector3();
+        this.rotation = new Quaternion((float32)0.0, (float32)0.0, (float32)0.0, (float32)1.0);
+        this.scale = new Vector3((float32)1.0, (float32)1.0, (float32)1.0);
     }
 
     public Transform(Vector3 init_translation, Quaternion init_rotation, Vector3 init_scale) {
         this.translation = init_translation;
         this.rotation = init_rotation;
         this.scale = init_scale;
+    }
+
+    public Transform(Vector3 init_translation) {
+        this.translation = init_translation;
+        this.rotation = new Quaternion((float32)0.0, (float32)0.0, (float32)0.0, (float32)1.0);
+        this.scale = new Vector3((float32)1.0, (float32)1.0, (float32)1.0);
+    }
+
+    public Transform(Vector3 init_translation, Quaternion init_rotation) {
+        this.translation = init_translation;
+        this.rotation = init_rotation;
+        this.scale = new Vector3((float32)1.0, (float32)1.0, (float32)1.0);
     }
 }
 
@@ -2966,7 +3083,7 @@ public native void RestoreWindow();
 /// Set icon for window (single image, RGBA 32bit)
 public native void SetWindowIcon(Image image);
 /// Set icon for window (multiple images, RGBA 32bit)
-public native void SetWindowIcons(Image images, int32 count);
+public native void SetWindowIcons(Image[] images, int32 count);
 /// Set title for window
 public native void SetWindowTitle(string title);
 /// Set window position on screen
@@ -4640,8 +4757,14 @@ public native void MatrixDecompose(Matrix mat, Vector3 translation, Quaternion r
 // Internal Vector Math Helpers
 // ===========================================================================
 float32 _raylib_sqrt_f32(float32 value) {
+    if (value != value) {
+        return value;
+    }
     if (value <= (float32)0.0) {
         return (float32)0.0;
+    }
+    if (value > (float32)3.4028234e38) {
+        return value;
     }
     float64 scaled_val = (float64)value;
     float64 scale_factor = 1.0;
@@ -4666,10 +4789,12 @@ float32 _raylib_sqrt_f32(float32 value) {
 public class ManagedTexture {
     public Texture2D resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedTexture(Texture2D handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedTexture load(string file_name) {
@@ -4677,7 +4802,7 @@ public class ManagedTexture {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.id != (uint32)0);
+        return !this.is_disposed && this.resource != null && (this.resource.id != (uint32)0);
     }
 
     public Texture2D get() {
@@ -4690,10 +4815,11 @@ public class ManagedTexture {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.id != (uint32)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.id != (uint32)0)) {
             UnloadTexture(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedTexture() {
@@ -4704,10 +4830,12 @@ public class ManagedTexture {
 public class ManagedRenderTexture {
     public RenderTexture2D resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedRenderTexture(RenderTexture2D handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedRenderTexture load(int32 width, int32 height) {
@@ -4715,7 +4843,7 @@ public class ManagedRenderTexture {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.id != (uint32)0);
+        return !this.is_disposed && this.resource != null && (this.resource.id != (uint32)0);
     }
 
     public RenderTexture2D get() {
@@ -4728,10 +4856,11 @@ public class ManagedRenderTexture {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.id != (uint32)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.id != (uint32)0)) {
             UnloadRenderTexture(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedRenderTexture() {
@@ -4742,10 +4871,12 @@ public class ManagedRenderTexture {
 public class ManagedImage {
     public Image resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedImage(Image handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedImage load(string file_name) {
@@ -4753,7 +4884,7 @@ public class ManagedImage {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.data != (uint64)0);
+        return !this.is_disposed && this.resource != null && (this.resource.data != (uint64)0);
     }
 
     public Image get() {
@@ -4766,10 +4897,11 @@ public class ManagedImage {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.data != (uint64)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.data != (uint64)0)) {
             UnloadImage(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedImage() {
@@ -4780,10 +4912,12 @@ public class ManagedImage {
 public class ManagedShader {
     public Shader resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedShader(Shader handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedShader load(string vs_file_name, string fs_file_name) {
@@ -4791,7 +4925,7 @@ public class ManagedShader {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.id != (uint32)0);
+        return !this.is_disposed && this.resource != null && (this.resource.id != (uint32)0);
     }
 
     public Shader get() {
@@ -4804,10 +4938,11 @@ public class ManagedShader {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.id != (uint32)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.id != (uint32)0)) {
             UnloadShader(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedShader() {
@@ -4818,10 +4953,12 @@ public class ManagedShader {
 public class ManagedFont {
     public Font resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedFont(Font handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedFont load(string file_name) {
@@ -4829,7 +4966,7 @@ public class ManagedFont {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.texture != null && this.resource.texture.id != (uint32)0);
+        return !this.is_disposed && this.resource != null && (this.resource.texture != null && this.resource.texture.id != (uint32)0);
     }
 
     public Font get() {
@@ -4842,10 +4979,11 @@ public class ManagedFont {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.texture != null && this.resource.texture.id != (uint32)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.texture != null && this.resource.texture.id != (uint32)0)) {
             UnloadFont(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedFont() {
@@ -4856,10 +4994,12 @@ public class ManagedFont {
 public class ManagedModel {
     public Model resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedModel(Model handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedModel load(string file_name) {
@@ -4867,7 +5007,7 @@ public class ManagedModel {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.meshes != (uint64)0);
+        return !this.is_disposed && this.resource != null && (this.resource.meshes != (uint64)0);
     }
 
     public Model get() {
@@ -4880,10 +5020,11 @@ public class ManagedModel {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.meshes != (uint64)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.meshes != (uint64)0)) {
             UnloadModel(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedModel() {
@@ -4894,10 +5035,12 @@ public class ManagedModel {
 public class ManagedSound {
     public Sound resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedSound(Sound handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedSound load(string file_name) {
@@ -4905,7 +5048,7 @@ public class ManagedSound {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.frameCount != (uint32)0);
+        return !this.is_disposed && this.resource != null && (this.resource.frameCount != (uint32)0);
     }
 
     public Sound get() {
@@ -4918,10 +5061,11 @@ public class ManagedSound {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.frameCount != (uint32)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.frameCount != (uint32)0)) {
             UnloadSound(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedSound() {
@@ -4932,10 +5076,12 @@ public class ManagedSound {
 public class ManagedMusic {
     public Music resource;
     private bool owns_resource;
+    private bool is_disposed;
 
     public ManagedMusic(Music handle) {
         this.resource = handle;
         this.owns_resource = handle != null;
+        this.is_disposed = false;
     }
 
     public static ManagedMusic load(string file_name) {
@@ -4943,7 +5089,7 @@ public class ManagedMusic {
     }
 
     public bool is_valid() {
-        return this.resource != null && (this.resource.frameCount != (uint32)0);
+        return !this.is_disposed && this.resource != null && (this.resource.frameCount != (uint32)0);
     }
 
     public Music get() {
@@ -4956,10 +5102,11 @@ public class ManagedMusic {
     }
 
     public void dispose() {
-        if (this.owns_resource && this.resource != null && (this.resource.frameCount != (uint32)0)) {
+        if (this.owns_resource && !this.is_disposed && this.resource != null && (this.resource.frameCount != (uint32)0)) {
             UnloadMusicStream(this.resource);
         }
         this.owns_resource = false;
+        this.is_disposed = true;
     }
 
     ~ManagedMusic() {

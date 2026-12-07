@@ -34,7 +34,7 @@ pub(crate) fn snapshot_virtual_env_overrides() -> Vec<(String, String)> {
 
 // --- Environment Natives ---
 
-pub unsafe extern "C" fn env_native_get_env(
+pub unsafe extern "C-unwind" fn env_native_get_env(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -62,7 +62,7 @@ pub unsafe extern "C" fn env_native_get_env(
     }
 }
 
-pub unsafe extern "C" fn env_native_set_env(
+pub unsafe extern "C-unwind" fn env_native_set_env(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn env_native_set_env(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn env_native_get_all_env(
+pub unsafe extern "C-unwind" fn env_native_get_all_env(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -97,12 +97,12 @@ pub unsafe extern "C" fn env_native_get_all_env(
         .into_iter()
         .map(|(env_key, env_value)| format!("{env_key}={env_value}"))
         .collect();
-    let combined_env = entries.join("\n");
+    let combined_env = entries.join("\0");
     let allocated_address = unsafe { alloc_solix_chars(vm_context, &combined_env) };
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn env_native_get_args(
+pub unsafe extern "C-unwind" fn env_native_get_args(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -134,7 +134,7 @@ pub unsafe extern "C" fn env_native_get_args(
     SolixCValue::ref_val(array_address)
 }
 
-pub unsafe extern "C" fn env_native_os_name(
+pub unsafe extern "C-unwind" fn env_native_os_name(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -145,18 +145,26 @@ pub unsafe extern "C" fn env_native_os_name(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn env_native_os_version(
+pub unsafe extern "C-unwind" fn env_native_os_version(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
     _out_error: *mut SolixCValue,
 ) -> SolixCValue {
-    let version_info = std::env::consts::ARCH;
-    let allocated_address = unsafe { alloc_solix_chars(vm_context, version_info) };
+    let version_info = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|content| {
+            content
+                .lines()
+                .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+                .map(|val| val.trim_matches('"').to_string())
+        })
+        .unwrap_or_else(|| format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH));
+    let allocated_address = unsafe { alloc_solix_chars(vm_context, &version_info) };
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn env_native_is_windows(
+pub unsafe extern "C-unwind" fn env_native_is_windows(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -165,7 +173,7 @@ pub unsafe extern "C" fn env_native_is_windows(
     SolixCValue::bool_val(cfg!(target_os = "windows"))
 }
 
-pub unsafe extern "C" fn env_native_is_linux(
+pub unsafe extern "C-unwind" fn env_native_is_linux(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -174,7 +182,7 @@ pub unsafe extern "C" fn env_native_is_linux(
     SolixCValue::bool_val(cfg!(target_os = "linux"))
 }
 
-pub unsafe extern "C" fn env_native_is_macos(
+pub unsafe extern "C-unwind" fn env_native_is_macos(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -183,7 +191,7 @@ pub unsafe extern "C" fn env_native_is_macos(
     SolixCValue::bool_val(cfg!(target_os = "macos"))
 }
 
-pub unsafe extern "C" fn env_native_processor_count(
+pub unsafe extern "C-unwind" fn env_native_processor_count(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -195,7 +203,7 @@ pub unsafe extern "C" fn env_native_processor_count(
     SolixCValue::i32_val(core_count)
 }
 
-pub unsafe extern "C" fn env_native_exit(
+pub unsafe extern "C-unwind" fn env_native_exit(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -209,7 +217,7 @@ pub unsafe extern "C" fn env_native_exit(
     std::process::exit(exit_code);
 }
 
-pub unsafe extern "C" fn env_native_pid(
+pub unsafe extern "C-unwind" fn env_native_pid(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -218,7 +226,7 @@ pub unsafe extern "C" fn env_native_pid(
     SolixCValue::i64_val(std::process::id() as i64)
 }
 
-pub unsafe extern "C" fn vm_native_get_metric(
+pub unsafe extern "C-unwind" fn vm_native_get_metric(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -232,7 +240,7 @@ pub unsafe extern "C" fn vm_native_get_metric(
     SolixCValue::i64_val(metric_value as i64)
 }
 
-pub unsafe extern "C" fn vm_native_collect_cycles(
+pub unsafe extern "C-unwind" fn vm_native_collect_cycles(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -242,7 +250,7 @@ pub unsafe extern "C" fn vm_native_collect_cycles(
     SolixCValue::i64_val(collected_count as i64)
 }
 
-pub unsafe extern "C" fn vm_native_set_cycle_threshold(
+pub unsafe extern "C-unwind" fn vm_native_set_cycle_threshold(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -256,7 +264,7 @@ pub unsafe extern "C" fn vm_native_set_cycle_threshold(
     SolixCValue::null()
 }
 
-pub unsafe extern "C" fn env_native_is_slxpac(
+pub unsafe extern "C-unwind" fn env_native_is_slxpac(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -270,7 +278,7 @@ pub unsafe extern "C" fn env_native_is_slxpac(
     SolixCValue::bool_val(is_slxpac)
 }
 
-pub unsafe extern "C" fn env_native_is_slxarc(
+pub unsafe extern "C-unwind" fn env_native_is_slxarc(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -284,7 +292,7 @@ pub unsafe extern "C" fn env_native_is_slxarc(
     SolixCValue::bool_val(is_slxarc)
 }
 
-pub unsafe extern "C" fn env_native_get_container_kind(
+pub unsafe extern "C-unwind" fn env_native_get_container_kind(
     vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -309,7 +317,7 @@ pub unsafe extern "C" fn env_native_get_container_kind(
 
 // --- Process Natives ---
 
-pub unsafe extern "C" fn process_native_start(
+pub unsafe extern "C-unwind" fn process_native_start(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -327,9 +335,15 @@ pub unsafe extern "C" fn process_native_start(
     if arguments_address != 0 && !vm_context.is_null() {
         let args_str = unsafe { read_solix_chars(vm_context, arguments_address) };
         if !args_str.is_empty() {
-            for arg_part in args_str.split('\t') {
-                if !arg_part.is_empty() {
+            if args_str.contains('\0') {
+                for arg_part in args_str.split('\0') {
                     command_runner.arg(arg_part);
+                }
+            } else {
+                for arg_part in args_str.split('\t') {
+                    if !arg_part.is_empty() {
+                        command_runner.arg(arg_part);
+                    }
                 }
             }
         }
@@ -361,7 +375,7 @@ pub unsafe extern "C" fn process_native_start(
     }
 }
 
-pub unsafe extern "C" fn process_native_wait_for_exit(
+pub unsafe extern "C-unwind" fn process_native_wait_for_exit(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -371,33 +385,46 @@ pub unsafe extern "C" fn process_native_wait_for_exit(
         return SolixCValue::i32_val(-1);
     }
     let process_handle = unsafe { (*args.add(0)).as_i64() };
-    let mut process_table_guard = crate::lock_poison_safe(&PROCESS_TABLE);
-    if let Some(entry) = process_table_guard.get_mut(&process_handle) {
-        if let Some(child) = entry.child_process.take() {
-            let output_result = child.wait_with_output();
-            if let Ok(process_output) = output_result {
-                let exit_code =
-                    process_output
-                        .status
-                        .code()
-                        .unwrap_or(if process_output.status.success() {
-                            0
-                        } else {
-                            1
-                        });
-                entry.exit_status = Some(exit_code);
-                entry.standard_output = String::from_utf8_lossy(&process_output.stdout).to_string();
-                entry.standard_error = String::from_utf8_lossy(&process_output.stderr).to_string();
-                return SolixCValue::i32_val(exit_code);
+    let taken_child = {
+        let mut process_table_guard = crate::lock_poison_safe(&PROCESS_TABLE);
+        if let Some(entry) = process_table_guard.get_mut(&process_handle) {
+            if let Some(child) = entry.child_process.take() {
+                Some(child)
+            } else if let Some(cached_status) = entry.exit_status {
+                return SolixCValue::i32_val(cached_status);
+            } else {
+                None
             }
-        } else if let Some(cached_status) = entry.exit_status {
-            return SolixCValue::i32_val(cached_status);
+        } else {
+            None
+        }
+    };
+    if let Some(child) = taken_child {
+        if let Ok(process_output) = child.wait_with_output() {
+            let exit_code =
+                process_output
+                    .status
+                    .code()
+                    .unwrap_or(if process_output.status.success() {
+                        0
+                    } else {
+                        1
+                    });
+            let stdout_str = String::from_utf8_lossy(&process_output.stdout).to_string();
+            let stderr_str = String::from_utf8_lossy(&process_output.stderr).to_string();
+            let mut process_table_guard = crate::lock_poison_safe(&PROCESS_TABLE);
+            if let Some(entry) = process_table_guard.get_mut(&process_handle) {
+                entry.exit_status = Some(exit_code);
+                entry.standard_output = stdout_str;
+                entry.standard_error = stderr_str;
+            }
+            return SolixCValue::i32_val(exit_code);
         }
     }
     SolixCValue::i32_val(-1)
 }
 
-pub unsafe extern "C" fn process_native_get_stdout(
+pub unsafe extern "C-unwind" fn process_native_get_stdout(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -416,7 +443,7 @@ pub unsafe extern "C" fn process_native_get_stdout(
     }
 }
 
-pub unsafe extern "C" fn process_native_get_stderr(
+pub unsafe extern "C-unwind" fn process_native_get_stderr(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -435,7 +462,7 @@ pub unsafe extern "C" fn process_native_get_stderr(
     }
 }
 
-pub unsafe extern "C" fn process_native_kill(
+pub unsafe extern "C-unwind" fn process_native_kill(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -445,13 +472,16 @@ pub unsafe extern "C" fn process_native_kill(
         return SolixCValue::bool_val(false);
     }
     let process_handle = unsafe { (*args.add(0)).as_i64() };
-    let mut process_table_guard = crate::lock_poison_safe(&PROCESS_TABLE);
-    if let Some(entry) = process_table_guard.get_mut(&process_handle) {
-        if let Some(mut child) = entry.child_process.take() {
-            let kill_success = child.kill().is_ok();
-            let _ = child.wait();
-            return SolixCValue::bool_val(kill_success);
-        }
+    let taken_child = {
+        let mut process_table_guard = crate::lock_poison_safe(&PROCESS_TABLE);
+        process_table_guard
+            .remove(&process_handle)
+            .and_then(|mut entry| entry.child_process.take())
+    };
+    if let Some(mut child) = taken_child {
+        let kill_success = child.kill().is_ok();
+        let _ = child.wait();
+        return SolixCValue::bool_val(kill_success);
     }
     SolixCValue::bool_val(false)
 }

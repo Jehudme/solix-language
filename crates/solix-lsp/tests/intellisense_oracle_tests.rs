@@ -849,7 +849,7 @@ async fn oracle_03_lsp_solix_build_diagnostics_parity_and_live_dependents() {
                 "    public override int32 compute_score() {\n        int32 pin = this.secret_circle_code();\n        if (pin < 0) {\n            return 0;\n        }\n        return this.radius * 2;\n    }",
                 "",
             ),
-            "E0206",
+            "E0265",
         ),
         (
             "wrong_ctor_args",

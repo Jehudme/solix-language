@@ -562,11 +562,11 @@ fn test_dap_protocol_conditional_hit_logpoints_and_pause() {
         .filter_map(|msg| msg["body"]["output"].as_str().map(str::to_string))
         .collect();
     assert!(
-        outputs.iter().any(|text| text.contains("log_iter=I32(0)")),
+        outputs.iter().any(|text| text.contains("log_iter=0")),
         "expected logpoint output for index=0, got: {outputs:?}"
     );
     assert!(
-        outputs.iter().any(|text| text.contains("log_iter=I32(2)")),
+        outputs.iter().any(|text| text.contains("log_iter=2")),
         "expected logpoint output for index=2, got: {outputs:?}"
     );
 

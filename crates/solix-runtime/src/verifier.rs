@@ -86,6 +86,24 @@ pub fn verify_program_with_classes(
     let class_index = ClassVerificationIndex::from_classes(all_classes);
     for (global_function_index, func) in all_functions.iter().enumerate() {
         let register_count = func.num_registers;
+        if usize::from(func.param_count) > usize::from(register_count) {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "AOT verifier failed in function '{}': param_count ({}) exceeds allocated register count ({register_count})",
+                    func.symbol, func.param_count
+                ),
+            });
+        }
+        for &ref_reg in &func.reference_registers {
+            if ref_reg >= register_count {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "AOT verifier failed in function '{}': reference register r{ref_reg} exceeds allocated register count ({register_count})",
+                        func.symbol
+                    ),
+                });
+            }
+        }
         let instruction_count = func.instructions.len();
 
         let owning_binary_pool_len = loaded_binaries
@@ -203,6 +221,22 @@ fn verify_instruction(
         }
     };
 
+    let check_reg_window = |base: u16, count: u16, window_name: &str| -> Result<(), RuntimeError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let limit = usize::from(base) + usize::from(count);
+        if limit > usize::from(register_count) {
+            Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: {window_name} [{base}..{limit}] exceeds allocated register count {register_count}"
+                ),
+            })
+        } else {
+            Ok(())
+        }
+    };
+
     let check_branch_target = |instruction_offset: i32| -> Result<(), RuntimeError> {
         let target_signed = i32::try_from(instruction_index)
             .ok()
@@ -242,7 +276,19 @@ fn verify_instruction(
             check_reg(instruction.dst(), "dst")?;
         }
 
-        OpCode::LoadConst | OpCode::LoadF64 => {
+        OpCode::LoadF64 => {
+            check_reg(instruction.dst(), "dst")?;
+            let pool_index = instruction.imm32() as usize;
+            if pool_index >= constant_pool_len {
+                return Err(RuntimeError::BinaryLoadError {
+                    reason: format!(
+                        "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: float constant pool index {pool_index} exceeds constant pool size {constant_pool_len}"
+                    ),
+                });
+            }
+        }
+
+        OpCode::LoadConst => {
             check_reg(instruction.dst(), "dst")?;
             let pool_index = instruction.imm32() as usize;
             if pool_index >= constant_pool_len {
@@ -350,18 +396,11 @@ fn verify_instruction(
                     ),
                 });
             }
-            let argument_count = instruction.arg_count() as u16;
-            if argument_count > 0 {
-                let argument_base = instruction.arg_base();
-                let argument_limit = argument_base.saturating_add(argument_count);
-                if argument_limit > register_count {
-                    return Err(RuntimeError::BinaryLoadError {
-                        reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: call argument window [{argument_base}..{argument_limit}] exceeds allocated register count {register_count}"
-                        ),
-                    });
-                }
-            }
+            check_reg_window(
+                instruction.arg_base(),
+                u16::from(instruction.arg_count()),
+                "call argument window",
+            )?;
         }
 
         OpCode::CallNativeDirect => {
@@ -374,18 +413,11 @@ fn verify_instruction(
                     ),
                 });
             }
-            let argument_count = instruction.arg_count() as u16;
-            if argument_count > 0 {
-                let argument_base = instruction.arg_base();
-                let argument_limit = argument_base.saturating_add(argument_count);
-                if argument_limit > register_count {
-                    return Err(RuntimeError::BinaryLoadError {
-                        reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: call argument window [{argument_base}..{argument_limit}] exceeds allocated register count {register_count}"
-                        ),
-                    });
-                }
-            }
+            check_reg_window(
+                instruction.arg_base(),
+                u16::from(instruction.arg_count()),
+                "call argument window",
+            )?;
         }
 
         OpCode::CallSymbol | OpCode::CallExtern => {
@@ -398,53 +430,41 @@ fn verify_instruction(
                     ),
                 });
             }
-            let argument_count = instruction.arg_count() as u16;
-            if argument_count > 0 {
-                let argument_base = instruction.arg_base();
-                let argument_limit = argument_base.saturating_add(argument_count);
-                if argument_limit > register_count {
-                    return Err(RuntimeError::BinaryLoadError {
-                        reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: call argument window [{argument_base}..{argument_limit}] exceeds allocated register count {register_count}"
-                        ),
-                    });
-                }
-            }
+            check_reg_window(
+                instruction.arg_base(),
+                u16::from(instruction.arg_count()),
+                "call argument window",
+            )?;
         }
 
         OpCode::CallCallable => {
             check_reg(instruction.call_dst(), "call_dst")?;
             check_reg(instruction.call_target(), "callee_reg")?;
-            let argument_count = instruction.arg_count() as u16;
-            if argument_count > 0 {
-                let argument_base = instruction.arg_base();
-                let argument_limit = argument_base.saturating_add(argument_count);
-                if argument_limit > register_count {
-                    return Err(RuntimeError::BinaryLoadError {
-                        reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: call argument window [{argument_base}..{argument_limit}] exceeds allocated register count {register_count}"
-                        ),
-                    });
-                }
-            }
+            check_reg_window(
+                instruction.arg_base(),
+                u16::from(instruction.arg_count()),
+                "call argument window",
+            )?;
         }
 
         OpCode::CallVirtual | OpCode::CallInterface | OpCode::CallVirtualDirect => {
             check_reg(instruction.call_dst(), "call_dst")?;
             check_reg(instruction.arg_base(), "receiver_reg")?;
-            let argument_count = instruction.arg_count() as u16;
-            if argument_count > 0 {
-                let argument_base = instruction.arg_base();
-                let argument_limit = argument_base.saturating_add(argument_count);
-                if argument_limit > register_count {
+            check_reg_window(
+                instruction.arg_base(),
+                u16::from(instruction.arg_count()),
+                "call argument window",
+            )?;
+            if opcode == OpCode::CallVirtualDirect {
+                let target_id = instruction.call_target() as usize;
+                if target_id >= total_functions {
                     return Err(RuntimeError::BinaryLoadError {
                         reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: call argument window [{argument_base}..{argument_limit}] exceeds allocated register count {register_count}"
+                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: CallVirtualDirect target function ID {target_id} exceeds total function count {total_functions}"
                         ),
                     });
                 }
-            }
-            if class_index.has_class_metadata {
+            } else if class_index.has_class_metadata {
                 if opcode == OpCode::CallInterface {
                     let target = instruction.call_target();
                     let iface_id = (target >> 8) as u32;
@@ -629,33 +649,19 @@ fn verify_instruction(
                     ),
                 });
             }
-            let capture_count = instruction.arg_count() as u16;
-            if capture_count > 0 {
-                let capture_base = instruction.arg_base();
-                let capture_limit = capture_base.saturating_add(capture_count);
-                if capture_limit > register_count {
-                    return Err(RuntimeError::BinaryLoadError {
-                        reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: closure capture window [{capture_base}..{capture_limit}] exceeds allocated register count {register_count}"
-                        ),
-                    });
-                }
-            }
+            check_reg_window(
+                instruction.arg_base(),
+                u16::from(instruction.arg_count()),
+                "closure capture window",
+            )?;
         }
 
         OpCode::UnpackCaptures => {
-            let capture_count = instruction.arg_count() as u16;
-            if capture_count > 0 {
-                let capture_base = instruction.arg_base();
-                let capture_limit = capture_base.saturating_add(capture_count);
-                if capture_limit > register_count {
-                    return Err(RuntimeError::BinaryLoadError {
-                        reason: format!(
-                            "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: unpack capture window [{capture_base}..{capture_limit}] exceeds allocated register count {register_count}"
-                        ),
-                    });
-                }
-            }
+            check_reg_window(
+                instruction.arg_base(),
+                u16::from(instruction.arg_count()),
+                "unpack capture window",
+            )?;
         }
 
         OpCode::Instanceof | OpCode::CastCheck => {
@@ -721,10 +727,10 @@ fn verify_instruction(
             if (loop_flags & 0x80) != 0 {
                 let step_reg = (loop_flags & 0x1F) as u16;
                 check_reg(step_reg, "step_reg")?;
-            } else if (loop_flags & 0x0F) != 0 {
+            } else if (loop_flags & 0x1F) != 0 {
                 return Err(RuntimeError::BinaryLoadError {
                     reason: format!(
-                        "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: invalid ForLoopI32 reserved flags 0x{loop_flags:02X}"
+                        "AOT verifier failed in function '{function_symbol}' at PC {instruction_index}: invalid ForLoopI32 reserved/internal flags 0x{loop_flags:02X}"
                     ),
                 });
             }

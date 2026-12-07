@@ -78,7 +78,7 @@ public class Process {
         int32 argument_index = 0;
         while (argument_index < this.argument_list.size()) {
             if (argument_index > 0) {
-                arguments_builder.append_char('\t');
+                arguments_builder.append_char('\0');
             }
             String single_argument = this.argument_list.get(argument_index);
             if (single_argument != null && single_argument.data != null) {

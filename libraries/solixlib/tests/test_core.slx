@@ -99,6 +99,15 @@ public class TestCore {
         if (!blank_s.is_blank() || blank_s.trim().length() != 0 || blank_s.trim_start().length() != 0 || blank_s.trim_end().length() != 0) {
             return false;
         }
+        if (!String::format("Hi {}!", 42).equals(new String("Hi 42!"))) {
+            return false;
+        }
+        if (hw.index_of('e', -1) != 1) {
+            return false;
+        }
+        if (!(new String("café")).reverse().equals(new String("éfac"))) {
+            return false;
+        }
 
         String sample = new String("  Alpha Beta Alpha  ");
         if (sample.char_at(2) != 'A' || !sample.substring(2).starts_with("Alpha") || !sample.substring(2, 5).equals(new String("Alpha"))) {
@@ -334,6 +343,12 @@ public class TestCore {
             return false;
         }
         if (Primitives::to_upper_case('a') != 'A' || Primitives::to_lower_case('A') != 'a') {
+            return false;
+        }
+        if (Primitives::hash_any<string>("abc") != Primitives::hash_any<string>("abc")) {
+            return false;
+        }
+        if ((new Optional<String>(null)).is_present()) {
             return false;
         }
         return true;

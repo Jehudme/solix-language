@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`ffi/c/include/solix_ffi.h`](../../../../ffi/c/include/solix_ffi.h), [`ffi/c/CMakeLists.txt`](../../../../ffi/c/CMakeLists.txt), [`crates/solix-runtime/src/native/ffi.rs`](../../../../crates/solix-runtime/src/native/ffi.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-05` |
 
 ## Summary
 
@@ -56,7 +56,7 @@ uint64_t wide_value  = solix_vm_read_field_u64_by_offset(ctx, obj_addr, 16U); /*
 solix_vm_write_field_u64_by_index(ctx, obj_addr, 10U, wide_value);            /* 0-based index, no threshold guess */
 ```
 
-For runtime diagnostics, ARC cycle tuning, and exception propagation, `solix_ffi.h` exposes `solix_vm_get_metric(ctx, metric_id)` (evaluating VM metrics `0..=55`), `solix_vm_collect_cycles(ctx)` (triggering synchronous Bacon & Rajan cycle collection and returning reclaimed count), `solix_vm_set_cycle_threshold(ctx, threshold)` (clamped to `>= 1`), and `solix_vm_set_error(raw_vm_context, out_error, message)` (allocating a guest error string into `*out_error`, or falling back to `solix_cvalue_bool(false)` if heap allocation or context validation fails).
+For runtime diagnostics, ARC cycle tuning, and exception propagation, `solix_ffi.h` exposes `solix_vm_get_metric(ctx, metric_id)` (evaluating VM metrics `0..=55`), `solix_vm_collect_cycles(ctx)` (triggering synchronous Bacon & Rajan cycle collection and returning reclaimed count), `solix_vm_set_cycle_threshold(ctx, threshold)` (clamped to `>= 1`), and `solix_vm_set_error(raw_vm_context, out_error, message)` (retaining/allocating a guest error string into `*out_error` with automatic host-side release on unwind, or falling back to `solix_cvalue_bool(false)` if heap allocation or context validation fails).
 
 ## End-to-End C11 Plugin & CMake Example
 

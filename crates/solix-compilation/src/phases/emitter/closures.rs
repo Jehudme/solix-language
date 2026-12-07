@@ -359,12 +359,132 @@ fn collect_identifiers_block(
     visited: &mut HashSet<String>,
 ) {
     for stmt in &block.statements {
-        match stmt {
-            Statement::VariableDeclaration(var_decl) => {
-                if let Some(init) = &var_decl.initializer {
+        collect_identifiers_stmt(
+            stmt,
+            local_scope,
+            outer_allocator,
+            sources,
+            captured,
+            visited,
+        );
+    }
+}
+
+fn collect_identifiers_stmt(
+    stmt: &Statement,
+    local_scope: &mut HashSet<String>,
+    outer_allocator: &RegisterAllocator,
+    sources: Option<&[String]>,
+    captured: &mut Vec<String>,
+    visited: &mut HashSet<String>,
+) {
+    match stmt {
+        Statement::VariableDeclaration(var_decl) => {
+            if let Some(init) = &var_decl.initializer {
+                collect_identifiers_expr(
+                    init,
+                    local_scope,
+                    outer_allocator,
+                    sources,
+                    captured,
+                    visited,
+                );
+            }
+            if let Some(srcs) = sources {
+                let id = var_decl.name_span.id as usize;
+                if id < srcs.len() {
+                    let name = &srcs[id]
+                        [var_decl.name_span.start as usize..var_decl.name_span.end as usize];
+                    local_scope.insert(name.to_string());
+                }
+            }
+        }
+        Statement::Expression(es) => {
+            collect_identifiers_expr(
+                &es.expression,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+        }
+        Statement::If(if_stmt) => {
+            collect_identifiers_expr(
+                &if_stmt.condition,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+            let mut then_scope = local_scope.clone();
+            collect_identifiers_stmt(
+                if_stmt.then_branch.as_ref(),
+                &mut then_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+            if let Some(else_branch) = if_stmt.else_branch.as_deref() {
+                let mut else_scope = local_scope.clone();
+                collect_identifiers_stmt(
+                    else_branch,
+                    &mut else_scope,
+                    outer_allocator,
+                    sources,
+                    captured,
+                    visited,
+                );
+            }
+        }
+        Statement::While(while_stmt) => {
+            collect_identifiers_expr(
+                &while_stmt.condition,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+            let mut body_scope = local_scope.clone();
+            collect_identifiers_stmt(
+                while_stmt.body.as_ref(),
+                &mut body_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+        }
+        Statement::DoWhile(do_while) => {
+            collect_identifiers_expr(
+                &do_while.condition,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+            let mut body_scope = local_scope.clone();
+            collect_identifiers_stmt(
+                do_while.body.as_ref(),
+                &mut body_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+        }
+        Statement::For(for_stmt) => {
+            let mut for_scope = local_scope.clone();
+            if let Some(Statement::VariableDeclaration(var_decl)) = for_stmt.initializer.as_deref()
+            {
+                if let Some(ie) = &var_decl.initializer {
                     collect_identifiers_expr(
-                        init,
-                        local_scope,
+                        ie,
+                        &for_scope,
                         outer_allocator,
                         sources,
                         captured,
@@ -376,184 +496,188 @@ fn collect_identifiers_block(
                     if id < srcs.len() {
                         let name = &srcs[id]
                             [var_decl.name_span.start as usize..var_decl.name_span.end as usize];
-                        local_scope.insert(name.to_string());
+                        for_scope.insert(name.to_string());
                     }
                 }
             }
-            Statement::Expression(es) => {
+            if let Some(cond) = &for_stmt.condition {
                 collect_identifiers_expr(
-                    &es.expression,
-                    local_scope,
+                    cond,
+                    &for_scope,
                     outer_allocator,
                     sources,
                     captured,
                     visited,
                 );
             }
-            Statement::If(if_stmt) => {
+            if let Some(upd) = &for_stmt.update {
                 collect_identifiers_expr(
-                    &if_stmt.condition,
-                    local_scope,
-                    outer_allocator,
-                    sources,
-                    captured,
-                    visited,
-                );
-                if let Statement::Block(then_block) = if_stmt.then_branch.as_ref() {
-                    let mut then_scope = local_scope.clone();
-                    collect_identifiers_block(
-                        then_block,
-                        &mut then_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-                if let Some(Statement::Block(else_block)) = if_stmt.else_branch.as_deref() {
-                    let mut else_scope = local_scope.clone();
-                    collect_identifiers_block(
-                        else_block,
-                        &mut else_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-            }
-            Statement::While(while_stmt) => {
-                collect_identifiers_expr(
-                    &while_stmt.condition,
-                    local_scope,
-                    outer_allocator,
-                    sources,
-                    captured,
-                    visited,
-                );
-                if let Statement::Block(body_block) = while_stmt.body.as_ref() {
-                    let mut body_scope = local_scope.clone();
-                    collect_identifiers_block(
-                        body_block,
-                        &mut body_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-            }
-            Statement::DoWhile(do_while) => {
-                collect_identifiers_expr(
-                    &do_while.condition,
-                    local_scope,
-                    outer_allocator,
-                    sources,
-                    captured,
-                    visited,
-                );
-                if let Statement::Block(body_block) = do_while.body.as_ref() {
-                    let mut body_scope = local_scope.clone();
-                    collect_identifiers_block(
-                        body_block,
-                        &mut body_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-            }
-            Statement::For(for_stmt) => {
-                let mut for_scope = local_scope.clone();
-                if let Some(Statement::VariableDeclaration(var_decl)) =
-                    for_stmt.initializer.as_deref()
-                {
-                    if let Some(ie) = &var_decl.initializer {
-                        collect_identifiers_expr(
-                            ie,
-                            &for_scope,
-                            outer_allocator,
-                            sources,
-                            captured,
-                            visited,
-                        );
-                    }
-                    if let Some(srcs) = sources {
-                        let id = var_decl.name_span.id as usize;
-                        if id < srcs.len() {
-                            let name = &srcs[id][var_decl.name_span.start as usize
-                                ..var_decl.name_span.end as usize];
-                            for_scope.insert(name.to_string());
-                        }
-                    }
-                }
-                if let Some(cond) = &for_stmt.condition {
-                    collect_identifiers_expr(
-                        cond,
-                        &for_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-                if let Some(upd) = &for_stmt.update {
-                    collect_identifiers_expr(
-                        upd,
-                        &for_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-                if let Statement::Block(body_block) = for_stmt.body.as_ref() {
-                    collect_identifiers_block(
-                        body_block,
-                        &mut for_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-            }
-            Statement::Return(ret) => {
-                if let Some(val) = &ret.value {
-                    collect_identifiers_expr(
-                        val,
-                        local_scope,
-                        outer_allocator,
-                        sources,
-                        captured,
-                        visited,
-                    );
-                }
-            }
-            Statement::Throw(throw_stmt) => {
-                collect_identifiers_expr(
-                    &throw_stmt.expression,
-                    local_scope,
+                    upd,
+                    &for_scope,
                     outer_allocator,
                     sources,
                     captured,
                     visited,
                 );
             }
-            Statement::Block(inner_block) => {
-                let mut inner_scope = local_scope.clone();
-                collect_identifiers_block(
-                    inner_block,
-                    &mut inner_scope,
-                    outer_allocator,
-                    sources,
-                    captured,
-                    visited,
-                );
-            }
-            _ => {}
+            collect_identifiers_stmt(
+                for_stmt.body.as_ref(),
+                &mut for_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
         }
+        Statement::Return(ret) => {
+            if let Some(val) = &ret.value {
+                collect_identifiers_expr(
+                    val,
+                    local_scope,
+                    outer_allocator,
+                    sources,
+                    captured,
+                    visited,
+                );
+            }
+        }
+        Statement::Throw(throw_stmt) => {
+            collect_identifiers_expr(
+                &throw_stmt.expression,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+        }
+        Statement::Assert(assert_stmt) => {
+            collect_identifiers_expr(
+                &assert_stmt.condition,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+            if let Some(msg) = &assert_stmt.message {
+                collect_identifiers_expr(
+                    msg,
+                    local_scope,
+                    outer_allocator,
+                    sources,
+                    captured,
+                    visited,
+                );
+            }
+        }
+        Statement::Exit(exit_stmt) => {
+            collect_identifiers_expr(
+                &exit_stmt.code,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+        }
+        Statement::Try(try_stmt) => {
+            let mut try_scope = local_scope.clone();
+            collect_identifiers_block(
+                &try_stmt.try_block,
+                &mut try_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+            for clause in &try_stmt.catch_clauses {
+                let mut catch_scope = local_scope.clone();
+                if let Some(srcs) = sources {
+                    let id = clause.variable_name.id as usize;
+                    if id < srcs.len() {
+                        let name = &srcs[id][clause.variable_name.start as usize
+                            ..clause.variable_name.end as usize];
+                        catch_scope.insert(name.to_string());
+                    }
+                }
+                collect_identifiers_block(
+                    &clause.block,
+                    &mut catch_scope,
+                    outer_allocator,
+                    sources,
+                    captured,
+                    visited,
+                );
+            }
+            if let Some(finally_block) = &try_stmt.finally_block {
+                let mut finally_scope = local_scope.clone();
+                collect_identifiers_block(
+                    finally_block,
+                    &mut finally_scope,
+                    outer_allocator,
+                    sources,
+                    captured,
+                    visited,
+                );
+            }
+        }
+        Statement::Switch(switch_stmt) => {
+            collect_identifiers_expr(
+                &switch_stmt.discriminant,
+                local_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+            for clause in &switch_stmt.cases {
+                collect_identifiers_expr(
+                    &clause.case_value,
+                    local_scope,
+                    outer_allocator,
+                    sources,
+                    captured,
+                    visited,
+                );
+                let mut case_scope = local_scope.clone();
+                for case_stmt in &clause.statements {
+                    collect_identifiers_stmt(
+                        case_stmt,
+                        &mut case_scope,
+                        outer_allocator,
+                        sources,
+                        captured,
+                        visited,
+                    );
+                }
+            }
+            if let Some(default_stmts) = &switch_stmt.default_case {
+                let mut default_scope = local_scope.clone();
+                for default_stmt in default_stmts {
+                    collect_identifiers_stmt(
+                        default_stmt,
+                        &mut default_scope,
+                        outer_allocator,
+                        sources,
+                        captured,
+                        visited,
+                    );
+                }
+            }
+        }
+        Statement::Block(inner_block) => {
+            let mut inner_scope = local_scope.clone();
+            collect_identifiers_block(
+                inner_block,
+                &mut inner_scope,
+                outer_allocator,
+                sources,
+                captured,
+                visited,
+            );
+        }
+        _ => {}
     }
 }
 
@@ -735,6 +859,14 @@ pub fn synthesize_lambda_function_with_context(
             match body {
                 LambdaBody::Expression(expr) => {
                     let r_res = emitter.emit_expression(expr, None)?;
+                    if emitter.query_type(expr.span()).is_reference_type()
+                        && emitter.is_borrowed_reference(expr)
+                    {
+                        emitter.emit_instruction(
+                            Instruction::format_a(OpCode::IncRef, 0, r_res, 0, 0),
+                            Some(expr.span()),
+                        );
+                    }
                     emitter.emit_instruction(
                         Instruction::format_a(OpCode::ReturnValue, 0, r_res, 0, 0),
                         Some(expr.span()),
@@ -751,6 +883,7 @@ pub fn synthesize_lambda_function_with_context(
                         .and_then(|inst| inst.opcode(0).ok())
                         .is_some_and(|op| matches!(op, OpCode::Return | OpCode::ReturnValue));
                     if !has_terminator {
+                        emitter.emit_return_arc_cleanup(None);
                         emitter.emit_instruction(
                             Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
                             Some(block.span),

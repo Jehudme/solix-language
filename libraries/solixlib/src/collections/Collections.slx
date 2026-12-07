@@ -1,5 +1,6 @@
 package solix.collections;
 
+import solix.core.IComparable;
 import solix.core.IEquatable;
 import solix.core.IStringable;
 import solix.core.String;
@@ -20,6 +21,31 @@ public class Collections {
             return ((IEquatable<T>)first_item).equals(second_item);
         }
         return false;
+    }
+
+    public static int32 compare_values<T>(T first_item, T second_item) {
+        if (first_item == second_item) {
+            return 0;
+        }
+        if (first_item == null) {
+            return -1;
+        }
+        if (second_item == null) {
+            return 1;
+        }
+        if (first_item instanceof String && second_item instanceof String) {
+            return ((String)first_item).compare_to((String)second_item);
+        }
+        if (first_item instanceof IComparable) {
+            return ((IComparable<T>)first_item).compare_to(second_item);
+        }
+        if (first_item < second_item) {
+            return -1;
+        }
+        if (first_item > second_item) {
+            return 1;
+        }
+        return 0;
     }
 
     public static String to_string<T>(IIterable<T> collection) {

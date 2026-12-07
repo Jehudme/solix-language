@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 // --- String Natives ---
 
-pub unsafe extern "C" fn string_native_to_utf8_bytes(
+pub unsafe extern "C-unwind" fn string_native_to_utf8_bytes(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -24,7 +24,7 @@ pub unsafe extern "C" fn string_native_to_utf8_bytes(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn string_native_from_utf8_bytes(
+pub unsafe extern "C-unwind" fn string_native_from_utf8_bytes(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -40,7 +40,7 @@ pub unsafe extern "C" fn string_native_from_utf8_bytes(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn string_native_from_int(
+pub unsafe extern "C-unwind" fn string_native_from_int(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -55,7 +55,7 @@ pub unsafe extern "C" fn string_native_from_int(
     SolixCValue::ref_val(address)
 }
 
-pub unsafe extern "C" fn string_native_from_double(
+pub unsafe extern "C-unwind" fn string_native_from_double(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -80,7 +80,7 @@ pub unsafe extern "C" fn string_native_from_double(
     SolixCValue::ref_val(address)
 }
 
-pub unsafe extern "C" fn string_native_from_bool(
+pub unsafe extern "C-unwind" fn string_native_from_bool(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -95,7 +95,7 @@ pub unsafe extern "C" fn string_native_from_bool(
     SolixCValue::ref_val(address)
 }
 
-pub unsafe extern "C" fn string_native_try_parse_int(
+pub unsafe extern "C-unwind" fn string_native_try_parse_int(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -116,7 +116,7 @@ pub unsafe extern "C" fn string_native_try_parse_int(
     }
 }
 
-pub unsafe extern "C" fn string_native_try_parse_double(
+pub unsafe extern "C-unwind" fn string_native_try_parse_double(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -137,7 +137,7 @@ pub unsafe extern "C" fn string_native_try_parse_double(
     }
 }
 
-pub unsafe extern "C" fn string_native_to_lower(
+pub unsafe extern "C-unwind" fn string_native_to_lower(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn string_native_to_lower(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn string_native_to_upper(
+pub unsafe extern "C-unwind" fn string_native_to_upper(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn string_native_to_upper(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn string_native_replace(
+pub unsafe extern "C-unwind" fn string_native_replace(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -196,7 +196,7 @@ pub unsafe extern "C" fn string_native_replace(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn string_native_chars_to_string(
+pub unsafe extern "C-unwind" fn string_native_chars_to_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -211,7 +211,7 @@ pub unsafe extern "C" fn string_native_chars_to_string(
     SolixCValue::ref_val(allocated)
 }
 
-pub unsafe extern "C" fn string_native_string_to_chars(
+pub unsafe extern "C-unwind" fn string_native_string_to_chars(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn string_native_string_to_chars(
     SolixCValue::ref_val(allocated)
 }
 
-pub unsafe extern "C" fn string_native_index_of(
+pub unsafe extern "C-unwind" fn string_native_index_of(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -246,20 +246,30 @@ pub unsafe extern "C" fn string_native_index_of(
     let haystack = unsafe { read_solix_chars(vm_context, haystack_address) };
     let needle = unsafe { read_solix_chars(vm_context, needle_address) };
 
-    if start_index >= haystack.len() {
-        if needle.is_empty() && start_index == haystack.len() {
+    let char_len = haystack.chars().count();
+    if start_index >= char_len {
+        if needle.is_empty() && start_index == char_len {
             return SolixCValue::i64_val(start_index as i64);
         }
         return SolixCValue::i64_val(-1);
     }
 
-    match haystack[start_index..].find(&needle) {
-        Some(relative_position) => SolixCValue::i64_val((start_index + relative_position) as i64),
+    let Some((byte_start, _)) = haystack.char_indices().nth(start_index) else {
+        return SolixCValue::i64_val(-1);
+    };
+
+    match haystack[byte_start..].find(&needle) {
+        Some(relative_byte_pos) => {
+            let matched_chars = haystack[byte_start..byte_start + relative_byte_pos]
+                .chars()
+                .count();
+            SolixCValue::i64_val((start_index + matched_chars) as i64)
+        }
         None => SolixCValue::i64_val(-1),
     }
 }
 
-pub unsafe extern "C" fn string_native_last_index_of(
+pub unsafe extern "C-unwind" fn string_native_last_index_of(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -275,14 +285,16 @@ pub unsafe extern "C" fn string_native_last_index_of(
     let needle = unsafe { read_solix_chars(vm_context, needle_address) };
 
     match haystack.rfind(&needle) {
-        Some(position) => SolixCValue::i64_val(position as i64),
+        Some(byte_position) => {
+            SolixCValue::i64_val(haystack[..byte_position].chars().count() as i64)
+        }
         None => SolixCValue::i64_val(-1),
     }
 }
 
 // --- Primitive Natives ---
 
-pub unsafe extern "C" fn double_native_min_value(
+pub unsafe extern "C-unwind" fn double_native_min_value(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -291,7 +303,7 @@ pub unsafe extern "C" fn double_native_min_value(
     SolixCValue::f64_val(f64::MIN_POSITIVE)
 }
 
-pub unsafe extern "C" fn double_native_max_value(
+pub unsafe extern "C-unwind" fn double_native_max_value(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -300,7 +312,7 @@ pub unsafe extern "C" fn double_native_max_value(
     SolixCValue::f64_val(f64::MAX)
 }
 
-pub unsafe extern "C" fn double_native_nan(
+pub unsafe extern "C-unwind" fn double_native_nan(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -309,7 +321,7 @@ pub unsafe extern "C" fn double_native_nan(
     SolixCValue::f64_val(f64::NAN)
 }
 
-pub unsafe extern "C" fn double_native_pos_inf(
+pub unsafe extern "C-unwind" fn double_native_pos_inf(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -318,7 +330,7 @@ pub unsafe extern "C" fn double_native_pos_inf(
     SolixCValue::f64_val(f64::INFINITY)
 }
 
-pub unsafe extern "C" fn double_native_neg_inf(
+pub unsafe extern "C-unwind" fn double_native_neg_inf(
     _vm_context: *mut c_void,
     _args: *const SolixCValue,
     _arg_count: u32,
@@ -327,7 +339,7 @@ pub unsafe extern "C" fn double_native_neg_inf(
     SolixCValue::f64_val(f64::NEG_INFINITY)
 }
 
-pub unsafe extern "C" fn double_native_is_nan(
+pub unsafe extern "C-unwind" fn double_native_is_nan(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -340,7 +352,7 @@ pub unsafe extern "C" fn double_native_is_nan(
     SolixCValue::bool_val(value.is_nan())
 }
 
-pub unsafe extern "C" fn double_native_is_infinite(
+pub unsafe extern "C-unwind" fn double_native_is_infinite(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -353,7 +365,7 @@ pub unsafe extern "C" fn double_native_is_infinite(
     SolixCValue::bool_val(value.is_infinite())
 }
 
-pub unsafe extern "C" fn int_native_clz(
+pub unsafe extern "C-unwind" fn int_native_clz(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -366,7 +378,7 @@ pub unsafe extern "C" fn int_native_clz(
     SolixCValue::i32_val(value.leading_zeros() as i32)
 }
 
-pub unsafe extern "C" fn int_native_ctz(
+pub unsafe extern "C-unwind" fn int_native_ctz(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -379,7 +391,7 @@ pub unsafe extern "C" fn int_native_ctz(
     SolixCValue::i32_val(value.trailing_zeros() as i32)
 }
 
-pub unsafe extern "C" fn int_native_popcount(
+pub unsafe extern "C-unwind" fn int_native_popcount(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -392,7 +404,7 @@ pub unsafe extern "C" fn int_native_popcount(
     SolixCValue::i32_val(value.count_ones() as i32)
 }
 
-pub unsafe extern "C" fn int_native_bswap(
+pub unsafe extern "C-unwind" fn int_native_bswap(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -405,7 +417,7 @@ pub unsafe extern "C" fn int_native_bswap(
     SolixCValue::i32_val(value.swap_bytes() as i32)
 }
 
-pub unsafe extern "C" fn int_native_clz64(
+pub unsafe extern "C-unwind" fn int_native_clz64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -418,7 +430,7 @@ pub unsafe extern "C" fn int_native_clz64(
     SolixCValue::i32_val(value.leading_zeros() as i32)
 }
 
-pub unsafe extern "C" fn int_native_ctz64(
+pub unsafe extern "C-unwind" fn int_native_ctz64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -431,7 +443,7 @@ pub unsafe extern "C" fn int_native_ctz64(
     SolixCValue::i32_val(value.trailing_zeros() as i32)
 }
 
-pub unsafe extern "C" fn int_native_popcount64(
+pub unsafe extern "C-unwind" fn int_native_popcount64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -444,7 +456,7 @@ pub unsafe extern "C" fn int_native_popcount64(
     SolixCValue::i32_val(value.count_ones() as i32)
 }
 
-pub unsafe extern "C" fn int_native_bswap64(
+pub unsafe extern "C-unwind" fn int_native_bswap64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -457,7 +469,7 @@ pub unsafe extern "C" fn int_native_bswap64(
     SolixCValue::i64_val(value.swap_bytes() as i64)
 }
 
-pub unsafe extern "C" fn int_native_rotl32(
+pub unsafe extern "C-unwind" fn int_native_rotl32(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -471,7 +483,7 @@ pub unsafe extern "C" fn int_native_rotl32(
     SolixCValue::i32_val(value.rotate_left(distance) as i32)
 }
 
-pub unsafe extern "C" fn int_native_rotr32(
+pub unsafe extern "C-unwind" fn int_native_rotr32(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -485,7 +497,7 @@ pub unsafe extern "C" fn int_native_rotr32(
     SolixCValue::i32_val(value.rotate_right(distance) as i32)
 }
 
-pub unsafe extern "C" fn int_native_rotl64(
+pub unsafe extern "C-unwind" fn int_native_rotl64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -499,7 +511,7 @@ pub unsafe extern "C" fn int_native_rotl64(
     SolixCValue::i64_val(value.rotate_left(distance) as i64)
 }
 
-pub unsafe extern "C" fn int_native_rotr64(
+pub unsafe extern "C-unwind" fn int_native_rotr64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -513,7 +525,7 @@ pub unsafe extern "C" fn int_native_rotr64(
     SolixCValue::i64_val(value.rotate_right(distance) as i64)
 }
 
-pub unsafe extern "C" fn int_native_ushr32(
+pub unsafe extern "C-unwind" fn int_native_ushr32(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -527,7 +539,7 @@ pub unsafe extern "C" fn int_native_ushr32(
     SolixCValue::i32_val((value >> shift) as i32)
 }
 
-pub unsafe extern "C" fn int_native_ushr64(
+pub unsafe extern "C-unwind" fn int_native_ushr64(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -541,7 +553,7 @@ pub unsafe extern "C" fn int_native_ushr64(
     SolixCValue::i64_val((value >> shift) as i64)
 }
 
-pub unsafe extern "C" fn prim_native_float_to_raw_bits(
+pub unsafe extern "C-unwind" fn prim_native_float_to_raw_bits(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -554,7 +566,7 @@ pub unsafe extern "C" fn prim_native_float_to_raw_bits(
     SolixCValue::i32_val(float_val.to_bits() as i32)
 }
 
-pub unsafe extern "C" fn prim_native_raw_bits_to_float(
+pub unsafe extern "C-unwind" fn prim_native_raw_bits_to_float(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -567,7 +579,7 @@ pub unsafe extern "C" fn prim_native_raw_bits_to_float(
     SolixCValue::f64_val(f32::from_bits(bits) as f64)
 }
 
-pub unsafe extern "C" fn prim_native_double_to_raw_bits(
+pub unsafe extern "C-unwind" fn prim_native_double_to_raw_bits(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -580,7 +592,7 @@ pub unsafe extern "C" fn prim_native_double_to_raw_bits(
     SolixCValue::i64_val(double_val.to_bits() as i64)
 }
 
-pub unsafe extern "C" fn prim_native_raw_bits_to_double(
+pub unsafe extern "C-unwind" fn prim_native_raw_bits_to_double(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -593,7 +605,7 @@ pub unsafe extern "C" fn prim_native_raw_bits_to_double(
     SolixCValue::f64_val(f64::from_bits(bits))
 }
 
-pub unsafe extern "C" fn primitives_native_hash_any(
+pub unsafe extern "C-unwind" fn primitives_native_hash_any(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -889,11 +901,7 @@ pub fn format_with_specifier(value_text: &str, specifier: &str) -> Result<String
         }
         Some('s') | None => {
             if let Some(precision) = precision_value {
-                if value_text.len() > precision {
-                    value_text[..precision].to_string()
-                } else {
-                    value_text.to_string()
-                }
+                value_text.chars().take(precision).collect::<String>()
             } else if zero_pad && width_value.is_some() {
                 pad_numeric_zero(value_text, width_value.unwrap_or(0))
             } else {
@@ -1021,7 +1029,7 @@ pub fn format_template_with_arguments(
     Ok(result)
 }
 
-pub unsafe extern "C" fn string_native_format(
+pub unsafe extern "C-unwind" fn string_native_format(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -1058,7 +1066,8 @@ pub unsafe extern "C" fn string_native_format(
 
     match format_template_with_arguments(&template_string, &arguments_list) {
         Ok(formatted_text) => {
-            let allocated_address = unsafe { alloc_solix_chars(vm_context, &formatted_text) };
+            let allocated_address =
+                unsafe { crate::alloc_solix_string(vm_context, &formatted_text) };
             SolixCValue::ref_val(allocated_address)
         }
         Err(error_message) => {
@@ -1068,7 +1077,7 @@ pub unsafe extern "C" fn string_native_format(
     }
 }
 
-pub unsafe extern "C" fn string_native_format_spec(
+pub unsafe extern "C-unwind" fn string_native_format_spec(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -1084,7 +1093,8 @@ pub unsafe extern "C" fn string_native_format_spec(
 
     match format_with_specifier(&value_string, &spec_string) {
         Ok(formatted_text) => {
-            let allocated_address = unsafe { alloc_solix_chars(vm_context, &formatted_text) };
+            let allocated_address =
+                unsafe { crate::alloc_solix_string(vm_context, &formatted_text) };
             SolixCValue::ref_val(allocated_address)
         }
         Err(error_message) => {

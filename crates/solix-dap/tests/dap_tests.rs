@@ -282,10 +282,7 @@ fn test_logpoint_interpolation() {
 
     let template_text = "Iteration {10 + 20} reached with status {true}";
     let rendered_text = interpolate_log_template(template_text, &virtual_machine, 0);
-    assert_eq!(
-        rendered_text,
-        "Iteration I32(30) reached with status Bool(true)"
-    );
+    assert_eq!(rendered_text, "Iteration 30 reached with status true");
 }
 
 #[test]

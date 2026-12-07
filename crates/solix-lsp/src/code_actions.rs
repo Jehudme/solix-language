@@ -35,7 +35,7 @@ pub fn code_actions(
         add_undefined_symbol_actions(workspace, snapshot, diagnostic, code_str, &mut actions);
         add_override_and_visibility_actions(snapshot, diagnostic, code_str, &mut actions);
         add_missing_return_action(snapshot, diagnostic, code_str, &mut actions);
-        add_missing_method_stub_action(workspace, snapshot, diagnostic, code_str, &mut actions);
+        add_missing_method_stub_action(snapshot, diagnostic, code_str, &mut actions);
         add_switch_exhaustiveness_action(snapshot, diagnostic, code_str, &mut actions);
         add_syntax_and_cleanup_actions(snapshot, diagnostic, code_str, &mut actions);
     }
@@ -85,61 +85,56 @@ fn build_single_edit_quickfix(
     })
 }
 
-fn find_preceding_delimiter_range(
-    source_text: &str,
-    diagnostic_range: Range,
-    delimiter: &str,
-) -> Range {
-    let range_text = get_range_text(source_text, diagnostic_range);
-    if range_text == delimiter {
-        return diagnostic_range;
-    }
-
-    let start_offset = position_to_byte_offset(source_text, diagnostic_range.start);
-    let prefix = &source_text[..start_offset];
-    let trimmed_end = prefix.trim_end_matches(char::is_whitespace).len();
-    if trimmed_end >= delimiter.len() && source_text[..trimmed_end].ends_with(delimiter) {
-        let delim_start = trimmed_end - delimiter.len();
-        return Range::new(
-            byte_offset_to_position(source_text, delim_start),
-            byte_offset_to_position(source_text, trimmed_end),
-        );
-    }
-
-    diagnostic_range
-}
-
 fn add_access_delimiter_actions(
     snapshot: &AnalysisSnapshot,
     diagnostic: &Diagnostic,
     code_str: &str,
     actions: &mut Vec<CodeActionOrCommand>,
 ) {
+    let find_delimiter_range = |expected: &str| -> Range {
+        let range_text = get_range_text(&snapshot.source_text, diagnostic.range);
+        if range_text == expected {
+            return diagnostic.range;
+        }
+        let diag_start = position_to_byte_offset(&snapshot.source_text, diagnostic.range.start);
+        let clamped = diag_start.min(snapshot.source_text.len());
+        if snapshot.source_text.is_char_boundary(clamped) {
+            let trimmed_end = snapshot.source_text[..clamped].trim_end().len();
+            if trimmed_end >= expected.len()
+                && snapshot.source_text[..trimmed_end].ends_with(expected)
+            {
+                let start_pos =
+                    byte_offset_to_position(&snapshot.source_text, trimmed_end - expected.len());
+                let end_pos = byte_offset_to_position(&snapshot.source_text, trimmed_end);
+                return Range::new(start_pos, end_pos);
+            }
+        }
+        diagnostic.range
+    };
+
     if code_str == "E0226"
+        || code_str == "E0262"
         || (diagnostic.message.contains("static") && diagnostic.message.contains("via '.'"))
     {
-        let dot_range =
-            find_preceding_delimiter_range(&snapshot.source_text, diagnostic.range, ".");
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
             diagnostic,
             "Replace '.' with '::'".to_string(),
-            dot_range,
+            find_delimiter_range("."),
             "::".to_string(),
             true,
         ));
     }
 
     if code_str == "E0227"
+        || code_str == "E0263"
         || (diagnostic.message.contains("instance") && diagnostic.message.contains("via '::'"))
     {
-        let scope_range =
-            find_preceding_delimiter_range(&snapshot.source_text, diagnostic.range, "::");
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
             diagnostic,
             "Replace '::' with '.'".to_string(),
-            scope_range,
+            find_delimiter_range("::"),
             ".".to_string(),
             true,
         ));
@@ -221,6 +216,7 @@ fn add_undefined_symbol_actions(
         let mut typo_candidates: BTreeSet<String> = BTreeSet::new();
         for symbol in &semantic.symbol_table.symbols {
             if (symbol.source_id == snapshot.source_id || symbol.is_public())
+                && !crate::completion::is_internal_synthetic_symbol(&symbol.name)
                 && symbol.name != unresolved_name
                 && levenshtein_distance(unresolved_name, &symbol.name) <= 2
             {
@@ -249,28 +245,79 @@ fn add_override_and_visibility_actions(
     if code_str == "E0207"
         || (diagnostic.message.contains("override") && diagnostic.message.contains("missing"))
     {
-        actions.push(build_single_edit_quickfix(
-            &snapshot.uri,
-            diagnostic,
-            "Add 'override' modifier".to_string(),
-            Range::new(diagnostic.range.start, diagnostic.range.start),
-            "override ".to_string(),
-            true,
-        ));
+        let line_idx = diagnostic.range.start.line;
+        if let Some(line_text) = snapshot.source_text.lines().nth(line_idx as usize) {
+            let has_override =
+                find_keyword_range_near_line(&snapshot.source_text, line_idx, "override").is_some();
+            if !has_override {
+                let mut insert_byte = 0usize;
+                for kw in [
+                    "public",
+                    "private",
+                    "protected",
+                    "internal",
+                    "static",
+                    "virtual",
+                    "abstract",
+                    "inline",
+                    "final",
+                ] {
+                    if let Some(kw_range) =
+                        find_keyword_range_near_line(&snapshot.source_text, line_idx, kw)
+                    {
+                        let kw_end = position_to_byte_offset(&snapshot.source_text, kw_range.end);
+                        let line_start = position_to_byte_offset(
+                            &snapshot.source_text,
+                            Position::new(line_idx, 0),
+                        );
+                        insert_byte = insert_byte.max(kw_end.saturating_sub(line_start));
+                    }
+                }
+                let insert_pos = if insert_byte > 0 {
+                    let prefix_slice = &line_text[..insert_byte.min(line_text.len())];
+                    Position::new(line_idx, prefix_slice.encode_utf16().count() as u32)
+                } else {
+                    diagnostic.range.start
+                };
+                let edit_text = if insert_byte > 0 {
+                    " override".to_string()
+                } else {
+                    "override ".to_string()
+                };
+                actions.push(build_single_edit_quickfix(
+                    &snapshot.uri,
+                    diagnostic,
+                    "Add 'override' modifier".to_string(),
+                    Range::new(insert_pos, insert_pos),
+                    edit_text,
+                    true,
+                ));
+            }
+        }
     }
 
     if (code_str == "E0282" || code_str == "E0283")
         && let Some(override_range) = find_keyword_range_near_line(
             &snapshot.source_text,
             diagnostic.range.start.line,
-            "override ",
+            "override",
         )
     {
+        let mut del_range = override_range;
+        let line_text = snapshot
+            .source_text
+            .lines()
+            .nth(diagnostic.range.start.line as usize)
+            .unwrap_or("");
+        let end_utf16 = del_range.end.character as usize;
+        if line_text.encode_utf16().nth(end_utf16) == Some(' ' as u16) {
+            del_range.end.character += 1;
+        }
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
             diagnostic,
             "Remove 'override' modifier".to_string(),
-            override_range,
+            del_range,
             String::new(),
             true,
         ));
@@ -325,96 +372,7 @@ fn add_missing_return_action(
     }
 }
 
-fn extract_all_quoted_names(message: &str) -> Vec<&str> {
-    let mut names = Vec::new();
-    let mut remainder = message;
-    while let Some(start_quote) = remainder.find('\'') {
-        let after_start = &remainder[start_quote + 1..];
-        if let Some(end_quote) = after_start.find('\'') {
-            names.push(&after_start[..end_quote]);
-            remainder = &after_start[end_quote + 1..];
-        } else {
-            break;
-        }
-    }
-    names
-}
-
-fn find_method_signature_in_workspace(
-    workspace: &WorkspaceManager,
-    owner_name: Option<&str>,
-    method_name: &str,
-) -> Option<(String, String)> {
-    let mut snapshots = workspace.all_snapshots();
-    snapshots.sort_by(|left, right| left.uri.as_str().cmp(right.uri.as_str()));
-
-    for candidate_snap in snapshots {
-        let Some(ast) = &candidate_snap.ast else {
-            continue;
-        };
-        let source_text = &candidate_snap.source_text;
-        for decl in &ast.declarations {
-            match decl {
-                Declaration::Interface(iface_decl) => {
-                    let iface_name = get_span_text(source_text, iface_decl.name_span);
-                    if owner_name.is_some_and(|target| target != iface_name) {
-                        continue;
-                    }
-                    for method_decl in &iface_decl.methods {
-                        if get_span_text(source_text, method_decl.name_span) == method_name {
-                            return Some(format_method_return_and_params(source_text, method_decl));
-                        }
-                    }
-                }
-                Declaration::Class(class_decl) => {
-                    let class_name = get_span_text(source_text, class_decl.name_span);
-                    if owner_name.is_some_and(|target| target != class_name) {
-                        continue;
-                    }
-                    for member in &class_decl.members {
-                        if let solix_compilation::phases::parser::statements::declarations::ClassMember::Method(method_decl) = member
-                            && get_span_text(source_text, method_decl.name_span) == method_name
-                        {
-                            return Some(format_method_return_and_params(source_text, method_decl));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    None
-}
-
-fn format_method_return_and_params(
-    source_text: &str,
-    method_decl: &solix_compilation::phases::parser::statements::declarations::MethodDeclaration,
-) -> (String, String) {
-    let ret_text = get_span_text(source_text, method_decl.return_type.span()).trim();
-    let return_type = if ret_text.is_empty() {
-        "void".to_string()
-    } else {
-        ret_text.to_string()
-    };
-
-    let after_name_start = (method_decl.name_span.end as usize).min(source_text.len());
-    let decl_end = (method_decl.span.end as usize).min(source_text.len());
-    let tail = &source_text[after_name_start..decl_end];
-    let params = if let Some(open_paren) = tail.find('(')
-        && let Some(close_paren) = tail[open_paren..].find(')')
-    {
-        tail[open_paren + 1..open_paren + close_paren]
-            .trim()
-            .to_string()
-    } else {
-        String::new()
-    };
-
-    (return_type, params)
-}
-
 fn add_missing_method_stub_action(
-    workspace: &WorkspaceManager,
     snapshot: &AnalysisSnapshot,
     diagnostic: &Diagnostic,
     code_str: &str,
@@ -424,35 +382,122 @@ fn add_missing_method_stub_action(
         return;
     }
 
-    let quoted = extract_all_quoted_names(&diagnostic.message);
-    let (method_name, owner_name) = if quoted.len() >= 2 {
-        (quoted[1], quoted.get(2).copied())
-    } else if let Some(first) = quoted.first() {
-        (*first, None)
-    } else {
-        return;
+    let quoted = extract_all_quoted_tokens(&diagnostic.message);
+    let (class_name, raw_method_sig, origin_name) = match quoted.len() {
+        0 => return,
+        1 => ("", quoted[0], None),
+        2 => (quoted[0], quoted[1], None),
+        _ => (quoted[0], quoted[1], Some(quoted[2])),
     };
-    if method_name.is_empty() {
+    if raw_method_sig.is_empty() {
         return;
     }
 
-    let is_interface_method = diagnostic.message.contains("interface method");
-    let override_prefix = if is_interface_method { "" } else { "override " };
-    let (return_type, params) =
-        find_method_signature_in_workspace(workspace, owner_name, method_name)
-            .unwrap_or_else(|| ("void".to_string(), String::new()));
+    let method_name = raw_method_sig
+        .split('(')
+        .next()
+        .unwrap_or(raw_method_sig)
+        .split_whitespace()
+        .last()
+        .unwrap_or(raw_method_sig);
 
-    let body_line = if return_type == "void" {
-        "// TODO: implement".to_string()
-    } else {
-        format!("return default({return_type});")
-    };
+    let mut return_type_str = "void".to_string();
+    let mut params_str = String::new();
+    let mut found_symbol = false;
+    if let Some(semantic) = &snapshot.last_good_semantic {
+        let mut matched_method = None;
+        for sym in &semantic.symbol_table.symbols {
+            if sym.name == method_name
+                && matches!(
+                    sym.symbol_type,
+                    solix_common::types::Type::FunctionPointer { .. }
+                )
+            {
+                let matches_origin = origin_name.is_some_and(|orig| {
+                    sym.parent_symbol
+                        .and_then(|pid| semantic.symbol_table.get_symbol(pid))
+                        .is_some_and(|parent| {
+                            parent.name == orig || parent.fully_qualified_name == orig
+                        })
+                });
+                let not_self_class = sym
+                    .parent_symbol
+                    .and_then(|pid| semantic.symbol_table.get_symbol(pid))
+                    .is_none_or(|parent| parent.name != class_name);
+                if matches_origin {
+                    matched_method = Some(sym);
+                    break;
+                } else if matched_method.is_none() && not_self_class {
+                    matched_method = Some(sym);
+                }
+            }
+        }
+        if let Some(method_sym) = matched_method
+            && let solix_common::types::Type::FunctionPointer {
+                return_type,
+                parameter_types,
+            } = &method_sym.symbol_type
+        {
+            found_symbol = true;
+            return_type_str = return_type.to_string();
+            params_str = parameter_types
+                .iter()
+                .enumerate()
+                .map(|(idx, p_type)| {
+                    let p_name = method_sym
+                        .parameter_names
+                        .get(idx)
+                        .map(String::as_str)
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or("arg");
+                    format!("{p_type} {p_name}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
+    if !found_symbol && raw_method_sig.contains('(') && raw_method_sig.ends_with(')') {
+        let before_paren = raw_method_sig.split('(').next().unwrap_or("");
+        let mut head_parts = before_paren.split_whitespace().collect::<Vec<_>>();
+        if head_parts.len() >= 2 {
+            head_parts.pop();
+            return_type_str = head_parts.join(" ");
+        }
+        if let Some(open_p) = raw_method_sig.find('(') {
+            let inside = &raw_method_sig[open_p + 1..raw_method_sig.len() - 1];
+            params_str = inside
+                .split(',')
+                .map(|param| param.trim())
+                .filter(|param| !param.is_empty())
+                .enumerate()
+                .map(|(idx, p_ty)| {
+                    if p_ty.contains(' ') {
+                        p_ty.to_string()
+                    } else {
+                        format!("{p_ty} arg{idx}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
 
+    let override_kw = if code_str == "E0265" { "override " } else { "" };
     let diag_offset = position_to_byte_offset(&snapshot.source_text, diagnostic.range.start);
-    if let Some(class_end_offset) = find_enclosing_class_end(snapshot, diag_offset) {
+    if let Some((class_end_offset, class_indent)) =
+        find_enclosing_class_end_and_indent(snapshot, diag_offset)
+    {
         let insert_pos = byte_offset_to_position(&snapshot.source_text, class_end_offset);
+        let member_indent = format!("{class_indent}    ");
+        let body_indent = format!("{member_indent}    ");
+        let body_line = if return_type_str == "void" {
+            format!("{body_indent}// TODO: implement")
+        } else {
+            let ret_lit = default_return_literal(&return_type_str);
+            format!("{body_indent}return {ret_lit};")
+        };
         let stub = format!(
-            "\n    public {override_prefix}{return_type} {method_name}({params}) {{\n        {body_line}\n    }}\n"
+            "\n{member_indent}public {override_kw}{return_type_str} {method_name}({params_str}) {{\n{body_line}\n{member_indent}}}\n{class_indent}"
         );
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
@@ -471,7 +516,7 @@ fn add_switch_exhaustiveness_action(
     code_str: &str,
     actions: &mut Vec<CodeActionOrCommand>,
 ) {
-    if code_str != "E0322" {
+    if code_str != "E0322" && code_str != "E0306" {
         return;
     }
 
@@ -498,14 +543,18 @@ fn add_syntax_and_cleanup_actions(
 ) {
     if code_str == "E0101" {
         let diag_start = position_to_byte_offset(&snapshot.source_text, diagnostic.range.start);
-        let prev_token_end = snapshot.source_text[..diag_start]
-            .trim_end_matches(char::is_whitespace)
-            .len();
-        let insert_pos = if prev_token_end > 0 {
-            byte_offset_to_position(&snapshot.source_text, prev_token_end)
+        let clamped = diag_start.min(snapshot.source_text.len());
+        let insert_byte = if snapshot.source_text.is_char_boundary(clamped) {
+            let prev_trimmed = snapshot.source_text[..clamped].trim_end();
+            if prev_trimmed.is_empty() {
+                position_to_byte_offset(&snapshot.source_text, diagnostic.range.end)
+            } else {
+                prev_trimmed.len()
+            }
         } else {
-            diagnostic.range.end
+            position_to_byte_offset(&snapshot.source_text, diagnostic.range.end)
         };
+        let insert_pos = byte_offset_to_position(&snapshot.source_text, insert_byte);
         actions.push(build_single_edit_quickfix(
             &snapshot.uri,
             diagnostic,
@@ -761,7 +810,10 @@ fn compute_import_insert_position(
 }
 
 fn advance_past_line_end(source_text: &str, offset: usize) -> usize {
-    let clamped = offset.min(source_text.len());
+    let mut clamped = offset.min(source_text.len());
+    while clamped > 0 && !source_text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
     if let Some(rel_nl) = source_text[clamped..].find('\n') {
         clamped + rel_nl + 1
     } else {
@@ -771,19 +823,35 @@ fn advance_past_line_end(source_text: &str, offset: usize) -> usize {
 
 fn find_keyword_range_near_line(source_text: &str, line: u32, keyword: &str) -> Option<Range> {
     let target_line = source_text.lines().nth(line as usize)?;
-    let col = target_line.find(keyword)?;
-    let start_utf16 = target_line[..col].encode_utf16().count() as u32;
-    let end_utf16 = start_utf16 + keyword.encode_utf16().count() as u32;
-    Some(Range {
-        start: Position {
-            line,
-            character: start_utf16,
-        },
-        end: Position {
-            line,
-            character: end_utf16,
-        },
-    })
+    let mut search_start = 0usize;
+    while let Some(rel_col) = target_line[search_start..].find(keyword) {
+        let col = search_start + rel_col;
+        let end_col = col + keyword.len();
+        let prev_ok = target_line[..col]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        let next_ok = target_line[end_col..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        if prev_ok && next_ok {
+            let start_utf16 = target_line[..col].encode_utf16().count() as u32;
+            let end_utf16 = start_utf16 + keyword.encode_utf16().count() as u32;
+            return Some(Range {
+                start: Position {
+                    line,
+                    character: start_utf16,
+                },
+                end: Position {
+                    line,
+                    character: end_utf16,
+                },
+            });
+        }
+        search_start = end_col;
+    }
+    None
 }
 
 fn detect_line_indent(source_text: &str, line: u32) -> String {
@@ -850,35 +918,85 @@ fn default_return_literal(return_type_text: &str) -> &'static str {
     }
 }
 
-fn find_enclosing_class_end(snapshot: &AnalysisSnapshot, diag_offset: usize) -> Option<usize> {
+fn find_enclosing_class_end_and_indent(
+    snapshot: &AnalysisSnapshot,
+    diag_offset: usize,
+) -> Option<(usize, String)> {
     let ast = snapshot.ast.as_ref()?;
     let offset_u32 = diag_offset as u32;
+    let mut best_match: Option<(usize, u32, String)> = None;
     for decl in &ast.declarations {
         if let Declaration::Class(class_decl) = decl
             && class_decl.span.start <= offset_u32
             && offset_u32 <= class_decl.span.end
         {
-            return Some(class_decl.span.end.saturating_sub(1) as usize);
+            let span_len = class_decl.span.end - class_decl.span.start;
+            let pos =
+                byte_offset_to_position(&snapshot.source_text, class_decl.span.start as usize);
+            let indent = detect_line_indent(&snapshot.source_text, pos.line);
+            let end_offset = class_decl.span.end.saturating_sub(1) as usize;
+            if best_match
+                .as_ref()
+                .is_none_or(|(_, best_len, _)| span_len < *best_len)
+            {
+                best_match = Some((end_offset, span_len, indent));
+            }
         }
     }
-    None
+    best_match.map(|(end_offset, _, indent)| (end_offset, indent))
 }
 
 fn find_matching_block_end(source_text: &str, start_offset: usize) -> Option<usize> {
-    let clamped = start_offset.min(source_text.len());
-    let open_rel = source_text[clamped..].find('{')?;
+    let mut clamped = start_offset.min(source_text.len());
+    while clamped > 0 && !source_text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let slice = &source_text[clamped..];
+    let bytes = slice.as_bytes();
+    let mut idx = 0usize;
     let mut depth = 0usize;
-    for (idx, ch) in source_text[clamped + open_rel..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(clamped + open_rel + idx);
+    let mut started = false;
+    while idx < bytes.len() {
+        if bytes[idx] == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'/' {
+            idx += 2;
+            while idx < bytes.len() && bytes[idx] != b'\n' {
+                idx += 1;
+            }
+            continue;
+        }
+        if bytes[idx] == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'*' {
+            idx += 2;
+            while idx + 1 < bytes.len() && !(bytes[idx] == b'*' && bytes[idx + 1] == b'/') {
+                idx += 1;
+            }
+            idx = (idx + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[idx] == b'"' || bytes[idx] == b'\'' {
+            let quote = bytes[idx];
+            idx += 1;
+            while idx < bytes.len() {
+                if bytes[idx] == b'\\' {
+                    idx = (idx + 2).min(bytes.len());
+                } else if bytes[idx] == quote {
+                    idx += 1;
+                    break;
+                } else {
+                    idx += 1;
                 }
             }
-            _ => {}
+            continue;
         }
+        if bytes[idx] == b'{' {
+            started = true;
+            depth += 1;
+        } else if bytes[idx] == b'}' && started {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(clamped + idx);
+            }
+        }
+        idx += 1;
     }
     None
 }
@@ -912,13 +1030,36 @@ fn levenshtein_distance(left_str: &str, right_str: &str) -> usize {
     prev_row[right_len]
 }
 
-fn extract_symbol_name_from_message(msg: &str) -> &str {
-    if let Some(start) = msg.find('\'')
-        && let Some(end) = msg[start + 1..].find('\'')
-    {
-        return &msg[start + 1..start + 1 + end];
+fn extract_all_quoted_tokens(msg: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = msg;
+    while let Some(start) = rest.find('\'') {
+        if let Some(end) = rest[start + 1..].find('\'') {
+            tokens.push(&rest[start + 1..start + 1 + end]);
+            rest = &rest[start + 1 + end + 1..];
+        } else {
+            break;
+        }
     }
-    ""
+    if tokens.is_empty() {
+        let mut drest = msg;
+        while let Some(start) = drest.find('"') {
+            if let Some(end) = drest[start + 1..].find('"') {
+                tokens.push(&drest[start + 1..start + 1 + end]);
+                drest = &drest[start + 1 + end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    tokens
+}
+
+fn extract_symbol_name_from_message(msg: &str) -> &str {
+    extract_all_quoted_tokens(msg)
+        .into_iter()
+        .next()
+        .unwrap_or("")
 }
 
 fn get_span_text(source_text: &str, span: Span) -> &str {

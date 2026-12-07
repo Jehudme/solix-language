@@ -60,6 +60,7 @@ export function parseManifestProfiles(
     if (isYaml) {
         const lines = manifestContent.split(/\r?\n/);
         let profilesIndent = -1;
+        let profileEntryIndent = -1;
         let currentProfile: string | undefined;
         let currentDetails: string[] = [];
 
@@ -88,27 +89,30 @@ export function parseManifestProfiles(
             if (profilesIndent >= 0 && indent <= profilesIndent) {
                 flushProfile();
                 profilesIndent = -1;
+                profileEntryIndent = -1;
             }
 
             if (trimmed === 'profiles:' || trimmed.startsWith('profiles:')) {
                 profilesIndent = indent;
+                profileEntryIndent = -1;
                 continue;
             }
 
             if (profilesIndent >= 0) {
-                if (indent === profilesIndent + 2 && trimmed.endsWith(':')) {
+                if (indent > profilesIndent && (profileEntryIndent < 0 || indent === profileEntryIndent) && trimmed.endsWith(':')) {
                     const keyRaw = trimmed.slice(0, -1).trim();
                     const keyName = keyRaw.split(/\s+/)[0];
                     if (keyName && !keyName.startsWith('&') && keyName !== '<<') {
+                        profileEntryIndent = indent;
                         flushProfile();
                         currentProfile = keyName;
                     }
-                } else if (currentProfile && indent >= profilesIndent + 4) {
+                } else if (currentProfile && indent > profileEntryIndent) {
                     const kvMatch = trimmed.match(/^([a-zA-Z0-9_]+)\s*:\s*(.+)$/);
                     if (kvMatch && kvMatch[1] && kvMatch[2]) {
                         const fieldKey = kvMatch[1];
                         const fieldVal = kvMatch[2].replace(/#.*$/, '').trim();
-                        if (fieldKey === 'description' || fieldKey === 'build_type' || fieldKey === 'optimization') {
+                        if (fieldKey === 'description' || fieldKey === 'kind' || fieldKey === 'optimization_level') {
                             currentDetails.push(`${fieldKey}: ${fieldVal.replace(/^["']|["']$/g, '')}`);
                         }
                     }

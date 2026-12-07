@@ -205,10 +205,12 @@ public class File {
         if (source_path == null || source_path.data == null || destination_path == null || destination_path.data == null) {
             throw new ArgumentNullException("source_path", "Path cannot be null");
         }
-        if (!File::exists(source_path)) {
-            throw new FileNotFoundException(source_path, new String("Source file not found"));
+        String effective_source = File::resolve_mount_path(source_path, false);
+        String effective_dest = File::resolve_mount_path(destination_path, true);
+        if (!File::exists(effective_source)) {
+            throw new FileNotFoundException(effective_source, new String("Source file not found"));
         }
-        bool copy_success = File::native_copy(source_path.to_chars(), destination_path.to_chars());
+        bool copy_success = File::native_copy(effective_source.to_chars(), effective_dest.to_chars());
         if (!copy_success) {
             throw new IOException("Failed to copy file from " + source_path.to_string() + " to " + destination_path.to_string());
         }
@@ -225,10 +227,12 @@ public class File {
         if (source_path == null || source_path.data == null || destination_path == null || destination_path.data == null) {
             throw new ArgumentNullException("source_path", "Path cannot be null");
         }
-        if (!File::exists(source_path)) {
-            throw new FileNotFoundException(source_path, new String("Source file not found"));
+        String effective_source = File::resolve_mount_path(source_path, true);
+        String effective_dest = File::resolve_mount_path(destination_path, true);
+        if (!File::exists(effective_source)) {
+            throw new FileNotFoundException(effective_source, new String("Source file not found"));
         }
-        bool move_success = File::native_move(source_path.to_chars(), destination_path.to_chars());
+        bool move_success = File::native_move(effective_source.to_chars(), effective_dest.to_chars());
         if (!move_success) {
             throw new IOException("Failed to move file from " + source_path.to_string() + " to " + destination_path.to_string());
         }

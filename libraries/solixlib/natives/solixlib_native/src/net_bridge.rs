@@ -97,7 +97,7 @@ fn apply_socket_timeout(
     }
 }
 
-pub unsafe extern "C" fn tcp_listener_native_bind(
+pub unsafe extern "C-unwind" fn tcp_listener_native_bind(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -122,7 +122,7 @@ pub unsafe extern "C" fn tcp_listener_native_bind(
     }
 }
 
-pub unsafe extern "C" fn tcp_listener_native_accept(
+pub unsafe extern "C-unwind" fn tcp_listener_native_accept(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -177,7 +177,7 @@ pub unsafe extern "C" fn tcp_listener_native_accept(
     }
 }
 
-pub unsafe extern "C" fn tcp_stream_native_connect(
+pub unsafe extern "C-unwind" fn tcp_stream_native_connect(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn tcp_stream_native_connect(
     }
 }
 
-pub unsafe extern "C" fn tcp_stream_native_connect_timeout(
+pub unsafe extern "C-unwind" fn tcp_stream_native_connect_timeout(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn tcp_stream_native_connect_timeout(
     SolixCValue::i64_val(0)
 }
 
-pub unsafe extern "C" fn socket_native_set_read_timeout(
+pub unsafe extern "C-unwind" fn socket_native_set_read_timeout(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -283,7 +283,7 @@ pub unsafe extern "C" fn socket_native_set_read_timeout(
     ))
 }
 
-pub unsafe extern "C" fn socket_native_set_write_timeout(
+pub unsafe extern "C-unwind" fn socket_native_set_write_timeout(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -303,7 +303,7 @@ pub unsafe extern "C" fn socket_native_set_write_timeout(
     ))
 }
 
-pub unsafe extern "C" fn tcp_stream_native_write(
+pub unsafe extern "C-unwind" fn tcp_stream_native_write(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -316,8 +316,14 @@ pub unsafe extern "C" fn tcp_stream_native_write(
     let buffer_address = unsafe { (*args.add(1)).as_ref() };
     let write_bytes = unsafe { read_solix_bytes(vm_context, buffer_address) };
 
-    let mut map = lock_poison_safe(&SOCKET_MAP);
-    if let Some(SocketHandle::TcpStream(stream)) = map.get_mut(&socket_id) {
+    let cloned_stream = {
+        let map = lock_poison_safe(&SOCKET_MAP);
+        match map.get(&socket_id) {
+            Some(SocketHandle::TcpStream(stream)) => stream.try_clone().ok(),
+            _ => None,
+        }
+    };
+    if let Some(mut stream) = cloned_stream {
         match stream.write(&write_bytes) {
             Ok(bytes_written) => SolixCValue::i32_val(bytes_written as i32),
             Err(write_error) => {
@@ -339,7 +345,7 @@ pub unsafe extern "C" fn tcp_stream_native_write(
     }
 }
 
-pub unsafe extern "C" fn tcp_stream_native_read(
+pub unsafe extern "C-unwind" fn tcp_stream_native_read(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -349,10 +355,16 @@ pub unsafe extern "C" fn tcp_stream_native_read(
         return SolixCValue::null();
     }
     let socket_id = unsafe { (*args.add(0)).as_i64() };
-    let max_bytes = unsafe { (*args.add(1)).as_i32() }.max(1) as usize;
+    let max_bytes = (unsafe { (*args.add(1)).as_i32() }.max(1) as usize).min(16 * 1024 * 1024);
 
-    let mut map = lock_poison_safe(&SOCKET_MAP);
-    if let Some(SocketHandle::TcpStream(stream)) = map.get_mut(&socket_id) {
+    let cloned_stream = {
+        let map = lock_poison_safe(&SOCKET_MAP);
+        match map.get(&socket_id) {
+            Some(SocketHandle::TcpStream(stream)) => stream.try_clone().ok(),
+            _ => None,
+        }
+    };
+    if let Some(mut stream) = cloned_stream {
         let mut buffer = vec![0u8; max_bytes];
         match stream.read(&mut buffer) {
             Ok(bytes_read) => {
@@ -375,7 +387,7 @@ pub unsafe extern "C" fn tcp_stream_native_read(
     }
 }
 
-pub unsafe extern "C" fn socket_native_close(
+pub unsafe extern "C-unwind" fn socket_native_close(
     _vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -389,7 +401,7 @@ pub unsafe extern "C" fn socket_native_close(
     SolixCValue::bool_val(removed)
 }
 
-pub unsafe extern "C" fn udp_socket_native_bind(
+pub unsafe extern "C-unwind" fn udp_socket_native_bind(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -414,7 +426,7 @@ pub unsafe extern "C" fn udp_socket_native_bind(
     }
 }
 
-pub unsafe extern "C" fn udp_socket_native_send_to(
+pub unsafe extern "C-unwind" fn udp_socket_native_send_to(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -429,8 +441,14 @@ pub unsafe extern "C" fn udp_socket_native_send_to(
     let write_bytes = unsafe { read_solix_bytes(vm_context, buffer_address) };
     let target_str = unsafe { read_solix_chars(vm_context, target_address) };
 
-    let map = lock_poison_safe(&SOCKET_MAP);
-    if let Some(SocketHandle::UdpSocket(socket)) = map.get(&socket_id) {
+    let cloned_socket = {
+        let map = lock_poison_safe(&SOCKET_MAP);
+        match map.get(&socket_id) {
+            Some(SocketHandle::UdpSocket(socket)) => socket.try_clone().ok(),
+            _ => None,
+        }
+    };
+    if let Some(socket) = cloned_socket {
         match socket.send_to(&write_bytes, &target_str) {
             Ok(bytes_sent) => SolixCValue::i32_val(bytes_sent as i32),
             Err(send_error) => {
@@ -452,7 +470,7 @@ pub unsafe extern "C" fn udp_socket_native_send_to(
     }
 }
 
-pub unsafe extern "C" fn udp_socket_native_recv_from(
+pub unsafe extern "C-unwind" fn udp_socket_native_recv_from(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -462,10 +480,16 @@ pub unsafe extern "C" fn udp_socket_native_recv_from(
         return SolixCValue::null();
     }
     let socket_id = unsafe { (*args.add(0)).as_i64() };
-    let max_bytes = unsafe { (*args.add(1)).as_i32() }.max(1) as usize;
+    let max_bytes = (unsafe { (*args.add(1)).as_i32() }.max(1) as usize).min(16 * 1024 * 1024);
 
-    let map = lock_poison_safe(&SOCKET_MAP);
-    if let Some(SocketHandle::UdpSocket(socket)) = map.get(&socket_id) {
+    let cloned_socket = {
+        let map = lock_poison_safe(&SOCKET_MAP);
+        match map.get(&socket_id) {
+            Some(SocketHandle::UdpSocket(socket)) => socket.try_clone().ok(),
+            _ => None,
+        }
+    };
+    if let Some(socket) = cloned_socket {
         let mut buffer = vec![0u8; max_bytes];
         match socket.recv_from(&mut buffer) {
             Ok((bytes_read, _peer_addr)) => {

@@ -142,7 +142,7 @@ fn test_case_4_1_circular_class_inheritance() {
 
 #[test]
 fn test_case_4_2_unimplemented_abstract_method() {
-    // Error: E0206 (UnimplementedInterfaceMethod)
+    // Error: E0265 (NonAbstractClassMissingAbstractImpl)
     let code = r#"
         abstract class Shape {
             public abstract float64 area();
@@ -150,7 +150,7 @@ fn test_case_4_2_unimplemented_abstract_method() {
 
         class Circle extends Shape {}
     "#;
-    assert_compile_error(code, "E0206");
+    assert_compile_error(code, "E0265");
 }
 
 #[test]

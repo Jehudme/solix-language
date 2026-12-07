@@ -413,9 +413,10 @@ fn test_cycle_collector_deep_linear_graph_iterative_no_stack_overflow() {
         Value::I32(0)
     );
 
-    let collected_blocks_count = virtual_machine
-        .collect_cycles()
-        .expect("Cycle collection must succeed without native stack overflow");
+    let collected_blocks_count = virtual_machine.arc_cycles_collected
+        + virtual_machine
+            .collect_cycles()
+            .expect("Cycle collection must succeed without native stack overflow");
     assert!(
         collected_blocks_count >= 1000,
         "Cycle collector must reclaim deep circular graph, got: {collected_blocks_count}"

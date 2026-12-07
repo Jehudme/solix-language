@@ -132,6 +132,8 @@ pub struct VirtualMachine {
     pub monomorphic_call_caches: Vec<Vec<Option<MonomorphicCallSite>>>,
     /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
     pub jit_mode: Option<crate::options::JitMode>,
+    /// Preserved guest exception value when unwinding out of an interpreted callee into a JIT frame.
+    pub(crate) pending_jit_exception: Option<Value>,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
     #[cfg(all(
         feature = "jit",
@@ -274,6 +276,7 @@ impl VirtualMachine {
             arc_elided_ops_count: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode,
+            pending_jit_exception: None,
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -527,6 +530,10 @@ impl VirtualMachine {
             }
         }
 
+        if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
+            let _ = self.collect_cycles();
+        }
+
         Ok(())
     }
 
@@ -542,6 +549,8 @@ impl VirtualMachine {
         let mut worklist = std::mem::take(&mut self.release_worklist);
         worklist.clear();
         worklist.push(addr);
+        let mut should_collect_cycles = false;
+        let mut deferred_error: Option<RuntimeError> = None;
 
         while let Some(current_addr) = worklist.pop() {
             if current_addr == 0 {
@@ -567,20 +576,21 @@ impl VirtualMachine {
                 self.heap.write_header(current_addr, updated_header)?;
                 if self.cycle_collector_enabled && self.purple_buffer.len() >= self.cycle_threshold
                 {
-                    self.collect_cycles()?;
+                    should_collect_cycles = true;
                 }
+                continue;
+            }
+
+            // Skip blocks whose custom destructor or cycle-collector teardown is already running.
+            if !self.active_destructors.is_empty()
+                && self.active_destructors.contains(&current_addr)
+            {
                 continue;
             }
 
             // ref_count hit 0!
             if header.tag == BlockTag::ObjectPod {
                 self.heap.deallocate_pod_fast(current_addr, header.size)?;
-                continue;
-            }
-
-            if !self.active_destructors.is_empty()
-                && self.active_destructors.contains(&current_addr)
-            {
                 continue;
             }
 
@@ -604,11 +614,22 @@ impl VirtualMachine {
                         self.run_loop(target_depth)?;
                         Ok(())
                     })();
-                    if let Err(destructor_error) = destructor_result {
-                        self.active_destructors.remove(&current_addr);
-                        worklist.clear();
-                        self.release_worklist = worklist;
-                        return Err(destructor_error);
+                    self.active_destructors.remove(&current_addr);
+                    if let Err(destructor_error) = destructor_result
+                        && deferred_error.is_none()
+                    {
+                        deferred_error = Some(destructor_error);
+                    }
+                    // If the guest destructor resurrected `this` (e.g. stored it in a global),
+                    // decrement the destructor's own ref and keep the object alive.
+                    if let Ok(mut post_header) = self.heap.read_header(current_addr)
+                        && post_header.ref_count > 1
+                    {
+                        if post_header.ref_count != crate::memory::layout::MAX_REF_COUNT {
+                            post_header.ref_count -= 1;
+                            let _ = self.heap.write_header(current_addr, post_header);
+                        }
+                        continue;
                     }
                     for offset_idx in 0..offset_count {
                         let field_offset = self
@@ -625,8 +646,7 @@ impl VirtualMachine {
                             worklist.push(child_addr);
                         }
                     }
-                    self.heap.deallocate(current_addr)?;
-                    self.active_destructors.remove(&current_addr);
+                    let _ = self.heap.deallocate(current_addr);
                     continue;
                 }
 
@@ -648,8 +668,8 @@ impl VirtualMachine {
             } else if header.tag == BlockTag::ArrayRef {
                 let len = self.heap.read_u32(current_addr).unwrap_or(0);
                 let elem_type_tag = self.heap.read_u8(current_addr + 7).unwrap_or(0);
-                if elem_type_tag == 13 || elem_type_tag >= 0x80 {
-                    let elem_size = self.heap.read_u8(current_addr + 4).unwrap_or(8) as usize;
+                let elem_size = self.heap.read_u8(current_addr + 4).unwrap_or(8) as usize;
+                if elem_size == 8 && (elem_type_tag == 13 || elem_type_tag >= 0x80) {
                     for index in 0..len {
                         let elem_addr = current_addr + 8 + (index as usize * elem_size) as u32;
                         let child_addr = self.heap.read_u64(elem_addr).unwrap_or(0) as u32;
@@ -691,6 +711,17 @@ impl VirtualMachine {
 
         worklist.clear();
         self.release_worklist = worklist;
+
+        if let Some(err) = deferred_error {
+            return Err(err);
+        }
+        if should_collect_cycles
+            && self.cycle_collector_enabled
+            && self.purple_buffer.len() >= self.cycle_threshold
+        {
+            self.collect_cycles()?;
+        }
+
         Ok(())
     }
 
@@ -778,6 +809,7 @@ impl VirtualMachine {
             self.active_destructors.insert(block_addr);
         }
 
+        let mut first_destructor_error: Option<RuntimeError> = None;
         for (block_addr, dtor_id) in destructors_to_run {
             let destructor_result = (|| -> Result<(), RuntimeError> {
                 self.push_frame(dtor_id, 0, &[Value::Ref(block_addr)])?;
@@ -785,16 +817,22 @@ impl VirtualMachine {
                 self.run_loop(target_depth)?;
                 Ok(())
             })();
-            if let Err(destructor_error) = destructor_result {
-                for cleanup_addr in &batch.reclaimed_addresses {
-                    self.active_destructors.remove(cleanup_addr);
-                }
-                return Err(destructor_error);
+            if let Err(destructor_error) = destructor_result
+                && first_destructor_error.is_none()
+            {
+                first_destructor_error = Some(destructor_error);
             }
         }
 
         let mut external_children = Vec::new();
         for &block_addr in &batch.reclaimed_addresses {
+            let resurrected = self
+                .heap
+                .read_header(block_addr)
+                .is_ok_and(|post_header| post_header.ref_count > 1);
+            if resurrected {
+                continue;
+            }
             for child_addr in crate::memory::cycle_collector::get_outgoing_references(
                 &self.heap,
                 &self.context,
@@ -806,18 +844,31 @@ impl VirtualMachine {
             }
         }
         for external_addr in external_children {
-            self.release_reference(external_addr)?;
+            let _ = self.release_reference(external_addr);
         }
 
         for &block_addr in &batch.reclaimed_addresses {
             self.active_destructors.remove(&block_addr);
         }
         for block_addr in batch.reclaimed_addresses {
-            self.heap.force_deallocate(block_addr)?;
+            if let Ok(mut post_header) = self.heap.read_header(block_addr)
+                && post_header.ref_count > 1
+            {
+                if post_header.ref_count != crate::memory::layout::MAX_REF_COUNT {
+                    post_header.ref_count -= 1;
+                    let _ = self.heap.write_header(block_addr, post_header);
+                }
+                continue;
+            }
+            let _ = self.heap.force_deallocate(block_addr);
         }
 
         self.arc_cycles_collected += reclaimed_count;
         self.arc_cycle_collector_time_micros += run_start_time.elapsed().as_micros() as u64;
+
+        if let Some(destructor_error) = first_destructor_error {
+            return Err(destructor_error);
+        }
 
         Ok(reclaimed_count)
     }
@@ -980,13 +1031,13 @@ impl VirtualMachine {
             });
         }
         let old_val = self.static_slots[idx];
-        self.static_slots[idx] = val;
-        let _ = self.heap.write_static_u64(slot, val.to_primitive_u64());
         if let Value::Ref(addr) = val
             && addr > 0
         {
             crate::memory::arc::inc_ref(&mut self.heap, addr)?;
         }
+        self.static_slots[idx] = val;
+        let _ = self.heap.write_static_u64(slot, val.to_primitive_u64());
         if let Value::Ref(old_addr) = old_val
             && old_addr > 0
         {
@@ -1033,13 +1084,8 @@ impl VirtualMachine {
                 .resize(reg_base + num_regs + 4096, Value::Null);
         }
 
-        if meta.has_references {
-            for &ref_reg in &func.reference_registers {
-                let reg_index = ref_reg as usize;
-                if reg_index >= args.len() && reg_index < num_regs {
-                    self.register_stack[reg_base + reg_index] = Value::Null;
-                }
-            }
+        if args.len() < num_regs {
+            self.register_stack[reg_base + args.len()..reg_base + num_regs].fill(Value::Null);
         }
         self.register_stack[reg_base..reg_base + args.len()].copy_from_slice(args);
 
@@ -1208,7 +1254,6 @@ impl VirtualMachine {
                     let bytes = arg_str.as_bytes();
                     let str_addr = self.heap.allocate(bytes.len(), BlockTag::String)?;
                     self.heap.write_bytes(str_addr, bytes)?;
-                    self.interned_string_addrs.push(str_addr);
                     let elem_addr = args_arr_addr + 8 + (arg_idx * 8) as u32;
                     self.heap
                         .write_u64(elem_addr, Value::Ref(str_addr).to_raw_u64())?;
@@ -1235,6 +1280,10 @@ impl VirtualMachine {
                     self.static_slots[slot_idx] = Value::Null;
                     let _ = self.release_reference(addr);
                 }
+            }
+
+            if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
+                let _ = self.collect_cycles();
             }
 
             if let Some(code) = self.exit_code {

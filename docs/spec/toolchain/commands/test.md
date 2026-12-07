@@ -13,7 +13,7 @@
 The `solix test` command compiles a Solix project under its `test` profile (including any declared native Rust, C, or C++ libraries), inspects the primary compiled binary's function table, and executes every discovered zero-argument `test_*` function in an isolated Virtual Machine instance.
 
 > [!NOTE]
-> Each discovered test function runs in a fresh `VirtualMachine` initialized with a `32MB` virtual heap, standard console builtins (`print`, `println`, `Console::print`, `Console::println`), and all native and secondary binaries from the built archive, ensuring tests cannot pollute each other's heap state.
+> Each discovered test function is resolved by symbol in the loaded `RuntimeContext`, runs static initializers (`initialize_statics()`), and executes in a fresh `VirtualMachine` initialized with a `32MB` virtual heap, standard console builtins (`print`, `println`, `Console::print`, `Console::println`), and all native and secondary binaries from the built archive, ensuring tests cannot pollute each other's heap state or invoke the package entrypoint.
 
 ## Synopsis
 

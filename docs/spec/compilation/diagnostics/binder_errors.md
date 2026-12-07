@@ -79,6 +79,7 @@ All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped in
 | **`E0237`** | `ImplementedTypeMustBeInterface` | Pass 2 | Type specified in an `implements` clause is not an `interface`. |
 | **`E0242`** | `SuperConstructorArgumentMismatch` | Pass 3 | `: super(...)` call supplies the wrong number or types of arguments for the base constructor, or omits `: super(...)` when the base class has no zero-argument constructor. |
 | **`E0264`** | `AbstractMethodInNonAbstractClass` | Pass 2 | Non-`abstract` class declares an `abstract` method. |
+| **`E0265`** | `NonAbstractClassMissingAbstractImpl` | Pass 2 | Concrete (non-`abstract`) class fails to implement an inherited `abstract` method. |
 | **`E0267`** | `FinalMethodOverridden` | Pass 2 | Subclass attempts to override a base method marked `final`. |
 | **`E0282`** | `OverrideWithoutBaseMethod` | Pass 2 | Method marked `override` does not match any method in its superclass chain. |
 | **`E0283`** | `OverrideNonVirtualMethod` | Pass 2 | Method marked `override` targets a base method not declared `virtual`. |

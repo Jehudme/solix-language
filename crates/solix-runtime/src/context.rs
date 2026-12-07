@@ -343,7 +343,19 @@ impl RuntimeContext {
 
             // Register static symbols
             for (symbol, local_slot) in &binary.static_symbols_map {
-                let global_slot = stat_offset + *local_slot;
+                if *local_slot >= binary.static_space_size {
+                    return Err(RuntimeError::BinaryLoadError {
+                        reason: format!(
+                            "Static symbol '{symbol}' local slot {local_slot} exceeds binary static space size {}",
+                            binary.static_space_size
+                        ),
+                    });
+                }
+                let global_slot = stat_offset.checked_add(*local_slot).ok_or_else(|| {
+                    RuntimeError::BinaryLoadError {
+                        reason: format!("Static symbol '{symbol}' global slot overflow"),
+                    }
+                })?;
                 symbol_to_static_slot
                     .entry(symbol.clone())
                     .or_insert(global_slot);
@@ -427,6 +439,22 @@ impl RuntimeContext {
                             reason: "Class destructor ID relocation overflow".to_string(),
                         }
                     })?;
+                }
+                if vtable_offset > 0 {
+                    for (_field_offset, type_tag) in &mut relocated_class.field_types {
+                        if (*type_tag & 0x80) != 0 {
+                            let old_vid = u32::from(*type_tag & 0x7F);
+                            if let Some(new_vid) = old_vid.checked_add(vtable_offset)
+                                && new_vid <= 0x7F
+                            {
+                                *type_tag = 0x80 | (new_vid as u8);
+                            } else {
+                                // 7-bit field type tag cannot encode relocated vtable_id > 127;
+                                // clear to unknown (0) so cycle analysis treats it conservatively.
+                                *type_tag = 0;
+                            }
+                        }
+                    }
                 }
 
                 symbol_to_vtable_id
@@ -628,15 +656,24 @@ impl RuntimeContext {
                     for inst in &mut relocated_function.instructions {
                         if func_offset > 0
                             && (inst.raw_opcode() == OpCode::CallDirect as u8
+                                || inst.raw_opcode() == OpCode::CallNativeDirect as u8
                                 || inst.raw_opcode() == OpCode::TailCallDirect as u8
                                 || inst.raw_opcode() == OpCode::PackClosure as u8)
                         {
                             let old_target = inst.call_target();
+                            let new_target = u32::from(old_target)
+                                .checked_add(func_offset)
+                                .and_then(|val| u16::try_from(val).ok())
+                                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                                    reason: format!(
+                                        "Relocated function target ({old_target} + {func_offset}) exceeds u16 limit"
+                                    ),
+                                })?;
                             if let Ok(op) = inst.opcode(0) {
                                 *inst = Instruction::format_call(
                                     op,
                                     inst.call_dst(),
-                                    old_target + func_offset as u16,
+                                    new_target,
                                     inst.arg_base(),
                                     inst.arg_count(),
                                 );
@@ -645,33 +682,57 @@ impl RuntimeContext {
                         if vtable_offset > 0 {
                             if inst.raw_opcode() == OpCode::AllocObject as u8 {
                                 let old_vtable_id = inst.src1();
+                                let new_vtable_id = u32::from(old_vtable_id)
+                                    .checked_add(vtable_offset)
+                                    .and_then(|val| u16::try_from(val).ok())
+                                    .ok_or_else(|| RuntimeError::BinaryLoadError {
+                                        reason: format!(
+                                            "Relocated AllocObject vtable_id ({old_vtable_id} + {vtable_offset}) exceeds u16 limit"
+                                        ),
+                                    })?;
                                 let size = inst.src2();
                                 *inst = Instruction::format_a(
                                     OpCode::AllocObject,
                                     inst.flags(),
                                     inst.dst(),
-                                    old_vtable_id + vtable_offset as u16,
+                                    new_vtable_id,
                                     size,
                                 );
                             } else if inst.raw_opcode() == OpCode::Instanceof as u8 {
                                 let old_target = inst.src2();
+                                let new_target = u32::from(old_target)
+                                    .checked_add(vtable_offset)
+                                    .and_then(|val| u16::try_from(val).ok())
+                                    .ok_or_else(|| RuntimeError::BinaryLoadError {
+                                        reason: format!(
+                                            "Relocated Instanceof target ({old_target} + {vtable_offset}) exceeds u16 limit"
+                                        ),
+                                    })?;
                                 *inst = Instruction::format_a(
                                     OpCode::Instanceof,
                                     inst.flags(),
                                     inst.dst(),
                                     inst.src1(),
-                                    old_target + vtable_offset as u16,
+                                    new_target,
                                 );
                             } else if inst.raw_opcode() == OpCode::CastCheck as u8
                                 && inst.flags() == 0
                             {
                                 let old_target = inst.src2();
+                                let new_target = u32::from(old_target)
+                                    .checked_add(vtable_offset)
+                                    .and_then(|val| u16::try_from(val).ok())
+                                    .ok_or_else(|| RuntimeError::BinaryLoadError {
+                                        reason: format!(
+                                            "Relocated CastCheck target ({old_target} + {vtable_offset}) exceeds u16 limit"
+                                        ),
+                                    })?;
                                 *inst = Instruction::format_a(
                                     OpCode::CastCheck,
                                     0,
                                     inst.dst(),
                                     inst.src1(),
-                                    old_target + vtable_offset as u16,
+                                    new_target,
                                 );
                             } else if inst.raw_opcode() == OpCode::CallInterface as u8 {
                                 let target = inst.call_target();
@@ -698,10 +759,17 @@ impl RuntimeContext {
                             } else if inst.raw_opcode() == OpCode::TupleInstanceof as u8
                                 && (inst.flags() & 0x80) != 0
                             {
-                                let old_vtable_id = inst.flags() & 0x7F;
+                                let old_vtable_id = u32::from(inst.flags() & 0x7F);
                                 if old_vtable_id > 0 {
-                                    let new_flags = 0x80
-                                        | (((old_vtable_id as u32 + vtable_offset) as u8) & 0x7F);
+                                    let new_vtable_id = old_vtable_id
+                                        .checked_add(vtable_offset)
+                                        .filter(|&val| val <= 0x7F)
+                                        .ok_or_else(|| RuntimeError::BinaryLoadError {
+                                            reason: format!(
+                                                "Relocated TupleInstanceof vtable_id ({old_vtable_id} + {vtable_offset}) exceeds 7-bit encoding limit (127)"
+                                            ),
+                                        })?;
+                                    let new_flags = 0x80 | (new_vtable_id as u8);
                                     *inst = Instruction::format_a(
                                         OpCode::TupleInstanceof,
                                         new_flags,
@@ -714,12 +782,19 @@ impl RuntimeContext {
                                 && (inst.flags() & 0x80) != 0
                             {
                                 let old_vtable_id = if inst.src2() > 0 {
-                                    inst.src2() as u32
+                                    u32::from(inst.src2())
                                 } else {
-                                    (inst.flags() & 0x7F) as u32
+                                    u32::from(inst.flags() & 0x7F)
                                 };
                                 if old_vtable_id > 0 {
-                                    let new_vtable_id = (old_vtable_id + vtable_offset) as u16;
+                                    let new_vtable_id = old_vtable_id
+                                        .checked_add(vtable_offset)
+                                        .and_then(|val| u16::try_from(val).ok())
+                                        .ok_or_else(|| RuntimeError::BinaryLoadError {
+                                            reason: format!(
+                                                "Relocated AllocArray vtable_id ({old_vtable_id} + {vtable_offset}) exceeds u16 limit"
+                                            ),
+                                        })?;
                                     let new_flags = 0x80 | ((new_vtable_id as u8) & 0x7F);
                                     *inst = Instruction::format_a(
                                         OpCode::AllocArray,
@@ -799,6 +874,12 @@ impl RuntimeContext {
         let mut native_registry = NativeRegistry::with_builtins();
         for (native_name, native_callback) in &options.native_functions {
             native_registry.register(native_name, *native_callback);
+        }
+
+        if options.sandboxed && !options.native_libraries.is_empty() {
+            return Err(RuntimeError::SecurityViolation {
+                action: "loading native shared libraries".to_string(),
+            });
         }
 
         let mut shared_libraries = Vec::new();
@@ -886,6 +967,14 @@ impl RuntimeContext {
                 .map_or(0, |binary_unit| binary_unit.function_id_offset);
 
             let mut native_fn = native_registry.resolve_symbol(&func.symbol, false);
+            if options.sandboxed
+                && native_fn.is_some()
+                && is_sandbox_restricted_symbol(&func.symbol)
+            {
+                return Err(RuntimeError::SecurityViolation {
+                    action: format!("binding restricted host native symbol '{}'", func.symbol),
+                });
+            }
 
             // If not found in native_registry, probe loaded shared libraries directly for fallback symbols
             if native_fn.is_none() && !shared_libraries.is_empty() {
@@ -955,7 +1044,11 @@ impl RuntimeContext {
             mark_scalar_for_loops(&mut func.instructions);
         }
 
-        let init_function_ids = compute_topological_init_order(&options.binaries, &binary_init_ids);
+        let init_function_ids = compute_topological_init_order(
+            &options.binaries,
+            &binary_init_ids,
+            options.verify_checksums,
+        );
 
         Ok(Self {
             options,
@@ -1125,7 +1218,9 @@ impl RuntimeContext {
 
         // 2. Primary binary's entry_point_id
         if let Some(primary) = loaded_binaries.first() {
-            if let Some(local_id) = primary.entry_point_id {
+            if let Some(local_id) = primary.entry_point_id
+                && (local_id as usize) < primary.function_count
+            {
                 return Some(primary.function_id_offset + local_id);
             }
 
@@ -1180,12 +1275,11 @@ impl RuntimeContext {
         if let Some(&slot) = self.symbol_to_static_slot.get(simple) {
             return Some(slot);
         }
-        for (sym, slot) in &self.symbol_to_static_slot {
-            if sym == symbol || sym.ends_with(symbol) || sym.ends_with(simple) {
-                return Some(*slot);
-            }
-        }
-        None
+        self.symbol_to_static_slot
+            .iter()
+            .filter(|(sym, _)| has_symbol_suffix(sym, symbol) || has_symbol_suffix(sym, simple))
+            .min_by(|(lhs, _), (rhs, _)| lhs.cmp(rhs))
+            .map(|(_, &slot)| slot)
     }
 
     fn function_matches_hashed_scope(
@@ -1251,7 +1345,7 @@ impl RuntimeContext {
                 let Some((cand_base, cand_sig_rest)) = func_sym.split_once('(') else {
                     if call_arity == 0
                         && (cand_base_matches(&func_sym, &normalized_base)
-                            || normalized_base.ends_with(&func_sym))
+                            || has_symbol_suffix(&normalized_base, &func_sym))
                     {
                         let is_ctor = solix_common::is_ctor_symbol(&func_sym);
                         let fn_arity = if is_ctor {
@@ -1415,37 +1509,38 @@ impl RuntimeContext {
         {
             return Some(found_id);
         }
-        for (candidate_symbol, &found_id) in &self.symbol_to_function_id {
-            let candidate_clean = candidate_symbol
-                .split(['(', '/'])
-                .next()
-                .unwrap_or(candidate_symbol);
-            if candidate_clean == clean_symbol || candidate_clean.ends_with(clean_symbol) {
-                return Some(found_id);
-            }
-            if clean_symbol.ends_with(&format!("::{}", solix_common::CTOR_SYMBOL)) {
-                let class_prefix = clean_symbol
-                    .strip_suffix(&format!("::{}", solix_common::CTOR_SYMBOL))
-                    .unwrap_or("");
-                let constructor_alias = format!("{class_prefix}::{class_prefix}");
-                if candidate_clean == constructor_alias
-                    || candidate_clean.ends_with(&constructor_alias)
-                {
-                    return Some(found_id);
+        self.symbol_to_function_id
+            .iter()
+            .filter(|(candidate_symbol, _)| {
+                let candidate_clean = candidate_symbol
+                    .split(['(', '/'])
+                    .next()
+                    .unwrap_or(candidate_symbol);
+                if has_symbol_suffix(candidate_clean, clean_symbol) {
+                    return true;
                 }
-            }
-            if let Some((class_prefix, method_name)) = clean_symbol.rsplit_once("::")
-                && method_name == class_prefix
-            {
-                let constructor_alias = format!("{class_prefix}::{}", solix_common::CTOR_SYMBOL);
-                if candidate_clean == constructor_alias
-                    || candidate_clean.ends_with(&constructor_alias)
-                {
-                    return Some(found_id);
+                if clean_symbol.ends_with(&format!("::{}", solix_common::CTOR_SYMBOL)) {
+                    let class_prefix = clean_symbol
+                        .strip_suffix(&format!("::{}", solix_common::CTOR_SYMBOL))
+                        .unwrap_or("");
+                    let constructor_alias = format!("{class_prefix}::{class_prefix}");
+                    if has_symbol_suffix(candidate_clean, &constructor_alias) {
+                        return true;
+                    }
                 }
-            }
-        }
-        None
+                if let Some((class_prefix, method_name)) = clean_symbol.rsplit_once("::")
+                    && method_name == class_prefix
+                {
+                    let constructor_alias =
+                        format!("{class_prefix}::{}", solix_common::CTOR_SYMBOL);
+                    if has_symbol_suffix(candidate_clean, &constructor_alias) {
+                        return true;
+                    }
+                }
+                false
+            })
+            .min_by(|(lhs, _), (rhs, _)| lhs.cmp(rhs))
+            .map(|(_, &found_id)| found_id)
     }
 
     fn is_signature_type_compatible(arg_ty: &str, param_ty: &str) -> bool {
@@ -1491,12 +1586,11 @@ impl RuntimeContext {
         if let Some(&info) = self.symbol_to_vtable_id.get(simple) {
             return Some(info);
         }
-        for (sym, info) in &self.symbol_to_vtable_id {
-            if sym == symbol || sym.ends_with(symbol) || sym.ends_with(simple) {
-                return Some(*info);
-            }
-        }
-        None
+        self.symbol_to_vtable_id
+            .iter()
+            .filter(|(sym, _)| has_symbol_suffix(sym, symbol) || has_symbol_suffix(sym, simple))
+            .min_by(|(lhs, _), (rhs, _)| lhs.cmp(rhs))
+            .map(|(_, &info)| info)
     }
 
     /// Modifies a compiled instruction in-place for instruction quickening.
@@ -1520,13 +1614,14 @@ impl RuntimeContext {
 fn binary_satisfies_dependency_req(
     candidate: &BinaryProgram,
     requirement: &solix_common::solver::DependencyRequirement,
+    verify_checksums: bool,
 ) -> bool {
     let cand_pkg = candidate.package_name.trim().replace('.', "::");
     let req_pkg = requirement.name.trim().replace('.', "::");
     if cand_pkg.is_empty() || cand_pkg != req_pkg {
         return false;
     }
-    if !requirement.sha256.is_empty() {
+    if verify_checksums && !requirement.sha256.is_empty() {
         return candidate.compute_sha256() == requirement.sha256;
     }
     solix_common::solver::PackageVersion::parse(&candidate.package_version)
@@ -1537,6 +1632,7 @@ fn visit_init_binary_post_order(
     binary_idx: usize,
     binaries: &[BinaryProgram],
     binary_init_ids: &[Vec<u32>],
+    verify_checksums: bool,
     visiting: &mut [bool],
     visited: &mut [bool],
     ordered_inits: &mut Vec<u32>,
@@ -1547,12 +1643,14 @@ fn visit_init_binary_post_order(
     visiting[binary_idx] = true;
     for dep_req in &binaries[binary_idx].export_manifest.dependencies {
         if let Some((dep_idx, _)) = binaries.iter().enumerate().find(|&(cand_idx, cand_bin)| {
-            cand_idx != binary_idx && binary_satisfies_dependency_req(cand_bin, dep_req)
+            cand_idx != binary_idx
+                && binary_satisfies_dependency_req(cand_bin, dep_req, verify_checksums)
         }) {
             visit_init_binary_post_order(
                 dep_idx,
                 binaries,
                 binary_init_ids,
+                verify_checksums,
                 visiting,
                 visited,
                 ordered_inits,
@@ -1567,6 +1665,7 @@ fn visit_init_binary_post_order(
 fn compute_topological_init_order(
     binaries: &[BinaryProgram],
     binary_init_ids: &[Vec<u32>],
+    verify_checksums: bool,
 ) -> Vec<u32> {
     let mut visiting = vec![false; binaries.len()];
     let mut visited = vec![false; binaries.len()];
@@ -1576,12 +1675,77 @@ fn compute_topological_init_order(
             binary_idx,
             binaries,
             binary_init_ids,
+            verify_checksums,
             &mut visiting,
             &mut visited,
             &mut ordered_inits,
         );
     }
     ordered_inits
+}
+
+fn has_symbol_suffix(candidate: &str, suffix: &str) -> bool {
+    if candidate == suffix {
+        return true;
+    }
+    if let Some(prefix) = candidate.strip_suffix(suffix) {
+        return prefix.ends_with("::") || prefix.ends_with('.');
+    }
+    false
+}
+
+/// Returns `true` when `symbol` accesses host filesystem, process, network, environment, or FFI I/O
+/// that is prohibited under `RuntimeOptions::sandboxed`.
+#[must_use]
+pub fn is_sandbox_restricted_symbol(symbol: &str) -> bool {
+    let lower = symbol.to_ascii_lowercase();
+    let trimmed = lower.split('(').next().unwrap_or(&lower);
+    let simple = trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed);
+    const RESTRICTED_PREFIXES: &[&str] = &[
+        "std::fs",
+        "std.fs",
+        "std::process",
+        "std.process",
+        "std::net",
+        "std.net",
+        "std::env",
+        "std.env",
+        "std::ffi",
+        "std.ffi",
+        "fs_",
+        "file_",
+        "dir_",
+        "process_",
+        "exec_",
+        "shell_",
+        "net_",
+        "socket_",
+        "http_",
+        "env_",
+        "ffi_",
+        "native_",
+    ];
+    if RESTRICTED_PREFIXES
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix) || simple.starts_with(prefix))
+    {
+        return true;
+    }
+    matches!(
+        simple,
+        "read_file"
+            | "write_file"
+            | "append_file"
+            | "delete_file"
+            | "remove_file"
+            | "read_dir"
+            | "create_dir"
+            | "system"
+            | "exec"
+            | "spawn"
+            | "getenv"
+            | "setenv"
+    )
 }
 
 fn cand_base_matches(cand_base: &str, normalized_base: &str) -> bool {

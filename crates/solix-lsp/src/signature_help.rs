@@ -46,36 +46,87 @@ pub fn signature_help(snapshot: &AnalysisSnapshot, position: Position) -> Option
     // Find all matching symbols for callee_name (overloads, methods, and constructors)
     let mut signatures = Vec::new();
 
-    // Try finding matching symbols under qualified class first if qualifier is present
+    // Try finding matching symbols under qualified class or receiver variable type first
     if let Some(ref qualifier) = qualifier_name {
+        let mut target_class_name = None;
+        if qualifier == "this" {
+            target_class_name = semantic
+                .symbol_table
+                .symbols
+                .iter()
+                .find(|sym| {
+                    sym.source_id == snapshot.source_id
+                        && matches!(sym.symbol_type, Type::Class { .. })
+                        && sym.span.start <= target_offset
+                        && target_offset <= sym.span.end
+                })
+                .or_else(|| {
+                    semantic.symbol_table.symbols.iter().rfind(|sym| {
+                        sym.source_id == snapshot.source_id
+                            && matches!(sym.symbol_type, Type::Class { .. })
+                            && sym.span.start <= target_offset
+                    })
+                })
+                .map(|sym| sym.name.clone());
+        } else {
+            for local_sym in &semantic.symbol_table.local_symbols {
+                if local_sym.source_id == snapshot.source_id
+                    && local_sym.name == *qualifier
+                    && local_sym.scope_span.start <= target_offset
+                    && target_offset <= local_sym.scope_span.end
+                    && let Type::Class { symbol_name, .. } | Type::Interface { symbol_name, .. } =
+                        local_sym.symbol_type.unwrap_alias()
+                {
+                    target_class_name = Some(symbol_name.clone());
+                    break;
+                }
+            }
+        }
+        let lookup_name = target_class_name.as_deref().unwrap_or(qualifier.as_str());
+
         for class_symbol in &semantic.symbol_table.symbols {
-            if class_symbol.name == *qualifier
-                && matches!(class_symbol.symbol_type, Type::Class { .. })
+            if (class_symbol.name == lookup_name
+                || class_symbol.fully_qualified_name == lookup_name)
+                && matches!(
+                    class_symbol.symbol_type,
+                    Type::Class { .. } | Type::Interface { .. }
+                )
             {
-                for member_id in &class_symbol.members {
-                    if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
-                        && member.name == callee_name
-                        && let Type::FunctionPointer {
-                            return_type,
-                            parameter_types,
-                        } = &member.symbol_type
-                    {
-                        signatures.push(build_signature_info(
-                            member,
-                            &callee_name,
-                            return_type,
-                            parameter_types,
-                            active_parameter_index,
-                            snapshot,
-                        ));
+                let mut current_id = Some(class_symbol.id);
+                let mut visited = std::collections::HashSet::new();
+                while let Some(cid) = current_id {
+                    if !visited.insert(cid) {
+                        break;
                     }
+                    let Some(cls) = semantic.symbol_table.get_symbol(cid) else {
+                        break;
+                    };
+                    for member_id in &cls.members {
+                        if let Some(member) = semantic.symbol_table.get_symbol(*member_id)
+                            && member.name == callee_name
+                            && let Type::FunctionPointer {
+                                return_type,
+                                parameter_types,
+                            } = &member.symbol_type
+                        {
+                            signatures.push(build_signature_info(
+                                member,
+                                &callee_name,
+                                return_type,
+                                parameter_types,
+                                active_parameter_index,
+                                snapshot,
+                            ));
+                        }
+                    }
+                    current_id = cls.parent_symbol;
                 }
             }
         }
     }
 
-    // Search general symbol table if no qualified symbols were found
-    if signatures.is_empty() {
+    // Search general symbol table only when unqualified or no qualified match existed
+    if signatures.is_empty() && qualifier_name.is_none() {
         for symbol in &semantic.symbol_table.symbols {
             if symbol.source_id != snapshot.source_id && !symbol.is_public() {
                 continue;
@@ -94,7 +145,7 @@ pub fn signature_help(snapshot: &AnalysisSnapshot, position: Position) -> Option
                     active_parameter_index,
                     snapshot,
                 ));
-            } else if symbol.name == "constructor"
+            } else if (symbol.name == "@ctor" || symbol.name == "constructor")
                 && let Some(parent_id) = symbol.parent_symbol
                 && let Some(parent_class) = semantic.symbol_table.get_symbol(parent_id)
                 && parent_class.name == callee_name
@@ -137,7 +188,11 @@ fn build_signature_info(
     let mut parameter_infos = Vec::new();
     let mut parameter_strings = Vec::new();
 
-    let extracted_doc = snapshot.extract_doc_comment_for_span(symbol.span);
+    let extracted_doc = if symbol.source_id == snapshot.source_id {
+        snapshot.extract_doc_comment_for_span(symbol.span)
+    } else {
+        None
+    };
     let mut param_docs = std::collections::HashMap::new();
 
     if let Some(ref doc_text) = extracted_doc {
@@ -174,7 +229,10 @@ fn build_signature_info(
         });
     }
 
-    let full_label = if display_name == "constructor" || symbol.name == "constructor" {
+    let full_label = if display_name == "constructor"
+        || symbol.name == "constructor"
+        || symbol.name == "@ctor"
+    {
         format!("{display_name}({})", parameter_strings.join(", "))
     } else {
         format!(

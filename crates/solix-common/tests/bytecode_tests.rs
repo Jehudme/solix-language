@@ -335,10 +335,12 @@ fn test_export_manifest_json_extraction() {
             ExportedParameter {
                 name: "a".to_string(),
                 param_type: Type::Primitive(PrimitiveKind::Int32),
+                default_value: None,
             },
             ExportedParameter {
                 name: "b".to_string(),
                 param_type: Type::Primitive(PrimitiveKind::Int32),
+                default_value: None,
             },
         ],
         return_type: Type::Primitive(PrimitiveKind::Int32),
@@ -455,6 +457,7 @@ fn test_binary_program_manifest_round_trip() {
             parameters: vec![ExportedParameter {
                 name: "url".to_string(),
                 param_type: Type::Primitive(PrimitiveKind::Int32),
+                default_value: None,
             }],
             return_type: Type::Primitive(PrimitiveKind::Bool),
             is_constructor: false,

@@ -100,13 +100,18 @@ fn base64_decode(base64_str: &str) -> Option<Vec<u8>> {
 
     let mut quartet = [0u32; 4];
     let mut quartet_count = 0;
+    let mut seen_padding = 0usize;
 
     for character in clean_str.chars() {
-        if character == '=' {
-            break;
-        }
         if character.is_whitespace() {
             continue;
+        }
+        if character == '=' {
+            seen_padding += 1;
+            continue;
+        }
+        if seen_padding > 0 {
+            return None;
         }
         let char_val = decode_char(character)?;
         quartet[quartet_count] = char_val;
@@ -122,6 +127,19 @@ fn base64_decode(base64_str: &str) -> Option<Vec<u8>> {
         }
     }
 
+    if quartet_count == 1 {
+        return None;
+    }
+    if seen_padding > 0 {
+        let expected_padding = match quartet_count {
+            2 => 2,
+            3 => 1,
+            _ => return None,
+        };
+        if seen_padding != expected_padding {
+            return None;
+        }
+    }
     if quartet_count == 2 {
         let combined_val = (quartet[0] << 18) | (quartet[1] << 12);
         decoded_bytes.push(((combined_val >> 16) & 0xFF) as u8);
@@ -515,7 +533,7 @@ fn md5_digest(input_bytes: &[u8]) -> [u8; 16] {
 
 // --- FFI Bridge Wrappers ---
 
-pub unsafe extern "C" fn crypto_native_base64_encode(
+pub unsafe extern "C-unwind" fn crypto_native_base64_encode(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -531,7 +549,7 @@ pub unsafe extern "C" fn crypto_native_base64_encode(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_base64_encode_string(
+pub unsafe extern "C-unwind" fn crypto_native_base64_encode_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -547,7 +565,7 @@ pub unsafe extern "C" fn crypto_native_base64_encode_string(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_base64_decode(
+pub unsafe extern "C-unwind" fn crypto_native_base64_decode(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -558,12 +576,14 @@ pub unsafe extern "C" fn crypto_native_base64_decode(
     }
     let address = unsafe { (*args.add(0)).as_ref() };
     let base64_text = unsafe { read_solix_chars(vm_context, address) };
-    let decoded = base64_decode(&base64_text).unwrap_or_default();
+    let Some(decoded) = base64_decode(&base64_text) else {
+        return SolixCValue::null();
+    };
     let allocated_address = unsafe { alloc_solix_bytes(vm_context, &decoded) };
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_base64_decode_to_string(
+pub unsafe extern "C-unwind" fn crypto_native_base64_decode_to_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -574,13 +594,17 @@ pub unsafe extern "C" fn crypto_native_base64_decode_to_string(
     }
     let address = unsafe { (*args.add(0)).as_ref() };
     let base64_text = unsafe { read_solix_chars(vm_context, address) };
-    let decoded_bytes = base64_decode(&base64_text).unwrap_or_default();
-    let text = String::from_utf8(decoded_bytes).unwrap_or_default();
+    let Some(decoded_bytes) = base64_decode(&base64_text) else {
+        return SolixCValue::null();
+    };
+    let Ok(text) = String::from_utf8(decoded_bytes) else {
+        return SolixCValue::null();
+    };
     let allocated_address = unsafe { alloc_solix_chars(vm_context, &text) };
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_hex_encode(
+pub unsafe extern "C-unwind" fn crypto_native_hex_encode(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -596,7 +620,7 @@ pub unsafe extern "C" fn crypto_native_hex_encode(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_hex_decode(
+pub unsafe extern "C-unwind" fn crypto_native_hex_decode(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -607,12 +631,14 @@ pub unsafe extern "C" fn crypto_native_hex_decode(
     }
     let address = unsafe { (*args.add(0)).as_ref() };
     let hex_text = unsafe { read_solix_chars(vm_context, address) };
-    let decoded_bytes = hex_decode(&hex_text).unwrap_or_default();
+    let Some(decoded_bytes) = hex_decode(&hex_text) else {
+        return SolixCValue::null();
+    };
     let allocated_address = unsafe { alloc_solix_bytes(vm_context, &decoded_bytes) };
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_sha256(
+pub unsafe extern "C-unwind" fn crypto_native_sha256(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -628,7 +654,7 @@ pub unsafe extern "C" fn crypto_native_sha256(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_sha256_hex(
+pub unsafe extern "C-unwind" fn crypto_native_sha256_hex(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -645,7 +671,7 @@ pub unsafe extern "C" fn crypto_native_sha256_hex(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_sha1(
+pub unsafe extern "C-unwind" fn crypto_native_sha1(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -661,7 +687,7 @@ pub unsafe extern "C" fn crypto_native_sha1(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_sha1_hex(
+pub unsafe extern "C-unwind" fn crypto_native_sha1_hex(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -678,7 +704,7 @@ pub unsafe extern "C" fn crypto_native_sha1_hex(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_md5(
+pub unsafe extern "C-unwind" fn crypto_native_md5(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,
@@ -694,7 +720,7 @@ pub unsafe extern "C" fn crypto_native_md5(
     SolixCValue::ref_val(allocated_address)
 }
 
-pub unsafe extern "C" fn crypto_native_md5_hex(
+pub unsafe extern "C-unwind" fn crypto_native_md5_hex(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,

@@ -56,7 +56,7 @@ public class PriorityQueue<T> implements IReadOnlyCollection<T>, IIterable<T>, I
         if (second_item == null) {
             return true;
         }
-        return first_item < second_item;
+        return Collections::compare_values<T>(first_item, second_item) < 0;
     }
 
     private void swap_elements(int32 first_index, int32 second_index) {

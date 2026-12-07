@@ -2194,13 +2194,13 @@ fn transform_expression(
         if let Some(symbol_key) = target_symbol
             && let Some(target_info) = inlinable_functions.get(&symbol_key).cloned()
         {
-            let mut call_args = Vec::new();
-            if let Some(receiver_expr) = this_receiver_arg {
-                call_args.push(receiver_expr);
-            }
-            call_args.extend(std::mem::take(arguments));
-
-            if target_info.parameter_names.len() == call_args.len() {
+            let total_arg_count = arguments.len() + usize::from(this_receiver_arg.is_some());
+            if target_info.parameter_names.len() == total_arg_count {
+                let mut call_args = Vec::new();
+                if let Some(receiver_expr) = this_receiver_arg {
+                    call_args.push(receiver_expr);
+                }
+                call_args.extend(std::mem::take(arguments));
                 let call_span = *span;
                 let inlined_block = inline_call_into_block(
                     call_span,
@@ -2464,6 +2464,29 @@ fn collect_local_variable_names(
                     sources,
                     local_names,
                 );
+            }
+            Statement::Try(try_stmt) => {
+                collect_local_variable_names(&try_stmt.try_block.statements, sources, local_names);
+                for clause in &try_stmt.catch_clauses {
+                    let source_index = clause.variable_name.id as usize;
+                    if source_index < sources.len() {
+                        let name = &sources[source_index][clause.variable_name.start as usize
+                            ..clause.variable_name.end as usize];
+                        local_names.push(name.to_string());
+                    }
+                    collect_local_variable_names(&clause.block.statements, sources, local_names);
+                }
+                if let Some(finally_block) = &try_stmt.finally_block {
+                    collect_local_variable_names(&finally_block.statements, sources, local_names);
+                }
+            }
+            Statement::Switch(switch_stmt) => {
+                for clause in &switch_stmt.cases {
+                    collect_local_variable_names(&clause.statements, sources, local_names);
+                }
+                if let Some(default_stmts) = &switch_stmt.default_case {
+                    collect_local_variable_names(default_stmts, sources, local_names);
+                }
             }
             _ => {}
         }
