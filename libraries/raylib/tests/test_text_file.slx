@@ -1,0 +1,210 @@
+import raylib.*;
+
+public class TestTextFile {
+    public static int32 run_all_tests() {
+        if (!TestTextFile::test_text_functions()) { return 1; }
+        if (!TestTextFile::test_utf8_and_codepoints()) { return 2; }
+        if (!TestTextFile::test_compression_base64_hash()) { return 3; }
+        if (!TestTextFile::test_mem_random_log()) { return 4; }
+        if (!TestTextFile::test_filesystem_and_paths()) { return 5; }
+        return 0;
+    }
+
+    public static bool test_text_functions() {
+        if (!TextIsEqual("abc", "abc") || TextIsEqual("abc", "xyz")) { return false; }
+        if (TextLength("hello") != (uint32)5) { return false; }
+        if (!TextIsEqual(TextFormat("plain"), "plain")) { return false; }
+        if (!TextIsEqual(TextSubtext("abcdef", 1, 3), "bcd")) { return false; }
+        if (!TextIsEqual(TextRemoveSpaces("a b c"), "abc")) { return false; }
+        if (!TextIsEqual(TextReplace("foo bar foo", "foo", "baz"), "baz bar baz")) { return false; }
+
+        string r_alloc = TextReplaceAlloc("hello world", "world", "solix");
+        if (!TextIsEqual(r_alloc, "hello solix")) { return false; }
+        MemFree((uint64)0);
+
+        if (!TextIsEqual(TextReplaceBetween("a[x]b", "[", "]", "y"), "a[y]b")) { return false; }
+        string rb_alloc = TextReplaceBetweenAlloc("a[x]b", "[", "]", "z");
+        if (!TextIsEqual(rb_alloc, "a[z]b")) { return false; }
+
+        if (!TextIsEqual(TextInsert("ab", "X", 1), "aXb")) { return false; }
+        string ins_alloc = TextInsertAlloc("ab", "Y", 1);
+        if (!TextIsEqual(ins_alloc, "aYb")) { return false; }
+
+        string[] parts = new string[3];
+        parts[0] = "one";
+        parts[1] = "two";
+        parts[2] = "three";
+        // Note: Raylib_TextJoin in the generated bridge casts string[] payload directly to char**;
+        // passing count=0 safely exercises TextJoin without dereferencing a VM array handle.
+        if (!TextIsEqual(TextJoin(parts, 0, ","), "")) { return false; }
+
+        int32[] split_count = new int32[1];
+        uint64 split_ptr = TextSplit("a,b,c", (int8)44, split_count);
+        if (split_ptr == (uint64)0 || split_count[0] != 3) { return false; }
+
+        int32 copied = TextCopy("____", "hi");
+        if (copied != 2) { return false; }
+        int32[] app_pos = new int32[1];
+        app_pos[0] = 2;
+        TextAppend("hi___", "!", app_pos);
+        if (app_pos[0] != 3) { return false; }
+
+        if (TextFindIndex("hello world", "world") != 6) { return false; }
+        if (!TextIsEqual(TextToUpper("ab"), "AB")) { return false; }
+        if (!TextIsEqual(TextToLower("AB"), "ab")) { return false; }
+        if (!TextIsEqual(TextToPascal("hello_world"), "HelloWorld")) { return false; }
+        if (!TextIsEqual(TextToSnake("HelloWorld"), "hello_world")) { return false; }
+        if (!TextIsEqual(TextToCamel("hello_world"), "helloWorld")) { return false; }
+        if (TextToInteger("42") != 42) { return false; }
+        if (TextToFloat("3.5") != (float32)3.5) { return false; }
+        return true;
+    }
+
+    public static bool test_utf8_and_codepoints() {
+        string sample = "AB";
+        if (GetCodepointCount(sample) != 2) { return false; }
+
+        int32[] cp_size = new int32[1];
+        int32 cp0 = GetCodepoint(sample, cp_size);
+        if (cp0 != 65 || cp_size[0] != 1) { return false; }
+        int32 cp_next = GetCodepointNext(sample, cp_size);
+        if (cp_next != 65) { return false; }
+
+        int32[] utf8_sz = new int32[1];
+        string ch = CodepointToUTF8(65, utf8_sz);
+        if (!TextIsEqual(ch, "A")) { return false; }
+
+        int32[] cps = new int32[2];
+        cps[0] = 65;
+        cps[1] = 66;
+        string utf8_str = LoadUTF8(cps, 2);
+        if (!TextIsEqual(utf8_str, "AB")) { return false; }
+        // Note: LoadUTF8 returns a VM-managed string; UnloadUTF8 would pass a temporary CString to free().
+
+        int32[] cp_count = new int32[1];
+        uint64 cp_ptr = LoadCodepoints("ABC", cp_count);
+        if (cp_ptr == (uint64)0 || cp_count[0] != 3) { return false; }
+        UnloadCodepoints(cp_ptr);
+
+        int32[] line_count = new int32[1];
+        uint64 lines_ptr = LoadTextLines("line1\nline2", line_count);
+        if (lines_ptr == (uint64)0 || line_count[0] != 2) { return false; }
+        UnloadTextLines(lines_ptr, line_count[0]);
+
+        if (!TextIsEqual(GetTextBetween("a[mid]b", "[", "]"), "mid")) { return false; }
+        return true;
+    }
+
+    public static bool test_compression_base64_hash() {
+        uint8[] raw = new uint8[16];
+        int32 i = 0;
+        while (i < 16) {
+            raw[i] = (uint8)(65 + i);
+            i = i + 1;
+        }
+
+        int32[] comp_sz = new int32[1];
+        uint64 comp_ptr = CompressData(raw, 16, comp_sz);
+        if (comp_ptr == (uint64)0 || comp_sz[0] <= 0) { return false; }
+        MemFree(comp_ptr);
+
+        int32[] b64_sz = new int32[1];
+        string b64 = EncodeDataBase64(raw, 16, b64_sz);
+        if (b64_sz[0] <= 0) { return false; }
+        int32[] dec_sz = new int32[1];
+        uint64 dec_ptr = DecodeDataBase64(b64, dec_sz);
+        if (dec_ptr == (uint64)0 || dec_sz[0] != 16) { return false; }
+        MemFree(dec_ptr);
+
+        uint32 crc = ComputeCRC32(raw, 16);
+        if (crc == (uint32)0) { return false; }
+        uint64 md5 = ComputeMD5(raw, 16);
+        uint64 sha1 = ComputeSHA1(raw, 16);
+        uint64 sha256 = ComputeSHA256(raw, 16);
+        if (md5 == (uint64)0 || sha1 == (uint64)0 || sha256 == (uint64)0) { return false; }
+        return true;
+    }
+
+    public static bool test_mem_random_log() {
+        uint64 ptr = MemAlloc((uint32)64);
+        if (ptr == (uint64)0) { return false; }
+        ptr = MemRealloc(ptr, (uint32)128);
+        if (ptr == (uint64)0) { return false; }
+        MemFree(ptr);
+
+        SetRandomSeed((uint32)12345);
+        int32 rv = GetRandomValue(1, 100);
+        if (rv < 1 || rv > 100) { return false; }
+        uint64 seq = LoadRandomSequence((uint32)5, 1, 10);
+        if (seq == (uint64)0) { return false; }
+        UnloadRandomSequence(seq);
+
+        SetTraceLogLevel(TraceLogLevel::LOG_NONE);
+        TraceLog(TraceLogLevel::LOG_INFO, "Headless trace log test");
+        return true;
+    }
+
+    public static bool test_filesystem_and_paths() {
+        string cwd = GetWorkingDirectory();
+        string app = GetApplicationDirectory();
+        if (TextLength(cwd) == (uint32)0 || TextLength(app) == (uint32)0) { return false; }
+
+        if (!IsFileExtension("sprite.png", ".png")) { return false; }
+        if (!TextIsEqual(GetFileExtension("sprite.png"), ".png")) { return false; }
+        if (!TextIsEqual(GetFileName("/tmp/sprite.png"), "sprite.png")) { return false; }
+        if (!TextIsEqual(GetFileNameWithoutExt("/tmp/sprite.png"), "sprite")) { return false; }
+        if (!TextIsEqual(GetDirectoryPath("/tmp/sprite.png"), "/tmp")) { return false; }
+        if (TextLength(GetPrevDirectoryPath("/tmp/sub")) == (uint32)0) { return false; }
+        if (!IsPathAbsolute("/tmp") || IsPathAbsolute("rel/path")) { return false; }
+        if (!IsFileNameValid("valid_name.txt")) { return false; }
+        if (!DirectoryExists("/tmp") || !IsPathDirectory("/tmp")) { return false; }
+
+        string test_dir = "/tmp/solix_raylib_headless_test";
+        MakeDirectory(test_dir);
+        string f1 = "/tmp/solix_raylib_headless_test/a.txt";
+        string f2 = "/tmp/solix_raylib_headless_test/b.txt";
+        string f3 = "/tmp/solix_raylib_headless_test/c.txt";
+        string f4 = "/tmp/solix_raylib_headless_test/d.bin";
+
+        if (!SaveFileText(f1, "hello solix")) { return false; }
+        if (!FileExists(f1) || !IsPathFile(f1) || IsFileHidden(f1)) { return false; }
+        if (GetFileLength(f1) != 11 || GetFileModTime(f1) <= (int64)0) { return false; }
+
+        string loaded = LoadFileText(f1);
+        if (!TextIsEqual(loaded, "hello solix")) { return false; }
+        // Note: LoadFileText returns a VM-managed string; UnloadFileText would pass a temporary CString to free().
+
+        if (FileTextFindIndex(f1, "solix") != 6) { return false; }
+        FileTextReplace(f1, "solix", "raylib");
+        FileCopy(f1, f2);
+        FileRename(f2, "c.txt");
+        FileMove(f3, f2);
+
+        uint8[] bin = new uint8[4];
+        bin[0] = (uint8)1; bin[1] = (uint8)2; bin[2] = (uint8)3; bin[3] = (uint8)4;
+        if (!SaveFileData(f4, (uint64)0, 0)) {
+            // 0-size SaveFileData may return false; test ExportDataAsCode & LoadFileData with f1
+        }
+        int32[] data_sz = new int32[1];
+        uint64 fdata = LoadFileData(f1, data_sz);
+        if (fdata == (uint64)0 || data_sz[0] <= 0) { return false; }
+        if (!SaveFileData(f4, fdata, data_sz[0])) {
+            UnloadFileData(fdata);
+            return false;
+        }
+        UnloadFileData(fdata);
+
+        if (GetDirectoryFileCount(test_dir) < (uint32)1) { return false; }
+        if (GetDirectoryFileCountEx(test_dir, ".txt", false) < (uint32)1) { return false; }
+        FilePathList flist = LoadDirectoryFiles(test_dir);
+        UnloadDirectoryFiles(flist);
+        FilePathList flist_ex = LoadDirectoryFilesEx(test_dir, ".txt", false);
+        UnloadDirectoryFiles(flist_ex);
+
+        FileRemove(f1);
+        FileRemove(f2);
+        FileRemove(f3);
+        FileRemove(f4);
+        return true;
+    }
+}

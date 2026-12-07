@@ -995,14 +995,21 @@ impl<'ctx> Emitter<'ctx> {
                         element_type: ref array_element_type,
                         depth: 1,
                     } => {
-                        let inner_tag = self.resolve_type_tag_for_type(array_element_type);
-                        let vtable = self.resolve_vtable_id_for_type(array_element_type);
-                        if inner_tag == 0x80 {
+                        if !generic_substitutions.is_empty() {
                             let tag = self.resolve_type_tag(&resolved_element_name);
-                            let vtable_from_name = self.resolve_vtable_id(&resolved_element_name);
-                            (tag, if vtable > 0 { vtable } else { vtable_from_name })
+                            let vtable = self.resolve_vtable_id(&resolved_element_name);
+                            (tag, vtable)
                         } else {
-                            (inner_tag, vtable)
+                            let inner_tag = self.resolve_type_tag_for_type(array_element_type);
+                            let vtable = self.resolve_vtable_id_for_type(array_element_type);
+                            if inner_tag == 0x80 {
+                                let tag = self.resolve_type_tag(&resolved_element_name);
+                                let vtable_from_name =
+                                    self.resolve_vtable_id(&resolved_element_name);
+                                (tag, if vtable > 0 { vtable } else { vtable_from_name })
+                            } else {
+                                (inner_tag, vtable)
+                            }
                         }
                     }
                     Type::Array { depth, .. } if depth > 1 => (0x80, 0),
@@ -1018,7 +1025,7 @@ impl<'ctx> Emitter<'ctx> {
                     3 | 7 | 9 => 4,
                     _ => 8,
                 };
-                let src2_val: u16 = if type_tag >= 0x80 && vtable_id > 0 {
+                let src2_val: u16 = if type_tag >= 0x80 {
                     vtable_id as u16
                 } else {
                     elem_size
@@ -1066,11 +1073,7 @@ impl<'ctx> Emitter<'ctx> {
                         } => self.resolve_vtable_id_for_type(element_type),
                         _ => 0,
                     };
-                    if vtable_id > 0 {
-                        vtable_id as u16
-                    } else {
-                        elem_size
-                    }
+                    vtable_id as u16
                 } else {
                     elem_size
                 };
@@ -4731,12 +4734,18 @@ impl<'ctx> Emitter<'ctx> {
                 .next()
                 .unwrap_or(&formatted_name);
             let raw_simple = symbol_name.rsplit(['.', ':']).next().unwrap_or(symbol_name);
+            let enclosing_match = self.enclosing_class.as_ref().filter(|enclosing| {
+                let enc_base = enclosing.split('<').next().unwrap_or(enclosing);
+                let enc_simple = enc_base.rsplit(['.', ':']).next().unwrap_or(enc_base);
+                enc_base == symbol_name || enc_simple == raw_simple
+            });
             if let Some(layouts) = self.class_layouts
                 && let Some(layout) = layouts
                     .get(&formatted_name)
                     .or_else(|| layouts.get(simple))
                     .or_else(|| layouts.get(symbol_name))
                     .or_else(|| layouts.get(raw_simple))
+                    .or_else(|| enclosing_match.and_then(|enc| layouts.get(enc)))
                 && let Some(&slot) = layout
                     .method_slots
                     .get(&mangled_name)

@@ -522,7 +522,14 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
 
     public static String format<args...>(string format_string, args... arguments) {
         String wrapped_string = (format_string != null) ? new String(format_string) : new String("");
-        return String::format(wrapped_string, arguments);
+        tuple arguments_tuple = arguments;
+        String[] arguments_array = new String[arguments_tuple.length];
+        int32 tuple_index = 0;
+        while (tuple_index < arguments_tuple.length) {
+            arguments_array[tuple_index] = String::from_any(arguments_tuple[tuple_index]);
+            tuple_index = tuple_index + 1;
+        }
+        return String::format_array(wrapped_string, arguments_array);
     }
 
     public static String format<args...>(String format_string, args... arguments) {
@@ -553,9 +560,6 @@ public class String implements IStringable, IHashable, IEquatable<String>, IComp
     }
 
     public static String from_any<T>(T value) {
-        if (value == null) {
-            return new String("null");
-        }
         return new String("" + value);
     }
 

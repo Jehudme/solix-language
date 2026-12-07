@@ -175,6 +175,9 @@ public class Primitives {
 
     // Generic Hash Fallback
     public static int32 hash_any<T>(T value) {
+        if (value instanceof solix::core::IHashable) {
+            return ((solix::core::IHashable)value).hash_code();
+        }
         return Primitives::native_hash_any((int64)value);
     }
 

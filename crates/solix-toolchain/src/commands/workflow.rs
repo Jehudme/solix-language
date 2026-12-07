@@ -183,6 +183,7 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
             .with_heap_size(32 * 1024 * 1024)
             .with_solver(solver.clone())
             .with_entry_point(func_name.clone())
+            .with_allow_bool_entry_point(true)
             .with_native_function("println", builtin_println)
             .with_native_function("print", builtin_print)
             .with_native_function("Console::println", builtin_println)

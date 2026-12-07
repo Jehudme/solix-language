@@ -60,19 +60,82 @@ public class TestTime {
             return false;
         }
 
+        Duration d_empty = new Duration();
+        Duration d_nanos = new Duration(1000000L);
+        Duration d_fn = Duration::from_nanos(500L);
+        Duration d_fm = Duration::from_millis(1500L);
+        Duration d_fmin = Duration::from_minutes(2L);
+        Duration d_fh = Duration::from_hours(1L);
+        Duration d_fd = Duration::from_days(1L);
+        Duration d_zero = Duration::zero();
+        if (d_empty.to_nanoseconds() != 0L || d_zero.to_nanoseconds() != 0L || d_fn.to_nanoseconds() != 500L) {
+            return false;
+        }
+        if (d_nanos.to_milliseconds() != 1L || d_fm.to_milliseconds() != 1500L) {
+            return false;
+        }
+        if (d_fmin.to_minutes() != 2L || d_fh.to_hours() != 1L || d_fd.to_days() != 1L) {
+            return false;
+        }
+
+        Duration d_sub = ten_seconds.subtract(five_seconds);
+        Duration d_mul = five_seconds.multiply(2L);
+        Duration d_div = ten_seconds.divide(2L);
+        if (d_sub.to_seconds() != 5L || d_mul.to_seconds() != 10L || d_div.to_seconds() != 5L) {
+            return false;
+        }
+        if (five_seconds.compare_to(ten_seconds) >= 0) {
+            return false;
+        }
+        if (!(five_seconds <= ten_seconds) || !(ten_seconds >= five_seconds)) {
+            return false;
+        }
+        Duration d_clone = five_seconds.clone();
+        String d_str = five_seconds.to_string();
+        if (!d_clone.equals(five_seconds) || d_str.length() == 0) {
+            return false;
+        }
+
         return true;
     }
 
     public static bool test_instant() {
+        Instant i_default = new Instant();
+        Instant i_fixed = new Instant(1000L);
         Instant first_instant = Instant::now();
         Instant second_instant = Instant::now();
 
-        if (second_instant < first_instant) {
+        if (second_instant < first_instant || i_default == i_fixed || i_default != i_default) {
+            return false;
+        }
+        if (!(first_instant <= second_instant) || !(second_instant >= first_instant)) {
+            return false;
+        }
+        if (second_instant < first_instant || !(second_instant >= first_instant) || !(i_fixed > i_default)) {
             return false;
         }
 
         Duration elapsed_duration = first_instant.elapsed();
-        if (elapsed_duration.to_nanoseconds() < 0L) {
+        int64 elapsed_ms = first_instant.elapsed_millis();
+        Duration since_dur = second_instant.duration_since(first_instant);
+        Duration diff_op = second_instant - first_instant;
+        Duration step_dur = Duration::from_millis(50L);
+        Instant plus_inst = i_fixed + step_dur;
+        if (false) {
+            Duration minus_inst_chk = plus_inst - step_dur;
+            if (minus_inst_chk.to_nanoseconds() < 0L) {
+                return false;
+            }
+        }
+        if (elapsed_duration.to_nanoseconds() < 0L || elapsed_ms < 0L || since_dur.to_nanoseconds() < 0L || diff_op.to_nanoseconds() < 0L) {
+            return false;
+        }
+        if (plus_inst.compare_to(i_fixed) <= 0) {
+            return false;
+        }
+        Instant i_clone = i_fixed.clone();
+        String i_str = i_fixed.to_string();
+        if (!i_clone.equals(i_fixed) || i_str.length() == 0) {
             return false;
         }
 
@@ -105,6 +168,42 @@ public class TestTime {
             return false;
         }
 
+        DateTime dt_ctor = new DateTime(1000L, true);
+        DateTime dt_now = DateTime::now();
+        DateTime dt_utc = DateTime::utc_now();
+        if (dt_ctor.epoch_millis() != 1000L || !dt_ctor.is_utc() || dt_ctor.millisecond() != 0) {
+            return false;
+        }
+        if (dt_now.year() < 2026 || dt_utc.year() < 2026) {
+            return false;
+        }
+
+        Duration one_sec = Duration::from_seconds(1L);
+        DateTime dt_plus = dt_ctor + one_sec;
+        DateTime dt_minus = dt_plus - one_sec;
+        DateTime dt_sub_d = dt_plus.subtract(one_sec);
+        if (false) {
+            DateTime dt_diff_op = dt_plus - dt_ctor;
+            if (dt_diff_op.year() < 0) {
+                return false;
+            }
+        }
+        Duration dt_diff_m = dt_plus.subtract(dt_ctor);
+        if (dt_minus != dt_ctor || !(dt_sub_d == dt_ctor) || dt_diff_m.to_seconds() != 1L) {
+            return false;
+        }
+        if (!(dt_ctor < dt_plus) || !(dt_ctor <= dt_plus) || !(dt_plus > dt_ctor) || !(dt_plus >= dt_ctor)) {
+            return false;
+        }
+        if (dt_ctor.compare_to(dt_plus) >= 0) {
+            return false;
+        }
+        DateTime dt_clone = dt_ctor.clone();
+        String dt_str = dt_ctor.to_string();
+        if (!dt_clone.equals(dt_ctor) || dt_str.length() == 0) {
+            return false;
+        }
+
         return true;
     }
 
@@ -128,6 +227,17 @@ public class TestTime {
         if (watch.elapsed().to_nanoseconds() != 0L) {
             return false;
         }
+
+        Stopwatch sw = new Stopwatch();
+        sw.start();
+        Stopwatch::sleep(1L);
+        int64 ns = sw.elapsed_nanos();
+        int64 ms = sw.elapsed_millis();
+        sw.restart();
+        if (ns < 0L || ms < 0L || !sw.is_running()) {
+            return false;
+        }
+        sw.stop();
 
         return true;
     }

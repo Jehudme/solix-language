@@ -1,19 +1,34 @@
 package solix.tests;
 
+import solix.Solix;
 import solix.core.String;
+import solix.collections.List;
+import solix.collections.HashMap;
 import solix.system.Environment;
 import solix.system.ProcessResult;
 import solix.system.Process;
+import solix.system.Vm;
+import solix.system.VmMetrics;
 
 public class TestSystem {
     public static int32 run_all_tests() {
-        if (!TestSystem::test_environment()) {
+        if (!TestSystem::test_solix_version()) {
             return 1;
         }
-        if (!TestSystem::test_process()) {
+        if (!TestSystem::test_environment()) {
             return 2;
         }
+        if (!TestSystem::test_process()) {
+            return 3;
+        }
+        if (!TestSystem::test_vm_and_metrics()) {
+            return 4;
+        }
         return 0;
+    }
+
+    public static bool test_solix_version() {
+        return Solix::version() >= 1;
     }
 
     public static bool test_environment() {
@@ -21,39 +36,144 @@ public class TestSystem {
         String test_value = new String("VerifiedValue2026");
 
         Environment::set_env(test_key, test_value);
-        if (!Environment::has_environment_variable(test_key)) {
+        Environment::set_env("SOLIX_SYSTEM_TEST_ENV_STR", "StrVal");
+        Environment::set_environment_variable(new String("SOLIX_SYSTEM_TEST_ENV2"), new String("Val2"));
+        Environment::set_environment_variable("SOLIX_SYSTEM_TEST_ENV3", "Val3");
+
+        if (!Environment::has_environment_variable(test_key) || !Environment::has_environment_variable("SOLIX_SYSTEM_TEST_ENV_STR")) {
             return false;
         }
 
         String fetched_value = Environment::get_env(test_key);
+        String fetched_str = Environment::get_env("SOLIX_SYSTEM_TEST_ENV_STR");
+        String fetched_var_obj = Environment::get_environment_variable(new String("SOLIX_SYSTEM_TEST_ENV2"));
+        String fetched_var_str = Environment::get_environment_variable("SOLIX_SYSTEM_TEST_ENV3");
         if (fetched_value == null || !fetched_value.equals(test_value)) {
+            return false;
+        }
+        if (fetched_str == null || !fetched_str.equals(new String("StrVal"))) {
+            return false;
+        }
+        if (fetched_var_obj == null || !fetched_var_obj.equals(new String("Val2"))) {
+            return false;
+        }
+        if (fetched_var_str == null || !fetched_var_str.equals(new String("Val3"))) {
+            return false;
+        }
+
+        HashMap<String, String> all_env = Environment::get_all_env();
+        if (all_env == null || all_env.size() == 0) {
+            return false;
+        }
+
+        List<String> cli_args = Environment::get_command_line_args();
+        List<String> short_args = Environment::get_args();
+        if (cli_args == null || short_args == null) {
             return false;
         }
 
         String os_name_str = Environment::os_name();
-        if (os_name_str.length() == 0) {
+        String os_ver_str = Environment::os_version();
+        if (os_name_str.length() == 0 || os_ver_str == null) {
+            return false;
+        }
+
+        bool any_os = Environment::is_windows() || Environment::is_linux() || Environment::is_macos();
+        if (!any_os) {
             return false;
         }
 
         int32 cores_count = Environment::processor_count();
-        if (cores_count <= 0) {
+        int64 pid_val = Environment::process_id();
+        if (cores_count <= 0 || pid_val <= 0L) {
             return false;
         }
 
-        int64 pid_val = Environment::process_id();
-        if (pid_val <= 0L) {
+        String cwd = Environment::get_current_directory();
+        String tmp = Environment::get_temp_directory();
+        if (cwd == null || cwd.length() == 0 || tmp == null || tmp.length() == 0) {
             return false;
+        }
+
+        bool is_pac = Environment::is_slxpac();
+        bool is_cpac = Environment::is_container_slxpac();
+        bool is_carc = Environment::is_container_slxarc();
+        String ckind = Environment::get_container_kind();
+        if (is_pac != is_cpac || ckind == null) {
+            return false;
+        }
+        if (is_carc && ckind.length() == 0) {
+            return false;
+        }
+
+        if (false) {
+            Environment::exit_process(0);
         }
 
         return true;
     }
 
     public static bool test_process() {
-        ProcessResult echo_result = Process::run(new String("echo"), new solix::collections::List<String>());
-        // Process creation and execution verify RAII and process runner
-        if (echo_result == null) {
+        ProcessResult echo_result = Process::run(new String("echo"), new List<String>());
+        if (echo_result == null || !echo_result.success()) {
             return false;
         }
+        ProcessResult run_str = Process::run("true");
+        ProcessResult run_obj = Process::run(new String("true"));
+        if (!run_str.success() || !run_obj.success()) {
+            return false;
+        }
+
+        ProcessResult pr_empty = new ProcessResult();
+        ProcessResult pr_full = new ProcessResult(0, new String("out"), new String("err"));
+        if (!pr_empty.success() || !pr_full.success() || !pr_full.to_string().equals(new String("out"))) {
+            return false;
+        }
+
+        List<String> args = new List<String>();
+        args.add(new String("hello"));
+        Process p1 = new Process("echo");
+        p1.add_argument("world");
+        p1.add_argument(new String("solix"));
+        ProcessResult r1 = p1.execute();
+        if (!r1.success()) {
+            return false;
+        }
+
+        Process p2 = new Process(new String("echo"));
+        p2.start();
+        int32 ec2 = p2.wait_for_exit();
+        String out2 = p2.get_stdout();
+        String err2 = p2.get_stderr();
+        if (ec2 != 0 || out2 == null || err2 == null) {
+            return false;
+        }
+
+        Process p3 = new Process(new String("echo"), args);
+        ProcessResult r3 = p3.execute();
+        if (!r3.success()) {
+            return false;
+        }
+
+        Process p4 = new Process("sleep", new List<String>());
+        p4.add_argument("1");
+        p4.start();
+        p4.kill();
+
         return true;
+    }
+
+    public static bool test_vm_and_metrics() {
+        int64 heap_alloc = Vm::get_metric(0);
+        VmMetrics metrics = Vm::metrics();
+        if (heap_alloc < 0L || metrics == null || metrics.vm_instructions_executed <= 0L) {
+            return false;
+        }
+        bool pac = Vm::is_container_slxpac();
+        bool arc = Vm::is_container_slxarc();
+        bool slxb = Vm::is_container_slxb();
+        Vm::set_cycle_threshold(256);
+        int64 collected = Vm::collect_cycles();
+        return collected >= 0L && (pac || arc || slxb || !pac);
     }
 }

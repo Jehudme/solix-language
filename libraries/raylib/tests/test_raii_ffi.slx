@@ -1,0 +1,161 @@
+import raylib.*;
+
+public class TestRaiiFfi {
+    public static int32 run_all_tests() {
+        if (!TestRaiiFfi::test_managed_image()) { return 1; }
+        if (!TestRaiiFfi::test_managed_other_wrappers()) { return 2; }
+        if (!TestRaiiFfi::test_empty_array_and_null_ffi_safety()) { return 3; }
+        if (!TestRaiiFfi::test_headless_state_and_rlgl()) { return 4; }
+        return 0;
+    }
+
+    public static bool test_managed_image() {
+        ManagedImage empty_img = new ManagedImage(new Image());
+        if (empty_img.is_valid()) { return false; }
+        empty_img.dispose();
+        if (empty_img.is_valid()) { return false; }
+
+        ManagedImage null_img = new ManagedImage(null);
+        if (null_img.is_valid()) { return false; }
+        null_img.dispose();
+
+        ManagedImage img = new ManagedImage(GenImageColor(4, 4, Color::BLUE));
+        if (!img.is_valid()) { return false; }
+        Image raw = img.get();
+        if (raw.width != 4 || raw.height != 4) { return false; }
+        img.dispose();
+
+        ManagedImage rel_img = new ManagedImage(GenImageColor(2, 2, Color::GREEN));
+        Image released = rel_img.release();
+        if (!IsImageValid(released)) { return false; }
+        UnloadImage(released);
+        rel_img.dispose();
+
+        ManagedImage missing = ManagedImage::load("/tmp/nonexistent_solix_image_12345.png");
+        if (missing.is_valid()) { return false; }
+        missing.dispose();
+        return true;
+    }
+
+    public static bool test_managed_other_wrappers() {
+        ManagedTexture mt = new ManagedTexture(new Texture2D());
+        if (mt.is_valid()) { return false; }
+        Texture2D t_got = mt.get();
+        Texture2D t_rel = mt.release();
+        if (t_got.id != (uint32)0 || t_rel.id != (uint32)0) { return false; }
+        mt.dispose();
+        if (mt.is_valid()) { return false; }
+
+        ManagedRenderTexture mrt = new ManagedRenderTexture(new RenderTexture2D());
+        if (mrt.is_valid()) { return false; }
+        RenderTexture2D rt_got = mrt.get();
+        RenderTexture2D rt_rel = mrt.release();
+        if (rt_got.id != (uint32)0 || rt_rel.id != (uint32)0) { return false; }
+        mrt.dispose();
+        if (mrt.is_valid()) { return false; }
+
+        ManagedShader msh = new ManagedShader(new Shader());
+        if (msh.is_valid()) { return false; }
+        Shader sh_got = msh.get();
+        Shader sh_rel = msh.release();
+        if (sh_got.id != (uint32)0 || sh_rel.id != (uint32)0) { return false; }
+        msh.dispose();
+        if (msh.is_valid()) { return false; }
+
+        ManagedFont mf = new ManagedFont(new Font());
+        if (mf.is_valid()) { return false; }
+        Font f_got = mf.get();
+        Font f_rel = mf.release();
+        if (f_got.glyphCount != 0 || f_rel.glyphCount != 0) { return false; }
+        mf.dispose();
+        if (mf.is_valid()) { return false; }
+
+        ManagedModel mmod = new ManagedModel(new Model());
+        if (mmod.is_valid()) { return false; }
+        Model mod_got = mmod.get();
+        Model mod_rel = mmod.release();
+        if (mod_got.meshCount != 0 || mod_rel.meshCount != 0) { return false; }
+        mmod.dispose();
+        if (mmod.is_valid()) { return false; }
+
+        ManagedSound msnd = new ManagedSound(new Sound());
+        if (msnd.is_valid()) { return false; }
+        Sound snd_got = msnd.get();
+        Sound snd_rel = msnd.release();
+        if (snd_got.frameCount != (uint32)0 || snd_rel.frameCount != (uint32)0) { return false; }
+        msnd.dispose();
+        if (msnd.is_valid()) { return false; }
+
+        ManagedMusic mmus = new ManagedMusic(new Music());
+        if (mmus.is_valid()) { return false; }
+        Music mus_got = mmus.get();
+        Music mus_rel = mmus.release();
+        if (mus_got.frameCount != (uint32)0 || mus_rel.frameCount != (uint32)0) { return false; }
+        mmus.dispose();
+        if (mmus.is_valid()) { return false; }
+        return true;
+    }
+
+    public static bool test_empty_array_and_null_ffi_safety() {
+        uint8[] empty_u8 = new uint8[0];
+        int32[] empty_i32 = new int32[0];
+        Vector2[] empty_v2 = new Vector2[0];
+        string[] empty_str = new string[0];
+
+        int32[] out_sz = new int32[1];
+        uint64 comp_empty = CompressData(empty_u8, 0, out_sz);
+        if (comp_empty != (uint64)0) { MemFree(comp_empty); }
+
+        uint64 decomp_empty = DecompressData(empty_u8, 0, out_sz);
+        if (decomp_empty != (uint64)0) { MemFree(decomp_empty); }
+
+        string b64_empty = EncodeDataBase64(empty_u8, 0, out_sz);
+        if (b64_empty == null) { return false; }
+
+        uint32 crc_empty = ComputeCRC32(empty_u8, 0);
+        if (crc_empty != (uint32)0) { return false; }
+
+        if (CheckCollisionPointPoly(Vector2::ZERO, empty_v2, 0)) { return false; }
+        if (!TextIsEqual(TextJoin(empty_str, 0, ","), "")) { return false; }
+        string utf_empty = LoadUTF8(empty_i32, 0);
+        if (utf_empty != null) { return false; }
+
+        Image img = GenImageColor(4, 4, Color::WHITE);
+        ImageDrawLineStrip(img, empty_v2, 0, Color::RED);
+        ImageDrawTriangleFan(img, empty_v2, 0, Color::RED);
+        ImageDrawTriangleStrip(img, empty_v2, 0, Color::RED);
+        UnloadImage(img);
+
+        // Null pointer / null string safety
+        MemFree((uint64)0);
+        UnloadImageColors((uint64)0);
+        UnloadImagePalette((uint64)0);
+        UnloadCodepoints((uint64)0);
+        UnloadRandomSequence((uint64)0);
+        UnloadFileData((uint64)0);
+        if (FileExists(null)) { return false; }
+        if (DirectoryExists(null)) { return false; }
+        return true;
+    }
+
+    public static bool test_headless_state_and_rlgl() {
+        if (IsWindowReady()) { return false; }
+        if (IsAudioDeviceReady()) { return false; }
+        if (GetTime() < 0.0 || GetFrameTime() < (float32)0.0 || GetFPS() < 0) { return false; }
+        if (GetMasterVolume() < (float32)0.0) { return false; }
+
+        if (rlGetVersion() < 0) { return false; }
+        if (TextLength(rlGetPixelFormatName((uint32)PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)) == (uint32)0) {
+            return false;
+        }
+        if (rlGetCullDistanceNear() <= 0.0 || rlGetCullDistanceFar() <= 0.0) { return false; }
+        if (rlIsStereoRenderEnabled()) { return false; }
+        if (rlGetFramebufferWidth() < 0 || rlGetFramebufferHeight() < 0) { return false; }
+
+        AutomationEventList ael = LoadAutomationEventList(null);
+        SetAutomationEventList(ael);
+        SetAutomationEventBaseFrame(0);
+        UnloadAutomationEventList(ael);
+        return true;
+    }
+}

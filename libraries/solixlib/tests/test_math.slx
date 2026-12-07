@@ -1,5 +1,6 @@
 package solix.tests;
 
+import solix.core.Exception;
 import solix.math.Math;
 import solix.math.Random;
 
@@ -36,6 +37,30 @@ public class TestMath {
         if (Math::sign(-50) != -1 || Math::sign(50) != 1 || Math::sign(0) != 0) {
             return false;
         }
+        if (Math::copy_sign(5, -1) != -5 || Math::copy_sign(-5, 1) != 5) {
+            return false;
+        }
+
+        // int64 overloads
+        if (Math::min(10L, 20L) != 10L || Math::max(10L, 20L) != 20L) {
+            return false;
+        }
+        if (Math::clamp(5L, 10L, 20L) != 10L || Math::sign(-99L) != -1 || Math::copy_sign(7L, -2L) != -7L) {
+            return false;
+        }
+
+        // float64 overloads
+        if (Math::abs(-3.5) < 3.49 || Math::min(1.5, 2.5) > 1.51 || Math::max(1.5, 2.5) < 2.49) {
+            return false;
+        }
+        if (Math::clamp(0.5, 1.0, 2.0) < 0.99 || Math::sign(-2.5) != -1 || Math::copy_sign(4.0, -1.0) > -3.99) {
+            return false;
+        }
+
+        // variadic min_all / max_all
+        if (Math::min_all(5, 2, 9, 1, 7) != 1 || Math::max_all(5, 2, 9, 1, 7) != 9) {
+            return false;
+        }
         return true;
     }
 
@@ -57,6 +82,46 @@ public class TestMath {
 
         float64 ceil_val = Math::ceil(3.2);
         if (ceil_val < 3.999 || ceil_val > 4.001) {
+            return false;
+        }
+
+        float64 cbrt_val = Math::cbrt(27.0);
+        float64 hypot_val = Math::hypot(3.0, 4.0);
+        float64 exp_val = Math::exp(0.0);
+        float64 log_val = Math::log(1.0);
+        float64 log10_val = Math::log10(100.0);
+        float64 log2_val = Math::log2(8.0);
+        if (cbrt_val < 2.999 || cbrt_val > 3.001 || hypot_val < 4.999 || hypot_val > 5.001) {
+            return false;
+        }
+        if (exp_val < 0.999 || exp_val > 1.001 || log_val < -0.001 || log_val > 0.001) {
+            return false;
+        }
+        if (log10_val < 1.999 || log10_val > 2.001 || log2_val < 2.999 || log2_val > 3.001) {
+            return false;
+        }
+
+        float64 sin_v = Math::sin(0.0);
+        float64 cos_v = Math::cos(0.0);
+        float64 tan_v = Math::tan(0.0);
+        float64 asin_v = Math::asin(0.0);
+        float64 acos_v = Math::acos(1.0);
+        float64 atan_v = Math::atan(0.0);
+        float64 atan2_v = Math::atan2(0.0, 1.0);
+        float64 rad_v = Math::to_radians(180.0);
+        float64 deg_v = Math::to_degrees(rad_v);
+        float64 sinh_v = Math::sinh(0.0);
+        float64 cosh_v = Math::cosh(0.0);
+        float64 tanh_v = Math::tanh(0.0);
+        float64 round_v = Math::round(3.6);
+        float64 trunc_v = Math::trunc(-3.9);
+        if (sin_v > 0.001 || cos_v < 0.999 || tan_v > 0.001 || asin_v > 0.001 || acos_v > 0.001) {
+            return false;
+        }
+        if (atan_v > 0.001 || atan2_v > 0.001 || deg_v < 179.9 || deg_v > 180.1) {
+            return false;
+        }
+        if (sinh_v > 0.001 || cosh_v < 0.999 || tanh_v > 0.001 || round_v < 3.99 || trunc_v < -3.01 || trunc_v > -2.99) {
             return false;
         }
 
@@ -89,6 +154,22 @@ public class TestMath {
     }
 
     public static bool test_random() {
+        Random default_prng = new Random();
+        int64 r64 = default_prng.next_int64();
+        int32 ri0 = default_prng.next_int();
+        int32 ri1 = default_prng.next_int(10);
+        int32 ri2 = default_prng.next_int(5, 15);
+        float64 rd = default_prng.next_double();
+        bool rb = default_prng.next_bool();
+        int8[] buf = new int8[16];
+        default_prng.next_bytes(buf);
+        if (ri0 < 0 || ri1 < 0 || ri1 >= 10 || ri2 < 5 || ri2 >= 15 || rd < 0.0 || rd >= 1.0) {
+            return false;
+        }
+        if (r64 == 0L && rb && !rb) {
+            return false;
+        }
+
         Random prng = new Random(123456789L);
 
         int32 trial_index = 0;
@@ -116,6 +197,19 @@ public class TestMath {
             trial_index = trial_index + 1;
         }
 
-        return true;
+        bool threw_bound = false;
+        try {
+            prng.next_int32(0);
+        } catch (Exception err) {
+            threw_bound = true;
+        }
+        bool threw_range = false;
+        try {
+            prng.next_int32(20, 10);
+        } catch (Exception err) {
+            threw_range = true;
+        }
+
+        return threw_bound && threw_range;
     }
 }

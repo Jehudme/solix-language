@@ -2994,15 +2994,31 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         };
 
         let previous_active_package = self.symbol_table.active_package.clone();
-        if !effective_package.is_empty() {
+        let resolved_pkg = node
+            .resolved_symbol_id
+            .and_then(|sym_id| self.symbol_table.get_symbol(SymbolId(sym_id)))
+            .and_then(|sym_entry| {
+                let base_fqn = sym_entry
+                    .fully_qualified_name
+                    .split('<')
+                    .next()
+                    .unwrap_or(&sym_entry.fully_qualified_name);
+                base_fqn
+                    .rsplit_once("::")
+                    .map(|(pkg_part, _)| pkg_part.to_string())
+            });
+        if let Some(pkg) = resolved_pkg {
+            self.symbol_table.active_package = Some(pkg);
+        } else if !effective_package.is_empty() {
             self.symbol_table.active_package = Some(effective_package);
         }
 
         let previous_class = self.current_class;
         let previous_generic_names = self.current_class_generic_names.clone();
-        self.current_class = self
-            .symbol_table
-            .lookup_global(&fully_qualified_name)
+        self.current_class = node
+            .resolved_symbol_id
+            .map(SymbolId)
+            .or_else(|| self.symbol_table.lookup_global(&fully_qualified_name))
             .or_else(|| self.symbol_table.resolve_symbol(self.source_id, class_name));
         self.current_class_generic_names = node
             .generic_params
@@ -3016,6 +3032,30 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 }
             })
             .collect();
+        if self.current_class_generic_names.is_empty()
+            && let Some(class_id) = self.current_class
+            && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
+            && let Type::Class {
+                ref symbol_name,
+                ref type_arguments,
+            } = class_entry.symbol_type
+            && !type_arguments.is_empty()
+        {
+            let base_name = symbol_name.split('<').next().unwrap_or(symbol_name);
+            let clean_base = base_name.replace("::", ".");
+            let short_base = base_name.rsplit("::").next().unwrap_or(base_name);
+            if let Some(blueprint) = self
+                .blueprint_registry
+                .blueprints
+                .get(base_name)
+                .or_else(|| self.blueprint_registry.blueprints.get(&clean_base))
+                .or_else(|| self.blueprint_registry.blueprints.get(short_base))
+            {
+                for param_name in &blueprint.parameter_names {
+                    self.current_class_generic_names.insert(param_name.clone());
+                }
+            }
+        }
 
         for member in &node.members {
             match member {
@@ -3049,7 +3089,22 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
         let decl_namespace = extract_namespace_path(&node.namespace_path, self.source_text);
         let effective_package = compute_effective_package(&file_package, &decl_namespace);
         let previous_active_package = self.symbol_table.active_package.clone();
-        if !effective_package.is_empty() {
+        let resolved_pkg = node
+            .resolved_symbol_id
+            .and_then(|sym_id| self.symbol_table.get_symbol(SymbolId(sym_id)))
+            .and_then(|sym_entry| {
+                let base_fqn = sym_entry
+                    .fully_qualified_name
+                    .split('<')
+                    .next()
+                    .unwrap_or(&sym_entry.fully_qualified_name);
+                base_fqn
+                    .rsplit_once("::")
+                    .map(|(pkg_part, _)| pkg_part.to_string())
+            });
+        if let Some(pkg) = resolved_pkg {
+            self.symbol_table.active_package = Some(pkg);
+        } else if !effective_package.is_empty() {
             self.symbol_table.active_package = Some(effective_package);
         }
 
@@ -3066,6 +3121,30 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 }
             })
             .collect();
+        if self.current_class_generic_names.is_empty()
+            && let Some(class_id) = self.current_class
+            && let Some(class_entry) = self.symbol_table.get_symbol(class_id)
+            && let Type::Class {
+                ref symbol_name,
+                ref type_arguments,
+            } = class_entry.symbol_type
+            && !type_arguments.is_empty()
+        {
+            let base_name = symbol_name.split('<').next().unwrap_or(symbol_name);
+            let clean_base = base_name.replace("::", ".");
+            let short_base = base_name.rsplit("::").next().unwrap_or(base_name);
+            if let Some(blueprint) = self
+                .blueprint_registry
+                .blueprints
+                .get(base_name)
+                .or_else(|| self.blueprint_registry.blueprints.get(&clean_base))
+                .or_else(|| self.blueprint_registry.blueprints.get(short_base))
+            {
+                for param_name in &blueprint.parameter_names {
+                    self.current_class_generic_names.insert(param_name.clone());
+                }
+            }
+        }
 
         for method in &node.methods {
             self.visit_method_declaration(method);

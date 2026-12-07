@@ -1,7 +1,9 @@
 package solix.tests;
 
 import solix.core.String;
+import solix.core.Exception;
 import solix.json.JsonArray;
+import solix.json.JsonException;
 import solix.json.JsonObject;
 import solix.json.JsonValue;
 
@@ -12,6 +14,9 @@ public class TestJson {
         }
         if (!TestJson::test_dom_predicates_and_builders()) {
             return 2;
+        }
+        if (!TestJson::test_full_json_api_and_errors()) {
+            return 3;
         }
         return 0;
     }
@@ -107,5 +112,86 @@ public class TestJson {
         }
 
         return true;
+    }
+
+    public static bool test_full_json_api_and_errors() {
+        JsonException je1 = new JsonException();
+        JsonException je2 = new JsonException("bad json");
+        JsonException je3 = new JsonException(new String("bad json obj"));
+        if (je1 == null || je2 == null || je3 == null) {
+            return false;
+        }
+
+        JsonValue v_str = new JsonValue("{\"flag\": true, \"num\": 2.5, \"name\": \"solix\"}");
+        JsonValue v_obj = new JsonValue(new String("[1, 2, 3]"));
+        JsonValue v_parsed = JsonValue::parse("{\"a\": {\"b\": \"hello\"}}");
+        if (!v_str.is_object() || !v_obj.is_array() || !v_parsed.has(new String("a"))) {
+            return false;
+        }
+
+        JsonValue flag_node = v_str.get(new String("flag"));
+        JsonValue num_node = v_str.get("num");
+        if (!flag_node.is_bool() || !flag_node.is_boolean() || !flag_node.as_bool() || !flag_node.as_boolean()) {
+            return false;
+        }
+        if (num_node.as_float64() < 2.4 || num_node.as_float64() > 2.6) {
+            return false;
+        }
+
+        String s_compact = v_str.stringify();
+        String s_pretty = v_str.stringify(true);
+        JsonValue q1 = v_parsed.query("/a/b");
+        JsonValue q2 = v_parsed.query(new String("/a/b"));
+        String def_s = v_str.get_string_or(new String("missing"), new String("fb"));
+        String enc = JsonValue::encode_json_string("hi\"");
+        if (s_compact.length() == 0 || s_pretty.length() == 0 || q1 == null || q2 == null || !def_s.equals(new String("fb")) || enc.length() == 0) {
+            return false;
+        }
+
+        JsonObject sub_obj = new JsonObject();
+        sub_obj.set("k", new String("v"));
+        sub_obj.set("n", 10L);
+        sub_obj.set("jv", v_parsed);
+        JsonObject outer = new JsonObject();
+        outer.set("sub", sub_obj);
+        if (outer.size() != 1 || !outer.has("sub") || outer.get("sub") == null) {
+            return false;
+        }
+        String o_s1 = outer.stringify();
+        String o_s2 = outer.stringify(true);
+        outer.remove("sub");
+        if (outer.size() != 0 || o_s1.length() == 0 || o_s2.length() == 0) {
+            return false;
+        }
+
+        JsonArray inner_arr = new JsonArray();
+        inner_arr.add(1);
+        JsonArray arr = new JsonArray();
+        arr.add(v_parsed);
+        arr.add(new String("text"));
+        arr.add(42);
+        arr.add(99L);
+        arr.add(3.14);
+        arr.add(true);
+        arr.add(inner_arr);
+        arr.add_null();
+        if (arr.size() != 8 || arr.get(0) == null) {
+            return false;
+        }
+        String a_s1 = arr.stringify();
+        String a_s2 = arr.stringify(true);
+        JsonValue a_val = arr.to_json_value();
+        if (!a_val.is_array() || a_s1.length() == 0 || a_s2.length() == 0) {
+            return false;
+        }
+
+        bool threw = false;
+        try {
+            String null_json = null;
+            JsonValue::parse(null_json);
+        } catch (JsonException err) {
+            threw = true;
+        }
+        return threw;
     }
 }

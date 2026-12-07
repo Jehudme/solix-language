@@ -315,6 +315,7 @@ jobs:
           python3 scripts/ci/verify_docs.py
           python3 scripts/ci/verify_doc_links.py
           python3 scripts/ci/verify_error_code_tests.py
+          python3 scripts/ci/verify_stdlib_test_coverage.py
           python3 scripts/docs/build_docs_site.py
 
       - name: Run Python governance, wiki & security unit tests

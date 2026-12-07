@@ -1484,7 +1484,8 @@ impl RuntimeContext {
             return Some(info);
         }
         if solix_common::parse_hashed_symbol_prefix(symbol).is_some() {
-            return None;
+            let unhashed_fqn = solix_common::strip_hashed_symbol_prefixes(symbol);
+            return self.symbol_to_vtable_id.get(&unhashed_fqn).copied();
         }
         let simple = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
         if let Some(&info) = self.symbol_to_vtable_id.get(simple) {

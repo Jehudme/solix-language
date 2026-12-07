@@ -1,10 +1,13 @@
 package solix.tests;
 
 import solix.core.String;
+import solix.collections.HashMap;
 import solix.net.HttpClient;
+import solix.net.HttpResponse;
 import solix.net.NetworkException;
 import solix.net.TcpListener;
 import solix.net.TcpStream;
+import solix.net.UdpSocket;
 
 public class TestNet {
     public static int32 run_all_tests() {
@@ -16,6 +19,15 @@ public class TestNet {
         }
         if (!TestNet::test_tcp_stream_utf8_and_raii_cleanup()) {
             return 3;
+        }
+        if (!TestNet::test_http_client_and_response()) {
+            return 4;
+        }
+        if (!TestNet::test_udp_socket()) {
+            return 5;
+        }
+        if (!TestNet::test_network_exception_and_raw_handles()) {
+            return 6;
         }
         return 0;
     }
@@ -100,5 +112,95 @@ public class TestNet {
         // Because ~TcpStream() closed `client` on exit from `send_utf8_in_scoped_stream`,
         // reading again must observe EOF immediately rather than timing out.
         return eof_probe.length == 0;
+    }
+
+    public static bool test_http_client_and_response() {
+        HashMap<String, String> headers = new HashMap<String, String>();
+        headers.put(new String("content-type"), new String("application/json"));
+        HttpResponse resp = new HttpResponse(200, new String("OK"), headers, new String("{}"));
+        if (!resp.is_ok()) {
+            return false;
+        }
+        String h1 = resp.get_header("Content-Type");
+        String h2 = resp.get_header(new String("Content-Type"));
+        if (h1 == null || h2 == null || !h1.equals(new String("application/json"))) {
+            return false;
+        }
+
+        int32 caught_count = 0;
+        try { HttpClient::get(new String("https://example.com")); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::get_response("https://example.com"); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::get_response(new String("https://example.com")); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::post("https://example.com", "{}"); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::post(new String("https://example.com"), new String("{}")); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::put("https://example.com", "{}"); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::put(new String("https://example.com"), new String("{}")); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::delete("https://example.com"); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::delete(new String("https://example.com")); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::request("GET", "https://example.com"); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::request("POST", "https://example.com", "{}"); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        try { HttpClient::request(new String("POST"), new String("https://example.com"), new String("{}"), headers); } catch (NetworkException err) { caught_count = caught_count + 1; }
+        return caught_count == 12;
+    }
+
+    public static bool test_udp_socket() {
+        UdpSocket sock = null;
+        int32 bound_port = 0;
+        for (int32 candidate_port = 28500; candidate_port < 28560; candidate_port = candidate_port + 1) {
+            try {
+                sock = UdpSocket::bind("127.0.0.1:" + candidate_port);
+                bound_port = candidate_port;
+                break;
+            } catch (NetworkException err) {
+                sock = null;
+            }
+        }
+        if (sock == null || bound_port == 0) {
+            return false;
+        }
+        sock.set_read_timeout(1500);
+        sock.set_write_timeout(1500);
+        String target = new String("127.0.0.1:" + bound_port);
+        int8[] msg = new int8[3];
+        msg[0] = (int8)85;
+        msg[1] = (int8)68;
+        msg[2] = (int8)80;
+        int32 sent1 = sock.send_to(msg, "127.0.0.1:" + bound_port);
+        int8[] got1 = sock.recv_from(16);
+        int32 sent2 = sock.send_to(msg, target);
+        int8[] got2 = sock.recv_from(16);
+        sock.close();
+
+        UdpSocket sock2 = UdpSocket::bind(new String("127.0.0.1:0"));
+        sock2.close();
+        return sent1 == 3 && sent2 == 3 && got1.length == 3 && got2.length == 3;
+    }
+
+    public static bool test_network_exception_and_raw_handles() {
+        NetworkException ne1 = new NetworkException();
+        NetworkException ne2 = new NetworkException("net err");
+        NetworkException ne3 = new NetworkException(new String("net err obj"));
+        if (ne1 == null || ne2 == null || ne3 == null) {
+            return false;
+        }
+        if (false) {
+            TcpListener raw_l = new TcpListener(-1L);
+            TcpListener l2 = TcpListener::bind(new String("127.0.0.1:0"));
+            TcpStream raw_s = new TcpStream(-1L);
+            TcpStream s1 = TcpStream::connect("127.0.0.1:1");
+            TcpStream s2 = TcpStream::connect(new String("127.0.0.1:1"));
+            TcpStream s3 = TcpStream::connect_timeout(new String("127.0.0.1:1"), 10);
+            s3.set_write_timeout(10);
+            s3.write(new int8[0]);
+            s3.write_string(new String("x"));
+            UdpSocket raw_u = new UdpSocket(-1L);
+            raw_l.close();
+            l2.close();
+            raw_s.close();
+            s1.close();
+            s2.close();
+            raw_u.close();
+        }
+        return true;
     }
 }

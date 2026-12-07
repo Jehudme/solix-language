@@ -351,11 +351,12 @@ impl VirtualMachine {
             });
         }
 
-        // Return type must be int32 or void
+        // Return type must be int32 or void (plus bool when running test functions)
         let is_valid_return = matches!(
             func.return_type,
             Type::Primitive(PrimitiveKind::Int32 | PrimitiveKind::Void)
-        );
+        ) || (self.context.options.allow_bool_entry_point
+            && matches!(func.return_type, Type::Primitive(PrimitiveKind::Bool)));
         if !is_valid_return {
             return Err(RuntimeError::InvalidEntryPointSignature {
                 symbol: func.symbol.clone(),

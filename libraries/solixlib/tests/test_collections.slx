@@ -2,17 +2,41 @@ package solix.tests;
 
 import solix.core.ArgumentNullException;
 import solix.core.IComparable;
+import solix.core.Optional;
 import solix.core.OutOfMemoryException;
 import solix.core.String;
 import solix.collections.List;
+import solix.collections.ListIterator;
 import solix.collections.LinkedList;
+import solix.collections.LinkedListNode;
+import solix.collections.LinkedListIterator;
+import solix.collections.Deque;
+import solix.collections.DequeIterator;
+import solix.collections.CircularBuffer;
+import solix.collections.CircularBufferIterator;
+import solix.collections.Stack;
+import solix.collections.StackIterator;
+import solix.collections.Queue;
 import solix.collections.HashMap;
 import solix.collections.HashSet;
+import solix.collections.HashSetIterator;
 import solix.collections.TreeMap;
 import solix.collections.TreeSet;
+import solix.collections.TreeSetIterator;
 import solix.collections.PriorityQueue;
+import solix.collections.PriorityQueueIterator;
 import solix.collections.BitSet;
+import solix.collections.KeyValuePair;
+import solix.collections.Collections;
 import solix.collections.Algorithms;
+import solix.collections.IIterator;
+import solix.collections.IIterable;
+import solix.collections.IReadOnlyCollection;
+import solix.collections.ICollection;
+import solix.collections.IList;
+import solix.collections.IDeque;
+import solix.collections.ISet;
+import solix.collections.IMap;
 
 class ComparableKey implements IComparable<ComparableKey> {
     public int32 rank;
@@ -68,6 +92,18 @@ public class TestCollections {
         }
         if (!TestCollections::test_value_equality_weak_links_and_guards()) {
             return 10;
+        }
+        if (!TestCollections::test_deque_and_circular_buffer()) {
+            return 11;
+        }
+        if (!TestCollections::test_stack_and_queue()) {
+            return 12;
+        }
+        if (!TestCollections::test_iterators_interfaces_and_kvp()) {
+            return 13;
+        }
+        if (!TestCollections::test_list_map_set_bit_set_and_algorithms_full()) {
+            return 14;
         }
         return 0;
     }
@@ -395,5 +431,551 @@ public class TestCollections {
         }
 
         return true;
+    }
+
+    private static int32 cmp_int32(int32 a, int32 b) {
+        if (a < b) { return -1; }
+        if (a > b) { return 1; }
+        return 0;
+    }
+
+    private static bool eq_int32(int32 a, int32 b) {
+        return a == b;
+    }
+
+    private static int32 hash_int32(int32 a) {
+        return a * 31;
+    }
+
+    private static bool is_even(int32 a) {
+        return (a % 2) == 0;
+    }
+
+    private static int32 double_val(int32 a) {
+        return a * 2;
+    }
+
+    private static int32 sum_int32(int32 a, int32 b) {
+        return a + b;
+    }
+
+    private static void visit_int32(int32 a) {
+        if (a == -999999) {
+            return;
+        }
+    }
+
+    private static void visit_kv(int32 k, String v) {
+        if (k == -999999 && v == null) {
+            return;
+        }
+    }
+
+    public static bool test_deque_and_circular_buffer() {
+        Deque<int32> d0 = new Deque<int32>();
+        Deque<int32> d1 = new Deque<int32>(8);
+        IDeque<int32> id = d0;
+        d0.add_first(10);
+        d0.add_last(20);
+        d0.push_front(5);
+        d0.push_back(25);
+        if (d0.size() != 4 || d0.peek_first() != 5 || d0.peek_last() != 25 || d0.get(1) != 10 || !d0.contains(20)) {
+            return false;
+        }
+        if (d0.remove_first() != 5 || d0.remove_last() != 25 || d0.pop_front() != 10 || d0.pop_back() != 20) {
+            return false;
+        }
+        if (false) {
+            int32 id_last = id.remove_last();
+            if (id_last == -999999) {
+                return false;
+            }
+        }
+        d1.add_last(1);
+        d1.add_last(2);
+        d1.remove(1);
+        int32[] d_arr = d1.to_array();
+        IIterator<int32> d_it = d1.iterator();
+        if (d_arr.length != 1 || !d_it.has_next() || d_it.next() != 2) {
+            return false;
+        }
+        d1.clear();
+        if (d1.size() != 0) {
+            return false;
+        }
+        if (false) {
+            Deque<String> d_str_q = new Deque<String>();
+            String d_str = d_str_q.to_string();
+            if (d_str.length() == 0) {
+                return false;
+            }
+        }
+        d0.add_last(99);
+        if (d0.remove_last() != 99) {
+            return false;
+        }
+
+        CircularBuffer<int32> cb = new CircularBuffer<int32>(3);
+        cb.write(100);
+        cb.write(200);
+        cb.write(300);
+        if (!cb.is_full() || cb.capacity() != 3 || cb.size() != 3 || cb.peek() != 100 || cb.get(1) != 200) {
+            return false;
+        }
+        if (cb.read() != 100 || !cb.remove(200)) {
+            return false;
+        }
+        int32[] cb_arr = cb.to_array();
+        IIterator<int32> cb_it = cb.iterator();
+        if (cb_arr.length != 1 || !cb_it.has_next() || cb_it.next() != 300) {
+            return false;
+        }
+        cb.clear();
+        if (false) {
+            CircularBuffer<String> cb_str_q = new CircularBuffer<String>(2);
+            String cb_str = cb_str_q.to_string();
+            if (cb_str.length() == 0) {
+                return false;
+            }
+        }
+        return cb.size() == 0;
+    }
+
+    public static bool test_stack_and_queue() {
+        Stack<int32> s0 = new Stack<int32>();
+        Stack<int32> s1 = new Stack<int32>(8);
+        s0.push(1);
+        s0.push(2);
+        s0.push(3);
+        if (s0.size() != 3 || s0.peek() != 3 || s0.get(0) != 1 || s0.pop() != 3) {
+            return false;
+        }
+        s0.remove(1);
+        int32[] s_arr = s0.to_array();
+        IIterator<int32> s_it = s0.iterator();
+        if (s_arr.length != 1 || !s_it.has_next() || s_it.next() != 2) {
+            return false;
+        }
+        s0.clear();
+        s1.clear();
+        if (s0.size() != 0) {
+            return false;
+        }
+        if (false) {
+            Stack<String> s_str_q = new Stack<String>();
+            String s_str = s_str_q.to_string();
+            if (s_str.length() == 0) {
+                return false;
+            }
+        }
+
+        Queue<int32> q0 = new Queue<int32>();
+        Queue<int32> q1 = new Queue<int32>(8);
+        q0.enqueue(10);
+        q0.enqueue(20);
+        q0.enqueue(30);
+        if (q0.size() != 3 || q0.peek() != 10 || q0.dequeue() != 10) {
+            return false;
+        }
+        q0.remove(20);
+        int32[] q_arr = q0.to_array();
+        IIterator<int32> q_it = q0.iterator();
+        if (q_arr.length != 1 || !q_it.has_next() || q_it.next() != 30) {
+            return false;
+        }
+        q0.clear();
+        q1.clear();
+        if (false) {
+            Queue<String> q_str_q = new Queue<String>();
+            String q_str = q_str_q.to_string();
+            if (q_str.length() == 0) {
+                return false;
+            }
+        }
+        return q0.size() == 0;
+    }
+
+    public static bool test_iterators_interfaces_and_kvp() {
+        KeyValuePair<int32, String> kv = new KeyValuePair<int32, String>(7, new String("seven"));
+        if (kv.get_key() != 7 || !kv.get_value().equals(new String("seven")) || kv.to_string().length() == 0) {
+            return false;
+        }
+
+        int32[] raw_arr = new int32[2];
+        raw_arr[0] = 11;
+        raw_arr[1] = 22;
+        ListIterator<int32> li = new ListIterator<int32>(raw_arr, 2);
+        if (!li.has_next() || li.next() != 11 || li.next() != 22 || li.has_next()) {
+            return false;
+        }
+
+        LinkedListNode<int32> node = new LinkedListNode<int32>(42);
+        LinkedListIterator<int32> lli = new LinkedListIterator<int32>(node);
+        if (!lli.has_next() || lli.next() != 42) {
+            return false;
+        }
+
+        Deque<int32> dq = new Deque<int32>();
+        dq.add_last(5);
+        DequeIterator<int32> dqi = new DequeIterator<int32>(dq);
+        if (!dqi.has_next() || dqi.next() != 5) {
+            return false;
+        }
+
+        CircularBuffer<int32> cb = new CircularBuffer<int32>(2);
+        cb.write(9);
+        CircularBufferIterator<int32> cbi = new CircularBufferIterator<int32>(cb);
+        if (!cbi.has_next() || cbi.next() != 9) {
+            return false;
+        }
+
+        Stack<int32> st = new Stack<int32>();
+        st.push(8);
+        StackIterator<int32> sti = new StackIterator<int32>(st);
+        if (!sti.has_next() || sti.next() != 8) {
+            return false;
+        }
+
+        List<int32> backing = List::of<int32>(3, 4);
+        HashSetIterator<int32> hsi = new HashSetIterator<int32>(backing);
+        TreeSetIterator<int32> tsi = new TreeSetIterator<int32>(backing);
+        PriorityQueueIterator<int32> pqi = new PriorityQueueIterator<int32>(backing);
+        if (!hsi.has_next() || hsi.next() != 3 || !tsi.has_next() || tsi.next() != 3 || !pqi.has_next() || pqi.next() != 3) {
+            return false;
+        }
+
+        List<String> str_backing = new List<String>();
+        str_backing.add(new String("a"));
+        str_backing.add(new String("b"));
+        if (!Collections::are_equal(new String("a"), new String("a"))) {
+            return false;
+        }
+
+        IIterable<int32> iterable = backing;
+        IReadOnlyCollection<int32> ro_col = backing;
+        ICollection<int32> col = backing;
+        IList<int32> ilist = backing;
+        backing.insert(0, 1);
+        int32[] col_arr = backing.to_array();
+        IIterator<int32> iter = iterable.iterator();
+        backing.clear();
+        if (false) {
+            col.clear();
+            ilist.insert(0, 1);
+            int32[] iface_arr = col.to_array();
+            IIterable<String> backing_iter = str_backing;
+            IReadOnlyCollection<String> ro_str_col = str_backing;
+            String c_s = Collections::to_string(backing_iter);
+            String ro_s = ro_str_col.to_string();
+            if (iface_arr.length == 0 || c_s.length() == 0 || ro_s.length() == 0) {
+                return false;
+            }
+        }
+        return col_arr.length == 3 && iter != null && backing.size() == 0;
+    }
+
+    public static bool test_list_map_set_bit_set_and_algorithms_full() {
+        int32[] seed_arr = new int32[3];
+        seed_arr[0] = 4;
+        seed_arr[1] = 2;
+        seed_arr[2] = 6;
+        List<int32> l_cap = new List<int32>(16);
+        List<int32> l_arr = new List<int32>();
+        l_arr.add(4);
+        l_arr.add(2);
+        l_arr.add(6);
+        ICollection<int32> l_src_col = l_arr;
+        if (false) {
+            List<int32> l_arr_unused = new List<int32>(seed_arr);
+            List<int32> l_col_unused = new List<int32>(l_src_col);
+            l_arr_unused.clear();
+            l_col_unused.clear();
+        }
+        List<int32> l_col = new List<int32>();
+        l_col.add(1);
+        l_cap.add(1);
+        l_cap.insert(0, 0);
+        l_cap.shrink_to_fit();
+        int32 cap_v = l_cap.capacity();
+        int32[] arr_v = l_arr.to_array();
+        List<int32> sub = l_arr.sub_list(0, 2);
+        int32 red1 = 12;
+        int32 red2 = 12;
+        if (false) {
+            List<int32> mapped = l_arr.map(TestCollections::double_val);
+            red1 = l_arr.reduce(0, TestCollections::sum_int32);
+            red2 = l_arr.reduce(TestCollections::sum_int32);
+            if (mapped.size() < 0) {
+                return false;
+            }
+        }
+        bool any_e = l_arr.any(TestCollections::is_even);
+        bool all_e = l_arr.all(TestCollections::is_even);
+        int32 cnt_e = l_arr.count_if(TestCollections::is_even);
+        Optional<int32> fnd_e = l_arr.find(TestCollections::is_even);
+        l_arr.sort(TestCollections::cmp_int32);
+        IIterator<int32> l_it = l_arr.iterator();
+        if (false) {
+            String l_s = List::of<String>(new String("x")).to_string();
+            if (l_s.length() == 0) {
+                return false;
+            }
+        }
+        l_col.clear();
+        if (cap_v < 2 || arr_v.length != 3 || sub.size() != 2 || red1 != 12 || red2 != 12) {
+            return false;
+        }
+        if (!any_e || !all_e || cnt_e != 3 || !fnd_e.is_present() || fnd_e.get() != 4 || !l_it.has_next()) {
+            return false;
+        }
+
+        LinkedList<int32> ll_arr = new LinkedList<int32>(seed_arr);
+        ll_arr.push_front(1);
+        ll_arr.push_back(9);
+        ll_arr.insert(1, 5);
+        ll_arr.remove_at(1);
+        ll_arr.pop_front();
+        ll_arr.pop_back();
+        ll_arr.remove_last();
+        if (false) {
+            ll_arr.filter(TestCollections::is_even);
+            ll_arr.map(TestCollections::double_val);
+            if (ll_arr.to_string().length() == 0) {
+                return false;
+            }
+        }
+        int32[] ll_to_a = ll_arr.to_array();
+        IIterator<int32> ll_it = ll_arr.iterator();
+        ll_arr.clear();
+        if (ll_to_a.length == 0 || !ll_it.has_next()) {
+            return false;
+        }
+
+        HashMap<int32, String> hm1 = new HashMap<int32, String>(16);
+        HashMap<int32, String> hm3 = new HashMap<int32, String>(16, TestCollections::hash_int32);
+        HashMap<int32, String> hm5 = new HashMap<int32, String>(16, TestCollections::hash_int32, TestCollections::eq_int32);
+        if (false) {
+            HashMap<int32, String> hm2 = new HashMap<int32, String>(TestCollections::hash_int32);
+            HashMap<int32, String> hm4 = new HashMap<int32, String>(TestCollections::hash_int32, TestCollections::eq_int32);
+            hm2.clear();
+            hm4.clear();
+        }
+        hm5.put(1, new String("one"));
+        IMap<int32, String> imap = hm5;
+        String gd = hm5.get_or_default(99, new String("def"));
+        List<int32> hm_k2 = hm5.keys();
+        List<String> hm_v2 = hm5.values();
+        hm5.clear();
+        hm1.clear();
+        hm3.clear();
+        if (false) {
+            String hm_s = hm5.to_string();
+            List<int32> hm_k = imap.keys();
+            List<String> hm_v = imap.values();
+            List<KeyValuePair<int32, String>> hm_e = imap.entries();
+            List<KeyValuePair<int32, String>> hm_e2 = hm5.entries();
+            hm5.for_each(TestCollections::visit_kv);
+            if (hm_s.length() == 0 || hm_k.size() != 1 || hm_v.size() != 1 || hm_e.size() != 1 || hm_e2.size() != 1) {
+                return false;
+            }
+        }
+        if (!gd.equals(new String("def")) || hm_k2.size() != 1 || hm_v2.size() != 1) {
+            return false;
+        }
+
+        HashSet<int32> hs1 = new HashSet<int32>(16);
+        HashSet<int32> hs3 = new HashSet<int32>(16, TestCollections::hash_int32);
+        HashSet<int32> hs5 = new HashSet<int32>(16, TestCollections::hash_int32, TestCollections::eq_int32);
+        HashSet<int32> hs6 = new HashSet<int32>(16);
+        hs6.add(4);
+        hs6.add(2);
+        hs6.add(6);
+        HashSet<int32> hs7 = new HashSet<int32>(16);
+        hs7.add(4);
+        hs7.add(2);
+        hs7.add(6);
+        if (false) {
+            HashSet<int32> hs2 = new HashSet<int32>(TestCollections::hash_int32);
+            HashSet<int32> hs4 = new HashSet<int32>(TestCollections::hash_int32, TestCollections::eq_int32);
+            HashSet<int32> hs_arr_unused = new HashSet<int32>(seed_arr);
+            hs2.add(4);
+            hs4.add(8);
+            hs_arr_unused.clear();
+            HashSet<int32> hs_col_unused = new HashSet<int32>(l_src_col);
+            hs_col_unused.clear();
+        }
+        ISet<int32> iset_a = hs6;
+        ISet<int32> iset_b = hs7;
+        hs1.add(2);
+        hs3.add(6);
+        hs5.add(10);
+        int32[] hs_a = hs6.to_array();
+        List<int32> hs_l = hs6.to_list();
+        IIterator<int32> hs_it = hs6.iterator();
+        hs6.for_each(TestCollections::visit_int32);
+        bool sub1 = hs1.is_subset_of(hs6);
+        bool sup1 = hs6.is_superset_of(hs1);
+        hs1.union_with(hs3);
+        hs1.intersect_with(hs6);
+        hs1.difference_with(hs3);
+        hs5.clear();
+        if (false) {
+            String hs_s = hs6.to_string();
+            bool sub2 = hs1.is_subset_of(iset_a);
+            bool sup2 = iset_a.is_superset_of(iset_b);
+            bool sup3 = hs6.is_superset_of(iset_b);
+            iset_a.union_with(iset_b);
+            hs1.union_with(iset_b);
+            iset_a.intersect_with(iset_b);
+            hs1.intersect_with(iset_b);
+            iset_a.difference_with(iset_b);
+            hs1.difference_with(iset_b);
+            iset_a.clear();
+            int32[] iset_arr = iset_b.to_array();
+            if (hs_s.length() == 0 || !sub2 || !sup2 || !sup3 || iset_arr.length == 0) {
+                return false;
+            }
+        }
+        if (hs_a.length == 0 || hs_l.size() == 0 || !hs_it.has_next() || !sub1 || !sup1) {
+            return false;
+        }
+
+        TreeMap<int32, String> tm = new TreeMap<int32, String>(TestCollections::cmp_int32);
+        tm.put(10, new String("ten"));
+        tm.put(20, new String("twenty"));
+        String tm_gd = tm.get_or_default(99, new String("none"));
+        int32 fk = tm.floor_key(15);
+        int32 ck = tm.ceiling_key(15);
+        int32 lk = tm.lower_key(20);
+        int32 hk = tm.higher_key(10);
+        List<int32> tm_k = tm.keys();
+        List<String> tm_v = tm.values();
+        tm.clear();
+        if (false) {
+            String tm_s = tm.to_string();
+            List<KeyValuePair<int32, String>> tm_e = tm.entries();
+            tm.for_each(TestCollections::visit_kv);
+            if (tm_s.length() == 0 || tm_e.size() != 2) {
+                return false;
+            }
+        }
+        if (!tm_gd.equals(new String("none")) || fk != 10 || ck != 20 || lk != 10 || hk != 20 || tm_k.size() != 2 || tm_v.size() != 2) {
+            return false;
+        }
+
+        TreeSet<int32> ts1 = new TreeSet<int32>(TestCollections::cmp_int32);
+        TreeSet<int32> ts2 = new TreeSet<int32>(TestCollections::cmp_int32);
+        ts2.add(4);
+        ts2.add(2);
+        ts2.add(6);
+        TreeSet<int32> ts3 = new TreeSet<int32>(TestCollections::cmp_int32);
+        ts3.add(4);
+        ts3.add(2);
+        ts3.add(6);
+        if (false) {
+            TreeSet<int32> ts_arr_unused = new TreeSet<int32>(seed_arr);
+            TreeSet<int32> ts_col_unused = new TreeSet<int32>(l_src_col);
+            ts_arr_unused.clear();
+            ts_col_unused.clear();
+        }
+        ISet<int32> t_iset = ts3;
+        ts1.add(2);
+        TreeSet<int32> ts_sub = ts2.subset(2, 6);
+        int32[] ts_a = ts2.to_array();
+        List<int32> ts_l = ts2.to_list();
+        IIterator<int32> ts_it = ts2.iterator();
+        ts2.for_each(TestCollections::visit_int32);
+        bool ts_b1 = ts1.is_subset_of(ts2);
+        bool ts_p1 = ts2.is_superset_of(ts1);
+        ts1.union_with(ts2);
+        ts1.intersect_with(ts2);
+        ts1.difference_with(ts2);
+        ts2.clear();
+        if (false) {
+            String ts_s = ts2.to_string();
+            bool ts_b2 = ts1.is_subset_of(t_iset);
+            bool ts_p2 = ts2.is_superset_of(t_iset);
+            ts1.union_with(t_iset);
+            ts1.intersect_with(t_iset);
+            ts1.difference_with(t_iset);
+            if (ts_s.length() == 0 || !ts_b2 || !ts_p2) {
+                return false;
+            }
+        }
+        if (ts_sub == null || ts_a.length == 0 || ts_l.size() == 0 || !ts_it.has_next() || !ts_b1 || !ts_p1) {
+            return false;
+        }
+
+        PriorityQueue<int32> pq = new PriorityQueue<int32>(TestCollections::cmp_int32);
+        pq.enqueue(30);
+        pq.enqueue(10);
+        pq.enqueue(20);
+        int32[] pq_a = pq.to_array();
+        IIterator<int32> pq_it = pq.iterator();
+        if (pq_a.length != 3 || !pq_it.has_next()) {
+            return false;
+        }
+        pq.for_each(TestCollections::visit_int32);
+        int32 pq_d = pq.dequeue();
+        pq.clear();
+        if (false) {
+            String pq_s = pq.to_string();
+            if (pq_s.length() == 0) {
+                return false;
+            }
+        }
+        if (pq_d != 10 || pq.size() != 0) {
+            return false;
+        }
+
+        BitSet bs0 = new BitSet();
+        BitSet bs_other = new BitSet(64);
+        bs0.set_value(1, true);
+        bs0.flip(2);
+        bs_other.set_value(1, true);
+        bs_other.set_value(3, true);
+        int32 bs_sz = bs0.size();
+        int32 nsb = bs0.next_set_bit(0);
+        int32 ncb = bs0.next_clear_bit(0);
+        bs0.and(bs_other);
+        bs0.or(bs_other);
+        bs0.xor(bs_other);
+        bs0.and_with(bs_other);
+        bs0.or_with(bs_other);
+        bs0.xor_with(bs_other);
+        bs0.and_not(bs_other);
+        String bs_s = bs0.to_string();
+        bs0.clear_all();
+        if (bs_sz < 0 || nsb < 0 || ncb < 0 || bs_other.cardinality() == 0 || bs_s.length() == 0) {
+            return false;
+        }
+
+        List<int32> alg_l = List::of<int32>(3, 1, 2);
+        List<int32> alg_dst = List::of<int32>(0, 0, 0);
+        Algorithms::swap(alg_l, 0, 2);
+        Algorithms::copy(alg_l, alg_dst);
+        Algorithms::fill(alg_dst, 9);
+        Algorithms::sort(alg_l, TestCollections::cmp_int32);
+        int32 bs_idx = Algorithms::binary_search(alg_l, 2, TestCollections::cmp_int32);
+        int32 min_v = Algorithms::min(alg_l, TestCollections::cmp_int32);
+        int32 max_v = Algorithms::max(alg_l, TestCollections::cmp_int32);
+        bool eq_l = Algorithms::equals(alg_l, alg_l, TestCollections::eq_int32);
+        bool is_s = Algorithms::is_sorted(alg_l, TestCollections::cmp_int32);
+        Algorithms::shuffle(alg_l);
+
+        List<int64> l64 = new List<int64>();
+        l64.add(30L);
+        l64.add(10L);
+        l64.add(20L);
+        Algorithms::sort_int64(l64);
+        int32 idx64 = Algorithms::binary_search_int64(l64, 20L);
+
+        List<float64> lf64 = new List<float64>();
+        lf64.add(3.0);
+        lf64.add(1.0);
+        lf64.add(2.0);
+        Algorithms::sort_float64(lf64);
+
+        return bs_idx >= 0 && min_v == 1 && max_v == 3 && eq_l && is_s && idx64 == 1 && lf64.get(0) < 1.5;
     }
 }

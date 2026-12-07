@@ -275,6 +275,49 @@ pub fn bind_context(
         }
     }
 
+    // Type-check monomorphized generic classes instantiated from external .slxp/.slxb packages
+    // so emitter queries (`node_types`, `resolved_symbols`) resolve array `.length`, casts, etc.
+    let mut mono_index = 0;
+    while mono_index < blueprint_registry.monomorphized_asts.len() {
+        let mono_class = blueprint_registry.monomorphized_asts[mono_index].clone();
+        mono_index += 1;
+        let mono_source_id = mono_class.span.id;
+        if !context.is_external_source(mono_source_id) {
+            continue;
+        }
+        let source_text = context
+            .sources
+            .get(mono_source_id as usize)
+            .map(|text| text.as_str())
+            .unwrap_or("");
+        let mut mono_errors = Vec::new();
+        let mut mono_visitor = TypeCheckingVisitor {
+            source_id: mono_source_id,
+            source_text,
+            symbol_table: &mut symbol_table,
+            blueprint_registry: &mut blueprint_registry,
+            layouts: &mut layouts,
+            node_types: &mut node_types,
+            resolved_symbols: &mut resolved_symbols,
+            errors: &mut mono_errors,
+            current_class: None,
+            current_class_generic_names: std::collections::HashSet::new(),
+            current_method_generic_names: std::collections::HashSet::new(),
+            current_method_return_type: None,
+            is_static_method: false,
+            is_inside_destructor: false,
+            loop_depth: 0,
+            switch_depth: 0,
+            lambda_stack: Vec::new(),
+            next_vtable_id: &mut next_vtable_id,
+            source_texts: &context.sources,
+            tracked_locals: std::collections::HashSet::new(),
+            initialized_locals: std::collections::HashSet::new(),
+            suppress_uninit_ident_check: None,
+        };
+        mono_visitor.visit_class_declaration(&mono_class);
+    }
+
     validate_static_field_dependencies(&context.ast, &context.sources, &mut accumulated_errors);
     validate_library_public_api_visibility(context, &symbol_table, &mut accumulated_errors);
 

@@ -1,0 +1,87 @@
+import raylib.*;
+
+public class TestCollision {
+    public static int32 run_all_tests() {
+        if (!TestCollision::test_2d_collisions()) { return 1; }
+        if (!TestCollision::test_3d_collisions()) { return 2; }
+        if (!TestCollision::test_ray_collisions()) { return 3; }
+        return 0;
+    }
+
+    public static bool test_2d_collisions() {
+        Rectangle r1 = new Rectangle(0, 0, 100, 100);
+        Rectangle r2 = new Rectangle(50, 50, 100, 100);
+        if (!CheckCollisionRecs(r1, r2)) { return false; }
+
+        Vector2 c1 = new Vector2(0, 0);
+        Vector2 c2 = new Vector2(10, 0);
+        if (!CheckCollisionCircles(c1, (float32)6.0, c2, (float32)6.0)) { return false; }
+        if (!CheckCollisionCircleRec(new Vector2(50, 50), (float32)10.0, r1)) { return false; }
+        if (!CheckCollisionCircleLine(new Vector2(5, 5), (float32)10.0, new Vector2(0, 0), new Vector2(10, 0))) { return false; }
+
+        if (!CheckCollisionPointRec(new Vector2(50, 50), r1)) { return false; }
+        if (!CheckCollisionPointCircle(new Vector2(2, 2), c1, (float32)5.0)) { return false; }
+        if (!CheckCollisionPointTriangle(new Vector2(2, 2), new Vector2(0, 0), new Vector2(10, 0), new Vector2(0, 10))) { return false; }
+        if (!CheckCollisionPointLine(new Vector2(5, 0), new Vector2(0, 0), new Vector2(10, 0), 1)) { return false; }
+
+        Vector2[] poly = new Vector2[4];
+        poly[0] = new Vector2(0, 0);
+        poly[1] = new Vector2(10, 0);
+        poly[2] = new Vector2(10, 10);
+        poly[3] = new Vector2(0, 10);
+        if (!CheckCollisionPointPoly(new Vector2(5, 5), poly, 4)) { return false; }
+        if (CheckCollisionPointPoly(new Vector2(50, 50), poly, 4)) { return false; }
+
+        Vector2 hit_pt = new Vector2();
+        if (!CheckCollisionLines(new Vector2(0, 0), new Vector2(10, 10), new Vector2(0, 10), new Vector2(10, 0), hit_pt)) {
+            return false;
+        }
+        return true;
+    }
+
+    public static bool test_3d_collisions() {
+        if (!CheckCollisionSpheres(new Vector3(0, 0, 0), (float32)2.0, new Vector3(3, 0, 0), (float32)2.0)) {
+            return false;
+        }
+        BoundingBox b1 = new BoundingBox(new Vector3(0, 0, 0), new Vector3(2, 2, 2));
+        BoundingBox b2 = new BoundingBox(new Vector3(1, 1, 1), new Vector3(3, 3, 3));
+        if (!CheckCollisionBoxes(b1, b2)) { return false; }
+        if (!CheckCollisionBoxSphere(b1, new Vector3(2, 2, 2), (float32)1.0)) { return false; }
+        return true;
+    }
+
+    public static bool test_ray_collisions() {
+        Ray ray = new Ray(new Vector3(0, 0, 10), new Vector3(0, 0, -1));
+        RayCollision rc_sph = GetRayCollisionSphere(ray, Vector3::ZERO, (float32)2.0);
+        if (!rc_sph.hit || rc_sph.distance != (float32)8.0) { return false; }
+
+        BoundingBox box = new BoundingBox(new Vector3(-1, -1, -1), new Vector3(1, 1, 1));
+        RayCollision rc_box = GetRayCollisionBox(ray, box);
+        if (!rc_box.hit || rc_box.distance != (float32)9.0) { return false; }
+
+        RayCollision rc_tri = GetRayCollisionTriangle(
+            ray,
+            new Vector3(-2, -2, 0),
+            new Vector3(2, -2, 0),
+            new Vector3(0, 2, 0)
+        );
+        if (!rc_tri.hit || rc_tri.distance != (float32)10.0) { return false; }
+
+        RayCollision rc_quad = GetRayCollisionQuad(
+            ray,
+            new Vector3(-2, -2, 0),
+            new Vector3(2, -2, 0),
+            new Vector3(2, 2, 0),
+            new Vector3(-2, 2, 0)
+        );
+        if (!rc_quad.hit || rc_quad.distance != (float32)10.0) { return false; }
+
+        // Empty mesh safe check for GetRayCollisionMesh and GetMeshBoundingBox
+        Mesh empty_mesh = new Mesh();
+        RayCollision rc_mesh = GetRayCollisionMesh(ray, empty_mesh, MatrixIdentity());
+        if (rc_mesh.hit) { return false; }
+        BoundingBox mbox = GetMeshBoundingBox(empty_mesh);
+        if (mbox.min != Vector3::ZERO) { return false; }
+        return true;
+    }
+}
