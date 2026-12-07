@@ -461,10 +461,15 @@ impl DapServer {
                     } else {
                         ids.into_iter()
                             .map(|tid| {
-                                let name = vm_ref.thread_manager.get_thread(tid).map_or_else(
+                                let raw_name = vm_ref.thread_manager.get_thread(tid).map_or_else(
                                     || format!("Thread-{tid}"),
                                     |handle| handle.get_name(),
                                 );
+                                let name = if tid == 1 && raw_name == "main" {
+                                    "Solix Main Thread".to_string()
+                                } else {
+                                    raw_name
+                                };
                                 Thread {
                                     id: tid as i64,
                                     name,
