@@ -1127,8 +1127,10 @@ impl<'ctx> Emitter<'ctx> {
                             element_type: array_element_type,
                             depth: 1,
                         } => self
-                            .resolve_extern_class_symbol_for_type(array_element_type)
-                            .or_else(|| self.resolve_extern_class_symbol(&resolved_element_name)),
+                            .resolve_extern_class_symbol(&resolved_element_name)
+                            .or_else(|| {
+                                self.resolve_extern_class_symbol_for_type(array_element_type)
+                            }),
                         Type::Array { depth, .. } if *depth > 1 => None,
                         _ => self.resolve_extern_class_symbol(&resolved_element_name),
                     }
@@ -4585,9 +4587,7 @@ impl<'ctx> Emitter<'ctx> {
                     } else {
                         symbol_name.clone()
                     };
-                    if let Some(sym) = self.resolve_extern_class_symbol(&specialized_name) {
-                        return Some(sym);
-                    }
+                    return self.resolve_extern_class_symbol(&specialized_name);
                 }
                 self.resolve_extern_class_symbol(symbol_name)
             }

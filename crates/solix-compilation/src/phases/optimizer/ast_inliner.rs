@@ -346,7 +346,18 @@ fn try_flatten_guard_returns(statements: &[Statement]) -> Option<Expression> {
                     }
                     _ => return None,
                 };
-                guard_pairs.push((if_stmt.span, if_stmt.condition.clone(), guard_ret));
+                let fallback_span = if matches!(
+                    last_return_expr,
+                    Expression::Literal {
+                        value: crate::phases::parser::statements::expressions::LiteralValue::Null,
+                        ..
+                    }
+                ) {
+                    guard_ret.span()
+                } else {
+                    last_return_expr.span()
+                };
+                guard_pairs.push((fallback_span, if_stmt.condition.clone(), guard_ret));
             }
             _ => return None,
         }
