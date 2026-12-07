@@ -636,3 +636,33 @@ fn test_trap_r0027_array_store_mismatch() {
     assert!(matches!(err, RuntimeError::ArrayStoreMismatch { .. }));
     assert_eq!(err.error_code().code_str(), "R0027");
 }
+
+#[test]
+fn test_r0028_through_r0032_thread_error_codes() {
+    let interrupted = RuntimeError::ThreadInterrupted {
+        thread_id: 1,
+        reason: "stop requested".to_string(),
+    };
+    assert_eq!(interrupted.error_code().code_str(), "R0028");
+
+    let aborted = RuntimeError::ThreadAborted {
+        thread_id: 1,
+        reason: "budget expired".to_string(),
+    };
+    assert_eq!(aborted.error_code().code_str(), "R0029");
+
+    let state_err = RuntimeError::ThreadStateError {
+        reason: "invalid state".to_string(),
+    };
+    assert_eq!(state_err.error_code().code_str(), "R0030");
+
+    let spawn_err = RuntimeError::ThreadSpawnFailed {
+        reason: "os error".to_string(),
+    };
+    assert_eq!(spawn_err.error_code().code_str(), "R0031");
+
+    let deadlock_err = RuntimeError::ThreadDeadlock {
+        reason: "cycle detected".to_string(),
+    };
+    assert_eq!(deadlock_err.error_code().code_str(), "R0032");
+}
