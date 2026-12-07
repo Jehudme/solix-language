@@ -4684,7 +4684,9 @@ impl VirtualMachine {
                             .write_header(old_addr, updated)
                             .map_err(VmTrap::from_error)?;
                         if self.cycle_collector_enabled {
-                            let tag_and_ref = old_header.tag as u32;
+                            let tag_and_ref = ((u32::from(updated.tag.to_u8()) & 0x0F) << 28)
+                                | ((u32::from(updated.color.to_u8()) & 0x03) << 26)
+                                | (new_rc & crate::memory::MAX_REF_COUNT);
                             self.maybe_push_cycle_candidate(
                                 old_addr,
                                 tag_and_ref,
