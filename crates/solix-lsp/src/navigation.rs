@@ -335,7 +335,15 @@ pub fn document_links(
                     None
                 };
                 if let Some(full_resource_path) = resolved_path
-                    && let Ok(target_url) = Url::from_file_path(full_resource_path)
+                    && let Ok(target_url) = Url::from_file_path(&full_resource_path).or_else(|()| {
+                        let normalized = full_resource_path.to_string_lossy().replace('\\', "/");
+                        let prefixed = if normalized.starts_with('/') {
+                            format!("file://{normalized}")
+                        } else {
+                            format!("file:///{normalized}")
+                        };
+                        Url::parse(&prefixed)
+                    })
                 {
                     let range = span_to_range(&snapshot.source_text, token.span);
                     links.push(DocumentLink {

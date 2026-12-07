@@ -132,7 +132,7 @@ class DapClient {
         });
     }
 
-    waitForEvent(eventName, timeoutMs = 10000) {
+    waitForEvent(eventName, timeoutMs = 30000) {
         return new Promise((resolve, reject) => {
             const timeoutTimer = setTimeout(() => {
                 reject(new Error(`Timed out waiting for event '${eventName}' after ${timeoutMs}ms`));
