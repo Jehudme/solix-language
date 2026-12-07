@@ -1101,9 +1101,9 @@ impl<'ctx> Emitter<'ctx> {
                         }
                     };
                 let elem_size: u16 = match type_tag {
-                    1 | 5 | 11 | 12 => 1,
+                    1 | 5 | 11 => 1,
                     2 | 6 => 2,
-                    3 | 7 | 9 => 4,
+                    3 | 7 | 9 | 12 => 4,
                     _ => 8,
                 };
                 let src2_val: u16 = if type_tag >= 0x80 {
@@ -1141,9 +1141,9 @@ impl<'ctx> Emitter<'ctx> {
                     _ => 0x80,
                 };
                 let elem_size: u16 = match type_tag {
-                    1 | 5 | 11 | 12 => 1,
+                    1 | 5 | 11 => 1,
                     2 | 6 => 2,
-                    3 | 7 | 9 => 4,
+                    3 | 7 | 9 | 12 => 4,
                     _ => 8,
                 };
                 let src2_val: u16 = if type_tag >= 0x80 {

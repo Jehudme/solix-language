@@ -121,11 +121,9 @@ public class TestTime {
         Duration diff_op = second_instant - first_instant;
         Duration step_dur = Duration::from_millis(50L);
         Instant plus_inst = i_fixed + step_dur;
-        if (false) {
-            Duration minus_inst_chk = plus_inst - step_dur;
-            if (minus_inst_chk.to_nanoseconds() < 0L) {
-                return false;
-            }
+        Instant minus_inst_chk = plus_inst - step_dur;
+        if (minus_inst_chk != i_fixed) {
+            return false;
         }
         if (elapsed_duration.to_nanoseconds() < 0L || elapsed_ms < 0L || since_dur.to_nanoseconds() < 0L || diff_op.to_nanoseconds() < 0L) {
             return false;
@@ -182,11 +180,9 @@ public class TestTime {
         DateTime dt_plus = dt_ctor + one_sec;
         DateTime dt_minus = dt_plus - one_sec;
         DateTime dt_sub_d = dt_plus.subtract(one_sec);
-        if (false) {
-            DateTime dt_diff_op = dt_plus - dt_ctor;
-            if (dt_diff_op.year() < 0) {
-                return false;
-            }
+        Duration dt_diff_op = dt_plus - dt_ctor;
+        if (dt_diff_op.to_seconds() != 1L) {
+            return false;
         }
         Duration dt_diff_m = dt_plus.subtract(dt_ctor);
         if (dt_minus != dt_ctor || !(dt_sub_d == dt_ctor) || dt_diff_m.to_seconds() != 1L) {

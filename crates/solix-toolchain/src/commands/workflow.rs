@@ -212,13 +212,7 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
             .initialize_statics()
             .and_then(|()| virtual_machine.push_frame(resolved_func_id, 0, &[]))
             .and_then(|()| virtual_machine.run_loop(0))
-            .map(|()| {
-                virtual_machine
-                    .register_stack
-                    .first()
-                    .copied()
-                    .unwrap_or(solix_runtime::Value::Null)
-            });
+            .map(|()| virtual_machine.last_return_value);
         let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
 
         match exec_result {

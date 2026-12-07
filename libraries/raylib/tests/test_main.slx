@@ -146,7 +146,7 @@ public class TestRunner {
         }
 
         // Test 14: Color hex/int constructors + Rectangle geometry helpers
-        Color hex_color = Color::from_hex(0x11223344);
+        Color hex_color = Color::from_hex((int32)0x11223344);
         if (hex_color.r != (uint8)0x11 || hex_color.g != (uint8)0x22
             || hex_color.b != (uint8)0x33 || hex_color.a != (uint8)0x44) {
             return 24;

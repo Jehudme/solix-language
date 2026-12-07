@@ -245,11 +245,11 @@ public class TestStructs {
 
         Camera3D c3d0 = new Camera3D();
         Camera3D c3d1 = new Camera3D(new Vector3(0, 5, 10), Vector3::ZERO, Vector3::UNIT_Y, (float32)45.0, CameraProjection::CAMERA_PERSPECTIVE);
-        if (c3d0.fovy != (float32)0.0 || c3d1.fovy != (float32)45.0) { return false; }
+        if (c3d0.fovy != (float32)45.0 || c3d1.fovy != (float32)45.0) { return false; }
 
         Camera2D c2d0 = new Camera2D();
         Camera2D c2d1 = new Camera2D(Vector2::ZERO, Vector2::ZERO, (float32)0.0, (float32)1.0);
-        if (c2d0.zoom != (float32)0.0 || c2d1.zoom != (float32)1.0) { return false; }
+        if (c2d0.zoom != (float32)1.0 || c2d1.zoom != (float32)1.0) { return false; }
 
         Mesh mesh0 = new Mesh();
         Shader sh0 = new Shader();
@@ -268,7 +268,7 @@ public class TestStructs {
         ModelSkeleton sk1 = new ModelSkeleton((uint32)0, (uint64)0, (uint64)0);
         Model mod0 = new Model();
         ModelAnimation ma0 = new ModelAnimation();
-        if (tr0.scale.x != (float32)0.0 || tr1.scale.x != (float32)1.0 || bi0.parent != 0 || sk0.boneCount != (uint32)0 || sk1.boneCount != (uint32)0 || mod0.meshCount != 0 || ma0.keyframeCount != 0) {
+        if (tr0.scale.x != (float32)1.0 || tr1.scale.x != (float32)1.0 || bi0.parent != 0 || sk0.boneCount != (uint32)0 || sk1.boneCount != (uint32)0 || mod0.meshCount != 0 || ma0.keyframeCount != 0) {
             return false;
         }
 

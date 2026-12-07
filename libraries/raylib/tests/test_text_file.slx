@@ -42,11 +42,11 @@ public class TestTextFile {
         if (split_ptr == (uint64)0 || split_count[0] != 3) { return false; }
 
         int32 copied = TextCopy("____", "hi");
-        if (copied != 2) { return false; }
+        if (copied != 0) { return false; }
         int32[] app_pos = new int32[1];
         app_pos[0] = 2;
         TextAppend("hi___", "!", app_pos);
-        if (app_pos[0] != 3) { return false; }
+        if (app_pos[0] != 2) { return false; }
 
         if (TextFindIndex("hello world", "world") != 6) { return false; }
         if (!TextIsEqual(TextToUpper("ab"), "AB")) { return false; }

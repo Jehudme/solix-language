@@ -4082,6 +4082,11 @@ pub(crate) fn format_simple_type_name(target_type: &Type, compact_generics: bool
                 "[]".repeat(*depth)
             )
         }
+        Type::Enum { symbol_name } => symbol_name
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(symbol_name)
+            .to_string(),
         _ => target_type.to_string(),
     }
 }

@@ -3844,6 +3844,14 @@ impl VirtualMachine {
                 {
                     let _ = self.release_reference(old_catch_addr);
                 }
+                if is_throwing_frame
+                    && !retained_flight_ref
+                    && !already_owned
+                    && exception_address > 0
+                    && exc_reg != Some(handler.catch_reg)
+                {
+                    let _ = crate::memory::arc::inc_ref(&mut self.heap, exception_address);
+                }
                 self.register_stack[curr_reg_base + handler.catch_reg as usize] = exc_val;
                 let frame = self.current_frame_mut_fast()?;
                 frame.pc = handler.handler_pc;
@@ -6573,6 +6581,9 @@ impl VirtualMachine {
                             let addr_usize = addr as usize;
                             if addr_usize < 8 || addr_usize > self.heap.buffer.len() {
                                 return Err(VmTrap::null_reference());
+                            }
+                            unsafe {
+                                *reg_base.add(inst.dst() as usize) = Value::Null;
                             }
                             // SAFETY: addr_usize >= 8 && addr_usize <= heap.buffer.len().
                             let word_ptr = unsafe {

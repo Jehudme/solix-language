@@ -102,7 +102,7 @@ public class TestCore {
         if (!String::format("Hi {}!", 42).equals(new String("Hi 42!"))) {
             return false;
         }
-        if (hw.index_of('e', -1) != 1) {
+        if (greeting_str.index_of('e', -1) != 1) {
             return false;
         }
         if (!(new String("café")).reverse().equals(new String("éfac"))) {
