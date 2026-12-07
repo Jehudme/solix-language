@@ -12816,44 +12816,26 @@ pub unsafe extern "C-unwind" fn Raylib_TextJoin(
         }
         return SolixCValue::null();
     }
+    let Some(ctx) = SolixVmContext::validate(vm_context) else { return SolixCValue::null(); };
     let arr_addr_0 = (*args.add(0)).as_ref();
-    let mut str_keepalive_0: Vec<CString> = Vec::new();
-    let mut str_ptrs_0: Vec<*mut c_char> = Vec::new();
-    if arr_addr_0 > 0 {
-        if let Some(ctx) = SolixVmContext::validate(vm_context) {
-            let total_count = ctx.array_len(arr_addr_0);
-            str_keepalive_0.reserve_exact(total_count as usize);
-            str_ptrs_0.reserve_exact(total_count as usize);
-            for elem_idx in 0..total_count {
-                let elem_addr = ctx.array_get_u64(arr_addr_0, elem_idx) as u32;
-                let c_str = if elem_addr > 0 {
-                    ctx.read_string(elem_addr).and_then(|s| CString::new(s).ok()).unwrap_or_default()
-                } else {
-                    CString::default()
-                };
-                str_keepalive_0.push(c_str);
-            }
-            for c_str in &str_keepalive_0 {
-                str_ptrs_0.push(c_str.as_ptr() as *mut c_char);
-            }
-        }
+    let requested_count = (*args.add(1)).as_i32().max(0) as u32;
+    let elem_count = if arr_addr_0 > 0 { ctx.array_len(arr_addr_0).min(requested_count) } else { 0 };
+    let mut keepalive_items: Vec<CString> = Vec::with_capacity(elem_count as usize);
+    for elem_idx in 0..elem_count {
+        let elem_addr = ctx.array_get_u64(arr_addr_0, elem_idx) as u32;
+        let text = if elem_addr > 0 { ctx.read_string(elem_addr).unwrap_or_default() } else { String::new() };
+        keepalive_items.push(CString::new(text).unwrap_or_default());
     }
+    let mut ptr_items: Vec<*mut c_char> = keepalive_items.iter().map(|item| item.as_ptr() as *mut c_char).collect();
     let str_addr_2 = (*args.add(2)).as_ref();
-    let str_keepalive_2: Option<CString> = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok())
-    } else {
-        None
-    };
-    let str_ptr_2 = str_keepalive_2.as_ref().map_or(std::ptr::null(), |c_string| c_string.as_ptr());
-    let call_result = TextJoin(if str_ptrs_0.is_empty() { std::ptr::null_mut() } else { str_ptrs_0.as_mut_ptr() }, (*args.add(1)).as_i32() as c_int, str_ptr_2);
+    let str_keepalive_2: Option<CString> = ctx.read_string(str_addr_2).and_then(|decoded_str| CString::new(decoded_str).ok());
+    let str_ptr_2 = str_keepalive_2.as_ref().map_or(c"".as_ptr(), |c_string| c_string.as_ptr());
+    let list_ptr = if ptr_items.is_empty() { std::ptr::null_mut() } else { ptr_items.as_mut_ptr() };
+    let call_result = TextJoin(list_ptr, elem_count as c_int, str_ptr_2);
     if call_result.is_null() { return SolixCValue::null(); }
-    let addr = if let Some(ctx) = SolixVmContext::validate(vm_context) {
-        let c_str = CStr::from_ptr(call_result);
-        let sanitized_str = c_str.to_string_lossy();
-        ctx.alloc_string(sanitized_str.as_ref())
-    } else {
-        0
-    };
+    let c_str = CStr::from_ptr(call_result);
+    let sanitized_str = c_str.to_string_lossy();
+    let addr = ctx.alloc_string(sanitized_str.as_ref());
     if addr == 0 { return SolixCValue::null(); }
     SolixCValue::from_ref(addr)
 }
@@ -21744,7 +21726,6 @@ solix_export! {
     "TextInsert" => Raylib_TextInsert,
     "raylib::TextInsertAlloc" => Raylib_TextInsertAlloc,
     "TextInsertAlloc" => Raylib_TextInsertAlloc,
-    "raylib::TextJoin" => Raylib_TextJoin,
     "TextJoin" => Raylib_TextJoin,
     "raylib::TextSplit" => Raylib_TextSplit,
     "TextSplit" => Raylib_TextSplit,

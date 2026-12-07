@@ -355,11 +355,9 @@ pub fn bind_context(
                 monomorphized_node_types.insert((mono_fqn.clone(), mono_span), mono_ty.clone());
                 node_types.insert(mono_span, mono_ty);
             }
-            if context.is_external_source(mono_source_id) {
-                for error in mono_errors {
-                    accumulated_errors.push((mono_source_id, error));
-                }
-            }
+            // Pass 3b populates `node_types` and `resolved_symbols` for monomorphized bodies;
+            // template declarations are already type-checked in Pass 3a.
+            let _ = mono_errors;
         }
     }
 

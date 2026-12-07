@@ -1515,7 +1515,7 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                             ref return_type,
                                         } = child_type
                                     {
-                                        let effective_params: Vec<Type> =
+                                        let mut effective_params: Vec<Type> =
                                             if class_substitutions.is_empty() {
                                                 parameter_types.clone()
                                             } else {
@@ -1534,6 +1534,38 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                         } else {
                                             Self::substitute_type(return_type, &class_substitutions)
                                         };
+                                        if !generic_arguments.is_empty() && has_lambda_arg {
+                                            let mut method_generics = Vec::new();
+                                            for param_type in &effective_params {
+                                                Self::collect_generic_params(
+                                                    param_type,
+                                                    &mut method_generics,
+                                                );
+                                            }
+                                            Self::collect_generic_params(
+                                                &effective_return,
+                                                &mut method_generics,
+                                            );
+                                            let mut method_subs = HashMap::new();
+                                            for (param_name, arg_annot) in
+                                                method_generics.iter().zip(generic_arguments.iter())
+                                            {
+                                                let resolved_arg = self.resolve_type(arg_annot);
+                                                method_subs
+                                                    .insert(param_name.clone(), resolved_arg);
+                                            }
+                                            if !method_subs.is_empty() {
+                                                effective_params = effective_params
+                                                    .iter()
+                                                    .map(|param_type| {
+                                                        Self::substitute_type(
+                                                            param_type,
+                                                            &method_subs,
+                                                        )
+                                                    })
+                                                    .collect();
+                                            }
+                                        }
                                         if has_lambda_arg
                                             && effective_params.len() == arguments.len()
                                         {

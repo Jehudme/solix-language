@@ -626,7 +626,7 @@ pub unsafe extern "C-unwind" fn primitives_native_hash_any(
     SolixCValue::i32_val(if final_i32 == 0 { 1 } else { final_i32 })
 }
 
-pub unsafe extern "C" fn primitives_native_hash_string(
+pub unsafe extern "C-unwind" fn primitives_native_hash_string(
     vm_context: *mut c_void,
     args: *const SolixCValue,
     arg_count: u32,

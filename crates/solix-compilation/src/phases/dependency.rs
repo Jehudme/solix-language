@@ -183,12 +183,19 @@ fn resolve_dependency_seeds(
             } else {
                 item.requirement.name.clone()
             };
-            solver
-                .resolve_by_sha256(
+            let resolved_pkg = if item.requirement.constraint_kind
+                == solix_common::solver::VersionConstraintKind::Any
+                && item.requirement.sha256.is_empty()
+            {
+                solver.resolve_latest(&lookup_name)
+            } else {
+                solver.resolve_by_sha256(
                     &lookup_name,
                     item.requirement.version,
                     &item.requirement.sha256,
                 )
+            };
+            resolved_pkg
                 .map(|solved| (solved.version, solved.program))
                 .map_err(|solver_error| match solver_error {
                     SolverError::PackageNotFound { .. } => BindingError::ExternalPackageNotFound {
