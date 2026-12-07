@@ -228,6 +228,14 @@ fn allocate_runtime_exception_object(
         && let Ok(str_addr) = vm.heap.allocate(message.len(), BlockTag::String)
     {
         if vm.heap.write_bytes(str_addr, message.as_bytes()).is_ok() {
+            if vm.heap.is_multithreaded() {
+                vm.shared_interned_string_addrs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(str_addr);
+            } else {
+                vm.interned_string_addrs.push(str_addr);
+            }
             let _ = vm
                 .heap
                 .write_u64(obj_addr + 8, Value::Ref(str_addr).to_raw_u64());
@@ -262,11 +270,6 @@ fn handle_worker_failure(
         _ => "RuntimeException",
     };
     let exc_obj = allocate_runtime_exception_object(worker_vm, exc_class_name, &formatted);
-    if let Value::Ref(addr) = exc_obj
-        && addr > 0
-    {
-        let _ = crate::memory::arc::inc_ref(&mut worker_vm.heap, addr);
-    }
     *handle
         .uncaught_exception
         .lock()
@@ -284,11 +287,6 @@ fn handle_worker_failure(
         if !active_handler.is_null() {
             let _ = invoke_guest_callable(worker_vm, active_handler, &[exc_obj]);
         }
-    }
-    if let Value::Ref(addr) = exc_obj
-        && addr > 0
-    {
-        let _ = worker_vm.release_reference(addr);
     }
 }
 

@@ -778,6 +778,9 @@ impl VirtualMachine {
                 let _ = self.release_reference(addr);
             }
         }
+        if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
+            let _ = self.collect_cycles();
+        }
         self.heap.flush_thread_local_state();
         self.thread_manager.mark_thread_finished(&self.thread_handle);
     }
@@ -2084,6 +2087,8 @@ unsafe impl Send for VirtualMachine {}
 
 impl Drop for VirtualMachine {
     fn drop(&mut self) {
-        let _ = self.shutdown();
+        if self.thread_handle.thread_id == 1 {
+            let _ = self.shutdown();
+        }
     }
 }

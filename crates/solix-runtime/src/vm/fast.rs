@@ -3613,6 +3613,7 @@ impl VirtualMachine {
             ),
             RuntimeError::ThreadAborted { .. } => {
                 self.pending_abort = true;
+                self.unwind_all_frames_for_abort(target_depth);
                 return Err(trap);
             }
             _ => return Err(trap),
@@ -3985,7 +3986,7 @@ impl VirtualMachine {
             let exception_address = exc_val.as_ref().ok().unwrap_or(0);
             let curr_frame = self.current_frame_fast()?;
             let curr_reg_base = curr_frame.register_base as usize;
-            let ref_regs: Vec<u16> = func
+            let mut ref_regs: Vec<u16> = func
                 .reference_registers
                 .iter()
                 .copied()
@@ -4003,6 +4004,11 @@ impl VirtualMachine {
                         })
                 })
                 .collect();
+            for handler in &func.exception_handlers {
+                if cur_pc >= handler.handler_pc && !ref_regs.contains(&handler.catch_reg) {
+                    ref_regs.push(handler.catch_reg);
+                }
+            }
             for ref_reg in ref_regs {
                 let reg_val = self.register_stack[curr_reg_base + ref_reg as usize];
                 if let Value::Ref(addr) = reg_val
@@ -4041,7 +4047,70 @@ impl VirtualMachine {
 
     #[cold]
     #[inline(never)]
+    fn unwind_all_frames_for_abort(&mut self, target_depth: usize) {
+        while self.call_frames.len() > target_depth {
+            let Some(frame) = self.call_frames.pop() else {
+                break;
+            };
+            let Some(func) = self.context.get_function(frame.function_id) else {
+                continue;
+            };
+            let reg_base = frame.register_base as usize;
+            let cur_pc = frame.pc.saturating_sub(1);
+            let mut ref_regs: Vec<u16> = func
+                .reference_registers
+                .iter()
+                .copied()
+                .filter(|&ref_reg| {
+                    let has_local_info = func
+                        .local_variables
+                        .iter()
+                        .any(|var| var.register == ref_reg && !var.is_parameter);
+                    !has_local_info
+                        || func.local_variables.iter().any(|var| {
+                            var.register == ref_reg
+                                && !var.is_parameter
+                                && var.start_pc <= cur_pc
+                                && cur_pc <= var.end_pc
+                        })
+                })
+                .collect();
+            for handler in &func.exception_handlers {
+                if cur_pc >= handler.handler_pc && !ref_regs.contains(&handler.catch_reg) {
+                    ref_regs.push(handler.catch_reg);
+                }
+            }
+            let mut addrs_to_release = Vec::new();
+            for ref_reg in ref_regs {
+                let reg_idx = reg_base + ref_reg as usize;
+                if let Some(&Value::Ref(addr)) = self.register_stack.get(reg_idx)
+                    && addr > 0
+                {
+                    self.register_stack[reg_idx] = Value::Null;
+                    addrs_to_release.push(addr);
+                }
+            }
+            self.register_stack.truncate(reg_base);
+            for addr in addrs_to_release {
+                let _ = self.release_reference(addr);
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     fn try_throw_native_error(&mut self, trap: VmTrap, target_depth: usize) -> Result<(), VmTrap> {
+        if matches!(
+            *trap.0,
+            RuntimeError::ThreadInterrupted { .. }
+                | RuntimeError::ThreadAborted { .. }
+                | RuntimeError::ThreadStateError { .. }
+                | RuntimeError::ThreadDeadlock { .. }
+                | RuntimeError::ThreadSpawnFailed { .. }
+        ) {
+            let current_pc = self.call_frames.last().map_or(0, |frame| frame.pc as usize);
+            return self.try_catch_trap(trap, current_pc, target_depth);
+        }
         let RuntimeError::NativeFunctionError { ref reason, .. } = *trap.0 else {
             return Err(trap);
         };

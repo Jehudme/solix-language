@@ -566,12 +566,6 @@ impl VirtualHeap {
         self.allocate_from_free_list(required_block_size, payload_size, tag)
     }
 
-    /// Returns the high-water zeroed byte address in `buffer`.
-    #[inline(always)]
-    pub(crate) fn high_water_zeroed(&self) -> usize {
-        self.high_water_zeroed
-    }
-
     /// Reconciles inline JIT bump allocations back into `VirtualHeap` accounting.
     #[inline(always)]
     pub(crate) fn commit_jit_bump(
