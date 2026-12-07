@@ -20,7 +20,7 @@ use solix_tests::common::{assert_compile_error, compile_and_run, compile_source}
 #[test]
 fn test_binder_accepts_valid_exception_class_throw() {
     let source_code = r#"
-        class ValidDomainError {
+        class ValidDomainError extends Exception {
             public int32 failure_code;
             public ValidDomainError(int32 code_value) {
                 this.failure_code = code_value;
@@ -87,7 +87,7 @@ fn test_vm_format_exception_message_null_and_string_values() {
 #[test]
 fn test_vm_uncaught_user_exception_reporting_formats_class_symbol() {
     let source_code = r#"
-        class FatalFault {
+        class FatalFault extends Exception {
             public int32 status_code;
             public FatalFault(int32 code_value) {
                 this.status_code = code_value;

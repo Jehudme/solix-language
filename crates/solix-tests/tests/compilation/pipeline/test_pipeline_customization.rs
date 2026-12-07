@@ -208,7 +208,7 @@ fn test_case_58_4_blackboard_extension_mutation_across_phases() {
     assert!(context.execute().is_ok());
 
     let stats = context.get_extension::<CompilerStatsExtension>().unwrap();
-    assert_eq!(stats.class_count, 1);
+    assert_eq!(stats.class_count, 2);
     assert_eq!(stats.total_phases_run, 3);
 }
 

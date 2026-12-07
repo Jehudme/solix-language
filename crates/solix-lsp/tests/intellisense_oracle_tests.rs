@@ -380,7 +380,7 @@ public class OracleApp {
         }
 
         let mut codes = HashMap::new();
-        for (_key, (file_path, _uri, content)) in &self.files {
+        for (file_path, _uri, content) in self.files.values() {
             codes.insert(file_path.to_string_lossy().to_string(), content.clone());
         }
 
@@ -436,7 +436,7 @@ async fn boot_lsp_for_fixture(
         .expect("LSP initialize");
     server.initialized(InitializedParams {}).await;
 
-    for (_key, (_path, uri, content)) in &fixture.files {
+    for (_path, uri, content) in fixture.files.values() {
         server
             .did_open(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {

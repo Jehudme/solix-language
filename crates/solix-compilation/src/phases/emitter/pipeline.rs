@@ -758,6 +758,14 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         if context.is_external_source(source_id) {
             continue;
         }
+        if context.options.package_name != "solix"
+            && context
+                .source_names
+                .get(source_index)
+                .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME)
+        {
+            continue;
+        }
         if let Some(ast) = ast_opt {
             let code = &context.sources[source_index];
             let current_package_prefix = effective_source_package(ast, code, &root_package);

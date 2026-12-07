@@ -265,7 +265,7 @@ fn test_assert_statement_with_non_string_message_rejected_with_e0317() {
 #[test]
 fn test_assert_statement_failure_throws_catchable_assertion_error() {
     let source_code = r#"
-        class AssertionError {}
+        import solix.core.AssertionError;
 
         int32 main() {
             try {

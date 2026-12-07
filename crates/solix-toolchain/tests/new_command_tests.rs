@@ -676,6 +676,11 @@ fn test_fmt_missing_path_errors_and_clean_dry_run_preserves_build() {
         "solix fmt must return an error on missing path instead of formatting cwd"
     );
 
+    fs::write(
+        temp_dir.path().join("manifest.yaml"),
+        "package:\n  name: clean_dry_run_test\n  version: 0.1.0\n",
+    )
+    .expect("write manifest.yaml");
     let build_dir = temp_dir.path().join("build");
     fs::create_dir_all(&build_dir).expect("create build dir");
     let dummy_file = build_dir.join("sample.slxp");

@@ -716,10 +716,29 @@ impl<'ctx> Emitter<'ctx> {
                 let dst = self.resolve_dst(target_reg)?;
                 let src = self.emit_expression(expression, None)?;
 
+                let has_known_expr_type = self
+                    .node_types
+                    .and_then(|types| types.get(&expression.span()))
+                    .is_some();
                 let expr_type = self.query_type(expression.span());
                 let result_type = self.query_type(*span);
+                let is_dynamic_tuple_access =
+                    if let Expression::ArrayAccess { array, .. } = &**expression {
+                        matches!(
+                            self.query_type(array.span()).unwrap_alias(),
+                            Type::Primitive(PrimitiveKind::TuplePrimitive) | Type::Tuple(_)
+                        ) || self
+                            .node_types
+                            .and_then(|types| types.get(&array.span()))
+                            .is_none()
+                    } else {
+                        false
+                    };
 
-                if self.emit_numeric_conversion(dst, src, &expr_type, &result_type, *span)? {
+                if has_known_expr_type
+                    && !is_dynamic_tuple_access
+                    && self.emit_numeric_conversion(dst, src, &expr_type, &result_type, *span)?
+                {
                 } else if let Type::Class {
                     ref symbol_name, ..
                 }

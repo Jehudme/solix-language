@@ -90,7 +90,7 @@ public class SpecialWidget extends Widget {
 }
 
 // 7. Custom Exception
-public class MasterException {
+public class MasterException extends Exception {
     public int32 code;
     public MasterException(int32 c) {
         this.code = c;

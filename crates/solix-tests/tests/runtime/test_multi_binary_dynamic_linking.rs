@@ -60,7 +60,12 @@ fn test_case_57_1_multi_binary_vtable_and_itable_relocation() {
     let context = RuntimeContext::new(options).expect("Context init failed");
 
     // Verify vtable IDs were relocated and do not collide
-    assert_eq!(context.all_classes.len(), 4);
+    let user_classes_count = context
+        .all_classes
+        .iter()
+        .filter(|cls| !cls.symbol.starts_with("solix::core::"))
+        .count();
+    assert_eq!(user_classes_count, 4);
     let vtable_ids: std::collections::HashSet<u32> =
         context.all_classes.iter().map(|c| c.vtable_id).collect();
     assert_eq!(vtable_ids.len(), context.all_classes.len());

@@ -23,7 +23,7 @@ use solix_tests::common::{assert_compile_error, compile_and_run};
 #[test]
 fn test_binder_accepts_standalone_custom_error_catch() {
     let source_code = r#"
-        class CustomError {
+        class CustomError extends Exception {
             public int32 error_code;
             public CustomError(int32 code_value) {
                 this.error_code = code_value;
@@ -47,7 +47,7 @@ fn test_binder_accepts_standalone_custom_error_catch() {
 #[test]
 fn test_binder_accepts_standalone_special_error_catch() {
     let source_code = r#"
-        class SpecialError {}
+        class SpecialError extends Exception {}
 
         int32 main() {
             int32 handled_flag = 0;

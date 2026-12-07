@@ -3626,8 +3626,11 @@ impl VirtualMachine {
                                                 || type_symbol == "Exception"
                                                 || type_symbol == "RuntimeException"
                                                 || type_symbol.ends_with(".AssertionError")
+                                                || type_symbol.ends_with("::AssertionError")
                                                 || type_symbol.ends_with(".Exception")
+                                                || type_symbol.ends_with("::Exception")
                                                 || type_symbol.ends_with(".RuntimeException")
+                                                || type_symbol.ends_with("::RuntimeException")
                                                 || type_symbol == "string"
                                                 || type_symbol == "std::string"
                                                 || type_symbol == "std.string"

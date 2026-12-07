@@ -515,7 +515,7 @@ fn test_positive_for_loop_with_continue_and_break() {
 #[test]
 fn test_positive_try_catch_basic_exception_handling() {
     let source_code = r#"
-        class CustomError {
+        class CustomError extends Exception {
             public int32 error_code;
 
             public CustomError(int32 given_code) {
@@ -544,7 +544,7 @@ fn test_positive_try_catch_basic_exception_handling() {
 #[test]
 fn test_positive_try_catch_finally_execution_order() {
     let source_code = r#"
-        class SimpleException {}
+        class SimpleException extends Exception {}
 
         int32 main() {
             bool try_ran = false;
@@ -595,7 +595,7 @@ fn test_positive_try_finally_without_exception_executes() {
 #[test]
 fn test_positive_cross_frame_exception_unwinding() {
     let source_code = r#"
-        class DeepException {
+        class DeepException extends Exception {
             public int32 reason_code;
 
             public DeepException(int32 code) {
@@ -949,8 +949,8 @@ fn test_positive_nested_while_loops_with_continue() {
 #[test]
 fn test_positive_nested_try_catch_blocks() {
     let source_code = r#"
-        class InnerException {}
-        class OuterException {}
+        class InnerException extends Exception {}
+        class OuterException extends Exception {}
 
         int32 main() {
             bool inner_handled = false;

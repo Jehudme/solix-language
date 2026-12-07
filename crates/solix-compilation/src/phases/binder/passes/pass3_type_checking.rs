@@ -1996,7 +1996,20 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     )
                 };
 
-                if !is_deferred_type(src_unwrapped) && !is_deferred_type(tgt_unwrapped) {
+                let is_tuple_element_cast =
+                    if let Expression::ArrayAccess { array, .. } = &**expression {
+                        matches!(
+                            self.node_types.get(&array.span()),
+                            Some(Type::Tuple(_) | Type::Primitive(PrimitiveKind::TuplePrimitive))
+                        )
+                    } else {
+                        false
+                    };
+
+                if !is_tuple_element_cast
+                    && !is_deferred_type(src_unwrapped)
+                    && !is_deferred_type(tgt_unwrapped)
+                {
                     let cast_allowed = match (src_unwrapped, tgt_unwrapped) {
                         (
                             Type::Class {
@@ -2145,12 +2158,24 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 }
                 Type::Primitive(PrimitiveKind::Int32)
             }
-            Expression::Default { target_type, .. } => resolve_type_annotation(
-                self.source_id,
-                self.source_text,
-                target_type,
-                self.symbol_table,
-            ),
+            Expression::Default { target_type, .. } => {
+                let resolved_type = resolve_type_annotation(
+                    self.source_id,
+                    self.source_text,
+                    target_type,
+                    self.symbol_table,
+                );
+                if let Some(unresolved_name) = resolved_type.first_unresolved_name()
+                    && !self.current_class_generic_names.contains(unresolved_name)
+                    && !self.current_method_generic_names.contains(unresolved_name)
+                {
+                    self.errors.push(BindingError::UnknownTypeInDeclaration {
+                        type_name: unresolved_name.to_string(),
+                        span: target_type.span().to_source_span(),
+                    });
+                }
+                resolved_type
+            }
             Expression::Lambda {
                 captures,
                 parameters,

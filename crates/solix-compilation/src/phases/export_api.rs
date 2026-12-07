@@ -288,6 +288,14 @@ pub fn generate_api_header(context: &CompilationContext) -> String {
         if context.is_external_source(source_id) {
             continue;
         }
+        if context.options.package_name != "solix"
+            && context
+                .source_names
+                .get(source_index)
+                .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME)
+        {
+            continue;
+        }
 
         let program_ast = match ast_option {
             Some(ast) => ast,

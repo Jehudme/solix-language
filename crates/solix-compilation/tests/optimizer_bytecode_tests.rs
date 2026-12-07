@@ -914,10 +914,7 @@ fn test_positive_owned_local_return_transfers_without_arc_leak() {
     // Depth 4 complete binary tree labeled heap-style from 1..=31 has sum 31*32/2 = 496.
     assert_eq!(res, Value::I32(496));
     let heap_telemetry = vm.heap.telemetry();
-    assert_eq!(
-        heap_telemetry.total_allocations_count - baseline_allocs,
-        31
-    );
+    assert_eq!(heap_telemetry.total_allocations_count - baseline_allocs, 31);
     assert_eq!(
         heap_telemetry.total_deallocations_count,
         heap_telemetry.total_allocations_count - baseline_allocs,
