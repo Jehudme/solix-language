@@ -250,6 +250,120 @@ jobs:
             --changelog-preview "${CHANGELOG_PREVIEW:-}" \
             --output "$RUNNER_TEMP/dev_release_notes.md"
 
+      - name: Upload Linux dev artifacts and release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dev-artifacts-linux
+          path: |
+            ${{ runner.temp }}/dev-artifacts/*
+            ${{ runner.temp }}/dev_release_notes.md
+          if-no-files-found: error
+
+  build-windows-dev-artifact:
+    name: Build Windows Dev Artifact & PowerShell Installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout integration trunk (dev)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Rust, Cargo cache, Python, and bundled package cache
+        uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
+        with:
+          rust-cache-shared-key: ci-windows
+          restore-bundled-libs: "true"
+          bundled-libs-key-prefix: solix-bundled-dev-all
+
+      - name: Build offline docs portal and Windows release binary
+        shell: pwsh
+        run: |
+          python3 scripts/docs/build_docs_site.py
+          cargo build --release --bin solix
+
+      - name: Package Windows dev archive and PowerShell installer
+        shell: pwsh
+        run: |
+          $Target = "x86_64-pc-windows-msvc"
+          $PkgDir = Join-Path $env:RUNNER_TEMP "solix-toolchain-$Target"
+          $ArtDir = Join-Path $env:RUNNER_TEMP "dev-artifacts-win"
+          New-Item -ItemType Directory -Force -Path (Join-Path $PkgDir "bin"), (Join-Path $PkgDir "packages"), $ArtDir | Out-Null
+
+          Copy-Item "target\release\solix.exe" (Join-Path $PkgDir "bin\solix.exe")
+          if (Test-Path "crates\solix-toolchain\assets\packages") {
+            Copy-Item "crates\solix-toolchain\assets\packages\*" (Join-Path $PkgDir "packages") -Recurse -Force
+          }
+          Copy-Item "README.md", "LICENSE" $PkgDir
+
+          $ZipPath = Join-Path $ArtDir "solix-toolchain-$Target.zip"
+          Compress-Archive -Path $PkgDir -DestinationPath $ZipPath -Force
+          $Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$Hash  solix-toolchain-$Target.zip" | Out-File -FilePath "$ZipPath.sha256" -Encoding ascii
+
+          $InstallerContent = @'
+          $ErrorActionPreference = "Stop"
+          $Repo = "Jehudme/solix-language"
+          $Tag = "dev"
+          $Target = "x86_64-pc-windows-msvc"
+          $DestDir = Join-Path $env:USERPROFILE ".solix"
+          $BinDir = Join-Path $DestDir "bin"
+          $TempZip = Join-Path $env:TEMP "solix-toolchain-$Target.zip"
+          $TempExtract = Join-Path $env:TEMP "solix-toolchain-extract"
+
+          $Url = "https://github.com/$Repo/releases/download/$Tag/solix-toolchain-$Target.zip"
+          Write-Host "Downloading Solix dev channel from $Url..."
+          Invoke-WebRequest -Uri $Url -OutFile $TempZip
+
+          if (Test-Path $TempExtract) { Remove-Item -Recurse -Force $TempExtract }
+          Expand-Archive -Path $TempZip -DestinationPath $TempExtract -Force
+          $InnerDir = Get-ChildItem -Path $TempExtract -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
+          Copy-Item -Path (Join-Path $InnerDir.FullName "*") -Destination $DestDir -Recurse -Force
+          Remove-Item -Force $TempZip
+          Remove-Item -Recurse -Force $TempExtract
+
+          $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          if (-not ($UserPath -split ";" | Where-Object { $_ -eq $BinDir })) {
+            $NewPath = if ($UserPath) { "$BinDir;$UserPath" } else { $BinDir }
+            [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+          }
+          Write-Host "Solix dev binary installed to $BinDir\solix.exe."
+          Write-Host "Restart your terminal to pick up PATH changes."
+          '@
+          ($InstallerContent -split "`n" | ForEach-Object { $_ -replace '^          ', '' }) -join "`r`n" |
+            Set-Content -Path (Join-Path $ArtDir "solix-toolchain-installer.ps1") -Encoding utf8
+
+      - name: Upload Windows dev artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dev-artifacts-windows
+          path: ${{ runner.temp }}/dev-artifacts-win/*
+          if-no-files-found: error
+
+  publish-dev-release:
+    name: Publish Rolling Dev Pre-Release
+    needs:
+      - build-and-publish-dev-release
+      - build-windows-dev-artifact
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout integration trunk (dev)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Download Linux and Windows dev artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: ${{ runner.temp }}/dev-artifacts
+          merge-multiple: true
+
       - name: Publish or update rolling GitHub Pre-Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -262,6 +376,14 @@ jobs:
           git tag -f dev HEAD
           git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO_NAME}.git" refs/tags/dev --force
 
+          NOTES_FILE="$RUNNER_TEMP/dev-artifacts/dev_release_notes.md"
+          UPLOAD_FILES=()
+          for file_path in "$RUNNER_TEMP"/dev-artifacts/*; do
+            if [ "$(basename "$file_path")" != "dev_release_notes.md" ]; then
+              UPLOAD_FILES+=("$file_path")
+            fi
+          done
+
           # Re-create or update release notes and upload assets
           if gh release view dev --repo "$REPO_NAME" >/dev/null 2>&1; then
             echo "Updating existing rolling dev release..."
@@ -269,20 +391,20 @@ jobs:
               --repo "$REPO_NAME" \
               --title "Solix Dev (Nightly) Build" \
               --prerelease \
-              --notes-file "$RUNNER_TEMP/dev_release_notes.md"
+              --notes-file "$NOTES_FILE"
 
             gh release upload dev \
               --repo "$REPO_NAME" \
               --clobber \
-              "$RUNNER_TEMP"/dev-artifacts/*
+              "${UPLOAD_FILES[@]}"
           else
             echo "Creating new rolling dev release..."
             gh release create dev \
               --repo "$REPO_NAME" \
               --title "Solix Dev (Nightly) Build" \
               --prerelease \
-              --notes-file "$RUNNER_TEMP/dev_release_notes.md" \
-              "$RUNNER_TEMP"/dev-artifacts/*
+              --notes-file "$NOTES_FILE" \
+              "${UPLOAD_FILES[@]}"
           fi
 
           echo "Successfully published Solix Dev Pre-Release."

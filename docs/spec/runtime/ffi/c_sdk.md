@@ -156,4 +156,4 @@ All 29 `static inline` helpers declared in `ffi/c/include/solix_ffi.h` follow ex
 ### Used By / Referenced From
 - [FFI Index](README.md) — Parent FFI group indexing the C/C++ SDK.
 - [Native C Guide](../../../guide/12_native_c.md) — Step-by-step tutorial for building a C11/C++17 extension with `solix_ffi.h`.
-- [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Executes C11 and C++17 `solix::ffi` test suites and `solix_vm_*` parity checks.
+- [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Executes C11 and C++17 `solix::ffi` test suites and `solix_vm_*` parity checks (aligned with `solix_ffi.h` `3.6.0`).

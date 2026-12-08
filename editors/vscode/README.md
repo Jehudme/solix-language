@@ -34,3 +34,5 @@ The extension requires the Solix toolchain (`solix` or `solix-lsp`) installed an
 * `solix.toolchain.compatibleMajor`: Target major version of the Solix toolchain [default: `3`].
 * `solix.toolchain.minVersion`: Minimum required SemVer version for the Solix toolchain [default: `"3.0.0"`].
 * `solix.trace.server`: Traces JSON-RPC communication between VS Code and the Solix Language Server.
+
+> Extension manifest version is kept in lockstep with the Solix toolchain (`3.6.0`).

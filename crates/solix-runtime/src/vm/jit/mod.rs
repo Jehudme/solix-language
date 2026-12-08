@@ -149,6 +149,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_alloc_array: FuncId,
     pub rt_inc_ref: FuncId,
     pub rt_dec_ref: FuncId,
+    pub rt_acquire_spin_lock_slow: FuncId,
     pub rt_get_static: FuncId,
     pub rt_set_static: FuncId,
     pub rt_load_const: FuncId,
@@ -206,6 +207,10 @@ impl JitEngine {
         builder.symbol("solix_rt_alloc_array", rt_alloc_array as *const u8);
         builder.symbol("solix_rt_inc_ref", rt_inc_ref as *const u8);
         builder.symbol("solix_rt_dec_ref", rt_dec_ref as *const u8);
+        builder.symbol(
+            "solix_rt_acquire_spin_lock_slow",
+            rt_acquire_spin_lock_slow as *const u8,
+        );
         builder.symbol("solix_rt_get_static", rt_get_static as *const u8);
         builder.symbol("solix_rt_set_static", rt_set_static as *const u8);
         builder.symbol("solix_rt_load_const", rt_load_const as *const u8);
@@ -331,6 +336,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_inc_ref: declare("solix_rt_inc_ref", &[ptr_ty, types::I32], None)?,
         rt_dec_ref: declare("solix_rt_dec_ref", &[ptr_ty, types::I32], None)?,
+        rt_acquire_spin_lock_slow: declare("solix_rt_acquire_spin_lock_slow", &[ptr_ty], None)?,
         rt_get_static: declare(
             "solix_rt_get_static",
             &[ptr_ty, types::I32],
@@ -726,6 +732,34 @@ unsafe extern "C" fn rt_alloc_array(
         Err(trap) => {
             ctx.set_trap(trap);
             0
+        }
+    }
+}
+
+unsafe extern "C" fn rt_acquire_spin_lock_slow(lock_ptr: *const std::sync::atomic::AtomicU32) {
+    if lock_ptr.is_null() {
+        return;
+    }
+    // SAFETY: `lock_ptr` points to an aligned 32-bit spin-lock field inside the shared VM heap buffer.
+    let lock_atomic = unsafe { &*lock_ptr };
+    let mut spin_count: u32 = 0;
+    loop {
+        if lock_atomic
+            .compare_exchange_weak(
+                0,
+                1,
+                std::sync::atomic::Ordering::Acquire,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            return;
+        }
+        spin_count = spin_count.wrapping_add(1);
+        if spin_count < 64 {
+            std::hint::spin_loop();
+        } else {
+            std::thread::yield_now();
         }
     }
 }

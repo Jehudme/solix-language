@@ -165,7 +165,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          git fetch origin master dev
+          git fetch origin +refs/heads/dev:refs/remotes/origin/dev +refs/heads/master:refs/remotes/origin/master
           AHEAD_COUNT=$(git rev-list --count origin/master..origin/dev)
           if [ "$AHEAD_COUNT" -eq 0 ] && [ "$DRY_RUN" != "true" ]; then
             echo "::error::Integration branch dev has zero commits ahead of master." >&2
@@ -1031,7 +1031,7 @@ jobs:
         run: |
           git config user.name "solix-release-bot"
           git config user.email "release-bot@users.noreply.github.com"
-          git fetch origin dev master
+          git fetch origin +refs/heads/dev:refs/remotes/origin/dev +refs/heads/master:refs/remotes/origin/master
           if git merge-base --is-ancestor origin/master origin/dev; then
             echo "Branch dev already includes master commit."
             exit 0

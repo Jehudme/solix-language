@@ -2,6 +2,12 @@
 
 All notable changes to this Solix package are documented in this file.
 
+## [6.3.0] - 2026-12-08
+
+### Features
+
+- *(raylib)* Add UploadMeshQuads binding and generator support
+
 ## [6.2.1] - 2026-12-07
 
 ### Bug Fixes
