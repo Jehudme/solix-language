@@ -386,7 +386,10 @@ pub(crate) fn collect_cycles_deferred(
             && can_contain_references(header.tag)
         {
             valid_roots.push(address);
-        } else if header.color == GcColor::Black && header.ref_count == 0 {
+        } else if !heap.is_multithreaded()
+            && header.color == GcColor::Black
+            && header.ref_count == 0
+        {
             let _ = heap.force_deallocate(address);
         }
     }

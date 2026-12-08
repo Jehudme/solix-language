@@ -660,6 +660,13 @@ fn set_thread_waiting_state(vm: &VirtualMachine, waiting: bool) {
     vm.thread_handle
         .state
         .store(target_state, Ordering::Release);
+    if !waiting
+        && (vm.thread_handle.safepoint_flags.load(Ordering::Acquire)
+            & crate::vm::thread::BIT_STW_PAUSE)
+            != 0
+    {
+        vm.thread_manager.wait_if_stw_paused();
+    }
 }
 
 fn acquire_read_lock_impl(
