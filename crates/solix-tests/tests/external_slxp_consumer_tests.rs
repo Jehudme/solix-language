@@ -46,7 +46,15 @@ fn ensure_library_slxp(
             return None;
         }
         let project_str = project_dir.to_str().expect("valid UTF-8 library path");
-        let exit_code = run_solix_cli(&["solix", "build", project_str, "--profile", profile_name]);
+        let exit_code = run_solix_cli(&[
+            "solix",
+            "build",
+            project_str,
+            "--profile",
+            profile_name,
+            "--target",
+            "host",
+        ]);
         assert_eq!(
             exit_code,
             0,

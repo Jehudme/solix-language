@@ -68,8 +68,8 @@ jobs:
           echo "$HOME/.cache/solix-ci-tools/cargo-llvm-cov" >> "$GITHUB_PATH"
 
       - name: Install cross runner
-        if: steps.setup.outputs.bundled-libs-cache-hit != 'true'
         run: |
+          rustup component add rust-src
           if ! command -v cross >/dev/null 2>&1; then
             curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
           fi
