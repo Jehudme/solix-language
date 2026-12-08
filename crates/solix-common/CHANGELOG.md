@@ -2,6 +2,38 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [3.7.0] - 2026-12-08
+
+### Bug Fixes
+
+- *(jit,ci)* Yield in contended JIT spinlock, add Windows dev-release installer, and fix dev ref fetch
+- *(sync)* Hold wait-edge continuously across write-lock wait slices and clear before CAS
+- *(sync)* Harden join_thread deadlock retry and condvar test sync for Windows
+- *(runtime,tests)* Deduplicate prelude sync classes in RuntimeContext and adjust relocation test padding
+
+### Documentation
+
+- *(jit,cicd)* Document slow-path spinlock helper and Windows dev-release installer
+- *(release)* Satisfy GL-0013 trigger matrix for 3.6.0 sync
+- *(sync)* Document R0033-R0034, sync_builtins, JIT sync lowering, and solix.sync
+
+### Features
+
+- *(solixlib)* Add Channel<T>, ThreadPool, Semaphore, Barrier, Once, OnceLock<T> and tests
+- *(jit)* Inline Cranelift atomic IR, ref spin-lock, and Mutex fast paths
+- *(runtime)* Implement Atomic<T>, RW Mutex<T>, ConditionVariable, and VmSyncWaitQueue
+- *(sync)* Add R0033-R0034 error codes, generic native resolution, and prelude sync API
+
+### Miscellaneous Tasks
+
+- *(runtime)* Collapse nested if in join_thread
+
+### Testing
+
+- *(compilation)* Narrow extern DCE assertion from add to math::add
+- *(solixlib)* Cover Channel()/size() and ThreadPool()/await_termination(timeout) & fix musl Send/Sync
+- *(sync)* Add exhaustive parity/ARC/deadlock/poison/STW tests and fix multithreaded ARC
+
 ## [3.6.0] - 2026-12-08
 
 ### Bug Fixes

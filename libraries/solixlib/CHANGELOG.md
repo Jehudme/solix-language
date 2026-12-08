@@ -2,6 +2,16 @@
 
 All notable changes to this Solix package are documented in this file.
 
+## [2.5.0] - 2026-12-08
+
+### Features
+
+- *(solixlib)* Add Channel<T>, ThreadPool, Semaphore, Barrier, Once, OnceLock<T> and tests
+
+### Testing
+
+- *(solixlib)* Cover Channel()/size() and ThreadPool()/await_termination(timeout) & fix musl Send/Sync
+
 ## [2.4.0] - 2026-12-07
 
 ### Bug Fixes
