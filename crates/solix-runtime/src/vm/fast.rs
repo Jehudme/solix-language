@@ -4691,7 +4691,7 @@ impl VirtualMachine {
                                 old_addr,
                                 tag_and_ref,
                                 old_header.tag as u8,
-                                new_rc,
+                                tag_and_ref,
                             )?;
                         }
                     } else if old_header.ref_count == 1 {
