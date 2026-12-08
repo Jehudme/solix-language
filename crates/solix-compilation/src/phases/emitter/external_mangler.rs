@@ -57,6 +57,47 @@ fn is_builtin_or_primitive_name(name: &str) -> bool {
     )
 }
 
+fn is_builtin_prelude_symbol(normalized: &str) -> bool {
+    let base = normalized.split('<').next().unwrap_or(normalized);
+    [
+        "Object",
+        "Exception",
+        "RuntimeException",
+        "ArithmeticException",
+        "NullPointerException",
+        "IndexOutOfBoundsException",
+        "InvalidCastException",
+        "ArrayStoreException",
+        "OutOfMemoryException",
+        "StackOverflowError",
+        "AssertionError",
+        "ThreadState",
+        "ThreadPriority",
+        "ThreadInterruptedException",
+        "ThreadAbortError",
+        "ThreadStateException",
+        "Thread",
+        "LockPoisonedException",
+        "LockStateException",
+        "Atomic",
+        "Mutex",
+        "ReadLock",
+        "WriteLock",
+        "ConditionVariable",
+    ]
+    .iter()
+    .any(|name| {
+        let core_prefix = format!("solix::core::{name}");
+        let pkg_prefix = format!("solix::{name}");
+        base == *name
+            || base.starts_with(&format!("{name}::"))
+            || base == core_prefix
+            || base.starts_with(&format!("{core_prefix}::"))
+            || base == pkg_prefix
+            || base.starts_with(&format!("{pkg_prefix}::"))
+    })
+}
+
 fn clean_function_base(symbol: &str) -> &str {
     let without_sig = symbol.split('(').next().unwrap_or(symbol);
     if let Some((base_part, arity_part)) = without_sig.rsplit_once('/')
@@ -74,6 +115,9 @@ fn insert_target_aliases(
     raw_symbol: &str,
 ) {
     let normalized = raw_symbol.replace('.', "::");
+    if is_builtin_prelude_symbol(&normalized) {
+        return;
+    }
     let canonical = qualify_with_package(package_name, &normalized);
     let target = DepTarget {
         package_name: package_name.to_string(),
@@ -169,6 +213,9 @@ impl ExternalSymbolMangler {
     }
 
     fn find_package_owner(&self, normalized_symbol: &str) -> Option<(&str, &str)> {
+        if is_builtin_prelude_symbol(normalized_symbol) {
+            return None;
+        }
         let mut best_match: Option<(&str, &str)> = None;
         for (pkg, hash16) in &self.dep_hashes {
             if (normalized_symbol == pkg || normalized_symbol.starts_with(&format!("{pkg}::")))
@@ -194,6 +241,9 @@ impl ExternalSymbolMangler {
             return trimmed.to_string();
         }
         let normalized = trimmed.replace('.', "::");
+        if is_builtin_prelude_symbol(&normalized) {
+            return trimmed.to_string();
+        }
         if let Some((pkg, hash16)) = self.find_package_owner(&normalized) {
             return mangle_external_symbol(pkg, hash16, &normalized);
         }
@@ -387,6 +437,9 @@ impl ExternalSymbolMangler {
     pub fn is_external_class(&self, class_symbol: &str) -> bool {
         let base_part = class_symbol.split('<').next().unwrap_or(class_symbol);
         let normalized = base_part.replace('.', "::");
+        if is_builtin_prelude_symbol(&normalized) {
+            return false;
+        }
         if self.find_package_owner(&normalized).is_some() {
             return true;
         }
@@ -402,6 +455,9 @@ impl ExternalSymbolMangler {
             return base_symbol.to_string();
         }
         let normalized = base_symbol.replace('.', "::");
+        if is_builtin_prelude_symbol(&normalized) {
+            return base_symbol.to_string();
+        }
         if let Some((pkg, hash16)) = self.find_package_owner(&normalized) {
             return mangle_external_symbol(pkg, hash16, &normalized);
         }

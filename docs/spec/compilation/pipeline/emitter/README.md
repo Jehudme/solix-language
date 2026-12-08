@@ -50,7 +50,7 @@ Cross-cutting runtime guarantees are woven directly into the emission pass rathe
 - [Constant Pool](constant_pool.md) — Documents `ConstantPoolBuilder` deduplication for `i64`, `f64`, and UTF-8 strings within the 16-bit index limit.
 - [ARC Insertion](arc_insertion.md) — Explains deterministic `IncRef` and `DecRef` placement rules for reference-counted values.
 - [Exception Tables](exception_tables.md) — Details zero-cost exception handler table construction and `finally` block stack unwinding.
-- [External Mangler](external_mangler.md) — Specifies `<pkg>#<sha256_16>::<Symbol>` external link operand formatting.
+- [External Mangler](external_mangler.md) — Specifies `<pkg>#<sha256_16>::<Symbol>` external link operand formatting, prelude symbol exclusion (`is_builtin_prelude_symbol`), and `CallExtern` dispatch for leaf external classes.
 - [Static Linker](static_linker.md) — Documents reachability analysis and static dependency merging into standalone binaries.
 - [API Export](api_export.md) — Explains `ExportManifest` and compressed AST metadata serialization for downstream consumers.
 - [SLXB Format](../../outputs/slxb_format.md) — Defines the binary container layout produced by the emitter pipeline.

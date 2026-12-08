@@ -348,7 +348,12 @@ impl<'ctx> Emitter<'ctx> {
             .collect();
         let (_, _, compact_sigs) = self.build_signature_variants(arguments);
         if let Some(mangler) = self.external_mangler {
-            mangler.mangle_extern_call(&resolved, &arg_types, arity, Some(&compact_sigs))
+            let fallback = if compact_sigs.is_empty() {
+                None
+            } else {
+                Some(compact_sigs.as_str())
+            };
+            mangler.mangle_extern_call(&resolved, &arg_types, arity, fallback)
         } else if arguments.is_empty() {
             format!("{resolved}/{arity}")
         } else {
@@ -1628,7 +1633,7 @@ impl<'ctx> Emitter<'ctx> {
                                 Instruction::format_call(
                                     OpCode::CallExtern,
                                     dst,
-                                    sym_idx as u16,
+                                    sym_idx,
                                     arg_base,
                                     total_args as u8,
                                 ),
@@ -1890,6 +1895,41 @@ impl<'ctx> Emitter<'ctx> {
                             }
                         });
 
+                        let extern_instance_sym = if direct_func_id.is_none() && !is_interface {
+                            if let Type::Class {
+                                symbol_name,
+                                type_arguments,
+                            } = self.query_type(object.span())
+                            {
+                                if type_arguments.is_empty()
+                                    && self.external_mangler.is_some_and(|mangler| {
+                                        mangler.is_external_class(&symbol_name)
+                                    })
+                                    && self.class_layouts.is_some_and(|layouts| {
+                                        layouts.get(&symbol_name).is_some_and(|layout| {
+                                            layout.is_extern
+                                                && !layouts.values().any(|other| {
+                                                    other.base_vtable_id == Some(layout.vtable_id)
+                                                })
+                                        })
+                                    })
+                                {
+                                    let method_sym = format!("{symbol_name}::{method_name}");
+                                    Some(self.mangle_extern_function_call(
+                                        &method_sym,
+                                        arguments,
+                                        arguments.len(),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
                         let total_args = 1 + arguments.len();
                         let arg_base = self.allocator.alloc_window(total_args)?;
                         self.emit_expression(object, Some(arg_base))?;
@@ -1905,6 +1945,18 @@ impl<'ctx> Emitter<'ctx> {
                                     OpCode::CallDirect,
                                     dst,
                                     func_id as u16,
+                                    arg_base,
+                                    total_args as u8,
+                                ),
+                                Some(*span),
+                            );
+                        } else if let Some(mangled_sym) = extern_instance_sym {
+                            let sym_idx = self.pool.add_string(&mangled_sym)?;
+                            self.emit_instruction(
+                                Instruction::format_call(
+                                    OpCode::CallExtern,
+                                    dst,
+                                    sym_idx,
                                     arg_base,
                                     total_args as u8,
                                 ),
