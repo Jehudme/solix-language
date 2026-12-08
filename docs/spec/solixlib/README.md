@@ -51,6 +51,7 @@ Memory safety and deterministic resource cleanup across `solixlib` rest on Autom
 - [Math Index](math/README.md) — Documents `Math` constants, transcendental functions, and the `Random` PRNG.
 - [Net Index](net/README.md) — Documents `TcpListener`, `TcpStream`, `UdpSocket`, `HttpClient`, and `NetworkException`.
 - [System Index](system/README.md) — Documents `Environment`, `Process`, `ProcessResult`, `Console`, `Vm`, and `VmMetrics`.
+- [Synchronization Specification](sync.md) — Documents `Channel<T>`, `ThreadPool`, `Semaphore`, `Barrier`, `Once`, and `OnceLock<T>` in `solix.sync`.
 - [Time Index](time/README.md) — Documents `DateTime`, `Duration`, `Instant`, and `Stopwatch`.
 - [Errors Index](errors/README.md) — Documents structured `[E0330]`–`[E0334]` standard-library diagnostics and recovery paths.
 
@@ -67,5 +68,6 @@ Memory safety and deterministic resource cleanup across `solixlib` rest on Autom
 - [Math Index](math/README.md) — Child domain providing numerical constants, intrinsics, and PRNG facilities.
 - [Net Index](net/README.md) — Child domain providing socket and HTTP/1.1 networking.
 - [System Index](system/README.md) — Child domain providing host process and VM introspection APIs.
+- [Synchronization Specification](sync.md) — Child specification providing high-level `solix.sync` concurrency primitives.
 - [Time Index](time/README.md) — Child domain providing monotonic and calendar time types.
 - [Errors Index](errors/README.md) — Child domain cataloging standard-library diagnostic codes.

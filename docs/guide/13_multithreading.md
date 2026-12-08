@@ -61,4 +61,39 @@ worker.stop();
 - [Runtime Traps](../spec/runtime/errors/runtime_traps.md) — `R0028`–`R0032` thread runtime trap codes.
 - [Binder Diagnostics](../spec/compilation/diagnostics/binder_errors.md) — `E0329` uncatchable `ThreadAbortError` compile-time diagnostic.
 - [`solix run` Command](../spec/toolchain/commands/run.md) — `--thread-stop-timeout-ms`, `--thread-stop-budget`, `--no-signal-handlers`, and OS signal shutdown.
+## Synchronization Primitives (`Atomic<T>`, `Mutex<T>`, `ConditionVariable`)
+
+`solix.core` provides lock-free atomics, a unified reader-writer `Mutex<T>` with RAII guards (`ReadLock<T>` and `WriteLock<T>`), and `ConditionVariable`:
+
+```solix
+public class CounterExample {
+    public static Atomic<int32> total_ops = new Atomic<int32>(0);
+    public static Mutex<int32> shared_value = new Mutex<int32>(0);
+    public static ConditionVariable ready_cv = new ConditionVariable();
+
+    public static void update_shared() {
+        WriteLock<int32> write_guard = CounterExample::shared_value.write_lock();
+        write_guard.set(write_guard.get() + 1);
+        CounterExample::ready_cv.notify_one();
+        CounterExample::total_ops.fetch_add(1);
+    } // write_guard automatically unlocks on scope exit or exception
+}
+```
+
+- **`Atomic<T>`** supports `load()`, `store(value)`, `exchange(value)`, `compare_exchange(expected, desired)`, and integer RMW (`fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor`) for primitives, plus ARC-safe spin-locked `load`/`store`/`exchange`/`compare_exchange` for classes, strings, and arrays.
+- **`Mutex<T>`** supports concurrent readers (`read_lock()`, `try_read_lock()`, `try_read_lock_for(timeout_ms)`) and exclusive writers (`write_lock()`, `lock()`, `try_write_lock()`, `try_write_lock_for(timeout_ms)`), writer-preference scheduling, deadlock detection (`ThreadStateException`), and writer-abort poisoning (`LockPoisonedException`, recoverable via `clear_poison()`).
+- **`ConditionVariable`** supports `wait(guard)`, `wait_for(guard, timeout_ms)`, `notify_one()`, and `notify_all()` with `WriteLock<T>`.
+
+## High-Level Concurrency (`solix.sync`)
+
+Import `solix.sync.*` for structured concurrency helpers built on top of `Thread`, `Atomic<T>`, `Mutex<T>`, and `ConditionVariable`:
+
+- **`Channel<T>`**: Bounded or unbounded MPMC message queue (`send`, `try_send`, `recv`, `try_recv`, `close`).
+- **`ThreadPool`**: Fixed worker pool (`submit`, `shutdown`, `shutdown_now`, `await_termination`).
+- **`Semaphore`**, **`Barrier`**, **`Once`**, and **`OnceLock<T>`**: Counting permits, reusable multi-thread barriers, and one-time lazy initialization.
+
+See [Standard Library Synchronization](../spec/solixlib/sync.md) for the full API reference.
+
+---
+
 - [Guide Index](README.md) — Returns to the Solix User Guide chapter table.

@@ -19,6 +19,7 @@ pub fn register_all_builtins(registry: &mut NativeRegistry) {
     registry.register("now", builtin_clock);
     registry.register("__builtin_str_concat", builtin_str_concat);
     crate::native::thread_builtins::register_thread_builtins(registry);
+    crate::native::sync_builtins::register_sync_builtins(registry);
 }
 
 fn format_vm_value(vm: &VirtualMachine, val: &Value) -> String {

@@ -148,7 +148,7 @@ fn test_case_56_4_api_manifest_extraction_and_source_synthesis() {
             .program
             .functions
             .iter()
-            .any(|f| f.symbol.contains("add"))
+            .any(|f| f.symbol.contains("math::add"))
     );
     assert!(
         !consumer_artifacts

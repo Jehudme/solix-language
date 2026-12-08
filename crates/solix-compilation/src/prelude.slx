@@ -547,3 +547,306 @@ public class Thread {
     private static native void native_set_default_stop_timeout(int64 timeout_ms);
     private static native void native_set_default_stop_budget(int64 budget_ticks);
 }
+
+public class LockPoisonedException extends ThreadStateException {
+    public LockPoisonedException() : super("Mutex lock is poisoned because a writer thread aborted.") {}
+    public LockPoisonedException(string message) : super(message) {}
+    public LockPoisonedException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class LockStateException extends ThreadStateException {
+    public LockStateException() : super("Invalid lock state operation.") {}
+    public LockStateException(string message) : super(message) {}
+    public LockStateException(string message, Exception cause) : super(message, cause) {}
+}
+
+public class Atomic<T> {
+    private uint32 sync_lock;
+    private uint32 sync_pad;
+    private T value;
+
+    public Atomic(T initial) {
+        this.sync_lock = (uint32)0;
+        this.sync_pad = (uint32)0;
+        Atomic::native_store(this, initial);
+    }
+
+    ~Atomic() {
+        Atomic::native_destroy(this);
+    }
+
+    public T load() {
+        return Atomic::native_load(this);
+    }
+
+    public void store(T desired) {
+        Atomic::native_store(this, desired);
+    }
+
+    public T exchange(T desired) {
+        return Atomic::native_exchange(this, desired);
+    }
+
+    public bool compare_exchange(T expected, T desired) {
+        return Atomic::native_compare_exchange(this, expected, desired);
+    }
+
+    public T fetch_add(T delta) {
+        return Atomic::native_fetch_add(this, delta);
+    }
+
+    public T fetch_sub(T delta) {
+        return Atomic::native_fetch_sub(this, delta);
+    }
+
+    public T fetch_and(T mask) {
+        return Atomic::native_fetch_and(this, mask);
+    }
+
+    public T fetch_or(T mask) {
+        return Atomic::native_fetch_or(this, mask);
+    }
+
+    public T fetch_xor(T mask) {
+        return Atomic::native_fetch_xor(this, mask);
+    }
+
+    private static native T native_load(Atomic<T> instance);
+    private static native void native_store(Atomic<T> instance, T desired);
+    private static native T native_exchange(Atomic<T> instance, T desired);
+    private static native bool native_compare_exchange(Atomic<T> instance, T expected, T desired);
+    private static native T native_fetch_add(Atomic<T> instance, T delta);
+    private static native T native_fetch_sub(Atomic<T> instance, T delta);
+    private static native T native_fetch_and(Atomic<T> instance, T mask);
+    private static native T native_fetch_or(Atomic<T> instance, T mask);
+    private static native T native_fetch_xor(Atomic<T> instance, T mask);
+    private static native void native_destroy(Atomic<T> instance);
+}
+
+public class Mutex<T> {
+    private uint32 sync_state;
+    private uint32 sync_pad;
+    private int64 owner_tid;
+    private int64 wait_queue_id;
+    private T value;
+
+    public Mutex(T initial) {
+        this.sync_state = (uint32)0;
+        this.sync_pad = (uint32)0;
+        this.owner_tid = 0L;
+        this.wait_queue_id = 0L;
+        this.value = initial;
+    }
+
+    ~Mutex() {
+        Mutex::native_destroy(this);
+    }
+
+    public ReadLock<T> read_lock() {
+        Mutex::native_read_lock(this);
+        return new ReadLock<T>(this, true);
+    }
+
+    public ReadLock<T> try_read_lock() {
+        if (Mutex::native_try_read_lock(this)) {
+            return new ReadLock<T>(this, true);
+        }
+        return null;
+    }
+
+    public ReadLock<T> try_read_lock_for(int64 timeout_ms) {
+        if (Mutex::native_try_read_lock_for(this, timeout_ms)) {
+            return new ReadLock<T>(this, true);
+        }
+        return null;
+    }
+
+    public WriteLock<T> write_lock() {
+        Mutex::native_write_lock(this);
+        return new WriteLock<T>(this, true);
+    }
+
+    public WriteLock<T> lock() {
+        return this.write_lock();
+    }
+
+    public WriteLock<T> try_write_lock() {
+        if (Mutex::native_try_write_lock(this)) {
+            return new WriteLock<T>(this, true);
+        }
+        return null;
+    }
+
+    public WriteLock<T> try_write_lock_for(int64 timeout_ms) {
+        if (Mutex::native_try_write_lock_for(this, timeout_ms)) {
+            return new WriteLock<T>(this, true);
+        }
+        return null;
+    }
+
+    public bool is_poisoned() {
+        return Mutex::native_is_poisoned(this);
+    }
+
+    public void clear_poison() {
+        Mutex::native_clear_poison(this);
+    }
+
+    private static native void native_read_lock(Mutex<T> instance);
+    private static native bool native_try_read_lock(Mutex<T> instance);
+    private static native bool native_try_read_lock_for(Mutex<T> instance, int64 timeout_ms);
+    private static native void native_write_lock(Mutex<T> instance);
+    private static native bool native_try_write_lock(Mutex<T> instance);
+    private static native bool native_try_write_lock_for(Mutex<T> instance, int64 timeout_ms);
+    private static native bool native_is_poisoned(Mutex<T> instance);
+    private static native void native_clear_poison(Mutex<T> instance);
+    private static native void native_destroy(Mutex<T> instance);
+}
+
+public class ReadLock<T> {
+    private Mutex<T> mutex_ref;
+    private bool locked;
+
+    public ReadLock(Mutex<T> mutex_ref, bool locked) {
+        this.mutex_ref = mutex_ref;
+        this.locked = locked;
+    }
+
+    ~ReadLock() {
+        if (this.locked) {
+            this.locked = false;
+            ReadLock::native_read_unlock(this.mutex_ref);
+        }
+    }
+
+    public T get() {
+        if (!this.locked) {
+            throw new LockStateException("Cannot read through an unlocked ReadLock.");
+        }
+        return ReadLock::native_read_value(this.mutex_ref);
+    }
+
+    public void unlock() {
+        if (!this.locked) {
+            throw new LockStateException("ReadLock is already unlocked.");
+        }
+        this.locked = false;
+        ReadLock::native_read_unlock(this.mutex_ref);
+    }
+
+    public bool is_locked() {
+        return this.locked;
+    }
+
+    private static native void native_read_unlock(Mutex<T> instance);
+    private static native T native_read_value(Mutex<T> instance);
+}
+
+public class WriteLock<T> {
+    private Mutex<T> mutex_ref;
+    private bool locked;
+
+    public WriteLock(Mutex<T> mutex_ref, bool locked) {
+        this.mutex_ref = mutex_ref;
+        this.locked = locked;
+    }
+
+    ~WriteLock() {
+        if (this.locked) {
+            this.locked = false;
+            WriteLock::native_write_unlock(this.mutex_ref, true);
+        }
+    }
+
+    public T get() {
+        if (!this.locked) {
+            throw new LockStateException("Cannot read through an unlocked WriteLock.");
+        }
+        return WriteLock::native_read_value(this.mutex_ref);
+    }
+
+    public void set(T next_value) {
+        if (!this.locked) {
+            throw new LockStateException("Cannot write through an unlocked WriteLock.");
+        }
+        WriteLock::native_write_value(this.mutex_ref, next_value);
+    }
+
+    public void unlock() {
+        if (!this.locked) {
+            throw new LockStateException("WriteLock is already unlocked.");
+        }
+        this.locked = false;
+        WriteLock::native_write_unlock(this.mutex_ref, false);
+    }
+
+    public bool is_locked() {
+        return this.locked;
+    }
+
+    public void wait_on_queue(int64 queue_id) {
+        if (!this.locked) {
+            throw new LockStateException("ConditionVariable::wait requires an active locked WriteLock.");
+        }
+        WriteLock::native_wait(queue_id, this);
+    }
+
+    public bool wait_for_on_queue(int64 queue_id, int64 timeout_ms) {
+        if (!this.locked) {
+            throw new LockStateException("ConditionVariable::wait_for requires an active locked WriteLock.");
+        }
+        return WriteLock::native_wait_for(queue_id, this, timeout_ms);
+    }
+
+    private static native void native_write_unlock(Mutex<T> instance, bool check_abort_poison);
+    private static native T native_read_value(Mutex<T> instance);
+    private static native void native_write_value(Mutex<T> instance, T next_value);
+    private static native void native_wait(int64 queue_id, WriteLock<T> guard);
+    private static native bool native_wait_for(int64 queue_id, WriteLock<T> guard, int64 timeout_ms);
+}
+
+public class ConditionVariable {
+    private int64 wait_queue_id;
+
+    public ConditionVariable() {
+        this.wait_queue_id = ConditionVariable::native_create();
+    }
+
+    ~ConditionVariable() {
+        ConditionVariable::native_destroy(this.wait_queue_id);
+    }
+
+    public void wait<T>(WriteLock<T> guard) {
+        if (guard == null || !guard.is_locked()) {
+            throw new LockStateException("ConditionVariable::wait requires an active locked WriteLock.");
+        }
+        guard.wait_on_queue(this.wait_queue_id);
+    }
+
+    public bool wait_for<T>(WriteLock<T> guard, int64 timeout_ms) {
+        if (guard == null || !guard.is_locked()) {
+            throw new LockStateException("ConditionVariable::wait_for requires an active locked WriteLock.");
+        }
+        return guard.wait_for_on_queue(this.wait_queue_id, timeout_ms);
+    }
+
+    public bool wait_for<T>(WriteLock<T> guard, int32 timeout_ms) {
+        if (guard == null || !guard.is_locked()) {
+            throw new LockStateException("ConditionVariable::wait_for requires an active locked WriteLock.");
+        }
+        return guard.wait_for_on_queue(this.wait_queue_id, (int64)timeout_ms);
+    }
+
+    public void notify_one() {
+        ConditionVariable::native_notify_one(this.wait_queue_id);
+    }
+
+    public void notify_all() {
+        ConditionVariable::native_notify_all(this.wait_queue_id);
+    }
+
+    private static native int64 native_create();
+    private static native void native_destroy(int64 queue_id);
+    private static native void native_notify_one(int64 queue_id);
+    private static native void native_notify_all(int64 queue_id);
+}

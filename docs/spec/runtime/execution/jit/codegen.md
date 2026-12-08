@@ -125,6 +125,16 @@ For `CallVirtual` and `CallVirtualDirect`, if `monomorphic_call_caches` provides
 
 ---
 
+## Inline Synchronization Lowering (`Atomic<T>` & `Mutex<T>`)
+
+Inside `OpCode::CallSymbol`, `try_emit_sync_call_symbol` intercepts monomorphized `Atomic<...>::native_*`, `Mutex<...>::native_*`, `ReadLock<...>::native_read_unlock`, and `WriteLock<...>::native_write_unlock` calls:
+
+- **Primitive `Atomic<T>` (`bool`, `int8`–`int64`, `uint8`–`uint64`, `float32`, `float64`):** Emits Cranelift `atomic_load`, `atomic_store`, `atomic_cas`, and `atomic_rmw` directly on `heap_ptr + obj + 16` (with `bitcast` for floating-point types), bypassing `rt_call_symbol_slow`.
+- **Reference `Atomic<T>` (`Class`, `string`, `Array`):** Emits an inline 32-bit `atomic_cas` (`0 -> 1`) spin-lock at `heap_ptr + obj + 8` guarding tagged `u64` reference reads/swaps at `+16` plus `solix_rt_inc_ref` / `solix_rt_dec_ref` ARC barriers.
+- **Uncontended `Mutex<T>` Fast Paths:** `write_lock` emits `atomic_cas(&state, 0, WRITER_BIT)` + `owner_tid = JitContext.current_thread_id`; `read_lock` checks `(state & 0xE000_0000) == 0` and CAS-increments the reader count; `unlock` clears ownership/reader count when uncontended and falls back to `rt_call_symbol_slow` only when contended, poisoned, or waking parked waiters. All sync fast paths call `opt_state.invalidate_heap()`.
+
+---
+
 ## References
 
 ### Uses / Redirects To

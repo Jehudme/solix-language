@@ -1,0 +1,298 @@
+package solix.tests;
+
+import solix.core.InvalidOperationException;
+import solix.core.Optional;
+import solix.io.Console;
+import solix.sync.Barrier;
+import solix.sync.Channel;
+import solix.sync.Once;
+import solix.sync.OnceLock;
+import solix.sync.Semaphore;
+import solix.sync.ThreadPool;
+
+public class TestSync {
+    private static Atomic<int32> pool_sum = new Atomic<int32>(0);
+    private static Atomic<int32> sem_active = new Atomic<int32>(0);
+    private static Atomic<int32> sem_max_active = new Atomic<int32>(0);
+    private static Atomic<int32> barrier_phase_sum = new Atomic<int32>(0);
+    private static Atomic<int32> once_count = new Atomic<int32>(0);
+    private static Atomic<int32> once_lock_init_count = new Atomic<int32>(0);
+
+    public static int32 test_channel_bounded_mpmc_and_close() {
+        Channel<int32> ch = new Channel<int32>(2);
+        if (!ch.try_send(10) || !ch.try_send(20) || ch.try_send(30)) {
+            Console::println("FAIL: Channel bounded try_send");
+            return 1;
+        }
+        Optional<int32> first = ch.try_recv();
+        if (!first.is_present() || first.get() != 10) {
+            Console::println("FAIL: Channel try_recv");
+            return 2;
+        }
+        Optional<int32> second = ch.recv();
+        if (!second.is_present() || second.get() != 20) {
+            Console::println("FAIL: Channel recv");
+            return 3;
+        }
+
+        Atomic<int32> total_received = new Atomic<int32>(0);
+        Thread[] producers = new Thread[4];
+        int32 idx = 0;
+        while (idx < 4) {
+            producers[idx] = new Thread(() => {
+                int32 step = 1;
+                while (step <= 50) {
+                    ch.send(step);
+                    step = step + 1;
+                }
+            });
+            producers[idx].start();
+            idx = idx + 1;
+        }
+
+        Thread[] consumers = new Thread[2];
+        idx = 0;
+        while (idx < 2) {
+            consumers[idx] = new Thread(() => {
+                while (true) {
+                    Optional<int32> item = ch.recv();
+                    if (!item.is_present()) {
+                        return;
+                    }
+                    total_received.fetch_add(item.get());
+                }
+            });
+            consumers[idx].start();
+            idx = idx + 1;
+        }
+
+        idx = 0;
+        while (idx < 4) {
+            producers[idx].join();
+            idx = idx + 1;
+        }
+        ch.close();
+
+        idx = 0;
+        while (idx < 2) {
+            consumers[idx].join();
+            idx = idx + 1;
+        }
+
+        // 4 * (50 * 51 / 2) = 4 * 1275 = 5100
+        if (total_received.load() != 5100 || !ch.is_closed()) {
+            Console::println("FAIL: Channel MPMC sum mismatch: " + total_received.load());
+            return 4;
+        }
+
+        bool send_after_close_threw = false;
+        try {
+            ch.send(1);
+        } catch (InvalidOperationException ex) {
+            send_after_close_threw = true;
+        }
+        if (!send_after_close_threw) {
+            Console::println("FAIL: Channel send after close should throw");
+            return 5;
+        }
+
+        Channel<int32> unbounded = new Channel<int32>();
+        unbounded.send(42);
+        if (unbounded.size() != 1) {
+            Console::println("FAIL: Unbounded Channel size mismatch");
+            return 6;
+        }
+        Optional<int32> u_val = unbounded.try_recv();
+        if (!u_val.is_present() || u_val.get() != 42 || unbounded.size() != 0) {
+            Console::println("FAIL: Unbounded Channel try_recv mismatch");
+            return 7;
+        }
+        unbounded.close();
+        return 0;
+    }
+
+    public static int32 test_thread_pool_submit_and_shutdown() {
+        TestSync::pool_sum.store(0);
+        ThreadPool pool = new ThreadPool(4);
+        int32 idx = 0;
+        while (idx < 200) {
+            pool.submit(() => {
+                TestSync::pool_sum.fetch_add(1);
+            });
+            idx = idx + 1;
+        }
+        pool.shutdown();
+        pool.await_termination();
+        if (TestSync::pool_sum.load() != 200 || !pool.is_shutdown() || !pool.is_terminated()) {
+            Console::println("FAIL: ThreadPool sum=" + TestSync::pool_sum.load());
+            return 1;
+        }
+
+        bool submit_after_shutdown_threw = false;
+        try {
+            pool.submit(() => {});
+        } catch (InvalidOperationException ex) {
+            submit_after_shutdown_threw = true;
+        }
+        if (!submit_after_shutdown_threw) {
+            Console::println("FAIL: ThreadPool submit after shutdown should throw");
+            return 2;
+        }
+
+        ThreadPool fast_pool = new ThreadPool(2);
+        fast_pool.shutdown_now();
+        fast_pool.await_termination();
+        if (!fast_pool.is_terminated()) {
+            Console::println("FAIL: ThreadPool shutdown_now did not terminate");
+            return 3;
+        }
+
+        ThreadPool default_pool = new ThreadPool();
+        default_pool.shutdown();
+        if (!default_pool.await_termination(1000L) || !default_pool.is_terminated()) {
+            Console::println("FAIL: Default ThreadPool await_termination(timeout) failed");
+            return 4;
+        }
+        return 0;
+    }
+
+    public static int32 test_semaphore_permits_and_timeout() {
+        TestSync::sem_active.store(0);
+        TestSync::sem_max_active.store(0);
+        Semaphore sem = new Semaphore(2);
+        if (!sem.try_acquire() || !sem.try_acquire() || sem.try_acquire()) {
+            Console::println("FAIL: Semaphore try_acquire");
+            return 1;
+        }
+        if (sem.try_acquire_for(5L)) {
+            Console::println("FAIL: Semaphore try_acquire_for should time out");
+            return 2;
+        }
+        sem.release(2);
+        if (sem.available_permits() != 2) {
+            Console::println("FAIL: Semaphore available_permits");
+            return 3;
+        }
+
+        Thread[] workers = new Thread[4];
+        int32 idx = 0;
+        while (idx < 4) {
+            workers[idx] = new Thread(() => {
+                int32 iter = 0;
+                while (iter < 10) {
+                    sem.acquire();
+                    int32 cur = TestSync::sem_active.fetch_add(1) + 1;
+                    int32 prev = TestSync::sem_max_active.load();
+                    if (cur > prev) {
+                        TestSync::sem_max_active.compare_exchange(prev, cur);
+                    }
+                    Thread::sleep(1L);
+                    TestSync::sem_active.fetch_sub(1);
+                    sem.release();
+                    iter = iter + 1;
+                }
+            });
+            workers[idx].start();
+            idx = idx + 1;
+        }
+        idx = 0;
+        while (idx < 4) {
+            workers[idx].join();
+            idx = idx + 1;
+        }
+        if (TestSync::sem_max_active.load() > 2 || sem.available_permits() != 2) {
+            Console::println("FAIL: Semaphore concurrency limit exceeded: " + TestSync::sem_max_active.load());
+            return 4;
+        }
+        return 0;
+    }
+
+    public static int32 test_barrier_reusable_phases() {
+        TestSync::barrier_phase_sum.store(0);
+        Barrier bar = new Barrier(4);
+        Thread[] workers = new Thread[4];
+        int32 idx = 0;
+        while (idx < 4) {
+            workers[idx] = new Thread(() => {
+                TestSync::barrier_phase_sum.fetch_add(1);
+                bar.wait();
+                TestSync::barrier_phase_sum.fetch_add(10);
+                bar.wait();
+                TestSync::barrier_phase_sum.fetch_add(100);
+                bar.wait();
+            });
+            workers[idx].start();
+            idx = idx + 1;
+        }
+        idx = 0;
+        while (idx < 4) {
+            workers[idx].join();
+            idx = idx + 1;
+        }
+        if (TestSync::barrier_phase_sum.load() != 444) {
+            Console::println("FAIL: Barrier sum=" + TestSync::barrier_phase_sum.load());
+            return 1;
+        }
+        return 0;
+    }
+
+    public static int32 test_once_and_once_lock() {
+        TestSync::once_count.store(0);
+        TestSync::once_lock_init_count.store(0);
+        Once once = new Once();
+        OnceLock<int32> lock_cell = new OnceLock<int32>();
+
+        Thread[] workers = new Thread[4];
+        int32 idx = 0;
+        while (idx < 4) {
+            workers[idx] = new Thread(() => {
+                once.call_once(() => {
+                    TestSync::once_count.fetch_add(1);
+                });
+                int32 v = lock_cell.get_or_init(() => {
+                    TestSync::once_lock_init_count.fetch_add(1);
+                    return 777;
+                });
+                if (v != 777) {
+                    TestSync::once_lock_init_count.fetch_add(100);
+                }
+            });
+            workers[idx].start();
+            idx = idx + 1;
+        }
+        idx = 0;
+        while (idx < 4) {
+            workers[idx].join();
+            idx = idx + 1;
+        }
+
+        Optional<int32> got = lock_cell.get();
+        if (TestSync::once_count.load() != 1
+            || !once.is_completed()
+            || TestSync::once_lock_init_count.load() != 1
+            || !lock_cell.is_initialized()
+            || !got.is_present()
+            || got.get() != 777
+            || lock_cell.set(999))
+        {
+            Console::println("FAIL: Once / OnceLock checks");
+            return 1;
+        }
+        return 0;
+    }
+
+    public static int32 run_all_tests() {
+        int32 res = TestSync::test_channel_bounded_mpmc_and_close();
+        if (res != 0) { return 10 + res; }
+        res = TestSync::test_thread_pool_submit_and_shutdown();
+        if (res != 0) { return 20 + res; }
+        res = TestSync::test_semaphore_permits_and_timeout();
+        if (res != 0) { return 30 + res; }
+        res = TestSync::test_barrier_reusable_phases();
+        if (res != 0) { return 40 + res; }
+        res = TestSync::test_once_and_once_lock();
+        if (res != 0) { return 50 + res; }
+        Console::println("All solix.sync tests PASSED.");
+        return 0;
+    }
+}

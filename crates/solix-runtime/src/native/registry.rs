@@ -127,6 +127,18 @@ impl NativeRegistry {
             }
         }
 
+        if unhashed.contains('<') {
+            let ungeneric = strip_generic_type_args(unhashed);
+            if let Some(callback) = self.functions.get(ungeneric.as_str()) {
+                return Some(*callback);
+            }
+            if let Some(tail) = two_segment_tail(ungeneric.as_str())
+                && let Some(callback) = self.functions.get(tail)
+            {
+                return Some(*callback);
+            }
+        }
+
         if allow_unqualified_fallback || !unhashed.contains("::") {
             let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
             if let Some(callback) = self.functions.get(simple) {
@@ -151,4 +163,18 @@ fn two_segment_tail(qualified: &str) -> Option<&str> {
     let prefix = &qualified[..last_sep];
     let prev_sep = prefix.rfind("::")?;
     Some(&qualified[prev_sep + 2..])
+}
+
+fn strip_generic_type_args(symbol: &str) -> String {
+    let mut output = String::with_capacity(symbol.len());
+    let mut angle_depth: usize = 0;
+    for ch_val in symbol.chars() {
+        match ch_val {
+            '<' => angle_depth += 1,
+            '>' => angle_depth = angle_depth.saturating_sub(1),
+            _ if angle_depth == 0 => output.push(ch_val),
+            _ => {}
+        }
+    }
+    output
 }

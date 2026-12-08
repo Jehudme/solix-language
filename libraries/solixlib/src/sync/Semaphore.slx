@@ -1,0 +1,76 @@
+package solix.sync;
+
+import solix.core.IllegalArgumentException;
+
+public class Semaphore {
+    private Mutex<int32> permits_lock;
+    private ConditionVariable permit_available;
+
+    public Semaphore(int32 initial_permits) {
+        if (initial_permits < 0) {
+            throw new IllegalArgumentException("Semaphore permits cannot be negative.", "initial_permits");
+        }
+        this.permits_lock = new Mutex<int32>(initial_permits);
+        this.permit_available = new ConditionVariable();
+    }
+
+    public void acquire() {
+        WriteLock<int32> guard = this.permits_lock.write_lock();
+        while (guard.get() <= 0) {
+            this.permit_available.wait(guard);
+        }
+        guard.set(guard.get() - 1);
+        guard.unlock();
+    }
+
+    public bool try_acquire() {
+        WriteLock<int32> guard = this.permits_lock.write_lock();
+        int32 available = guard.get();
+        if (available <= 0) {
+            guard.unlock();
+            return false;
+        }
+        guard.set(available - 1);
+        guard.unlock();
+        return true;
+    }
+
+    public bool try_acquire_for(int64 timeout_ms) {
+        WriteLock<int32> guard = this.permits_lock.write_lock();
+        while (guard.get() <= 0) {
+            bool signaled = this.permit_available.wait_for(guard, timeout_ms);
+            if (!signaled && guard.get() <= 0) {
+                guard.unlock();
+                return false;
+            }
+        }
+        guard.set(guard.get() - 1);
+        guard.unlock();
+        return true;
+    }
+
+    public void release() {
+        this.release(1);
+    }
+
+    public void release(int32 count) {
+        if (count <= 0) {
+            throw new IllegalArgumentException("Release count must be positive.", "count");
+        }
+        WriteLock<int32> guard = this.permits_lock.write_lock();
+        guard.set(guard.get() + count);
+        if (count == 1) {
+            this.permit_available.notify_one();
+        } else {
+            this.permit_available.notify_all();
+        }
+        guard.unlock();
+    }
+
+    public int32 available_permits() {
+        ReadLock<int32> guard = this.permits_lock.read_lock();
+        int32 count = guard.get();
+        guard.unlock();
+        return count;
+    }
+}

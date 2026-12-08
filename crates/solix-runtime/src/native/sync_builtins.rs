@@ -1,0 +1,1235 @@
+//! Built-in native implementations for `Atomic<T>`, `Mutex<T>`, `ReadLock<T>`,
+//! `WriteLock<T>`, and `ConditionVariable` in `solix.core`.
+
+use crate::exceptions::RuntimeError;
+use crate::memory::shared_buffer::SharedHeapBuffer;
+use crate::native::registry::NativeRegistry;
+use crate::native::thread_builtins::check_current_safepoint_for_blocking;
+use crate::value::Value;
+use crate::vm::engine::VirtualMachine;
+use crate::vm::thread::ThreadState;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+const ATOMIC_LOCK_OFFSET: usize = 8;
+const ATOMIC_VALUE_OFFSET: usize = 16;
+
+const MUTEX_STATE_OFFSET: usize = 8;
+const MUTEX_OWNER_OFFSET: usize = 16;
+const MUTEX_QUEUE_OFFSET: usize = 24;
+const MUTEX_VALUE_OFFSET: usize = 32;
+
+const GUARD_MUTEX_OFFSET: usize = 8;
+
+const WRITER_BIT: u32 = 0x8000_0000;
+const WAITER_BIT: u32 = 0x4000_0000;
+const POISON_BIT: u32 = 0x2000_0000;
+const READER_MASK: u32 = 0x1FFF_FFFF;
+
+const WAIT_SLICE: Duration = Duration::from_millis(2);
+
+/// Registers all `Atomic`, `Mutex`, and `ConditionVariable` native built-ins.
+pub fn register_sync_builtins(registry: &mut NativeRegistry) {
+    registry.register("Atomic::native_load", atomic_load);
+    registry.register("Atomic::native_store", atomic_store);
+    registry.register("Atomic::native_exchange", atomic_exchange);
+    registry.register("Atomic::native_compare_exchange", atomic_compare_exchange);
+    registry.register("Atomic::native_fetch_add", atomic_fetch_add);
+    registry.register("Atomic::native_fetch_sub", atomic_fetch_sub);
+    registry.register("Atomic::native_fetch_and", atomic_fetch_and);
+    registry.register("Atomic::native_fetch_or", atomic_fetch_or);
+    registry.register("Atomic::native_fetch_xor", atomic_fetch_xor);
+    registry.register("Atomic::native_destroy", atomic_destroy);
+
+    registry.register("Mutex::native_read_lock", mutex_read_lock);
+    registry.register("Mutex::native_try_read_lock", mutex_try_read_lock);
+    registry.register("Mutex::native_try_read_lock_for", mutex_try_read_lock_for);
+    registry.register("ReadLock::native_read_unlock", mutex_read_unlock);
+    registry.register("Mutex::native_write_lock", mutex_write_lock);
+    registry.register("Mutex::native_try_write_lock", mutex_try_write_lock);
+    registry.register("Mutex::native_try_write_lock_for", mutex_try_write_lock_for);
+    registry.register("WriteLock::native_write_unlock", mutex_write_unlock);
+    registry.register("Mutex::native_is_poisoned", mutex_is_poisoned);
+    registry.register("Mutex::native_clear_poison", mutex_clear_poison);
+    registry.register("Mutex::native_destroy", mutex_destroy);
+    registry.register("ReadLock::native_read_value", mutex_read_value);
+    registry.register("WriteLock::native_read_value", mutex_read_value);
+    registry.register("WriteLock::native_write_value", mutex_write_value);
+
+    registry.register("ConditionVariable::native_create", condvar_create);
+    registry.register("ConditionVariable::native_destroy", condvar_destroy);
+    registry.register("WriteLock::native_wait", condvar_wait);
+    registry.register("WriteLock::native_wait_for", condvar_wait_for);
+    registry.register("ConditionVariable::native_notify_one", condvar_notify_one);
+    registry.register("ConditionVariable::native_notify_all", condvar_notify_all);
+}
+
+#[derive(Clone, Copy)]
+enum FieldRepr {
+    Int8,
+    UInt8,
+    Int16,
+    UInt16,
+    Int32,
+    UInt32,
+    Int64,
+    UInt64,
+    Float32,
+    Float64,
+    Bool,
+    Ref,
+}
+
+fn resolve_field_repr(
+    vm: &VirtualMachine,
+    obj_addr: u32,
+    field_offset: usize,
+) -> Result<FieldRepr, RuntimeError> {
+    let vtable_id = vm.heap.read_u32(obj_addr)?;
+    let class_entry = vm
+        .context
+        .get_class_by_vtable_id(vtable_id)
+        .ok_or_else(|| RuntimeError::InvalidCast {
+            from: format!("vtable {vtable_id}"),
+            to: "sync primitive".to_string(),
+        })?;
+    if class_entry.reference_field_offsets.contains(&field_offset) {
+        return Ok(FieldRepr::Ref);
+    }
+    let tag = class_entry.get_field_type(field_offset).unwrap_or(7);
+    let repr = match tag {
+        1 => FieldRepr::Int8,
+        2 => FieldRepr::UInt8,
+        3 => FieldRepr::Int16,
+        4 => FieldRepr::UInt16,
+        5 => FieldRepr::Int32,
+        6 => FieldRepr::UInt32,
+        7 => FieldRepr::Int64,
+        8 => FieldRepr::UInt64,
+        9 => FieldRepr::Float32,
+        10 => FieldRepr::Float64,
+        11 => FieldRepr::Bool,
+        _ => FieldRepr::Ref,
+    };
+    Ok(repr)
+}
+
+fn invalid_operand(operation: &'static str, reason: impl Into<String>) -> RuntimeError {
+    RuntimeError::InvalidOperand {
+        operation,
+        reason: reason.into(),
+    }
+}
+
+fn require_obj_addr(
+    args: &[Value],
+    index: usize,
+    label: &'static str,
+) -> Result<u32, RuntimeError> {
+    match args.get(index) {
+        Some(Value::Ref(addr)) if *addr != 0 => Ok(*addr),
+        Some(Value::Null) | None => Err(RuntimeError::NullReferenceAccess),
+        Some(other) => Err(invalid_operand(
+            label,
+            format!("{label} expected object reference, got {other:?}"),
+        )),
+    }
+}
+
+fn encode_value_bits(repr: FieldRepr, val: &Value) -> Result<u64, RuntimeError> {
+    match repr {
+        FieldRepr::Int8 | FieldRepr::UInt8 | FieldRepr::Int16 | FieldRepr::UInt16 => {
+            Ok(val.as_i64()? as u64)
+        }
+        FieldRepr::Int32 | FieldRepr::UInt32 => Ok((val.as_i64()? as u32) as u64),
+        FieldRepr::Int64 | FieldRepr::UInt64 => Ok(val.as_i64()? as u64),
+        FieldRepr::Float32 => Ok((val.as_f64()? as f32).to_bits() as u64),
+        FieldRepr::Float64 => Ok(val.as_f64()?.to_bits()),
+        FieldRepr::Bool => Ok(u64::from(val.as_bool()?)),
+        FieldRepr::Ref => match val {
+            Value::Null => Ok(Value::Null.to_raw_u64()),
+            Value::Ref(addr) => Ok(Value::Ref(*addr).to_raw_u64()),
+            other => Err(invalid_operand(
+                "sync_encode",
+                format!("Expected reference or null, got {other:?}"),
+            )),
+        },
+    }
+}
+
+fn decode_value_bits(repr: FieldRepr, bits: u64) -> Value {
+    match repr {
+        FieldRepr::Int8 => Value::I32((bits as u8 as i8) as i32),
+        FieldRepr::UInt8 => Value::I32((bits as u8) as i32),
+        FieldRepr::Int16 => Value::I32((bits as u16 as i16) as i32),
+        FieldRepr::UInt16 => Value::I32((bits as u16) as i32),
+        FieldRepr::Int32 | FieldRepr::UInt32 => Value::I32(bits as i32),
+        FieldRepr::Int64 | FieldRepr::UInt64 => Value::I64(bits as i64),
+        FieldRepr::Float32 => Value::F64(f64::from(f32::from_bits(bits as u32))),
+        FieldRepr::Float64 => Value::F64(f64::from_bits(bits)),
+        FieldRepr::Bool => Value::Bool(bits != 0),
+        FieldRepr::Ref => {
+            let addr = (bits & 0xFFFF_FFFF) as u32;
+            if addr == 0 {
+                Value::Null
+            } else {
+                Value::Ref(addr)
+            }
+        }
+    }
+}
+
+fn acquire_spin_lock(buffer: &SharedHeapBuffer, lock_offset: usize) -> Result<(), RuntimeError> {
+    let lock_atomic = buffer.atomic_u32_ref(lock_offset)?;
+    let mut spin_count: u32 = 0;
+    loop {
+        if lock_atomic
+            .compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            return Ok(());
+        }
+        spin_count = spin_count.wrapping_add(1);
+        if spin_count < 64 {
+            std::hint::spin_loop();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}
+
+fn release_spin_lock(buffer: &SharedHeapBuffer, lock_offset: usize) -> Result<(), RuntimeError> {
+    let lock_atomic = buffer.atomic_u32_ref(lock_offset)?;
+    lock_atomic.store(0, Ordering::Release);
+    Ok(())
+}
+
+fn atomic_load_primitive(
+    buffer: &SharedHeapBuffer,
+    abs_offset: usize,
+    repr: FieldRepr,
+) -> Result<u64, RuntimeError> {
+    let bits = match repr {
+        FieldRepr::Int8 | FieldRepr::UInt8 | FieldRepr::Bool => {
+            u64::from(buffer.atomic_u8_ref(abs_offset)?.load(Ordering::SeqCst))
+        }
+        FieldRepr::Int16 | FieldRepr::UInt16 => {
+            u64::from(buffer.atomic_u16_ref(abs_offset)?.load(Ordering::SeqCst))
+        }
+        FieldRepr::Int32 | FieldRepr::UInt32 | FieldRepr::Float32 => {
+            u64::from(buffer.atomic_u32_ref(abs_offset)?.load(Ordering::SeqCst))
+        }
+        FieldRepr::Int64 | FieldRepr::UInt64 | FieldRepr::Float64 | FieldRepr::Ref => {
+            buffer.atomic_u64_ref(abs_offset)?.load(Ordering::SeqCst)
+        }
+    };
+    Ok(bits)
+}
+
+fn atomic_store_primitive(
+    buffer: &SharedHeapBuffer,
+    abs_offset: usize,
+    repr: FieldRepr,
+    bits: u64,
+) -> Result<(), RuntimeError> {
+    match repr {
+        FieldRepr::Int8 | FieldRepr::UInt8 | FieldRepr::Bool => {
+            buffer
+                .atomic_u8_ref(abs_offset)?
+                .store(bits as u8, Ordering::SeqCst);
+        }
+        FieldRepr::Int16 | FieldRepr::UInt16 => {
+            buffer
+                .atomic_u16_ref(abs_offset)?
+                .store(bits as u16, Ordering::SeqCst);
+        }
+        FieldRepr::Int32 | FieldRepr::UInt32 | FieldRepr::Float32 => {
+            buffer
+                .atomic_u32_ref(abs_offset)?
+                .store(bits as u32, Ordering::SeqCst);
+        }
+        FieldRepr::Int64 | FieldRepr::UInt64 | FieldRepr::Float64 | FieldRepr::Ref => {
+            buffer
+                .atomic_u64_ref(abs_offset)?
+                .store(bits, Ordering::SeqCst);
+        }
+    }
+    Ok(())
+}
+
+fn atomic_exchange_primitive(
+    buffer: &SharedHeapBuffer,
+    abs_offset: usize,
+    repr: FieldRepr,
+    bits: u64,
+) -> Result<u64, RuntimeError> {
+    let prev = match repr {
+        FieldRepr::Int8 | FieldRepr::UInt8 | FieldRepr::Bool => u64::from(
+            buffer
+                .atomic_u8_ref(abs_offset)?
+                .swap(bits as u8, Ordering::SeqCst),
+        ),
+        FieldRepr::Int16 | FieldRepr::UInt16 => u64::from(
+            buffer
+                .atomic_u16_ref(abs_offset)?
+                .swap(bits as u16, Ordering::SeqCst),
+        ),
+        FieldRepr::Int32 | FieldRepr::UInt32 | FieldRepr::Float32 => u64::from(
+            buffer
+                .atomic_u32_ref(abs_offset)?
+                .swap(bits as u32, Ordering::SeqCst),
+        ),
+        FieldRepr::Int64 | FieldRepr::UInt64 | FieldRepr::Float64 | FieldRepr::Ref => buffer
+            .atomic_u64_ref(abs_offset)?
+            .swap(bits, Ordering::SeqCst),
+    };
+    Ok(prev)
+}
+
+fn atomic_cas_primitive(
+    buffer: &SharedHeapBuffer,
+    abs_offset: usize,
+    repr: FieldRepr,
+    expected_bits: u64,
+    desired_bits: u64,
+) -> Result<bool, RuntimeError> {
+    let swapped = match repr {
+        FieldRepr::Int8 | FieldRepr::UInt8 | FieldRepr::Bool => buffer
+            .atomic_u8_ref(abs_offset)?
+            .compare_exchange(
+                expected_bits as u8,
+                desired_bits as u8,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok(),
+        FieldRepr::Int16 | FieldRepr::UInt16 => buffer
+            .atomic_u16_ref(abs_offset)?
+            .compare_exchange(
+                expected_bits as u16,
+                desired_bits as u16,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok(),
+        FieldRepr::Int32 | FieldRepr::UInt32 | FieldRepr::Float32 => buffer
+            .atomic_u32_ref(abs_offset)?
+            .compare_exchange(
+                expected_bits as u32,
+                desired_bits as u32,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok(),
+        FieldRepr::Int64 | FieldRepr::UInt64 | FieldRepr::Float64 | FieldRepr::Ref => buffer
+            .atomic_u64_ref(abs_offset)?
+            .compare_exchange(
+                expected_bits,
+                desired_bits,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok(),
+    };
+    Ok(swapped)
+}
+
+fn atomic_load(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let obj_addr = require_obj_addr(args, 0, "Atomic::native_load")?;
+    let repr = resolve_field_repr(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
+    let abs_offset = obj_addr as usize + ATOMIC_VALUE_OFFSET;
+    if matches!(repr, FieldRepr::Ref) {
+        let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
+        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let raw_bits = vm
+            .heap
+            .buffer
+            .atomic_u64_ref(abs_offset)?
+            .load(Ordering::Relaxed);
+        let child_addr = (raw_bits & 0xFFFF_FFFF) as u32;
+        let inc_res = if child_addr != 0 {
+            vm.heap.buffer.atomic_inc_ref(child_addr).map(|_| ())
+        } else {
+            Ok(())
+        };
+        release_spin_lock(&vm.heap.buffer, lock_offset)?;
+        inc_res?;
+        return Ok(if child_addr == 0 {
+            Value::Null
+        } else {
+            Value::Ref(child_addr)
+        });
+    }
+    let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
+    Ok(decode_value_bits(repr, bits))
+}
+
+fn atomic_store(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let obj_addr = require_obj_addr(args, 0, "Atomic::native_store")?;
+    let desired = args
+        .get(1)
+        .ok_or_else(|| invalid_operand("Atomic::native_store", "missing value argument"))?;
+    let repr = resolve_field_repr(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
+    let abs_offset = obj_addr as usize + ATOMIC_VALUE_OFFSET;
+    let desired_bits = encode_value_bits(repr, desired)?;
+    if matches!(repr, FieldRepr::Ref) {
+        let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
+        if new_addr != 0 {
+            vm.heap.buffer.atomic_inc_ref(new_addr)?;
+        }
+        let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
+        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let old_bits = vm
+            .heap
+            .buffer
+            .atomic_u64_ref(abs_offset)?
+            .swap(desired_bits, Ordering::Relaxed);
+        release_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let old_addr = (old_bits & 0xFFFF_FFFF) as u32;
+        if old_addr != 0 {
+            vm.release_reference_cold(old_addr)
+                .map_err(|trap| trap.into_runtime_error())?;
+        }
+        return Ok(Value::Null);
+    }
+    atomic_store_primitive(&vm.heap.buffer, abs_offset, repr, desired_bits)?;
+    Ok(Value::Null)
+}
+
+fn atomic_exchange(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let obj_addr = require_obj_addr(args, 0, "Atomic::native_exchange")?;
+    let desired = args
+        .get(1)
+        .ok_or_else(|| invalid_operand("Atomic::native_exchange", "missing value argument"))?;
+    let repr = resolve_field_repr(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
+    let abs_offset = obj_addr as usize + ATOMIC_VALUE_OFFSET;
+    let desired_bits = encode_value_bits(repr, desired)?;
+    if matches!(repr, FieldRepr::Ref) {
+        let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
+        if new_addr != 0 {
+            vm.heap.buffer.atomic_inc_ref(new_addr)?;
+        }
+        let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
+        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let old_bits = vm
+            .heap
+            .buffer
+            .atomic_u64_ref(abs_offset)?
+            .swap(desired_bits, Ordering::Relaxed);
+        release_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let old_addr = (old_bits & 0xFFFF_FFFF) as u32;
+        // Ownership of `old_addr`'s stored reference transfers directly to the returned `Value`.
+        return Ok(if old_addr == 0 {
+            Value::Null
+        } else {
+            Value::Ref(old_addr)
+        });
+    }
+    let prev_bits = atomic_exchange_primitive(&vm.heap.buffer, abs_offset, repr, desired_bits)?;
+    Ok(decode_value_bits(repr, prev_bits))
+}
+
+fn atomic_compare_exchange(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let obj_addr = require_obj_addr(args, 0, "Atomic::native_compare_exchange")?;
+    let expected = args.get(1).ok_or_else(|| {
+        invalid_operand(
+            "Atomic::native_compare_exchange",
+            "missing expected argument",
+        )
+    })?;
+    let desired = args.get(2).ok_or_else(|| {
+        invalid_operand(
+            "Atomic::native_compare_exchange",
+            "missing desired argument",
+        )
+    })?;
+    let repr = resolve_field_repr(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
+    let abs_offset = obj_addr as usize + ATOMIC_VALUE_OFFSET;
+    let expected_bits = encode_value_bits(repr, expected)?;
+    let desired_bits = encode_value_bits(repr, desired)?;
+    if matches!(repr, FieldRepr::Ref) {
+        let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
+        let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
+        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let slot = vm.heap.buffer.atomic_u64_ref(abs_offset)?;
+        let current_bits = slot.load(Ordering::Relaxed);
+        let matched = (current_bits & 0xFFFF_FFFF) == (expected_bits & 0xFFFF_FFFF);
+        let mut inc_error: Option<RuntimeError> = None;
+        if matched {
+            if new_addr != 0
+                && let Err(err) = vm.heap.buffer.atomic_inc_ref(new_addr)
+            {
+                inc_error = Some(err);
+            }
+            if inc_error.is_none() {
+                slot.store(desired_bits, Ordering::Relaxed);
+            }
+        }
+        release_spin_lock(&vm.heap.buffer, lock_offset)?;
+        if let Some(err) = inc_error {
+            return Err(err);
+        }
+        if matched {
+            let old_addr = (current_bits & 0xFFFF_FFFF) as u32;
+            if old_addr != 0 {
+                vm.release_reference_cold(old_addr)
+                    .map_err(|trap| trap.into_runtime_error())?;
+            }
+        }
+        return Ok(Value::Bool(matched));
+    }
+    let swapped = atomic_cas_primitive(
+        &vm.heap.buffer,
+        abs_offset,
+        repr,
+        expected_bits,
+        desired_bits,
+    )?;
+    Ok(Value::Bool(swapped))
+}
+
+#[derive(Clone, Copy)]
+enum RmwOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+}
+
+fn atomic_rmw_dispatch(
+    vm: &mut VirtualMachine,
+    args: &[Value],
+    op: RmwOp,
+) -> Result<Value, RuntimeError> {
+    let obj_addr = require_obj_addr(args, 0, "Atomic::native_fetch_*")?;
+    let arg_val = args
+        .get(1)
+        .ok_or_else(|| invalid_operand("Atomic::native_fetch_*", "missing operand"))?;
+    let repr = resolve_field_repr(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
+    let abs_offset = obj_addr as usize + ATOMIC_VALUE_OFFSET;
+    let operand_bits = encode_value_bits(repr, arg_val)?;
+    let prev_bits = match repr {
+        FieldRepr::Int8 | FieldRepr::UInt8 => {
+            let atomic = vm.heap.buffer.atomic_u8_ref(abs_offset)?;
+            let rhs = operand_bits as u8;
+            u64::from(match op {
+                RmwOp::Add => atomic.fetch_add(rhs, Ordering::SeqCst),
+                RmwOp::Sub => atomic.fetch_sub(rhs, Ordering::SeqCst),
+                RmwOp::And => atomic.fetch_and(rhs, Ordering::SeqCst),
+                RmwOp::Or => atomic.fetch_or(rhs, Ordering::SeqCst),
+                RmwOp::Xor => atomic.fetch_xor(rhs, Ordering::SeqCst),
+            })
+        }
+        FieldRepr::Int16 | FieldRepr::UInt16 => {
+            let atomic = vm.heap.buffer.atomic_u16_ref(abs_offset)?;
+            let rhs = operand_bits as u16;
+            u64::from(match op {
+                RmwOp::Add => atomic.fetch_add(rhs, Ordering::SeqCst),
+                RmwOp::Sub => atomic.fetch_sub(rhs, Ordering::SeqCst),
+                RmwOp::And => atomic.fetch_and(rhs, Ordering::SeqCst),
+                RmwOp::Or => atomic.fetch_or(rhs, Ordering::SeqCst),
+                RmwOp::Xor => atomic.fetch_xor(rhs, Ordering::SeqCst),
+            })
+        }
+        FieldRepr::Int32 | FieldRepr::UInt32 => {
+            let atomic = vm.heap.buffer.atomic_u32_ref(abs_offset)?;
+            let rhs = operand_bits as u32;
+            u64::from(match op {
+                RmwOp::Add => atomic.fetch_add(rhs, Ordering::SeqCst),
+                RmwOp::Sub => atomic.fetch_sub(rhs, Ordering::SeqCst),
+                RmwOp::And => atomic.fetch_and(rhs, Ordering::SeqCst),
+                RmwOp::Or => atomic.fetch_or(rhs, Ordering::SeqCst),
+                RmwOp::Xor => atomic.fetch_xor(rhs, Ordering::SeqCst),
+            })
+        }
+        FieldRepr::Int64 | FieldRepr::UInt64 => {
+            let atomic = vm.heap.buffer.atomic_u64_ref(abs_offset)?;
+            match op {
+                RmwOp::Add => atomic.fetch_add(operand_bits, Ordering::SeqCst),
+                RmwOp::Sub => atomic.fetch_sub(operand_bits, Ordering::SeqCst),
+                RmwOp::And => atomic.fetch_and(operand_bits, Ordering::SeqCst),
+                RmwOp::Or => atomic.fetch_or(operand_bits, Ordering::SeqCst),
+                RmwOp::Xor => atomic.fetch_xor(operand_bits, Ordering::SeqCst),
+            }
+        }
+        _ => {
+            return Err(invalid_operand(
+                "Atomic::native_fetch_*",
+                "Atomic fetch_* arithmetic/bitwise operations require an integer Atomic<T>",
+            ));
+        }
+    };
+    Ok(decode_value_bits(repr, prev_bits))
+}
+
+fn atomic_fetch_add(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    atomic_rmw_dispatch(vm, args, RmwOp::Add)
+}
+fn atomic_fetch_sub(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    atomic_rmw_dispatch(vm, args, RmwOp::Sub)
+}
+fn atomic_fetch_and(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    atomic_rmw_dispatch(vm, args, RmwOp::And)
+}
+fn atomic_fetch_or(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    atomic_rmw_dispatch(vm, args, RmwOp::Or)
+}
+fn atomic_fetch_xor(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    atomic_rmw_dispatch(vm, args, RmwOp::Xor)
+}
+
+fn release_untraced_string_slot(
+    vm: &mut VirtualMachine,
+    obj_addr: u32,
+    field_offset: usize,
+) -> Result<(), RuntimeError> {
+    let vtable_id = vm.heap.read_u32(obj_addr)?;
+    let Some(class_entry) = vm.context.get_class_by_vtable_id(vtable_id) else {
+        return Ok(());
+    };
+    if class_entry.reference_field_offsets.contains(&field_offset) {
+        return Ok(());
+    }
+    let tag = class_entry.get_field_type(field_offset).unwrap_or(0);
+    if tag != 12 {
+        return Ok(());
+    }
+    let raw_bits = vm
+        .heap
+        .buffer
+        .atomic_u64_ref(obj_addr as usize + field_offset)?
+        .swap(Value::Null.to_raw_u64(), Ordering::AcqRel);
+    let child_addr = (raw_bits & 0xFFFF_FFFF) as u32;
+    if child_addr != 0 {
+        vm.release_reference_cold(child_addr)
+            .map_err(|trap| trap.into_runtime_error())?;
+    }
+    Ok(())
+}
+
+fn atomic_destroy(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let obj_addr = require_obj_addr(args, 0, "Atomic::native_destroy")?;
+    release_untraced_string_slot(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
+    Ok(Value::Null)
+}
+
+fn current_thread_id(vm: &VirtualMachine) -> u64 {
+    vm.thread_handle.thread_id
+}
+
+fn poll_sync_safepoint(vm: &mut VirtualMachine, context_label: &str) -> Result<(), RuntimeError> {
+    let handle = vm.thread_handle.clone();
+    check_current_safepoint_for_blocking(vm, &handle, context_label)
+}
+
+fn get_or_create_mutex_queue(vm: &VirtualMachine, mutex_addr: u32) -> Result<u64, RuntimeError> {
+    let queue_atomic = vm
+        .heap
+        .buffer
+        .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?;
+    let existing = queue_atomic.load(Ordering::Acquire);
+    if existing != 0 {
+        return Ok(existing);
+    }
+    let created = vm.thread_manager.create_wait_queue();
+    match queue_atomic.compare_exchange(0, created, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => Ok(created),
+        Err(winner) => {
+            vm.thread_manager.destroy_wait_queue(created);
+            Ok(winner)
+        }
+    }
+}
+
+fn set_thread_waiting_state(vm: &VirtualMachine, waiting: bool) {
+    let target_state = if waiting {
+        ThreadState::Waiting as u8
+    } else {
+        ThreadState::Running as u8
+    };
+    vm.thread_handle
+        .state
+        .store(target_state, Ordering::Release);
+}
+
+fn acquire_read_lock_impl(
+    vm: &mut VirtualMachine,
+    mutex_addr: u32,
+    timeout_ms: Option<i64>,
+) -> Result<bool, RuntimeError> {
+    let state_offset = mutex_addr as usize + MUTEX_STATE_OFFSET;
+    let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
+    let self_tid = current_thread_id(vm);
+    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+
+    loop {
+        let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
+        let current = state_atomic.load(Ordering::Acquire);
+        if (current & POISON_BIT) != 0 {
+            return Err(RuntimeError::LockPoisoned {
+                reason: "Cannot acquire ReadLock on a poisoned Mutex".to_string(),
+            });
+        }
+        if (current & WRITER_BIT) != 0 {
+            let owner_tid = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(owner_offset)?
+                .load(Ordering::Acquire);
+            if owner_tid == self_tid {
+                return Err(RuntimeError::LockStateError {
+                    reason: format!(
+                        "Thread {self_tid} cannot acquire ReadLock while holding WriteLock on the same Mutex"
+                    ),
+                });
+            }
+        }
+        // Writer-preference: allow new readers only when no writer holds the lock and no writer is waiting.
+        if (current & (WRITER_BIT | WAITER_BIT)) == 0 {
+            let reader_count = current & READER_MASK;
+            if reader_count >= READER_MASK {
+                return Err(RuntimeError::LockStateError {
+                    reason: "Maximum concurrent ReadLock count exceeded".to_string(),
+                });
+            }
+            if state_atomic
+                .compare_exchange_weak(current, current + 1, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Ok(true);
+            }
+            continue;
+        }
+
+        if let Some(limit) = deadline
+            && Instant::now() >= limit
+        {
+            return Ok(false);
+        }
+
+        let queue_id = get_or_create_mutex_queue(vm, mutex_addr)?;
+        let manager = vm.thread_manager.clone();
+        let Some(queue) = manager.get_wait_queue(queue_id) else {
+            poll_sync_safepoint(vm, "Mutex::read_lock")?;
+            continue;
+        };
+        let epoch = manager.current_broadcast_epoch(&queue);
+        let _ = state_atomic.compare_exchange(
+            current,
+            current | WAITER_BIT,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        let refreshed = state_atomic.load(Ordering::Acquire);
+        if (refreshed & (WRITER_BIT | POISON_BIT)) == 0 && (refreshed & WAITER_BIT) == 0 {
+            continue;
+        }
+        let slice = match deadline {
+            Some(limit) => limit
+                .saturating_duration_since(Instant::now())
+                .min(WAIT_SLICE),
+            None => WAIT_SLICE,
+        };
+        set_thread_waiting_state(vm, true);
+        let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        set_thread_waiting_state(vm, false);
+        poll_sync_safepoint(vm, "Mutex::read_lock")?;
+    }
+}
+
+struct SyncJoinWaitGuard {
+    manager: Arc<crate::vm::thread::ThreadManager>,
+    tid: u64,
+    owner: u64,
+}
+
+impl SyncJoinWaitGuard {
+    fn new(manager: Arc<crate::vm::thread::ThreadManager>, tid: u64) -> Self {
+        Self {
+            manager,
+            tid,
+            owner: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.owner != 0 {
+            self.manager.end_join_wait(self.tid);
+            self.owner = 0;
+        }
+    }
+
+    fn set_owner(&mut self, new_owner: u64) -> Result<(), RuntimeError> {
+        if new_owner == self.owner {
+            return Ok(());
+        }
+        if self.owner != 0 {
+            self.manager.end_join_wait(self.tid);
+            self.owner = 0;
+        }
+        if new_owner != 0 {
+            self.manager.begin_join_wait(self.tid, new_owner)?;
+            self.owner = new_owner;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SyncJoinWaitGuard {
+    fn drop(&mut self) {
+        if self.owner != 0 {
+            self.manager.end_join_wait(self.tid);
+            self.owner = 0;
+        }
+    }
+}
+
+fn acquire_write_lock_impl(
+    vm: &mut VirtualMachine,
+    mutex_addr: u32,
+    timeout_ms: Option<i64>,
+) -> Result<bool, RuntimeError> {
+    let state_offset = mutex_addr as usize + MUTEX_STATE_OFFSET;
+    let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
+    let self_tid = current_thread_id(vm);
+    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let mut wait_edge_guard = SyncJoinWaitGuard::new(vm.thread_manager.clone(), self_tid);
+
+    loop {
+        let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
+        let current = state_atomic.load(Ordering::Acquire);
+        if (current & POISON_BIT) != 0 {
+            return Err(RuntimeError::LockPoisoned {
+                reason: "Cannot acquire WriteLock on a poisoned Mutex".to_string(),
+            });
+        }
+        let mut observed_owner: u64 = 0;
+        if (current & WRITER_BIT) != 0 {
+            observed_owner = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(owner_offset)?
+                .load(Ordering::Acquire);
+            if observed_owner == self_tid {
+                return Err(RuntimeError::LockStateError {
+                    reason: format!(
+                        "Thread {self_tid} attempted recursive WriteLock acquisition on non-reentrant Mutex"
+                    ),
+                });
+            }
+        }
+
+        if (current & (WRITER_BIT | READER_MASK)) == 0 {
+            wait_edge_guard.clear();
+            let desired = (current & WAITER_BIT) | WRITER_BIT;
+            if state_atomic
+                .compare_exchange_weak(current, desired, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                vm.heap
+                    .buffer
+                    .atomic_u64_ref(owner_offset)?
+                    .store(self_tid, Ordering::Release);
+                return Ok(true);
+            }
+            continue;
+        }
+
+        if let Some(limit) = deadline
+            && Instant::now() >= limit
+        {
+            return Ok(false);
+        }
+
+        let queue_id = get_or_create_mutex_queue(vm, mutex_addr)?;
+        let manager = vm.thread_manager.clone();
+        let Some(queue) = manager.get_wait_queue(queue_id) else {
+            poll_sync_safepoint(vm, "Mutex::write_lock")?;
+            continue;
+        };
+        let epoch = manager.current_broadcast_epoch(&queue);
+        let _ = state_atomic.compare_exchange(
+            current,
+            current | WAITER_BIT,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        let refreshed = state_atomic.load(Ordering::Acquire);
+        if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
+            continue;
+        }
+        wait_edge_guard.set_owner(observed_owner)?;
+        let slice = match deadline {
+            Some(limit) => limit
+                .saturating_duration_since(Instant::now())
+                .min(WAIT_SLICE),
+            None => WAIT_SLICE,
+        };
+        set_thread_waiting_state(vm, true);
+        let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        set_thread_waiting_state(vm, false);
+        poll_sync_safepoint(vm, "Mutex::write_lock")?;
+    }
+}
+
+fn release_read_lock_impl(vm: &VirtualMachine, mutex_addr: u32) -> Result<(), RuntimeError> {
+    let state_atomic = vm
+        .heap
+        .buffer
+        .atomic_u32_ref(mutex_addr as usize + MUTEX_STATE_OFFSET)?;
+    loop {
+        let current = state_atomic.load(Ordering::Acquire);
+        let readers = current & READER_MASK;
+        if readers == 0 {
+            return Err(RuntimeError::LockStateError {
+                reason: "Attempted to unlock ReadLock when no readers are active".to_string(),
+            });
+        }
+        let next = if readers == 1 && (current & WAITER_BIT) != 0 {
+            current.wrapping_sub(1) & !WAITER_BIT
+        } else {
+            current.wrapping_sub(1)
+        };
+        if state_atomic
+            .compare_exchange_weak(current, next, Ordering::Release, Ordering::Relaxed)
+            .is_ok()
+        {
+            if readers == 1 && (current & WAITER_BIT) != 0 {
+                let queue_id = vm
+                    .heap
+                    .buffer
+                    .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                    .load(Ordering::Acquire);
+                if queue_id != 0 {
+                    vm.thread_manager.notify_all_wait_queue(queue_id);
+                }
+            }
+            return Ok(());
+        }
+    }
+}
+
+fn release_write_lock_impl(
+    vm: &VirtualMachine,
+    mutex_addr: u32,
+    check_abort_poison: bool,
+) -> Result<(), RuntimeError> {
+    let state_offset = mutex_addr as usize + MUTEX_STATE_OFFSET;
+    let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
+    let self_tid = current_thread_id(vm);
+    let owner_atomic = vm.heap.buffer.atomic_u64_ref(owner_offset)?;
+    let owner_tid = owner_atomic.load(Ordering::Acquire);
+    if owner_tid != self_tid {
+        return Err(RuntimeError::LockStateError {
+            reason: format!(
+                "Thread {self_tid} attempted to unlock WriteLock owned by thread {owner_tid}"
+            ),
+        });
+    }
+    let poison_flag = if check_abort_poison && vm.pending_abort {
+        POISON_BIT
+    } else {
+        0
+    };
+    owner_atomic.store(0, Ordering::Release);
+    let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
+    loop {
+        let current = state_atomic.load(Ordering::Acquire);
+        if (current & WRITER_BIT) == 0 {
+            return Err(RuntimeError::LockStateError {
+                reason: "Attempted to unlock WriteLock that is not held".to_string(),
+            });
+        }
+        let next = (current & !(WRITER_BIT | WAITER_BIT)) | poison_flag;
+        if state_atomic
+            .compare_exchange_weak(current, next, Ordering::Release, Ordering::Relaxed)
+            .is_ok()
+        {
+            if (current & WAITER_BIT) != 0 {
+                let queue_id = vm
+                    .heap
+                    .buffer
+                    .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+                    .load(Ordering::Acquire);
+                if queue_id != 0 {
+                    vm.thread_manager.notify_all_wait_queue(queue_id);
+                }
+            }
+            return Ok(());
+        }
+    }
+}
+
+fn mutex_read_lock(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_read_lock")?;
+    acquire_read_lock_impl(vm, mutex_addr, None)?;
+    Ok(Value::Null)
+}
+
+fn mutex_try_read_lock(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_try_read_lock")?;
+    let acquired = acquire_read_lock_impl(vm, mutex_addr, Some(0))?;
+    Ok(Value::Bool(acquired))
+}
+
+fn mutex_try_read_lock_for(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_try_read_lock_for")?;
+    let timeout_ms = args
+        .get(1)
+        .ok_or_else(|| invalid_operand("Mutex::native_try_read_lock_for", "missing timeout_ms"))?
+        .as_i64()?;
+    let acquired = acquire_read_lock_impl(vm, mutex_addr, Some(timeout_ms))?;
+    Ok(Value::Bool(acquired))
+}
+
+fn mutex_read_unlock(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_read_unlock")?;
+    release_read_lock_impl(vm, mutex_addr)?;
+    Ok(Value::Null)
+}
+
+fn mutex_write_lock(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_write_lock")?;
+    acquire_write_lock_impl(vm, mutex_addr, None)?;
+    Ok(Value::Null)
+}
+
+fn mutex_try_write_lock(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_try_write_lock")?;
+    let acquired = acquire_write_lock_impl(vm, mutex_addr, Some(0))?;
+    Ok(Value::Bool(acquired))
+}
+
+fn mutex_try_write_lock_for(
+    vm: &mut VirtualMachine,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_try_write_lock_for")?;
+    let timeout_ms = args
+        .get(1)
+        .ok_or_else(|| invalid_operand("Mutex::native_try_write_lock_for", "missing timeout_ms"))?
+        .as_i64()?;
+    let acquired = acquire_write_lock_impl(vm, mutex_addr, Some(timeout_ms))?;
+    Ok(Value::Bool(acquired))
+}
+
+fn mutex_write_unlock(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_write_unlock")?;
+    let check_abort = args
+        .get(1)
+        .is_some_and(|flag| flag.as_bool().unwrap_or(false));
+    release_write_lock_impl(vm, mutex_addr, check_abort)?;
+    Ok(Value::Null)
+}
+
+fn mutex_is_poisoned(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_is_poisoned")?;
+    let state = vm
+        .heap
+        .buffer
+        .atomic_u32_ref(mutex_addr as usize + MUTEX_STATE_OFFSET)?
+        .load(Ordering::Acquire);
+    Ok(Value::Bool((state & POISON_BIT) != 0))
+}
+
+fn mutex_clear_poison(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_clear_poison")?;
+    let state_atomic = vm
+        .heap
+        .buffer
+        .atomic_u32_ref(mutex_addr as usize + MUTEX_STATE_OFFSET)?;
+    state_atomic.fetch_and(!POISON_BIT, Ordering::AcqRel);
+    Ok(Value::Null)
+}
+
+fn mutex_destroy(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_destroy")?;
+    release_untraced_string_slot(vm, mutex_addr, MUTEX_VALUE_OFFSET)?;
+    let queue_id = vm
+        .heap
+        .buffer
+        .atomic_u64_ref(mutex_addr as usize + MUTEX_QUEUE_OFFSET)?
+        .swap(0, Ordering::AcqRel);
+    if queue_id != 0 {
+        vm.thread_manager.destroy_wait_queue(queue_id);
+    }
+    Ok(Value::Null)
+}
+
+fn mutex_read_value(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_read_value")?;
+    let repr = resolve_field_repr(vm, mutex_addr, MUTEX_VALUE_OFFSET)?;
+    let abs_offset = mutex_addr as usize + MUTEX_VALUE_OFFSET;
+    let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
+    if matches!(repr, FieldRepr::Ref) {
+        let child_addr = (bits & 0xFFFF_FFFF) as u32;
+        if child_addr != 0 {
+            vm.heap.buffer.atomic_inc_ref(child_addr)?;
+        }
+    }
+    Ok(decode_value_bits(repr, bits))
+}
+
+fn mutex_write_value(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let mutex_addr = require_obj_addr(args, 0, "Mutex::native_write_value")?;
+    let next_value = args
+        .get(1)
+        .ok_or_else(|| invalid_operand("Mutex::native_write_value", "missing value argument"))?;
+    let repr = resolve_field_repr(vm, mutex_addr, MUTEX_VALUE_OFFSET)?;
+    let abs_offset = mutex_addr as usize + MUTEX_VALUE_OFFSET;
+    let desired_bits = encode_value_bits(repr, next_value)?;
+    if matches!(repr, FieldRepr::Ref) {
+        let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
+        if new_addr != 0 {
+            vm.heap.buffer.atomic_inc_ref(new_addr)?;
+        }
+        let old_bits = vm
+            .heap
+            .buffer
+            .atomic_u64_ref(abs_offset)?
+            .swap(desired_bits, Ordering::AcqRel);
+        let old_addr = (old_bits & 0xFFFF_FFFF) as u32;
+        if old_addr != 0 {
+            vm.release_reference_cold(old_addr)
+                .map_err(|trap| trap.into_runtime_error())?;
+        }
+        return Ok(Value::Null);
+    }
+    atomic_store_primitive(&vm.heap.buffer, abs_offset, repr, desired_bits)?;
+    Ok(Value::Null)
+}
+
+fn condvar_create(vm: &mut VirtualMachine, _args: &[Value]) -> Result<Value, RuntimeError> {
+    let queue_id = vm.thread_manager.create_wait_queue();
+    Ok(Value::I64(queue_id as i64))
+}
+
+fn condvar_destroy(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let queue_id = args
+        .first()
+        .ok_or_else(|| invalid_operand("ConditionVariable::native_destroy", "missing queue_id"))?
+        .as_i64()? as u64;
+    if queue_id != 0 {
+        vm.thread_manager.destroy_wait_queue(queue_id);
+    }
+    Ok(Value::Null)
+}
+
+fn condvar_wait_impl(
+    vm: &mut VirtualMachine,
+    queue_id: u64,
+    guard_addr: u32,
+    timeout_ms: Option<i64>,
+) -> Result<bool, RuntimeError> {
+    let mutex_bits = vm
+        .heap
+        .buffer
+        .atomic_u64_ref(guard_addr as usize + GUARD_MUTEX_OFFSET)?
+        .load(Ordering::Acquire);
+    let mutex_addr = (mutex_bits & 0xFFFF_FFFF) as u32;
+    if mutex_addr == 0 {
+        return Err(RuntimeError::NullReferenceAccess);
+    }
+    let manager = vm.thread_manager.clone();
+    let Some(queue) = manager.get_wait_queue(queue_id) else {
+        return Err(RuntimeError::LockStateError {
+            reason: "ConditionVariable wait queue has been destroyed".to_string(),
+        });
+    };
+
+    let start_epoch = manager.current_broadcast_epoch(&queue);
+    release_write_lock_impl(vm, mutex_addr, false)?;
+
+    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let mut signaled = false;
+    let mut wait_err: Option<RuntimeError> = None;
+
+    set_thread_waiting_state(vm, true);
+    loop {
+        let slice = match deadline {
+            Some(limit) => {
+                let remaining = limit.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                remaining.min(WAIT_SLICE)
+            }
+            None => WAIT_SLICE,
+        };
+        if manager.wait_on_queue_slice(&queue, start_epoch, slice) {
+            signaled = true;
+            break;
+        }
+        if let Err(err) = poll_sync_safepoint(vm, "ConditionVariable::wait") {
+            wait_err = Some(err);
+            break;
+        }
+        if let Some(limit) = deadline
+            && Instant::now() >= limit
+        {
+            break;
+        }
+    }
+    set_thread_waiting_state(vm, false);
+
+    // Always re-acquire the WriteLock before returning (even if interrupted/timed out),
+    // unless the thread is already in a Stage 2 forced abort.
+    if !vm.pending_abort
+        && let Err(reacquire_err) = acquire_write_lock_impl(vm, mutex_addr, None)
+    {
+        return Err(wait_err.unwrap_or(reacquire_err));
+    }
+
+    if let Some(err) = wait_err {
+        return Err(err);
+    }
+    Ok(signaled)
+}
+
+fn condvar_wait(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let queue_id = args
+        .first()
+        .ok_or_else(|| invalid_operand("ConditionVariable::native_wait", "missing queue_id"))?
+        .as_i64()? as u64;
+    let guard_addr = require_obj_addr(args, 1, "ConditionVariable::native_wait")?;
+    let _ = condvar_wait_impl(vm, queue_id, guard_addr, None)?;
+    Ok(Value::Null)
+}
+
+fn condvar_wait_for(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let queue_id = args
+        .first()
+        .ok_or_else(|| invalid_operand("ConditionVariable::native_wait_for", "missing queue_id"))?
+        .as_i64()? as u64;
+    let guard_addr = require_obj_addr(args, 1, "ConditionVariable::native_wait_for")?;
+    let timeout_ms = args
+        .get(2)
+        .ok_or_else(|| invalid_operand("ConditionVariable::native_wait_for", "missing timeout_ms"))?
+        .as_i64()?;
+    let signaled = condvar_wait_impl(vm, queue_id, guard_addr, Some(timeout_ms))?;
+    Ok(Value::Bool(signaled))
+}
+
+fn condvar_notify_one(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let queue_id = args
+        .first()
+        .ok_or_else(|| invalid_operand("ConditionVariable::native_notify_one", "missing queue_id"))?
+        .as_i64()? as u64;
+    if queue_id != 0 {
+        vm.thread_manager.notify_one_wait_queue(queue_id);
+    }
+    Ok(Value::Null)
+}
+
+fn condvar_notify_all(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let queue_id = args
+        .first()
+        .ok_or_else(|| invalid_operand("ConditionVariable::native_notify_all", "missing queue_id"))?
+        .as_i64()? as u64;
+    if queue_id != 0 {
+        vm.thread_manager.notify_all_wait_queue(queue_id);
+    }
+    Ok(Value::Null)
+}

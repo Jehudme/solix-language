@@ -66,6 +66,10 @@ Unlike I/O and heap-allocating helpers in `builtins.rs`, scalar floating-point m
 
 All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered by `register_thread_builtins` in `crates/solix-runtime/src/native/thread_builtins.rs` (invoked from `register_all_builtins`). They bridge guest `Thread` instances and static queries (`Thread::start`, `Thread::run`, `Thread::join`, `Thread::stop`, `Thread::sleep`, `Thread::set_priority`, `Thread::set_affinity`, `Thread::all_threads`, `Thread::stop_all`, etc.) to `VirtualMachine::thread_manager`, per-thread OS handles, and wait-for deadlock detection.
 
+## `solix.core` Synchronization Native Builtins (`Atomic`, `Mutex`, `ConditionVariable`)
+
+`register_sync_builtins` in `crates/solix-runtime/src/native/sync_builtins.rs` registers the slow-path and interpreter fallback natives for `Atomic<T>`, `Mutex<T>`, `ReadLock<T>`, `WriteLock<T>`, and `ConditionVariable`. Uncontended `Atomic<T>` and `Mutex<T>` operations are intercepted inline by [Cranelift Codegen](jit/codegen.md), while contended locks and `ConditionVariable` waits park interruptibly on `VmSyncWaitQueue` instances managed by `ThreadManager` (`ThreadState::Waiting` for STW cycle-collector safety, `2ms` safepoint slices for Stage 1/2 cancellation, and wait-for deadlock edge tracking).
+
 ---
 
 ## References

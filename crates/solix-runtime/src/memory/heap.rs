@@ -49,11 +49,11 @@ const TLAB_SLAB_BYTES: usize = 32 * 1024;
 struct SharedAllocatorState {
     free_list: FreeListManager,
     global_bump_cursor: usize,
-    current_allocated_bytes: usize,
+    current_allocated_bytes: isize,
     peak_allocated_bytes: usize,
     total_allocations_count: u64,
     total_deallocations_count: u64,
-    active_live_objects: usize,
+    active_live_objects: isize,
     weak_tracker: Option<Box<WeakTracker>>,
     unsplit_block_sizes: HashMap<u32, usize>,
     has_unsplit_or_weak: bool,
@@ -84,24 +84,11 @@ impl SharedAllocatorState {
     ) {
         self.total_allocations_count += alloc_count;
         self.total_deallocations_count += dealloc_count;
-        if live_delta >= 0 {
-            self.active_live_objects = self.active_live_objects.saturating_add(live_delta as usize);
-        } else {
-            self.active_live_objects = self
-                .active_live_objects
-                .saturating_sub(live_delta.unsigned_abs());
-        }
-        if bytes_delta >= 0 {
-            self.current_allocated_bytes = self
-                .current_allocated_bytes
-                .saturating_add(bytes_delta as usize);
-        } else {
-            self.current_allocated_bytes = self
-                .current_allocated_bytes
-                .saturating_sub(bytes_delta.unsigned_abs());
-        }
-        if self.current_allocated_bytes > self.peak_allocated_bytes {
-            self.peak_allocated_bytes = self.current_allocated_bytes;
+        self.active_live_objects = self.active_live_objects.saturating_add(live_delta);
+        self.current_allocated_bytes = self.current_allocated_bytes.saturating_add(bytes_delta);
+        let non_negative_bytes = self.current_allocated_bytes.max(0) as usize;
+        if non_negative_bytes > self.peak_allocated_bytes {
+            self.peak_allocated_bytes = non_negative_bytes;
         }
     }
 }
@@ -220,7 +207,8 @@ impl VirtualHeap {
         if self.local_peak_delta > 0 {
             let local_peak_abs = meta
                 .current_allocated_bytes
-                .saturating_add(self.local_peak_delta as usize);
+                .saturating_add(self.local_peak_delta)
+                .max(0) as usize;
             meta.peak_allocated_bytes = meta.peak_allocated_bytes.max(local_peak_abs);
             self.local_peak_delta = 0;
         }
@@ -440,13 +428,9 @@ impl VirtualHeap {
     #[must_use]
     pub fn live_objects_count(&self) -> usize {
         let meta = self.lock_meta();
-        if self.local_live_delta >= 0 {
-            meta.active_live_objects
-                .saturating_add(self.local_live_delta as usize)
-        } else {
-            meta.active_live_objects
-                .saturating_sub(self.local_live_delta.unsigned_abs())
-        }
+        meta.active_live_objects
+            .saturating_add(self.local_live_delta)
+            .max(0) as usize
     }
 
     // =========================================================================
@@ -620,7 +604,7 @@ impl VirtualHeap {
                 requested: required_block_size,
                 available: self
                     .dynamic_capacity
-                    .saturating_sub(meta.current_allocated_bytes),
+                    .saturating_sub(meta.current_allocated_bytes.max(0) as usize),
             })?;
 
         let block_abs_addr = self.static_size + block_offset;
@@ -847,22 +831,16 @@ impl VirtualHeap {
     #[must_use]
     pub fn telemetry(&self) -> HeapTelemetry {
         let meta = self.lock_meta();
-        let current_allocated_bytes = if self.local_bytes_delta >= 0 {
-            meta.current_allocated_bytes
-                .saturating_add(self.local_bytes_delta as usize)
-        } else {
-            meta.current_allocated_bytes
-                .saturating_sub(self.local_bytes_delta.unsigned_abs())
-        };
-        let active_live_objects = if self.local_live_delta >= 0 {
-            meta.active_live_objects
-                .saturating_add(self.local_live_delta as usize)
-        } else {
-            meta.active_live_objects
-                .saturating_sub(self.local_live_delta.unsigned_abs())
-        };
+        let current_allocated_bytes = meta
+            .current_allocated_bytes
+            .saturating_add(self.local_bytes_delta)
+            .max(0) as usize;
+        let active_live_objects = meta
+            .active_live_objects
+            .saturating_add(self.local_live_delta)
+            .max(0) as usize;
         let peak_from_local = if self.local_peak_delta > 0 {
-            meta.current_allocated_bytes
+            (meta.current_allocated_bytes.max(0) as usize)
                 .saturating_add(self.local_peak_delta as usize)
         } else {
             0
@@ -1163,7 +1141,7 @@ impl VirtualHeap {
     pub fn verify_clean_memory(&mut self) -> Result<(), RuntimeError> {
         self.flush_thread_local_state();
         let mut meta = self.lock_meta();
-        let unallocated_count = meta.active_live_objects;
+        let unallocated_count = meta.active_live_objects.max(0) as usize;
 
         if unallocated_count > 0 {
             let mut report = String::new();

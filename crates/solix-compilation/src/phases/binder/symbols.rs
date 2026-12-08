@@ -452,6 +452,13 @@ impl SymbolTable {
                 | "ThreadAbortError"
                 | "ThreadStateException"
                 | "Thread"
+                | "LockPoisonedException"
+                | "LockStateException"
+                | "Atomic"
+                | "Mutex"
+                | "ReadLock"
+                | "WriteLock"
+                | "ConditionVariable"
         ) && let Some(symbol_id) = self.lookup_global(&format!("solix::core::{identifier}"))
         {
             return Some(symbol_id);

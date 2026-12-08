@@ -46,7 +46,7 @@ flowchart TD
 | [Class Layout](layout.md) | `layout.rs` | `ClassLayout` field byte offsets (`>= 8`), ARC reference tracking, `vtable`, and `itable` slots |
 | [Call Normalization](call_normalization.md) | `call_normalizer.rs` | Pre-Pass-3 AST rewriting for default arguments and variadic `...` tuple bundling |
 | [Type Checking](type_checking.md) | `passes/pass3_type_checking.rs` | Pass 3 body traversal, expression typing, `::` vs `.` enforcement, and LSP span maps |
-| [Visibility Audit](visibility_audit.md) | `binder.rs` / `pass3_type_checking.rs` | Member access control (`E0208`, `E0209`) and `TargetKind::Library` private dependency leak checks (`E0328`) |
+| [Visibility Audit](visibility_audit.md) | `binder.rs` / `pass3_type_checking.rs` | Member access control (`E0208`, `E0209`), prelude auto-imports (`solix.core` exceptions, `Thread`, `Atomic`, `Mutex`, `ReadLock`, `WriteLock`, `ConditionVariable`), and `TargetKind::Library` private dependency leak checks (`E0328`) |
 
 ---
 

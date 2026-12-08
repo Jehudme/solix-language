@@ -66,6 +66,13 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
             | "solix::core::ThreadAbortError"
             | "solix::core::ThreadStateException"
             | "solix::core::Thread"
+            | "solix::core::LockPoisonedException"
+            | "solix::core::LockStateException"
+            | "solix::core::Atomic"
+            | "solix::core::Mutex"
+            | "solix::core::ReadLock"
+            | "solix::core::WriteLock"
+            | "solix::core::ConditionVariable"
     )
 }
 

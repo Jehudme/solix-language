@@ -87,6 +87,7 @@ pub struct JitContext {
     pub jit_alloc_bytes: usize,
     pub has_trap: u8,
     pub cycle_collector_enabled: u8,
+    pub current_thread_id: u64,
     pub(crate) pending_trap: Option<VmTrap>,
 }
 
@@ -106,6 +107,7 @@ impl JitContext {
             jit_alloc_bytes: 0,
             has_trap: 0,
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
+            current_thread_id: vm.thread_handle.thread_id,
             pending_trap: None,
         };
         ctx.refresh_heap(vm);
@@ -745,6 +747,15 @@ unsafe extern "C" fn rt_dec_ref(ctx_ptr: *mut JitContext, addr: u32) {
     }
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
+    if vm.heap.is_multithreaded() {
+        ctx.sync_to_vm(vm);
+        if let Err(trap) = vm.release_reference_cold(addr) {
+            ctx.set_trap(trap);
+        } else {
+            ctx.refresh_heap(vm);
+        }
+        return;
+    }
     let addr_usize = addr as usize;
     if addr_usize < 8 || addr_usize > vm.heap.buffer.len() {
         ctx.set_trap(VmTrap::null_reference());

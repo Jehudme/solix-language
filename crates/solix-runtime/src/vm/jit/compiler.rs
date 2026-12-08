@@ -6,7 +6,8 @@ use crate::vm::engine::VirtualMachine;
 use crate::vm::jit::{JitCompileState, JitFuncSig, RegType};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, Signature, Value as ClifVal, types,
+    AbiParam, AtomicRmwOp, Block, BlockArg, InstBuilder, MemFlagsData, Signature, Value as ClifVal,
+    types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
@@ -4311,7 +4312,25 @@ fn translate_function(
                     let arg_val = builder.use_var(vars.get(arg_base as u16, RegType::F64));
                     let res = builder.ins().sqrt(arg_val);
                     builder.def_var(vars.get(call_dst as u16, RegType::F64), res);
-                } else {
+                } else if !try_emit_sync_call_symbol(
+                    &mut builder,
+                    &mut opt_state,
+                    ctx_ptr,
+                    ptr_ty,
+                    sym_name,
+                    binary_id,
+                    sym_idx,
+                    arg_base,
+                    arg_count,
+                    call_dst,
+                    is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16),
+                    &vars,
+                    inst_ty,
+                    rt_trap_null_ref,
+                    rt_inc_ref,
+                    rt_dec_ref,
+                    rt_call_symbol_slow_ref,
+                ) {
                     let is_dst_used =
                         is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
                     emit_slow_call_dispatch(
@@ -5077,6 +5096,706 @@ fn signed_div_magic_i32(divisor: i32) -> (i32, u32) {
         magic_u32 = magic_u32.wrapping_neg();
     }
     (magic_u32 as i32, shift_p - 32)
+}
+
+#[derive(Clone, Copy)]
+enum SyncAtomicKind {
+    Int8,
+    UInt8,
+    Bool,
+    Int16,
+    UInt16,
+    Int32,
+    UInt32,
+    Int64,
+    UInt64,
+    Float32,
+    Float64,
+    Ref,
+}
+
+fn parse_sync_symbol<'a>(sym_name: &'a str, class_prefix: &str) -> Option<(&'a str, &'a str)> {
+    let clean = sym_name.split(['(', '/']).next().unwrap_or(sym_name);
+    let prefix_pos = clean.find(class_prefix)?;
+    let after_prefix = &clean[prefix_pos + class_prefix.len()..];
+    if !after_prefix.starts_with('<') {
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut close_idx: Option<usize> = None;
+    for (idx, ch_val) in after_prefix.char_indices() {
+        match ch_val {
+            '<' => depth += 1,
+            '>' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_idx = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close_pos = close_idx?;
+    let type_arg = after_prefix[1..close_pos].trim();
+    let method_part = after_prefix[close_pos + 1..].strip_prefix("::")?;
+    Some((type_arg, method_part))
+}
+
+fn classify_atomic_type_arg(type_arg: &str) -> Option<SyncAtomicKind> {
+    match type_arg {
+        "int8" => Some(SyncAtomicKind::Int8),
+        "uint8" => Some(SyncAtomicKind::UInt8),
+        "bool" => Some(SyncAtomicKind::Bool),
+        "int16" => Some(SyncAtomicKind::Int16),
+        "uint16" => Some(SyncAtomicKind::UInt16),
+        "int32" => Some(SyncAtomicKind::Int32),
+        "uint32" => Some(SyncAtomicKind::UInt32),
+        "int64" => Some(SyncAtomicKind::Int64),
+        "uint64" => Some(SyncAtomicKind::UInt64),
+        "float32" => Some(SyncAtomicKind::Float32),
+        "float64" => Some(SyncAtomicKind::Float64),
+        "char" => None,
+        _ => Some(SyncAtomicKind::Ref),
+    }
+}
+
+fn decode_loaded_atomic_to_reg(
+    builder: &mut FunctionBuilder<'_>,
+    kind: SyncAtomicKind,
+    raw_loaded: ClifVal,
+) -> (RegType, ClifVal) {
+    match kind {
+        SyncAtomicKind::Int8 => (RegType::I32, builder.ins().sextend(types::I32, raw_loaded)),
+        SyncAtomicKind::UInt8 => (RegType::I32, builder.ins().uextend(types::I32, raw_loaded)),
+        SyncAtomicKind::Bool => {
+            let zero_i8 = builder.ins().iconst(types::I8, 0);
+            let nonzero = builder.ins().icmp(IntCC::NotEqual, raw_loaded, zero_i8);
+            (RegType::I32, builder.ins().uextend(types::I32, nonzero))
+        }
+        SyncAtomicKind::Int16 => (RegType::I32, builder.ins().sextend(types::I32, raw_loaded)),
+        SyncAtomicKind::UInt16 => (RegType::I32, builder.ins().uextend(types::I32, raw_loaded)),
+        SyncAtomicKind::Int32 | SyncAtomicKind::UInt32 => (RegType::I32, raw_loaded),
+        SyncAtomicKind::Int64 | SyncAtomicKind::UInt64 => (RegType::I64, raw_loaded),
+        SyncAtomicKind::Float32 => {
+            let f32_val = builder
+                .ins()
+                .bitcast(types::F32, MemFlagsData::new(), raw_loaded);
+            (RegType::F64, builder.ins().fpromote(types::F64, f32_val))
+        }
+        SyncAtomicKind::Float64 => (
+            RegType::F64,
+            builder
+                .ins()
+                .bitcast(types::F64, MemFlagsData::new(), raw_loaded),
+        ),
+        SyncAtomicKind::Ref => (RegType::Ref, raw_loaded),
+    }
+}
+
+fn encode_reg_for_atomic(
+    builder: &mut FunctionBuilder<'_>,
+    kind: SyncAtomicKind,
+    arg_reg: u16,
+    arg_ty: RegType,
+    vars: &VarTable,
+) -> ClifVal {
+    let raw_val = builder.use_var(vars.get(arg_reg, arg_ty));
+    match kind {
+        SyncAtomicKind::Int8 | SyncAtomicKind::UInt8 | SyncAtomicKind::Bool => {
+            builder.ins().ireduce(types::I8, raw_val)
+        }
+        SyncAtomicKind::Int16 | SyncAtomicKind::UInt16 => {
+            builder.ins().ireduce(types::I16, raw_val)
+        }
+        SyncAtomicKind::Int32 | SyncAtomicKind::UInt32 => {
+            if arg_ty == RegType::I64 {
+                builder.ins().ireduce(types::I32, raw_val)
+            } else {
+                raw_val
+            }
+        }
+        SyncAtomicKind::Int64 | SyncAtomicKind::UInt64 => {
+            if arg_ty == RegType::I32 {
+                builder.ins().sextend(types::I64, raw_val)
+            } else {
+                raw_val
+            }
+        }
+        SyncAtomicKind::Float32 => {
+            let f32_val = builder.ins().fdemote(types::F32, raw_val);
+            builder
+                .ins()
+                .bitcast(types::I32, MemFlagsData::new(), f32_val)
+        }
+        SyncAtomicKind::Float64 => builder
+            .ins()
+            .bitcast(types::I64, MemFlagsData::new(), raw_val),
+        SyncAtomicKind::Ref => raw_val,
+    }
+}
+
+fn atomic_clif_type(kind: SyncAtomicKind) -> types::Type {
+    match kind {
+        SyncAtomicKind::Int8 | SyncAtomicKind::UInt8 | SyncAtomicKind::Bool => types::I8,
+        SyncAtomicKind::Int16 | SyncAtomicKind::UInt16 => types::I16,
+        SyncAtomicKind::Int32 | SyncAtomicKind::UInt32 | SyncAtomicKind::Float32 => types::I32,
+        SyncAtomicKind::Int64
+        | SyncAtomicKind::UInt64
+        | SyncAtomicKind::Float64
+        | SyncAtomicKind::Ref => types::I64,
+    }
+}
+
+fn emit_spin_lock_acquire(
+    builder: &mut FunctionBuilder<'_>,
+    lock_ptr: ClifVal,
+    after_block: Block,
+) {
+    let spin_block = builder.create_block();
+    builder.ins().jump(spin_block, &[]);
+    builder.switch_to_block(spin_block);
+    let zero_i32 = builder.ins().iconst(types::I32, 0);
+    let one_i32 = builder.ins().iconst(types::I32, 1);
+    let prev = builder
+        .ins()
+        .atomic_cas(MemFlagsData::trusted(), lock_ptr, zero_i32, one_i32);
+    let acquired = builder.ins().icmp(IntCC::Equal, prev, zero_i32);
+    builder
+        .ins()
+        .brif(acquired, after_block, &[], spin_block, &[]);
+    builder.seal_block(spin_block);
+    builder.switch_to_block(after_block);
+    builder.seal_block(after_block);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_emit_sync_call_symbol(
+    builder: &mut FunctionBuilder<'_>,
+    opt_state: &mut BlockOptState,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    sym_name: &str,
+    binary_id: u32,
+    sym_idx: u32,
+    arg_base: usize,
+    arg_count: usize,
+    call_dst: usize,
+    is_dst_used: bool,
+    vars: &VarTable,
+    inst_ty: InstTypeInfo,
+    rt_trap_null_ref: cranelift_codegen::ir::FuncRef,
+    rt_inc_ref: cranelift_codegen::ir::FuncRef,
+    rt_dec_ref: cranelift_codegen::ir::FuncRef,
+    rt_call_symbol_slow_ref: cranelift_codegen::ir::FuncRef,
+) -> bool {
+    if let Some((type_arg, method_name)) = parse_sync_symbol(sym_name, "Atomic") {
+        let Some(kind) = classify_atomic_type_arg(type_arg) else {
+            return false;
+        };
+        if arg_count == 0 {
+            return false;
+        }
+        let obj_reg = arg_base as u16;
+        let obj_val = builder.use_var(vars.get(obj_reg, RegType::Ref));
+        opt_state.ensure_non_null(builder, ctx_ptr, obj_reg, obj_val, rt_trap_null_ref);
+        let heap_base = opt_state.get_heap_base(builder, ctx_ptr, ptr_ty);
+        let obj_ext = builder.ins().uextend(ptr_ty, obj_val);
+        let obj_ptr = builder.ins().iadd(heap_base, obj_ext);
+        let lock_ptr = builder.ins().iadd_imm_s(obj_ptr, 8);
+        let val_ptr = builder.ins().iadd_imm_s(obj_ptr, 16);
+
+        if matches!(kind, SyncAtomicKind::Ref) {
+            match method_name {
+                "native_load" if arg_count == 1 => {
+                    let locked_blk = builder.create_block();
+                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    let raw_i64 =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::trusted(), val_ptr, 0);
+                    let child_addr = builder.ins().ireduce(types::I32, raw_i64);
+                    builder.ins().call(rt_inc_ref, &[ctx_ptr, child_addr]);
+                    let zero_i32 = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .atomic_store(MemFlagsData::trusted(), zero_i32, lock_ptr);
+                    if is_dst_used {
+                        builder.def_var(vars.get(call_dst as u16, RegType::Ref), child_addr);
+                    }
+                    opt_state.invalidate_heap();
+                    return true;
+                }
+                "native_store" if arg_count == 2 => {
+                    let desired_ty = inst_ty.call_args[1].unwrap_or(RegType::Ref);
+                    let desired_addr = builder.use_var(vars.get((arg_base + 1) as u16, desired_ty));
+                    builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
+                    let locked_blk = builder.create_block();
+                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
+                    let old_i64 = builder.ins().atomic_rmw(
+                        types::I64,
+                        MemFlagsData::trusted(),
+                        AtomicRmwOp::Xchg,
+                        val_ptr,
+                        desired_i64,
+                    );
+                    let zero_i32 = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .atomic_store(MemFlagsData::trusted(), zero_i32, lock_ptr);
+                    let old_addr = builder.ins().ireduce(types::I32, old_i64);
+                    builder.ins().call(rt_dec_ref, &[ctx_ptr, old_addr]);
+                    opt_state.invalidate_heap();
+                    return true;
+                }
+                "native_exchange" if arg_count == 2 => {
+                    let desired_ty = inst_ty.call_args[1].unwrap_or(RegType::Ref);
+                    let desired_addr = builder.use_var(vars.get((arg_base + 1) as u16, desired_ty));
+                    builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
+                    let locked_blk = builder.create_block();
+                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
+                    let old_i64 = builder.ins().atomic_rmw(
+                        types::I64,
+                        MemFlagsData::trusted(),
+                        AtomicRmwOp::Xchg,
+                        val_ptr,
+                        desired_i64,
+                    );
+                    let zero_i32 = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .atomic_store(MemFlagsData::trusted(), zero_i32, lock_ptr);
+                    let old_addr = builder.ins().ireduce(types::I32, old_i64);
+                    if is_dst_used {
+                        builder.def_var(vars.get(call_dst as u16, RegType::Ref), old_addr);
+                    } else {
+                        builder.ins().call(rt_dec_ref, &[ctx_ptr, old_addr]);
+                    }
+                    opt_state.invalidate_heap();
+                    return true;
+                }
+                "native_compare_exchange" if arg_count == 3 => {
+                    let exp_ty = inst_ty.call_args[1].unwrap_or(RegType::Ref);
+                    let des_ty = inst_ty.call_args[2].unwrap_or(RegType::Ref);
+                    let expected_addr = builder.use_var(vars.get((arg_base + 1) as u16, exp_ty));
+                    let desired_addr = builder.use_var(vars.get((arg_base + 2) as u16, des_ty));
+
+                    let locked_blk = builder.create_block();
+                    let match_blk = builder.create_block();
+                    let miss_blk = builder.create_block();
+                    let merge_blk = builder.create_block();
+                    merge_blk_add_param(builder, merge_blk, types::I32);
+
+                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    let cur_i64 =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::trusted(), val_ptr, 0);
+                    let cur_addr = builder.ins().ireduce(types::I32, cur_i64);
+                    let is_eq = builder.ins().icmp(IntCC::Equal, cur_addr, expected_addr);
+                    builder.ins().brif(is_eq, match_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(match_blk);
+                    builder.seal_block(match_blk);
+                    builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
+                    let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::trusted(), desired_i64, val_ptr, 0);
+                    let zero_match = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .atomic_store(MemFlagsData::trusted(), zero_match, lock_ptr);
+                    builder.ins().call(rt_dec_ref, &[ctx_ptr, cur_addr]);
+                    let one_bool = builder.ins().iconst(types::I32, 1);
+                    builder.ins().jump(merge_blk, &[BlockArg::Value(one_bool)]);
+
+                    builder.switch_to_block(miss_blk);
+                    builder.seal_block(miss_blk);
+                    let zero_miss = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .atomic_store(MemFlagsData::trusted(), zero_miss, lock_ptr);
+                    let zero_bool = builder.ins().iconst(types::I32, 0);
+                    builder.ins().jump(merge_blk, &[BlockArg::Value(zero_bool)]);
+
+                    builder.switch_to_block(merge_blk);
+                    builder.seal_block(merge_blk);
+                    if is_dst_used {
+                        let swapped = builder.block_params(merge_blk)[0];
+                        builder.def_var(vars.get(call_dst as u16, RegType::I32), swapped);
+                    }
+                    opt_state.invalidate_heap();
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+
+        // Primitive Atomic<T> fast paths.
+        let clif_ty = atomic_clif_type(kind);
+        match method_name {
+            "native_load" if arg_count == 1 => {
+                let loaded = builder
+                    .ins()
+                    .atomic_load(clif_ty, MemFlagsData::trusted(), val_ptr);
+                let (dst_ty, dst_val) = decode_loaded_atomic_to_reg(builder, kind, loaded);
+                if is_dst_used {
+                    builder.def_var(vars.get(call_dst as u16, dst_ty), dst_val);
+                }
+                opt_state.invalidate_heap();
+                return true;
+            }
+            "native_store" if arg_count == 2 => {
+                let arg_ty = inst_ty.call_args[1].unwrap_or(RegType::I64);
+                let raw_store =
+                    encode_reg_for_atomic(builder, kind, (arg_base + 1) as u16, arg_ty, vars);
+                builder
+                    .ins()
+                    .atomic_store(MemFlagsData::trusted(), raw_store, val_ptr);
+                opt_state.invalidate_heap();
+                return true;
+            }
+            "native_exchange" if arg_count == 2 => {
+                let arg_ty = inst_ty.call_args[1].unwrap_or(RegType::I64);
+                let raw_store =
+                    encode_reg_for_atomic(builder, kind, (arg_base + 1) as u16, arg_ty, vars);
+                let prev = builder.ins().atomic_rmw(
+                    clif_ty,
+                    MemFlagsData::trusted(),
+                    AtomicRmwOp::Xchg,
+                    val_ptr,
+                    raw_store,
+                );
+                let (dst_ty, dst_val) = decode_loaded_atomic_to_reg(builder, kind, prev);
+                if is_dst_used {
+                    builder.def_var(vars.get(call_dst as u16, dst_ty), dst_val);
+                }
+                opt_state.invalidate_heap();
+                return true;
+            }
+            "native_compare_exchange" if arg_count == 3 => {
+                let exp_ty = inst_ty.call_args[1].unwrap_or(RegType::I64);
+                let des_ty = inst_ty.call_args[2].unwrap_or(RegType::I64);
+                let exp_bits =
+                    encode_reg_for_atomic(builder, kind, (arg_base + 1) as u16, exp_ty, vars);
+                let des_bits =
+                    encode_reg_for_atomic(builder, kind, (arg_base + 2) as u16, des_ty, vars);
+                let prev =
+                    builder
+                        .ins()
+                        .atomic_cas(MemFlagsData::trusted(), val_ptr, exp_bits, des_bits);
+                if is_dst_used {
+                    let swapped = builder.ins().icmp(IntCC::Equal, prev, exp_bits);
+                    let swapped_i32 = builder.ins().uextend(types::I32, swapped);
+                    builder.def_var(vars.get(call_dst as u16, RegType::I32), swapped_i32);
+                }
+                opt_state.invalidate_heap();
+                return true;
+            }
+            "native_fetch_add" | "native_fetch_sub" | "native_fetch_and" | "native_fetch_or"
+            | "native_fetch_xor"
+                if arg_count == 2
+                    && !matches!(
+                        kind,
+                        SyncAtomicKind::Float32 | SyncAtomicKind::Float64 | SyncAtomicKind::Bool
+                    ) =>
+            {
+                let rmw_op = match method_name {
+                    "native_fetch_add" => AtomicRmwOp::Add,
+                    "native_fetch_sub" => AtomicRmwOp::Sub,
+                    "native_fetch_and" => AtomicRmwOp::And,
+                    "native_fetch_or" => AtomicRmwOp::Or,
+                    _ => AtomicRmwOp::Xor,
+                };
+                let arg_ty = inst_ty.call_args[1].unwrap_or(RegType::I64);
+                let rhs = encode_reg_for_atomic(builder, kind, (arg_base + 1) as u16, arg_ty, vars);
+                let prev = builder.ins().atomic_rmw(
+                    clif_ty,
+                    MemFlagsData::trusted(),
+                    rmw_op,
+                    val_ptr,
+                    rhs,
+                );
+                let (dst_ty, dst_val) = decode_loaded_atomic_to_reg(builder, kind, prev);
+                if is_dst_used {
+                    builder.def_var(vars.get(call_dst as u16, dst_ty), dst_val);
+                }
+                opt_state.invalidate_heap();
+                return true;
+            }
+            _ => return false,
+        }
+    }
+
+    let mutex_parsed = parse_sync_symbol(sym_name, "Mutex")
+        .or_else(|| parse_sync_symbol(sym_name, "WriteLock"))
+        .or_else(|| parse_sync_symbol(sym_name, "ReadLock"));
+    if let Some((_type_arg, method_name)) = mutex_parsed {
+        if arg_count == 0 {
+            return false;
+        }
+        let mutex_reg = arg_base as u16;
+        let mutex_val = builder.use_var(vars.get(mutex_reg, RegType::Ref));
+        opt_state.ensure_non_null(builder, ctx_ptr, mutex_reg, mutex_val, rt_trap_null_ref);
+        let heap_base = opt_state.get_heap_base(builder, ctx_ptr, ptr_ty);
+        let mutex_ext = builder.ins().uextend(ptr_ty, mutex_val);
+        let mutex_ptr = builder.ins().iadd(heap_base, mutex_ext);
+        let state_ptr = builder.ins().iadd_imm_s(mutex_ptr, 8);
+        let owner_ptr = builder.ins().iadd_imm_s(mutex_ptr, 16);
+        let tid_off = std::mem::offset_of!(crate::vm::jit::JitContext, current_thread_id) as i32;
+
+        match method_name {
+            "native_write_lock" if arg_count == 1 => {
+                let fast_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let done_blk = builder.create_block();
+
+                let zero_i32 = builder.ins().iconst(types::I32, 0);
+                let writer_bit = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(0x8000_0000u32 as i32));
+                let prev = builder.ins().atomic_cas(
+                    MemFlagsData::trusted(),
+                    state_ptr,
+                    zero_i32,
+                    writer_bit,
+                );
+                let ok = builder.ins().icmp(IntCC::Equal, prev, zero_i32);
+                builder.ins().brif(ok, fast_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(fast_blk);
+                builder.seal_block(fast_blk);
+                let tid = builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), ctx_ptr, tid_off);
+                builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), tid, owner_ptr, 0);
+                builder.ins().jump(done_blk, &[]);
+
+                builder.switch_to_block(slow_blk);
+                builder.seal_block(slow_blk);
+                emit_slow_call_dispatch(
+                    builder,
+                    rt_call_symbol_slow_ref,
+                    ctx_ptr,
+                    ptr_ty,
+                    Some(binary_id),
+                    sym_idx,
+                    arg_base,
+                    arg_count,
+                    call_dst,
+                    is_dst_used,
+                    false,
+                    vars,
+                    inst_ty,
+                );
+                builder.ins().jump(done_blk, &[]);
+
+                builder.switch_to_block(done_blk);
+                builder.seal_block(done_blk);
+                opt_state.invalidate_heap();
+                return true;
+            }
+            "native_read_lock" if arg_count == 1 => {
+                let try_cas_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let done_blk = builder.create_block();
+
+                let cur = builder
+                    .ins()
+                    .atomic_load(types::I32, MemFlagsData::trusted(), state_ptr);
+                let mask_val = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(0xE000_0000u32 as i32));
+                let masked = builder.ins().band(cur, mask_val);
+                let zero_i32 = builder.ins().iconst(types::I32, 0);
+                let uncontended = builder.ins().icmp(IntCC::Equal, masked, zero_i32);
+                builder
+                    .ins()
+                    .brif(uncontended, try_cas_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(try_cas_blk);
+                builder.seal_block(try_cas_blk);
+                let next = builder.ins().iadd_imm_s(cur, 1);
+                let prev = builder
+                    .ins()
+                    .atomic_cas(MemFlagsData::trusted(), state_ptr, cur, next);
+                let ok = builder.ins().icmp(IntCC::Equal, prev, cur);
+                builder.ins().brif(ok, done_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(slow_blk);
+                builder.seal_block(slow_blk);
+                emit_slow_call_dispatch(
+                    builder,
+                    rt_call_symbol_slow_ref,
+                    ctx_ptr,
+                    ptr_ty,
+                    Some(binary_id),
+                    sym_idx,
+                    arg_base,
+                    arg_count,
+                    call_dst,
+                    is_dst_used,
+                    false,
+                    vars,
+                    inst_ty,
+                );
+                builder.ins().jump(done_blk, &[]);
+
+                builder.switch_to_block(done_blk);
+                builder.seal_block(done_blk);
+                opt_state.invalidate_heap();
+                return true;
+            }
+            "native_write_unlock" if arg_count == 2 => {
+                let try_cas_blk = builder.create_block();
+                let restore_owner_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let done_blk = builder.create_block();
+
+                let owner = builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), owner_ptr, 0);
+                let tid = builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), ctx_ptr, tid_off);
+                let is_owner = builder.ins().icmp(IntCC::Equal, owner, tid);
+                builder
+                    .ins()
+                    .brif(is_owner, try_cas_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(try_cas_blk);
+                builder.seal_block(try_cas_blk);
+                let zero_i64 = builder.ins().iconst(types::I64, 0);
+                builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), zero_i64, owner_ptr, 0);
+                let writer_bit = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(0x8000_0000u32 as i32));
+                let zero_i32 = builder.ins().iconst(types::I32, 0);
+                let prev = builder.ins().atomic_cas(
+                    MemFlagsData::trusted(),
+                    state_ptr,
+                    writer_bit,
+                    zero_i32,
+                );
+                let ok = builder.ins().icmp(IntCC::Equal, prev, writer_bit);
+                builder
+                    .ins()
+                    .brif(ok, done_blk, &[], restore_owner_blk, &[]);
+
+                builder.switch_to_block(restore_owner_blk);
+                builder.seal_block(restore_owner_blk);
+                builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), tid, owner_ptr, 0);
+                builder.ins().jump(slow_blk, &[]);
+
+                builder.switch_to_block(slow_blk);
+                builder.seal_block(slow_blk);
+                emit_slow_call_dispatch(
+                    builder,
+                    rt_call_symbol_slow_ref,
+                    ctx_ptr,
+                    ptr_ty,
+                    Some(binary_id),
+                    sym_idx,
+                    arg_base,
+                    arg_count,
+                    call_dst,
+                    is_dst_used,
+                    false,
+                    vars,
+                    inst_ty,
+                );
+                builder.ins().jump(done_blk, &[]);
+
+                builder.switch_to_block(done_blk);
+                builder.seal_block(done_blk);
+                opt_state.invalidate_heap();
+                return true;
+            }
+            "native_read_unlock" if arg_count == 1 => {
+                let try_cas_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let done_blk = builder.create_block();
+
+                let cur = builder
+                    .ins()
+                    .atomic_load(types::I32, MemFlagsData::trusted(), state_ptr);
+                let waiter_mask = builder.ins().iconst(types::I32, 0x4000_0000);
+                let has_waiter = builder.ins().band(cur, waiter_mask);
+                let zero_i32 = builder.ins().iconst(types::I32, 0);
+                let no_waiter = builder.ins().icmp(IntCC::Equal, has_waiter, zero_i32);
+                let reader_mask = builder.ins().iconst(types::I32, 0x1FFF_FFFF);
+                let readers = builder.ins().band(cur, reader_mask);
+                let has_readers = builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThan, readers, zero_i32);
+                let fast_ok = builder.ins().band(no_waiter, has_readers);
+                builder.ins().brif(fast_ok, try_cas_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(try_cas_blk);
+                builder.seal_block(try_cas_blk);
+                let next = builder.ins().iadd_imm_s(cur, -1);
+                let prev = builder
+                    .ins()
+                    .atomic_cas(MemFlagsData::trusted(), state_ptr, cur, next);
+                let ok = builder.ins().icmp(IntCC::Equal, prev, cur);
+                builder.ins().brif(ok, done_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(slow_blk);
+                builder.seal_block(slow_blk);
+                emit_slow_call_dispatch(
+                    builder,
+                    rt_call_symbol_slow_ref,
+                    ctx_ptr,
+                    ptr_ty,
+                    Some(binary_id),
+                    sym_idx,
+                    arg_base,
+                    arg_count,
+                    call_dst,
+                    is_dst_used,
+                    false,
+                    vars,
+                    inst_ty,
+                );
+                builder.ins().jump(done_blk, &[]);
+
+                builder.switch_to_block(done_blk);
+                builder.seal_block(done_blk);
+                opt_state.invalidate_heap();
+                return true;
+            }
+            _ => return false,
+        }
+    }
+
+    false
+}
+
+fn merge_blk_add_param(builder: &mut FunctionBuilder<'_>, block: Block, ty: types::Type) {
+    builder.append_block_param(block, ty);
+}
+
+fn encode_ref_addr_to_tagged_i64(builder: &mut FunctionBuilder<'_>, addr_i32: ClifVal) -> ClifVal {
+    let zero_i32 = builder.ins().iconst(types::I32, 0);
+    let is_nonzero = builder.ins().icmp(IntCC::NotEqual, addr_i32, zero_i32);
+    let addr_ext = builder.ins().uextend(types::I64, addr_i32);
+    let tag_ref = builder
+        .ins()
+        .iconst(types::I64, crate::value::Value::TAG_REF as i64);
+    let tagged_ref = builder.ins().bor(addr_ext, tag_ref);
+    let tagged_null = builder
+        .ins()
+        .iconst(types::I64, crate::value::Value::TAG_NULL as i64);
+    builder.ins().select(is_nonzero, tagged_ref, tagged_null)
 }
 
 #[cfg(test)]
