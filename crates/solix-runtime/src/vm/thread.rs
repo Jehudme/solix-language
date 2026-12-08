@@ -958,6 +958,17 @@ impl ThreadManager {
                 .stw_lock
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while *stw_guard {
+                self.stw_paused_count.fetch_add(1, Ordering::AcqRel);
+                self.stw_condvar.notify_all();
+                while *stw_guard {
+                    stw_guard = self
+                        .stw_condvar
+                        .wait(stw_guard)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                self.stw_paused_count.fetch_sub(1, Ordering::AcqRel);
+            }
             *stw_guard = true;
         }
         let handles: Vec<Arc<VmThreadHandle>> = self
@@ -969,22 +980,22 @@ impl ThreadManager {
             .collect();
         let mut expected_waiters = 0usize;
         for handle in &handles {
-            if handle.thread_id != collector_thread_id
-                && handle.is_alive()
-                && !handle.in_native_call.load(Ordering::Acquire)
-                && !matches!(
-                    handle.get_state(),
-                    ThreadState::Sleeping | ThreadState::Waiting
-                )
-            {
+            if handle.thread_id != collector_thread_id && handle.is_alive() {
                 handle
                     .safepoint_flags
                     .fetch_or(BIT_STW_PAUSE, Ordering::Release);
-                expected_waiters += 1;
+                if !handle.in_native_call.load(Ordering::Acquire)
+                    && !matches!(
+                        handle.get_state(),
+                        ThreadState::Sleeping | ThreadState::Waiting
+                    )
+                {
+                    expected_waiters += 1;
+                }
             }
         }
         if expected_waiters > 0 {
-            let deadline = Instant::now() + Duration::from_millis(50);
+            let deadline = Instant::now() + Duration::from_millis(250);
             let mut guard = self
                 .stw_lock
                 .lock()
