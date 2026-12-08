@@ -87,6 +87,7 @@ pub struct JitContext {
     pub jit_alloc_bytes: usize,
     pub has_trap: u8,
     pub cycle_collector_enabled: u8,
+    pub current_thread_id: u64,
     pub(crate) pending_trap: Option<VmTrap>,
 }
 
@@ -106,6 +107,7 @@ impl JitContext {
             jit_alloc_bytes: 0,
             has_trap: 0,
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
+            current_thread_id: vm.thread_handle.thread_id,
             pending_trap: None,
         };
         ctx.refresh_heap(vm);
