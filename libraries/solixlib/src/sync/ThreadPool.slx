@@ -1,0 +1,193 @@
+package solix.sync;
+
+import solix.collections.Queue;
+import solix.core.ArgumentNullException;
+import solix.core.IllegalArgumentException;
+import solix.core.InvalidOperationException;
+
+class PoolTask {
+    public void(*)() callback;
+
+    public PoolTask(void(*)() callback) {
+        this.callback = callback;
+    }
+}
+
+class ThreadPoolState {
+    public Queue<PoolTask> tasks;
+    public bool shutdown_requested;
+    public bool stop_immediately;
+    public int32 active_workers;
+
+    public ThreadPoolState(int32 worker_count) {
+        this.tasks = new Queue<PoolTask>();
+        this.shutdown_requested = false;
+        this.stop_immediately = false;
+        this.active_workers = worker_count;
+    }
+}
+
+public class ThreadPool {
+    private Mutex<ThreadPoolState> pool_lock;
+    private ConditionVariable work_available;
+    private ConditionVariable all_terminated;
+    private Thread[] workers;
+
+    public ThreadPool() {
+        int32 cores = Thread::hardware_concurrency();
+        if (cores <= 0) {
+            cores = 2;
+        }
+        this.init_pool(cores);
+    }
+
+    public ThreadPool(int32 num_workers) {
+        if (num_workers <= 0) {
+            throw new IllegalArgumentException("ThreadPool worker count must be positive.", "num_workers");
+        }
+        this.init_pool(num_workers);
+    }
+
+    private void init_pool(int32 num_workers) {
+        this.pool_lock = new Mutex<ThreadPoolState>(new ThreadPoolState(num_workers));
+        this.work_available = new ConditionVariable();
+        this.all_terminated = new ConditionVariable();
+        this.workers = new Thread[num_workers];
+        int32 idx = 0;
+        while (idx < num_workers) {
+            ThreadPool pool_ref = this;
+            Thread worker_thread = new Thread("solix-pool-" + idx, () => {
+                pool_ref.worker_loop();
+            });
+            this.workers[idx] = worker_thread;
+            worker_thread.start();
+            idx = idx + 1;
+        }
+    }
+
+    private void worker_loop() {
+        while (true) {
+            PoolTask next_task = null;
+            WriteLock<ThreadPoolState> guard = this.pool_lock.write_lock();
+            ThreadPoolState st = guard.get();
+            while (st.tasks.is_empty() && !st.shutdown_requested && !st.stop_immediately) {
+                try {
+                    this.work_available.wait(guard);
+                } catch (ThreadInterruptedException ex) {
+                    st.stop_immediately = true;
+                    break;
+                }
+                st = guard.get();
+            }
+            if (st.stop_immediately || (st.shutdown_requested && st.tasks.is_empty())) {
+                st.active_workers = st.active_workers - 1;
+                if (st.active_workers <= 0) {
+                    this.all_terminated.notify_all();
+                }
+                guard.unlock();
+                return;
+            }
+            next_task = st.tasks.dequeue();
+            guard.unlock();
+
+            if (next_task != null && next_task.callback != null) {
+                try {
+                    void(*)() fn_ref = next_task.callback;
+                    fn_ref();
+                } catch (ThreadInterruptedException ex) {
+                    WriteLock<ThreadPoolState> stop_guard = this.pool_lock.write_lock();
+                    ThreadPoolState stop_st = stop_guard.get();
+                    stop_st.stop_immediately = true;
+                    stop_st.active_workers = stop_st.active_workers - 1;
+                    if (stop_st.active_workers <= 0) {
+                        this.all_terminated.notify_all();
+                    }
+                    stop_guard.unlock();
+                    return;
+                } catch (RuntimeException ex) {
+                    // Isolate task-level runtime exceptions so the worker survives.
+                }
+            }
+        }
+    }
+
+    public void submit(void(*)() task) {
+        if (task == null) {
+            throw new ArgumentNullException("task");
+        }
+        WriteLock<ThreadPoolState> guard = this.pool_lock.write_lock();
+        ThreadPoolState st = guard.get();
+        if (st.shutdown_requested || st.stop_immediately) {
+            guard.unlock();
+            throw new InvalidOperationException("Cannot submit task to a shut-down ThreadPool.");
+        }
+        st.tasks.enqueue(new PoolTask(task));
+        this.work_available.notify_one();
+        guard.unlock();
+    }
+
+    public void shutdown() {
+        WriteLock<ThreadPoolState> guard = this.pool_lock.write_lock();
+        ThreadPoolState st = guard.get();
+        if (!st.shutdown_requested) {
+            st.shutdown_requested = true;
+            this.work_available.notify_all();
+        }
+        guard.unlock();
+    }
+
+    public void shutdown_now() {
+        WriteLock<ThreadPoolState> guard = this.pool_lock.write_lock();
+        ThreadPoolState st = guard.get();
+        st.shutdown_requested = true;
+        st.stop_immediately = true;
+        st.tasks.clear();
+        this.work_available.notify_all();
+        guard.unlock();
+
+        int32 idx = 0;
+        while (idx < this.workers.length) {
+            this.workers[idx].request_stop();
+            idx = idx + 1;
+        }
+    }
+
+    public void await_termination() {
+        int32 idx = 0;
+        while (idx < this.workers.length) {
+            this.workers[idx].join();
+            idx = idx + 1;
+        }
+    }
+
+    public bool await_termination(int64 timeout_ms) {
+        WriteLock<ThreadPoolState> guard = this.pool_lock.write_lock();
+        ThreadPoolState st = guard.get();
+        while (st.active_workers > 0) {
+            bool signaled = this.all_terminated.wait_for(guard, timeout_ms);
+            st = guard.get();
+            if (!signaled && st.active_workers > 0) {
+                guard.unlock();
+                return false;
+            }
+        }
+        guard.unlock();
+        this.await_termination();
+        return true;
+    }
+
+    public bool is_shutdown() {
+        ReadLock<ThreadPoolState> guard = this.pool_lock.read_lock();
+        bool result = guard.get().shutdown_requested;
+        guard.unlock();
+        return result;
+    }
+
+    public bool is_terminated() {
+        ReadLock<ThreadPoolState> guard = this.pool_lock.read_lock();
+        ThreadPoolState st = guard.get();
+        bool result = (st.shutdown_requested || st.stop_immediately) && st.active_workers <= 0;
+        guard.unlock();
+        return result;
+    }
+}

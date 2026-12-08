@@ -1,0 +1,114 @@
+package solix.sync;
+
+import solix.collections.Queue;
+import solix.core.IllegalArgumentException;
+import solix.core.InvalidOperationException;
+import solix.core.Optional;
+
+public class Channel<T> {
+    private Queue<T> buffer;
+    private int32 capacity;
+    private Mutex<bool> closed_lock;
+    private ConditionVariable not_empty;
+    private ConditionVariable not_full;
+
+    public Channel() {
+        this.buffer = new Queue<T>();
+        this.capacity = 0;
+        this.closed_lock = new Mutex<bool>(false);
+        this.not_empty = new ConditionVariable();
+        this.not_full = new ConditionVariable();
+    }
+
+    public Channel(int32 capacity) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("Channel capacity must be positive.", "capacity");
+        }
+        this.buffer = new Queue<T>();
+        this.capacity = capacity;
+        this.closed_lock = new Mutex<bool>(false);
+        this.not_empty = new ConditionVariable();
+        this.not_full = new ConditionVariable();
+    }
+
+    public void send(T item) {
+        WriteLock<bool> guard = this.closed_lock.write_lock();
+        while (!guard.get() && this.capacity > 0 && this.buffer.size() >= this.capacity) {
+            this.not_full.wait(guard);
+        }
+        if (guard.get()) {
+            guard.unlock();
+            throw new InvalidOperationException("Cannot send on a closed Channel.");
+        }
+        this.buffer.enqueue(item);
+        this.not_empty.notify_one();
+        guard.unlock();
+    }
+
+    public bool try_send(T item) {
+        WriteLock<bool> guard = this.closed_lock.write_lock();
+        if (guard.get() || (this.capacity > 0 && this.buffer.size() >= this.capacity)) {
+            guard.unlock();
+            return false;
+        }
+        this.buffer.enqueue(item);
+        this.not_empty.notify_one();
+        guard.unlock();
+        return true;
+    }
+
+    public Optional<T> recv() {
+        WriteLock<bool> guard = this.closed_lock.write_lock();
+        while (this.buffer.is_empty() && !guard.get()) {
+            this.not_empty.wait(guard);
+        }
+        if (this.buffer.is_empty()) {
+            guard.unlock();
+            return new Optional<T>();
+        }
+        T item = this.buffer.dequeue();
+        if (this.capacity > 0) {
+            this.not_full.notify_one();
+        }
+        guard.unlock();
+        return new Optional<T>(item);
+    }
+
+    public Optional<T> try_recv() {
+        WriteLock<bool> guard = this.closed_lock.write_lock();
+        if (this.buffer.is_empty()) {
+            guard.unlock();
+            return new Optional<T>();
+        }
+        T item = this.buffer.dequeue();
+        if (this.capacity > 0) {
+            this.not_full.notify_one();
+        }
+        guard.unlock();
+        return new Optional<T>(item);
+    }
+
+    public void close() {
+        WriteLock<bool> guard = this.closed_lock.write_lock();
+        if (!guard.get()) {
+            guard.set(true);
+            this.not_empty.notify_all();
+            this.not_full.notify_all();
+        }
+        guard.unlock();
+    }
+
+    public bool is_closed() {
+        ReadLock<bool> guard = this.closed_lock.read_lock();
+        bool result = guard.get();
+        guard.unlock();
+        return result;
+    }
+
+    public int32 size() {
+        ReadLock<bool> guard = this.closed_lock.read_lock();
+        int32 count = this.buffer.size();
+        guard.unlock();
+        return count;
+    }
+}

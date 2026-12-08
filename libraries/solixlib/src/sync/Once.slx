@@ -1,0 +1,33 @@
+package solix.sync;
+
+import solix.core.ArgumentNullException;
+
+public class Once {
+    private Atomic<bool> completed;
+    private Mutex<bool> init_lock;
+
+    public Once() {
+        this.completed = new Atomic<bool>(false);
+        this.init_lock = new Mutex<bool>(false);
+    }
+
+    public void call_once(void(*)() init_fn) {
+        if (init_fn == null) {
+            throw new ArgumentNullException("init_fn");
+        }
+        if (this.completed.load()) {
+            return;
+        }
+        WriteLock<bool> guard = this.init_lock.write_lock();
+        if (!guard.get()) {
+            init_fn();
+            guard.set(true);
+            this.completed.store(true);
+        }
+        guard.unlock();
+    }
+
+    public bool is_completed() {
+        return this.completed.load();
+    }
+}

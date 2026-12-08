@@ -1,0 +1,67 @@
+package solix.sync;
+
+import solix.core.ArgumentNullException;
+import solix.core.Optional;
+
+public class OnceLock<T> {
+    private Atomic<bool> ready_flag;
+    private Mutex<bool> init_lock;
+    private T value_slot;
+
+    public OnceLock() {
+        this.ready_flag = new Atomic<bool>(false);
+        this.init_lock = new Mutex<bool>(false);
+    }
+
+    public T get_or_init(T(*)() init_fn) {
+        if (init_fn == null) {
+            throw new ArgumentNullException("init_fn");
+        }
+        if (this.ready_flag.load()) {
+            ReadLock<bool> rguard = this.init_lock.read_lock();
+            T cached = this.value_slot;
+            rguard.unlock();
+            return cached;
+        }
+        WriteLock<bool> wguard = this.init_lock.write_lock();
+        if (!wguard.get()) {
+            this.value_slot = init_fn();
+            wguard.set(true);
+            this.ready_flag.store(true);
+        }
+        T result = this.value_slot;
+        wguard.unlock();
+        return result;
+    }
+
+    public Optional<T> get() {
+        if (!this.ready_flag.load()) {
+            return new Optional<T>();
+        }
+        ReadLock<bool> guard = this.init_lock.read_lock();
+        if (!guard.get()) {
+            guard.unlock();
+            return new Optional<T>();
+        }
+        T val = this.value_slot;
+        guard.unlock();
+        return new Optional<T>(val);
+    }
+
+    public bool set(T val) {
+        WriteLock<bool> guard = this.init_lock.write_lock();
+        if (guard.get()) {
+            guard.unlock();
+            return false;
+        }
+        this.value_slot = val;
+        guard.set(true);
+        this.ready_flag.store(true);
+        guard.unlock();
+        return true;
+    }
+
+    public bool is_initialized() {
+        return this.ready_flag.load();
+    }
+}

@@ -10,6 +10,7 @@ import solix.tests.TestCrypto;
 import solix.tests.TestJson;
 import solix.tests.TestNet;
 import solix.tests.TestCompress;
+import solix.tests.TestSync;
 import solix.io.Console;
 
 class TestRunner {
@@ -53,6 +54,10 @@ class TestRunner {
         result = TestCompress::run_all_tests();
         if (result != 0) {
             return 1000 + result;
+        }
+        result = TestSync::run_all_tests();
+        if (result != 0) {
+            return 1100 + result;
         }
         return 0;
     }

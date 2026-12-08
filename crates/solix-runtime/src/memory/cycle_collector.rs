@@ -71,11 +71,19 @@ pub fn get_outgoing_references(
             }
         }
         BlockTag::Tuple => {
-            let tuple_item_count = heap.read_u32(address).unwrap_or(0);
+            let max_items = header.size.saturating_sub(8) / 16;
+            let tuple_item_count = heap.read_u32(address).unwrap_or(0).min(max_items);
             for tuple_index in 0..tuple_item_count {
-                let tuple_slot_address = address + 8 + (tuple_index as usize * 16) as u32;
+                let Some(tuple_slot_address) =
+                    address.checked_add(8 + (tuple_index as usize * 16) as u32)
+                else {
+                    break;
+                };
+                let Some(payload_address) = tuple_slot_address.checked_add(8) else {
+                    break;
+                };
                 let raw_type_tag = heap.read_u64(tuple_slot_address).unwrap_or(0);
-                let raw_payload = heap.read_u64(tuple_slot_address + 8).unwrap_or(0);
+                let raw_payload = heap.read_u64(payload_address).unwrap_or(0);
                 let element_value = Value::from_tagged_parts(raw_type_tag, raw_payload);
                 if let Value::Ref(child_address) = element_value
                     && child_address > 0
@@ -85,7 +93,8 @@ pub fn get_outgoing_references(
             }
         }
         BlockTag::Closure => {
-            let captured_variable_count = heap.read_u32(address + 4).unwrap_or(0);
+            let max_caps = header.size.saturating_sub(8) / 16;
+            let captured_variable_count = heap.read_u32(address + 4).unwrap_or(0).min(max_caps);
             for capture_index in 0..captured_variable_count {
                 let capture_slot_address = address + 8 + (capture_index as usize * 16) as u32;
                 let raw_type_tag = heap.read_u64(capture_slot_address).unwrap_or(0);

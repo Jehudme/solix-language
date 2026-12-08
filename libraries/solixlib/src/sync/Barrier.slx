@@ -1,0 +1,49 @@
+package solix.sync;
+
+import solix.core.IllegalArgumentException;
+
+class BarrierState {
+    public int32 remaining;
+    public int32 generation;
+
+    public BarrierState(int32 party_count) {
+        this.remaining = party_count;
+        this.generation = 0;
+    }
+}
+
+public class Barrier {
+    private int32 party_count;
+    private Mutex<BarrierState> state_lock;
+    private ConditionVariable generation_cv;
+
+    public Barrier(int32 party_count) {
+        if (party_count <= 0) {
+            throw new IllegalArgumentException("Barrier party count must be positive.", "party_count");
+        }
+        this.party_count = party_count;
+        this.state_lock = new Mutex<BarrierState>(new BarrierState(party_count));
+        this.generation_cv = new ConditionVariable();
+    }
+
+    public int32 wait() {
+        WriteLock<BarrierState> guard = this.state_lock.write_lock();
+        BarrierState st = guard.get();
+        int32 local_gen = st.generation;
+        st.remaining = st.remaining - 1;
+        int32 arrival_index = st.remaining;
+        if (arrival_index == 0) {
+            st.generation = st.generation + 1;
+            st.remaining = this.party_count;
+            this.generation_cv.notify_all();
+            guard.unlock();
+            return 0;
+        }
+        while (local_gen == st.generation) {
+            this.generation_cv.wait(guard);
+            st = guard.get();
+        }
+        guard.unlock();
+        return arrival_index;
+    }
+}
