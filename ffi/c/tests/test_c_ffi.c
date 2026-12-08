@@ -220,6 +220,11 @@ static void mock_write_field_u64_by_offset(
     mock_write_field_u64(vm_ptr, obj_addr, byte_offset, raw_val);
 }
 
+static int32_t mock_is_stop_requested(void* vm_ptr) {
+    (void)vm_ptr;
+    return 0;
+}
+
 static SolixCValue native_sample_add(
     void* vm_context,
     const SolixCValue* arguments,
@@ -278,8 +283,8 @@ int main(void) {
     TEST_CHECK(SOLIX_ARRAY_TAG_CHAR == 12U);
     TEST_CHECK(SOLIX_ARRAY_TAG_REF == 13U);
 
-    /* 2. Verify SolixVmContext C-ABI layout size (27 pointers/u64 fields = 216 bytes on 64-bit) */
-    TEST_CHECK(sizeof(SolixVmContext) == sizeof(void*) * 27U);
+    /* 2. Verify SolixVmContext C-ABI layout size (28 pointers/u64 fields = 224 bytes on 64-bit) */
+    TEST_CHECK(sizeof(SolixVmContext) == sizeof(void*) * 28U);
 
     /* 3. Verify SolixVmContext helpers end-to-end */
     MockVmState state;
@@ -312,6 +317,7 @@ int main(void) {
         mock_write_field_u64_by_index,
         mock_read_field_u64_by_offset,
         mock_write_field_u64_by_offset,
+        mock_is_stop_requested,
     };
 
     const SolixVmContext* verified = solix_vm_context_from_ptr(&vm_ctx);

@@ -39,7 +39,7 @@ The single `build-and-publish-dev-release` job (`ubuntu-latest`) elevates `conte
 
 ## Job Execution, Artifacts & Telemetry Pipeline
 
-`build-and-publish-dev-release` checks out `dev` with `fetch-depth: 0` and `persist-credentials: true`, provisions Rust (`llvm-tools-preview`, `ci-linux` cache), Python, and `solix-bundled-dev-all` via [Composite Setup Action (`solix-setup`)](solix_setup.md), and restores SHA-256-verified `cargo-llvm-cov` v0.9.1.
+`build-and-publish-dev-release` checks out `dev` with `fetch-depth: 0` and `persist-credentials: true`, provisions Rust (`llvm-tools-preview`, `ci-linux` cache), Python, and `solix-bundled-dev-all` via [Composite Setup Action (`solix-setup`)](solix_setup.md), restores SHA-256-verified `cargo-llvm-cov` v0.9.1, and unconditionally installs `rust-src` plus `cross` so containerized native builds during workspace tests succeed even on a bundled-libs cache hit.
 
 | Stage | Key Commands / Tools | Outputs / Artifacts |
 | :--- | :--- | :--- |
