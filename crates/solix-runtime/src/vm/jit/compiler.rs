@@ -2235,6 +2235,9 @@ fn translate_function(
     let rt_dec_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_dec_ref, builder.func);
+    let rt_acquire_spin_lock_slow = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_acquire_spin_lock_slow, builder.func);
     let rt_call_slow_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_call_slow, builder.func);
@@ -4329,6 +4332,7 @@ fn translate_function(
                     rt_trap_null_ref,
                     rt_inc_ref,
                     rt_dec_ref,
+                    rt_acquire_spin_lock_slow,
                     rt_call_symbol_slow_ref,
                 ) {
                     let is_dst_used =
@@ -5250,11 +5254,10 @@ fn atomic_clif_type(kind: SyncAtomicKind) -> types::Type {
 fn emit_spin_lock_acquire(
     builder: &mut FunctionBuilder<'_>,
     lock_ptr: ClifVal,
+    rt_acquire_spin_lock_slow: cranelift_codegen::ir::FuncRef,
     after_block: Block,
 ) {
-    let spin_block = builder.create_block();
-    builder.ins().jump(spin_block, &[]);
-    builder.switch_to_block(spin_block);
+    let slow_block = builder.create_block();
     let zero_i32 = builder.ins().iconst(types::I32, 0);
     let one_i32 = builder.ins().iconst(types::I32, 1);
     let prev = builder
@@ -5263,8 +5266,13 @@ fn emit_spin_lock_acquire(
     let acquired = builder.ins().icmp(IntCC::Equal, prev, zero_i32);
     builder
         .ins()
-        .brif(acquired, after_block, &[], spin_block, &[]);
-    builder.seal_block(spin_block);
+        .brif(acquired, after_block, &[], slow_block, &[]);
+
+    builder.switch_to_block(slow_block);
+    builder.seal_block(slow_block);
+    builder.ins().call(rt_acquire_spin_lock_slow, &[lock_ptr]);
+    builder.ins().jump(after_block, &[]);
+
     builder.switch_to_block(after_block);
     builder.seal_block(after_block);
 }
@@ -5287,6 +5295,7 @@ fn try_emit_sync_call_symbol(
     rt_trap_null_ref: cranelift_codegen::ir::FuncRef,
     rt_inc_ref: cranelift_codegen::ir::FuncRef,
     rt_dec_ref: cranelift_codegen::ir::FuncRef,
+    rt_acquire_spin_lock_slow: cranelift_codegen::ir::FuncRef,
     rt_call_symbol_slow_ref: cranelift_codegen::ir::FuncRef,
 ) -> bool {
     if let Some((type_arg, method_name)) = parse_sync_symbol(sym_name, "Atomic") {
@@ -5309,7 +5318,12 @@ fn try_emit_sync_call_symbol(
             match method_name {
                 "native_load" if arg_count == 1 => {
                     let locked_blk = builder.create_block();
-                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    emit_spin_lock_acquire(
+                        builder,
+                        lock_ptr,
+                        rt_acquire_spin_lock_slow,
+                        locked_blk,
+                    );
                     let raw_i64 =
                         builder
                             .ins()
@@ -5331,7 +5345,12 @@ fn try_emit_sync_call_symbol(
                     let desired_addr = builder.use_var(vars.get((arg_base + 1) as u16, desired_ty));
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
                     let locked_blk = builder.create_block();
-                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    emit_spin_lock_acquire(
+                        builder,
+                        lock_ptr,
+                        rt_acquire_spin_lock_slow,
+                        locked_blk,
+                    );
                     let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
                     let old_i64 = builder.ins().atomic_rmw(
                         types::I64,
@@ -5354,7 +5373,12 @@ fn try_emit_sync_call_symbol(
                     let desired_addr = builder.use_var(vars.get((arg_base + 1) as u16, desired_ty));
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
                     let locked_blk = builder.create_block();
-                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    emit_spin_lock_acquire(
+                        builder,
+                        lock_ptr,
+                        rt_acquire_spin_lock_slow,
+                        locked_blk,
+                    );
                     let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
                     let old_i64 = builder.ins().atomic_rmw(
                         types::I64,
@@ -5388,7 +5412,12 @@ fn try_emit_sync_call_symbol(
                     let merge_blk = builder.create_block();
                     merge_blk_add_param(builder, merge_blk, types::I32);
 
-                    emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
+                    emit_spin_lock_acquire(
+                        builder,
+                        lock_ptr,
+                        rt_acquire_spin_lock_slow,
+                        locked_blk,
+                    );
                     let cur_i64 =
                         builder
                             .ins()
