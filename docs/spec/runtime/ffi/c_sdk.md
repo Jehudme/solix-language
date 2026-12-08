@@ -148,6 +148,7 @@ All 29 `static inline` helpers declared in `ffi/c/include/solix_ffi.h` follow ex
 
 ### Uses / Redirects To
 - [FFI Index](README.md) — Parent FFI specification index.
+- [Native Registry](../execution/native_registry.md) — Resolves `solix.core` native built-ins, including generic-type-stripped monomorphized symbols via `NativeRegistry::resolve_symbol`.
 - [ABI Contract](abi_contract.md) — Specifies `SolixCValue`, `SolixVmContext`, and `SOLIX_ARRAY_TAG_*` layouts mirrored in `solix_ffi.h`.
 - [Native Loader](native_loader.md) — Discovers `__native_<name>` shared libraries and invokes `solix_register_natives`.
 - [Host Callbacks](host_callbacks.md) — Explains `out_error` propagation triggered by `solix_vm_set_error`.

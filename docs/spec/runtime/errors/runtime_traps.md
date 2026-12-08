@@ -50,7 +50,9 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 | [`R0029`](#r0029--threadaborted) | `ThreadAborted` | `29` | No (Uncatchable) | Stage 2 Forced Thread Abort (Budget or Timeout) |
 | [`R0030`](#r0030--threadstateerror) | `ThreadStateError` | `30` | Yes (`ThreadStateException`) | Invalid `Thread` Lifecycle State / Self-Join |
 | [`R0031`](#r0031--threadspawnfailed) | `ThreadSpawnFailed` | `31` | Yes (`ThreadStateException`) | OS Thread Creation Failure |
-| [`R0032`](#r0032--threaddeadlock) | `ThreadDeadlock` | `32` | Yes (`ThreadStateException`) | Wait-For Cycle Detected in `Thread::join` |
+| [`R0032`](#r0032--threaddeadlock) | `ThreadDeadlock` | `32` | Yes (`ThreadStateException`) | Wait-For Cycle Detected in `Thread::join` or `Mutex::write_lock` |
+| [`R0033`](#r0033--lockpoisoned) | `LockPoisoned` | `33` | Yes (`LockPoisonedException`) | `Mutex<T>` Poisoned by Aborted Writer (`ThreadAbortError`) |
+| [`R0034`](#r0034--lockstateerror) | `LockStateError` | `34` | Yes (`LockStateException`) | Invalid Lock State Operation (Unowned Unlock, Recursive Write, or Read-to-Write Upgrade) |
 
 ## Execution & Termination Codes (`R0000`–`R0027`)
 
@@ -172,7 +174,15 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0032` — `ThreadDeadlock`
 
-`RuntimeError::ThreadDeadlock { reason }` (exit code `32`) triggers when `Thread::join` detects a wait-for cycle (`A -> B -> ... -> A`) in the VM `ThreadManager` wait-for graph. Catchable as `solix.core.ThreadStateException`.
+`RuntimeError::ThreadDeadlock { reason }` (exit code `32`) triggers when `Thread::join` or contended `Mutex::write_lock` detects a wait-for cycle (`ThreadA -> ThreadB -> ... -> ThreadA`) in the VM `ThreadManager` wait-for graph. Catchable as `solix.core.ThreadStateException`.
+
+### `R0033` — `LockPoisoned`
+
+`RuntimeError::LockPoisoned { reason }` (exit code `33`) triggers when a thread attempts to acquire a `ReadLock<T>` or `WriteLock<T>` on a `Mutex<T>` whose previous writer was forcefully aborted via `ThreadAbortError` (`vm.pending_abort`), setting `POISON_BIT` (`0x2000_0000`). Catchable as `solix.core.LockPoisonedException` (recoverable via `mutex.clear_poison()`).
+
+### `R0034` — `LockStateError`
+
+`RuntimeError::LockStateError { reason }` (exit code `34`) triggers on invalid lock state transitions: unlocking a `ReadLock<T>` or `WriteLock<T>` that is already unlocked or owned by another thread, acquiring a `ReadLock<T>` while holding a `WriteLock<T>` on the same thread, or recursive `WriteLock<T>` acquisition on a non-reentrant `Mutex<T>`. Catchable as `solix.core.LockStateException`.
 
 ---
 

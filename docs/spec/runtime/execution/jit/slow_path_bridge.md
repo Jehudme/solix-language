@@ -35,7 +35,8 @@ At the start of a JIT invocation (`try_invoke_jit` or `try_run_entry_jit`), the 
 | `+0x38` (`56`) | `jit_alloc_bytes` | `usize` | Total bytes bump-allocated inline since the last `sync_to_vm` |
 | `+0x40` (`64`) | `has_trap` | `u8` | Non-zero (`1`) when a `VmTrap` has been raised and JIT execution must unwind |
 | `+0x41` (`65`) | `cycle_collector_enabled` | `u8` | Mirrors `vm.cycle_collector_enabled` (`1` disables inline `DecRef` fast path) |
-| `+0x48` (`72`) | `pending_trap` | `Option<VmTrap>` | Niche-optimized Rust trap payload (`Box<RuntimeError>`) inspected by `try_invoke_jit` on return |
+| `+0x48` (`72`) | `current_thread_id` | `u64` | Active guest `VmThreadHandle.thread_id` read by inline `Mutex` fast paths |
+| `+0x50` (`80`) | `pending_trap` | `Option<VmTrap>` | Niche-optimized Rust trap payload (`Box<RuntimeError>`) inspected by `try_invoke_jit` on return |
 
 When `JitContext::from_vm(vm)` calls `refresh_heap(vm)`, it sets `bump_limit` to `vm.heap.buffer.len().saturating_sub(static_size)` **only** when `static_size + vm.heap.bump_cursor >= vm.heap.high_water_zeroed()`. If `bump_cursor` lies below `high_water_zeroed()`, `bump_limit` is clamped to `bump_cursor`, forcing allocations onto `rt_alloc_object` / `rt_alloc_array` so inline JIT allocation never skips zero-initialization on reused or dirty heap regions ([Virtual Heap](../../memory/virtual_heap.md)).
 
