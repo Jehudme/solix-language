@@ -21,7 +21,7 @@ profiles:
         version: "6.3.0"
         profile: release
       solix:
-        version: "2.4.0"
+        version: "2.5.0"
         profile: release
 
   debug:
@@ -39,7 +39,7 @@ profiles:
         version: "6.3.0"
         profile: release
       solix:
-        version: "2.4.0"
+        version: "2.5.0"
         profile: release
 
   test:
@@ -58,5 +58,5 @@ profiles:
         version: "6.3.0"
         profile: release
       solix:
-        version: "2.4.0"
+        version: "2.5.0"
         profile: release
