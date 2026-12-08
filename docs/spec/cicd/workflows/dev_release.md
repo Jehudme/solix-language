@@ -6,7 +6,7 @@
 | **Architecture** | `cicd` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`.github/workflows/dev-release.yml`](../../../../.github/workflows/dev-release.yml) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-08` |
 
 ## Summary
 

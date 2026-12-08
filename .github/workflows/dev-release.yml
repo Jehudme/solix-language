@@ -376,13 +376,11 @@ jobs:
           git tag -f dev HEAD
           git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO_NAME}.git" refs/tags/dev --force
 
-          NOTES_FILE="$RUNNER_TEMP/dev-artifacts/dev_release_notes.md"
+          NOTES_FILE=$(find "$RUNNER_TEMP/dev-artifacts" -type f -name "dev_release_notes.md" | head -n 1)
           UPLOAD_FILES=()
-          for file_path in "$RUNNER_TEMP"/dev-artifacts/*; do
-            if [ "$(basename "$file_path")" != "dev_release_notes.md" ]; then
-              UPLOAD_FILES+=("$file_path")
-            fi
-          done
+          while IFS= read -r file_path; do
+            UPLOAD_FILES+=("$file_path")
+          done < <(find "$RUNNER_TEMP/dev-artifacts" -type f ! -name "dev_release_notes.md" | sort)
 
           # Re-create or update release notes and upload assets
           if gh release view dev --repo "$REPO_NAME" >/dev/null 2>&1; then
