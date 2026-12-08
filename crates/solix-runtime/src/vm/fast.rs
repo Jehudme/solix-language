@@ -3612,6 +3612,8 @@ impl VirtualMachine {
             | RuntimeError::ThreadSpawnFailed { reason } => {
                 ("ThreadStateException", reason.clone())
             }
+            RuntimeError::LockPoisoned { reason } => ("LockPoisonedException", reason.clone()),
+            RuntimeError::LockStateError { reason } => ("LockStateException", reason.clone()),
             RuntimeError::ThreadAborted { .. } => {
                 self.pending_abort = true;
                 self.unwind_all_frames_for_abort(target_depth);
@@ -4114,6 +4116,8 @@ impl VirtualMachine {
                 | RuntimeError::ThreadStateError { .. }
                 | RuntimeError::ThreadDeadlock { .. }
                 | RuntimeError::ThreadSpawnFailed { .. }
+                | RuntimeError::LockPoisoned { .. }
+                | RuntimeError::LockStateError { .. }
         ) {
             let current_pc = self.call_frames.last().map_or(0, |frame| frame.pc as usize);
             return self.try_catch_trap(trap, current_pc, target_depth);

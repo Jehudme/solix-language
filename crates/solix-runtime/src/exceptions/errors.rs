@@ -163,6 +163,14 @@ pub enum RuntimeError {
     /// Thread join deadlock detected (self-join or circular join cycle).
     #[error("Thread join deadlock detected: {reason}")]
     ThreadDeadlock { reason: String },
+
+    /// Mutex was poisoned when a writer thread aborted with `ThreadAbortError`.
+    #[error("Mutex lock is poisoned: {reason}")]
+    LockPoisoned { reason: String },
+
+    /// Invalid lock state operation (e.g. unlocking unowned lock or upgrading read lock).
+    #[error("Invalid lock state operation: {reason}")]
+    LockStateError { reason: String },
 }
 
 /// Canonical numerical error codes emitted on abnormal VM termination.
@@ -229,6 +237,10 @@ pub enum RuntimeErrorCode {
     ThreadSpawnFailed = 31,
     /// Thread join deadlock detected.
     ThreadDeadlock = 32,
+    /// Mutex lock poisoned by an aborted writer thread.
+    LockPoisoned = 33,
+    /// Invalid lock state operation.
+    LockStateError = 34,
 }
 
 impl RuntimeErrorCode {
@@ -272,6 +284,8 @@ impl RuntimeErrorCode {
             Self::ThreadStateError => "R0030",
             Self::ThreadSpawnFailed => "R0031",
             Self::ThreadDeadlock => "R0032",
+            Self::LockPoisoned => "R0033",
+            Self::LockStateError => "R0034",
         }
     }
 }
@@ -327,6 +341,8 @@ impl RuntimeError {
             Self::ThreadStateError { .. } => RuntimeErrorCode::ThreadStateError,
             Self::ThreadSpawnFailed { .. } => RuntimeErrorCode::ThreadSpawnFailed,
             Self::ThreadDeadlock { .. } => RuntimeErrorCode::ThreadDeadlock,
+            Self::LockPoisoned { .. } => RuntimeErrorCode::LockPoisoned,
+            Self::LockStateError { .. } => RuntimeErrorCode::LockStateError,
         }
     }
 }
