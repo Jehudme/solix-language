@@ -778,13 +778,30 @@ impl ThreadManager {
             });
         }
         if let Some(waiter_handle) = waiter
-            && let Err(err) = self.begin_join_wait(waiter_handle.thread_id, target.thread_id)
+            && let Err(mut err) = self.begin_join_wait(waiter_handle.thread_id, target.thread_id)
         {
             if waiter_handle.thread_id != target.thread_id
                 && matches!(err, RuntimeError::ThreadDeadlock { .. })
             {
-                std::thread::sleep(Duration::from_millis(5));
-                self.begin_join_wait(waiter_handle.thread_id, target.thread_id)?;
+                let mut cleared = false;
+                for _ in 0..5 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    match self.begin_join_wait(waiter_handle.thread_id, target.thread_id) {
+                        Ok(()) => {
+                            cleared = true;
+                            break;
+                        }
+                        Err(next_err) => {
+                            err = next_err;
+                            if !matches!(err, RuntimeError::ThreadDeadlock { .. }) {
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+                if !cleared {
+                    return Err(err);
+                }
             } else {
                 return Err(err);
             }

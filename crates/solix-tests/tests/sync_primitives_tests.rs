@@ -470,11 +470,14 @@ public class Main {
 
     public static Mutex<int32> queue_mtx = new Mutex<int32>(0);
     public static ConditionVariable queue_cv = new ConditionVariable();
+    public static ConditionVariable waiter_cv = new ConditionVariable();
+    public static Atomic<bool> consumer_waiting = new Atomic<bool>(false);
     public static Atomic<bool> interrupted_in_wait = new Atomic<bool>(false);
     public static Atomic<bool> waiter_parked = new Atomic<bool>(false);
 
     public static void consumer() {
         WriteLock<int32> guard = Main::queue_mtx.write_lock();
+        Main::consumer_waiting.store(true);
         while (guard.get() == 0) {
             Main::queue_cv.wait(guard);
         }
@@ -486,7 +489,7 @@ public class Main {
         WriteLock<int32> guard = Main::queue_mtx.write_lock();
         Main::waiter_parked.store(true);
         try {
-            Main::queue_cv.wait(guard);
+            Main::waiter_cv.wait(guard);
         } catch (ThreadInterruptedException ex) {
             Main::interrupted_in_wait.store(true);
         }
@@ -502,7 +505,10 @@ public class Main {
 
         Thread cons = new Thread(Main::consumer);
         cons.start();
-        Thread::sleep(10L);
+        while (!Main::consumer_waiting.load()) {
+            Thread::sleep(1L);
+        }
+        Thread::sleep(20L);
         WriteLock<int32> prod = Main::queue_mtx.write_lock();
         prod.set(123);
         Main::queue_cv.notify_one();
@@ -514,7 +520,7 @@ public class Main {
         while (!Main::waiter_parked.load()) {
             Thread::sleep(1L);
         }
-        Thread::sleep(10L);
+        Thread::sleep(20L);
         waiter.request_stop();
         waiter.join();
 
