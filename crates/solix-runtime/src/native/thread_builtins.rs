@@ -256,6 +256,8 @@ fn handle_worker_failure(
         RuntimeError::ThreadStateError { .. }
         | RuntimeError::ThreadDeadlock { .. }
         | RuntimeError::ThreadSpawnFailed { .. } => "ThreadStateException",
+        RuntimeError::LockPoisoned { .. } => "LockPoisonedException",
+        RuntimeError::LockStateError { .. } => "LockStateException",
         RuntimeError::DivideByZero => "ArithmeticException",
         RuntimeError::NullReferenceAccess => "NullPointerException",
         RuntimeError::IndexOutOfBounds { .. } => "IndexOutOfBoundsException",

@@ -5332,7 +5332,7 @@ fn try_emit_sync_call_symbol(
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
                     let locked_blk = builder.create_block();
                     emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
-                    let desired_i64 = builder.ins().uextend(types::I64, desired_addr);
+                    let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
                     let old_i64 = builder.ins().atomic_rmw(
                         types::I64,
                         MemFlagsData::trusted(),
@@ -5355,7 +5355,7 @@ fn try_emit_sync_call_symbol(
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
                     let locked_blk = builder.create_block();
                     emit_spin_lock_acquire(builder, lock_ptr, locked_blk);
-                    let desired_i64 = builder.ins().uextend(types::I64, desired_addr);
+                    let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
                     let old_i64 = builder.ins().atomic_rmw(
                         types::I64,
                         MemFlagsData::trusted(),
@@ -5400,7 +5400,7 @@ fn try_emit_sync_call_symbol(
                     builder.switch_to_block(match_blk);
                     builder.seal_block(match_blk);
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
-                    let desired_i64 = builder.ins().uextend(types::I64, desired_addr);
+                    let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
                     builder
                         .ins()
                         .store(MemFlagsData::trusted(), desired_i64, val_ptr, 0);
@@ -5530,7 +5530,10 @@ fn try_emit_sync_call_symbol(
         }
     }
 
-    if let Some((_type_arg, method_name)) = parse_sync_symbol(sym_name, "Mutex") {
+    let mutex_parsed = parse_sync_symbol(sym_name, "Mutex")
+        .or_else(|| parse_sync_symbol(sym_name, "WriteLock"))
+        .or_else(|| parse_sync_symbol(sym_name, "ReadLock"));
+    if let Some((_type_arg, method_name)) = mutex_parsed {
         if arg_count == 0 {
             return false;
         }
@@ -5779,6 +5782,20 @@ fn try_emit_sync_call_symbol(
 
 fn merge_blk_add_param(builder: &mut FunctionBuilder<'_>, block: Block, ty: types::Type) {
     builder.append_block_param(block, ty);
+}
+
+fn encode_ref_addr_to_tagged_i64(builder: &mut FunctionBuilder<'_>, addr_i32: ClifVal) -> ClifVal {
+    let zero_i32 = builder.ins().iconst(types::I32, 0);
+    let is_nonzero = builder.ins().icmp(IntCC::NotEqual, addr_i32, zero_i32);
+    let addr_ext = builder.ins().uextend(types::I64, addr_i32);
+    let tag_ref = builder
+        .ins()
+        .iconst(types::I64, crate::value::Value::TAG_REF as i64);
+    let tagged_ref = builder.ins().bor(addr_ext, tag_ref);
+    let tagged_null = builder
+        .ins()
+        .iconst(types::I64, crate::value::Value::TAG_NULL as i64);
+    builder.ins().select(is_nonzero, tagged_ref, tagged_null)
 }
 
 #[cfg(test)]

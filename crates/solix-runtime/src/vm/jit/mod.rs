@@ -747,6 +747,15 @@ unsafe extern "C" fn rt_dec_ref(ctx_ptr: *mut JitContext, addr: u32) {
     }
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
+    if vm.heap.is_multithreaded() {
+        ctx.sync_to_vm(vm);
+        if let Err(trap) = vm.release_reference_cold(addr) {
+            ctx.set_trap(trap);
+        } else {
+            ctx.refresh_heap(vm);
+        }
+        return;
+    }
     let addr_usize = addr as usize;
     if addr_usize < 8 || addr_usize > vm.heap.buffer.len() {
         ctx.set_trap(VmTrap::null_reference());

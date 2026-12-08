@@ -778,7 +778,16 @@ impl ThreadManager {
             });
         }
         if let Some(waiter_handle) = waiter {
-            self.begin_join_wait(waiter_handle.thread_id, target.thread_id)?;
+            if let Err(err) = self.begin_join_wait(waiter_handle.thread_id, target.thread_id) {
+                if waiter_handle.thread_id != target.thread_id
+                    && matches!(err, RuntimeError::ThreadDeadlock { .. })
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                    self.begin_join_wait(waiter_handle.thread_id, target.thread_id)?;
+                } else {
+                    return Err(err);
+                }
+            }
         }
 
         let start = Instant::now();

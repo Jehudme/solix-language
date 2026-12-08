@@ -39,25 +39,27 @@ pub fn register_sync_builtins(registry: &mut NativeRegistry) {
     registry.register("Atomic::native_fetch_and", atomic_fetch_and);
     registry.register("Atomic::native_fetch_or", atomic_fetch_or);
     registry.register("Atomic::native_fetch_xor", atomic_fetch_xor);
+    registry.register("Atomic::native_destroy", atomic_destroy);
 
     registry.register("Mutex::native_read_lock", mutex_read_lock);
     registry.register("Mutex::native_try_read_lock", mutex_try_read_lock);
     registry.register("Mutex::native_try_read_lock_for", mutex_try_read_lock_for);
-    registry.register("Mutex::native_read_unlock", mutex_read_unlock);
+    registry.register("ReadLock::native_read_unlock", mutex_read_unlock);
     registry.register("Mutex::native_write_lock", mutex_write_lock);
     registry.register("Mutex::native_try_write_lock", mutex_try_write_lock);
     registry.register("Mutex::native_try_write_lock_for", mutex_try_write_lock_for);
-    registry.register("Mutex::native_write_unlock", mutex_write_unlock);
+    registry.register("WriteLock::native_write_unlock", mutex_write_unlock);
     registry.register("Mutex::native_is_poisoned", mutex_is_poisoned);
     registry.register("Mutex::native_clear_poison", mutex_clear_poison);
     registry.register("Mutex::native_destroy", mutex_destroy);
-    registry.register("Mutex::native_read_value", mutex_read_value);
-    registry.register("Mutex::native_write_value", mutex_write_value);
+    registry.register("ReadLock::native_read_value", mutex_read_value);
+    registry.register("WriteLock::native_read_value", mutex_read_value);
+    registry.register("WriteLock::native_write_value", mutex_write_value);
 
     registry.register("ConditionVariable::native_create", condvar_create);
     registry.register("ConditionVariable::native_destroy", condvar_destroy);
-    registry.register("ConditionVariable::native_wait", condvar_wait);
-    registry.register("ConditionVariable::native_wait_for", condvar_wait_for);
+    registry.register("WriteLock::native_wait", condvar_wait);
+    registry.register("WriteLock::native_wait_for", condvar_wait_for);
     registry.register("ConditionVariable::native_notify_one", condvar_notify_one);
     registry.register("ConditionVariable::native_notify_all", condvar_notify_all);
 }
@@ -145,8 +147,8 @@ fn encode_value_bits(repr: FieldRepr, val: &Value) -> Result<u64, RuntimeError> 
         FieldRepr::Float64 => Ok(val.as_f64()?.to_bits()),
         FieldRepr::Bool => Ok(u64::from(val.as_bool()?)),
         FieldRepr::Ref => match val {
-            Value::Null => Ok(0),
-            Value::Ref(addr) => Ok(u64::from(*addr)),
+            Value::Null => Ok(Value::Null.to_raw_u64()),
+            Value::Ref(addr) => Ok(Value::Ref(*addr).to_raw_u64()),
             other => Err(invalid_operand(
                 "sync_encode",
                 format!("Expected reference or null, got {other:?}"),
@@ -577,6 +579,41 @@ fn atomic_fetch_xor(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Ru
     atomic_rmw_dispatch(vm, args, RmwOp::Xor)
 }
 
+fn release_untraced_string_slot(
+    vm: &mut VirtualMachine,
+    obj_addr: u32,
+    field_offset: usize,
+) -> Result<(), RuntimeError> {
+    let vtable_id = vm.heap.read_u32(obj_addr)?;
+    let Some(class_entry) = vm.context.get_class_by_vtable_id(vtable_id) else {
+        return Ok(());
+    };
+    if class_entry.reference_field_offsets.contains(&field_offset) {
+        return Ok(());
+    }
+    let tag = class_entry.get_field_type(field_offset).unwrap_or(0);
+    if tag != 12 {
+        return Ok(());
+    }
+    let raw_bits = vm
+        .heap
+        .buffer
+        .atomic_u64_ref(obj_addr as usize + field_offset)?
+        .swap(Value::Null.to_raw_u64(), Ordering::AcqRel);
+    let child_addr = (raw_bits & 0xFFFF_FFFF) as u32;
+    if child_addr != 0 {
+        vm.release_reference_cold(child_addr)
+            .map_err(|trap| trap.into_runtime_error())?;
+    }
+    Ok(())
+}
+
+fn atomic_destroy(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
+    let obj_addr = require_obj_addr(args, 0, "Atomic::native_destroy")?;
+    release_untraced_string_slot(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
+    Ok(Value::Null)
+}
+
 fn current_thread_id(vm: &VirtualMachine) -> u64 {
     vm.thread_handle.thread_id
 }
@@ -710,34 +747,28 @@ fn acquire_write_lock_impl(
     let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
     let self_tid = current_thread_id(vm);
     let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
-    let mut registered_wait_edge = false;
 
-    let result = loop {
+    loop {
         let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
         let current = state_atomic.load(Ordering::Acquire);
         if (current & POISON_BIT) != 0 {
-            break Err(RuntimeError::LockPoisoned {
+            return Err(RuntimeError::LockPoisoned {
                 reason: "Cannot acquire WriteLock on a poisoned Mutex".to_string(),
             });
         }
+        let mut observed_owner: u64 = 0;
         if (current & WRITER_BIT) != 0 {
-            let owner_tid = vm
+            observed_owner = vm
                 .heap
                 .buffer
                 .atomic_u64_ref(owner_offset)?
                 .load(Ordering::Acquire);
-            if owner_tid == self_tid {
-                break Err(RuntimeError::LockStateError {
+            if observed_owner == self_tid {
+                return Err(RuntimeError::LockStateError {
                     reason: format!(
                         "Thread {self_tid} attempted recursive WriteLock acquisition on non-reentrant Mutex"
                     ),
                 });
-            }
-            if !registered_wait_edge && owner_tid != 0 {
-                if let Err(err) = vm.thread_manager.begin_join_wait(self_tid, owner_tid) {
-                    break Err(err);
-                }
-                registered_wait_edge = true;
             }
         }
 
@@ -751,7 +782,7 @@ fn acquire_write_lock_impl(
                     .buffer
                     .atomic_u64_ref(owner_offset)?
                     .store(self_tid, Ordering::Release);
-                break Ok(true);
+                return Ok(true);
             }
             continue;
         }
@@ -759,18 +790,13 @@ fn acquire_write_lock_impl(
         if let Some(limit) = deadline
             && Instant::now() >= limit
         {
-            break Ok(false);
+            return Ok(false);
         }
 
-        let queue_id = match get_or_create_mutex_queue(vm, mutex_addr) {
-            Ok(id) => id,
-            Err(err) => break Err(err),
-        };
+        let queue_id = get_or_create_mutex_queue(vm, mutex_addr)?;
         let manager = vm.thread_manager.clone();
         let Some(queue) = manager.get_wait_queue(queue_id) else {
-            if let Err(err) = poll_sync_safepoint(vm, "Mutex::write_lock") {
-                break Err(err);
-            }
+            poll_sync_safepoint(vm, "Mutex::write_lock")?;
             continue;
         };
         let epoch = manager.current_broadcast_epoch(&queue);
@@ -784,6 +810,12 @@ fn acquire_write_lock_impl(
         if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
             continue;
         }
+        let registered_wait_edge = if observed_owner != 0 {
+            manager.begin_join_wait(self_tid, observed_owner)?;
+            true
+        } else {
+            false
+        };
         let slice = match deadline {
             Some(limit) => limit
                 .saturating_duration_since(Instant::now())
@@ -793,15 +825,11 @@ fn acquire_write_lock_impl(
         set_thread_waiting_state(vm, true);
         let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
         set_thread_waiting_state(vm, false);
-        if let Err(err) = poll_sync_safepoint(vm, "Mutex::write_lock") {
-            break Err(err);
+        if registered_wait_edge {
+            manager.end_join_wait(self_tid);
         }
-    };
-
-    if registered_wait_edge {
-        vm.thread_manager.end_join_wait(self_tid);
+        poll_sync_safepoint(vm, "Mutex::write_lock")?;
     }
-    result
 }
 
 fn release_read_lock_impl(vm: &VirtualMachine, mutex_addr: u32) -> Result<(), RuntimeError> {
@@ -976,6 +1004,7 @@ fn mutex_clear_poison(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, 
 
 fn mutex_destroy(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let mutex_addr = require_obj_addr(args, 0, "Mutex::native_destroy")?;
+    release_untraced_string_slot(vm, mutex_addr, MUTEX_VALUE_OFFSET)?;
     let queue_id = vm
         .heap
         .buffer

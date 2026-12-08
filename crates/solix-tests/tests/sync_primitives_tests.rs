@@ -1,0 +1,613 @@
+//! Exhaustive integration tests for `Atomic<T>`, `Mutex<T>` (`ReadLock<T>` / `WriteLock<T>`),
+//! `ConditionVariable`, poisoning (`R0033`), lock state errors (`R0034`), deadlock detection (`R0032`),
+//! STW cycle collection, interpreter/JIT parity, and ARC leak safety (#482).
+
+use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+use solix_compilation::pipeline::CompilationPipeline;
+use solix_compilation::{BuildProfile, CompilationDiagnostic};
+use solix_runtime::native::builtins::{builtin_print, builtin_println};
+use solix_runtime::{JitMode, RuntimeContext, RuntimeOptions, VirtualMachine};
+
+fn compile_solix(
+    source_code: &str,
+    profile: BuildProfile,
+) -> Result<solix_common::bytecode::BinaryProgram, Vec<CompilationDiagnostic>> {
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source_code)
+        .with_profile(profile);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(profile).execute(&mut context)?;
+    let artifacts = context
+        .emission_artifacts
+        .take()
+        .expect("emission artifacts");
+    Ok(artifacts.program)
+}
+
+fn run_solix_with_mode(
+    source_code: &str,
+    profile: BuildProfile,
+    jit_mode: JitMode,
+    safe_mode: bool,
+) -> (i32, Vec<String>, VirtualMachine) {
+    let binary = compile_solix(source_code, profile).expect("program should compile");
+    let runtime_options = RuntimeOptions::new()
+        .with_binary(binary)
+        .with_jit_override(Some(jit_mode))
+        .with_safe_mode(safe_mode)
+        .with_native_function("println", builtin_println)
+        .with_native_function("print", builtin_print)
+        .with_thread_stop_timeout_ms(100)
+        .with_thread_stop_budget(500);
+    let context = RuntimeContext::new(runtime_options).expect("runtime context");
+    let mut vm = VirtualMachine::new(context);
+    let exit_code = vm.execute();
+    let stdout = vm.stdout.clone();
+    (exit_code, stdout, vm)
+}
+
+fn assert_parity_modes(source_code: &str, expected_exit: i32, expected_lines: &[&str]) {
+    let configs = [
+        (BuildProfile::Debug, JitMode::Off, false),
+        (BuildProfile::Release, JitMode::Off, true),
+        (BuildProfile::Release, JitMode::Eager, false),
+        (BuildProfile::Debug, JitMode::Tiered, false),
+    ];
+    for (profile, jit_mode, safe_mode) in configs {
+        let (exit_code, stdout, mut vm) =
+            run_solix_with_mode(source_code, profile, jit_mode, safe_mode);
+        assert_eq!(
+            exit_code, expected_exit,
+            "exit code mismatch for ({profile:?}, {jit_mode:?}, safe={safe_mode}); stdout={stdout:?}"
+        );
+        for expected_line in expected_lines {
+            assert!(
+                stdout.iter().any(|line| line.contains(expected_line)),
+                "missing '{expected_line}' in stdout {stdout:?} for ({profile:?}, {jit_mode:?}, safe={safe_mode})"
+            );
+        }
+        vm.verify_clean_memory().unwrap_or_else(|leak_err| {
+            panic!("zero ARC memory leaks expected for ({profile:?}, {jit_mode:?}, safe={safe_mode}): {leak_err:?}")
+        });
+    }
+}
+
+#[test]
+fn test_positive_atomic_primitives_stress_and_parity() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+
+    public static Atomic<int64> shared_sum = new Atomic<int64>(0L);
+    public static Atomic<int32> shared_bits = new Atomic<int32>(0);
+    public static Atomic<bool> shared_flag = new Atomic<bool>(false);
+    public static Atomic<float64> shared_float = new Atomic<float64>(1.5);
+
+    public static void worker() {
+        int32 idx = 0;
+        while (idx < 2500) {
+            Main::shared_sum.fetch_add(1L);
+            int32 prev_bits = Main::shared_bits.load();
+            Main::shared_bits.compare_exchange(prev_bits, prev_bits + 1);
+            idx = idx + 1;
+        }
+        Main::shared_flag.store(true);
+    }
+
+    public static int32 main() {
+        Thread[] workers = new Thread[4];
+        int32 idx = 0;
+        while (idx < 4) {
+            workers[idx] = new Thread(Main::worker);
+            workers[idx].start();
+            idx = idx + 1;
+        }
+        idx = 0;
+        while (idx < 4) {
+            workers[idx].join();
+            idx = idx + 1;
+        }
+
+        int32 prev_sub = Main::shared_bits.fetch_and(0);
+        Main::shared_bits.fetch_or(10);
+        Main::shared_bits.fetch_xor(3);
+        int32 final_bits = Main::shared_bits.load();
+
+        float64 old_flt = Main::shared_float.exchange(3.25);
+        bool cas_ok = Main::shared_float.compare_exchange(3.25, 6.5);
+        float64 final_flt = Main::shared_float.load();
+
+        Main::println("sum:" + Main::shared_sum.load());
+        Main::println("flag:" + Main::shared_flag.load());
+        Main::println("bits:" + final_bits);
+        Main::println("float_ok:" + (old_flt == 1.5 && cas_ok && final_flt == 6.5));
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(
+        source,
+        0,
+        &["sum:10000", "flag:true", "bits:9", "float_ok:true"],
+    );
+}
+
+#[test]
+fn test_positive_atomic_reference_types_stress_and_arc_safety() {
+    let source = r#"
+public class BoxItem {
+    public int32 id;
+    public BoxItem(int32 id) {
+        this.id = id;
+    }
+}
+
+public class Main {
+    public static native void println(string text);
+
+    public static Atomic<BoxItem> shared_box = new Atomic<BoxItem>(new BoxItem(0));
+    public static Atomic<int32[]> shared_arr = new Atomic<int32[]>(new int32[2]);
+    public static Atomic<string> shared_str = new Atomic<string>("init");
+
+    public static void worker() {
+        int32 step = 0;
+        while (step < 500) {
+            BoxItem next_item = new BoxItem(step);
+            BoxItem old_item = Main::shared_box.exchange(next_item);
+            BoxItem loaded_item = Main::shared_box.load();
+            if (loaded_item == null || old_item == null) {
+                return;
+            }
+            Main::shared_box.compare_exchange(loaded_item, new BoxItem(step + 1));
+
+            int32[] arr = new int32[2];
+            arr[0] = step;
+            Main::shared_arr.store(arr);
+            int32[] loaded_arr = Main::shared_arr.load();
+            if (loaded_arr == null) {
+                return;
+            }
+
+            string next_str = "step-" + step;
+            Main::shared_str.store(next_str);
+            string loaded_str = Main::shared_str.load();
+            if (loaded_str == null) {
+                return;
+            }
+            step = step + 1;
+        }
+    }
+
+    public static int32 main() {
+        Thread[] workers = new Thread[4];
+        int32 idx = 0;
+        while (idx < 4) {
+            workers[idx] = new Thread(Main::worker);
+            workers[idx].start();
+            idx = idx + 1;
+        }
+        idx = 0;
+        while (idx < 4) {
+            workers[idx].join();
+            idx = idx + 1;
+        }
+        BoxItem final_item = Main::shared_box.load();
+        int32[] final_arr = Main::shared_arr.load();
+        string final_str = Main::shared_str.load();
+        Main::println("ref_ok:" + (final_item != null && final_arr != null && final_str != null));
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["ref_ok:true"]);
+}
+
+#[test]
+fn test_positive_mutex_write_exclusion_and_read_concurrency_parity() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+
+    public static Mutex<int32> shared_counter = new Mutex<int32>(0);
+    public static Atomic<int32> concurrent_readers = new Atomic<int32>(0);
+    public static Atomic<int32> max_concurrent_readers = new Atomic<int32>(0);
+
+    public static void writer_worker() {
+        int32 step = 0;
+        while (step < 500) {
+            WriteLock<int32> guard = Main::shared_counter.write_lock();
+            guard.set(guard.get() + 1);
+            guard.unlock();
+            step = step + 1;
+        }
+    }
+
+    public static void reader_worker() {
+        ReadLock<int32> rguard = Main::shared_counter.read_lock();
+        int32 active = Main::concurrent_readers.fetch_add(1) + 1;
+        int32 prev_max = Main::max_concurrent_readers.load();
+        if (active > prev_max) {
+            Main::max_concurrent_readers.compare_exchange(prev_max, active);
+        }
+        Thread::sleep(20L);
+        int32 val = rguard.get();
+        Main::concurrent_readers.fetch_sub(1);
+        rguard.unlock();
+        if (val < 0) {
+            return;
+        }
+    }
+
+    public static int32 main() {
+        Thread[] writers = new Thread[4];
+        int32 idx = 0;
+        while (idx < 4) {
+            writers[idx] = new Thread(Main::writer_worker);
+            writers[idx].start();
+            idx = idx + 1;
+        }
+        idx = 0;
+        while (idx < 4) {
+            writers[idx].join();
+            idx = idx + 1;
+        }
+
+        Thread[] readers = new Thread[3];
+        idx = 0;
+        while (idx < 3) {
+            readers[idx] = new Thread(Main::reader_worker);
+            readers[idx].start();
+            idx = idx + 1;
+        }
+        idx = 0;
+        while (idx < 3) {
+            readers[idx].join();
+            idx = idx + 1;
+        }
+
+        ReadLock<int32> check_guard = Main::shared_counter.try_read_lock();
+        int32 final_val = check_guard.get();
+        check_guard.unlock();
+        Main::println("counter:" + final_val);
+        Main::println("readers_ge2:" + (Main::max_concurrent_readers.load() >= 2));
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["counter:2000", "readers_ge2:true"]);
+}
+
+#[test]
+fn test_positive_mutex_raii_unlock_on_scope_exit_and_exception() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+
+    public static Mutex<int32> mtx = new Mutex<int32>(10);
+
+    public static void lock_and_throw() {
+        WriteLock<int32> guard = Main::mtx.lock();
+        guard.set(42);
+        throw new RuntimeException("boom");
+    }
+
+    public static void scope_read() {
+        ReadLock<int32> rguard = Main::mtx.read_lock();
+        int32 v = rguard.get();
+        if (v != 42) {
+            throw new RuntimeException("unexpected");
+        }
+    }
+
+    public static int32 main() {
+        bool caught = false;
+        try {
+            Main::lock_and_throw();
+        } catch (RuntimeException ex) {
+            caught = true;
+        }
+        Main::scope_read();
+        WriteLock<int32> final_guard = Main::mtx.try_write_lock();
+        bool acquired = final_guard != null;
+        int32 final_val = acquired ? final_guard.get() : -1;
+        if (acquired) {
+            final_guard.unlock();
+        }
+        Main::println("caught:" + caught);
+        Main::println("acquired:" + acquired);
+        Main::println("val:" + final_val);
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["caught:true", "acquired:true", "val:42"]);
+}
+
+#[test]
+fn test_negative_mutex_poisoning_on_thread_abort_and_clear_poison() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+
+    public static Mutex<int32> mtx = new Mutex<int32>(7);
+    public static Atomic<bool> worker_locked = new Atomic<bool>(false);
+
+    public static void abortable_holder() {
+        WriteLock<int32> guard = Main::mtx.write_lock();
+        guard.set(99);
+        Main::worker_locked.store(true);
+        try {
+            while (true) {
+                Thread::sleep(2L);
+            }
+        } catch (ThreadInterruptedException ex) {
+            while (true) {
+                int32 spin = 1 + 1;
+            }
+        }
+    }
+
+    public static int32 main() {
+        Thread worker = new Thread(Main::abortable_holder);
+        worker.start();
+        while (!Main::worker_locked.load()) {
+            Thread::sleep(1L);
+        }
+        worker.stop(10L);
+        worker.join();
+
+        bool poisoned_flag = Main::mtx.is_poisoned();
+        bool caught_poison = false;
+        try {
+            WriteLock<int32> g2 = Main::mtx.write_lock();
+            g2.unlock();
+        } catch (LockPoisonedException ex) {
+            caught_poison = true;
+        }
+
+        Main::mtx.clear_poison();
+        WriteLock<int32> recovered = Main::mtx.write_lock();
+        int32 val = recovered.get();
+        recovered.unlock();
+
+        Main::println("poisoned:" + poisoned_flag);
+        Main::println("caught_poison:" + caught_poison);
+        Main::println("recovered_val:" + val);
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(
+        source,
+        0,
+        &["poisoned:true", "caught_poison:true", "recovered_val:99"],
+    );
+}
+
+#[test]
+fn test_negative_mutex_deadlock_and_lock_state_errors() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+
+    public static Mutex<int32> mtx_a = new Mutex<int32>(1);
+    public static Mutex<int32> mtx_b = new Mutex<int32>(2);
+    public static Atomic<int32> ready_count = new Atomic<int32>(0);
+    public static Atomic<bool> deadlock_caught = new Atomic<bool>(false);
+
+    public static void worker_b() {
+        WriteLock<int32> gb = Main::mtx_b.write_lock();
+        Main::ready_count.fetch_add(1);
+        while (Main::ready_count.load() < 2) {
+            Thread::sleep(1L);
+        }
+        try {
+            WriteLock<int32> ga = Main::mtx_a.write_lock();
+            ga.unlock();
+        } catch (ThreadStateException ex) {
+            Main::deadlock_caught.store(true);
+        }
+        gb.unlock();
+    }
+
+    public static int32 main() {
+        Thread tb = new Thread(Main::worker_b);
+        tb.start();
+        WriteLock<int32> ga = Main::mtx_a.write_lock();
+        Main::ready_count.fetch_add(1);
+        while (Main::ready_count.load() < 2) {
+            Thread::sleep(1L);
+        }
+        try {
+            WriteLock<int32> gb = Main::mtx_b.write_lock();
+            gb.unlock();
+        } catch (ThreadStateException ex) {
+            Main::deadlock_caught.store(true);
+        }
+        ga.unlock();
+        tb.join();
+
+        bool upgrade_err = false;
+        WriteLock<int32> g1 = Main::mtx_a.write_lock();
+        try {
+            ReadLock<int32> r1 = Main::mtx_a.read_lock();
+            r1.unlock();
+        } catch (LockStateException ex) {
+            upgrade_err = true;
+        }
+        g1.unlock();
+
+        bool double_unlock_err = false;
+        try {
+            g1.unlock();
+        } catch (LockStateException ex) {
+            double_unlock_err = true;
+        }
+
+        Main::println("deadlock:" + Main::deadlock_caught.load());
+        Main::println("upgrade_err:" + upgrade_err);
+        Main::println("double_unlock_err:" + double_unlock_err);
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(
+        source,
+        0,
+        &[
+            "deadlock:true",
+            "upgrade_err:true",
+            "double_unlock_err:true",
+        ],
+    );
+}
+
+#[test]
+fn test_positive_condition_variable_producer_consumer_and_interrupt() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+
+    public static Mutex<int32> queue_mtx = new Mutex<int32>(0);
+    public static ConditionVariable queue_cv = new ConditionVariable();
+    public static Atomic<bool> interrupted_in_wait = new Atomic<bool>(false);
+    public static Atomic<bool> waiter_parked = new Atomic<bool>(false);
+
+    public static void consumer() {
+        WriteLock<int32> guard = Main::queue_mtx.write_lock();
+        while (guard.get() == 0) {
+            Main::queue_cv.wait(guard);
+        }
+        Main::println("consumed:" + guard.get());
+        guard.unlock();
+    }
+
+    public static void interruptible_waiter() {
+        WriteLock<int32> guard = Main::queue_mtx.write_lock();
+        Main::waiter_parked.store(true);
+        try {
+            Main::queue_cv.wait(guard);
+        } catch (ThreadInterruptedException ex) {
+            Main::interrupted_in_wait.store(true);
+        }
+        if (guard.is_locked()) {
+            guard.unlock();
+        }
+    }
+
+    public static int32 main() {
+        WriteLock<int32> g0 = Main::queue_mtx.write_lock();
+        bool timed_out = Main::queue_cv.wait_for(g0, 5L);
+        g0.unlock();
+
+        Thread cons = new Thread(Main::consumer);
+        cons.start();
+        Thread::sleep(10L);
+        WriteLock<int32> prod = Main::queue_mtx.write_lock();
+        prod.set(123);
+        Main::queue_cv.notify_one();
+        prod.unlock();
+        cons.join();
+
+        Thread waiter = new Thread(Main::interruptible_waiter);
+        waiter.start();
+        while (!Main::waiter_parked.load()) {
+            Thread::sleep(1L);
+        }
+        Thread::sleep(10L);
+        waiter.request_stop();
+        waiter.join();
+
+        Main::println("timed_out_false:" + (!timed_out));
+        Main::println("interrupted:" + Main::interrupted_in_wait.load());
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(
+        source,
+        0,
+        &["consumed:123", "timed_out_false:true", "interrupted:true"],
+    );
+}
+
+#[test]
+fn test_positive_stw_cycle_collection_with_parked_sync_threads_and_mixed_deadlock() {
+    let source = r#"
+public class CycleNode {
+    public CycleNode next_node;
+    public CycleNode() {
+        this.next_node = null;
+    }
+}
+
+public class Main {
+    public static native void println(string text);
+
+    public static Mutex<int32> park_mtx = new Mutex<int32>(0);
+    public static ConditionVariable park_cv = new ConditionVariable();
+    public static Atomic<bool> parked = new Atomic<bool>(false);
+    public static Atomic<bool> mixed_deadlock_caught = new Atomic<bool>(false);
+    public static Thread main_thread_ref = null;
+
+    public static void parked_worker() {
+        WriteLock<int32> guard = Main::park_mtx.write_lock();
+        Main::parked.store(true);
+        while (guard.get() == 0) {
+            Main::park_cv.wait(guard);
+        }
+        guard.unlock();
+    }
+
+    public static void mixed_deadlock_worker() {
+        Main::parked.store(true);
+        WriteLock<int32> guard = Main::park_mtx.write_lock();
+        guard.unlock();
+    }
+
+    public static int32 main() {
+        Thread waiter = new Thread(Main::parked_worker);
+        waiter.start();
+        while (!Main::parked.load()) {
+            Thread::sleep(1L);
+        }
+        Thread::sleep(5L);
+
+        int32 idx = 0;
+        while (idx < 200) {
+            CycleNode node_a = new CycleNode();
+            CycleNode node_b = new CycleNode();
+            node_a.next_node = node_b;
+            node_b.next_node = node_a;
+            idx = idx + 1;
+        }
+
+        WriteLock<int32> wake_guard = Main::park_mtx.write_lock();
+        wake_guard.set(1);
+        Main::park_cv.notify_all();
+        wake_guard.unlock();
+        waiter.join();
+
+        Main::parked.store(false);
+        WriteLock<int32> g_main = Main::park_mtx.write_lock();
+        Thread mixed = new Thread(Main::mixed_deadlock_worker);
+        mixed.start();
+        while (!Main::parked.load()) {
+            Thread::sleep(1L);
+        }
+        Thread::sleep(10L);
+        try {
+            mixed.join();
+        } catch (ThreadStateException ex) {
+            Main::mixed_deadlock_caught.store(true);
+        }
+        g_main.unlock();
+        mixed.join();
+
+        Main::println("stw_and_mixed:" + Main::mixed_deadlock_caught.load());
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["stw_and_mixed:true"]);
+}

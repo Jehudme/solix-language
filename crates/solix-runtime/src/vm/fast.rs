@@ -1919,6 +1919,12 @@ pub(crate) fn inc_ref_inline(
     addr: u32,
     cycle_collector_enabled: bool,
 ) -> Result<(), VmTrap> {
+    if heap.is_multithreaded() {
+        heap.buffer
+            .atomic_inc_ref(addr)
+            .map_err(VmTrap::from_error)?;
+        return Ok(());
+    }
     let addr_usize = addr as usize;
     if addr_usize < 8 || addr_usize > heap.buffer.len() {
         return Err(VmTrap::null_reference());
@@ -4680,6 +4686,10 @@ impl VirtualMachine {
             if old_raw != 0 && old_raw != Value::TAG_NULL {
                 let old_addr = old_raw as u32;
                 if old_addr > 0 {
+                    if self.heap.is_multithreaded() {
+                        self.release_reference_cold(old_addr)?;
+                        return Ok(());
+                    }
                     let old_header = self
                         .heap
                         .read_header(old_addr)
@@ -6176,6 +6186,7 @@ impl VirtualMachine {
                     OpCode::CallSymbol => {
                         flush_inst_count!();
                         if let Err(trap) = self.execute_call_symbol(inst, pc) {
+                            self.current_frame_mut_fast()?.pc = pc as u32;
                             self.try_throw_native_error(trap, target_depth)?;
                         }
                         reload_frame!();
@@ -6186,6 +6197,7 @@ impl VirtualMachine {
                     OpCode::CallExtern => {
                         flush_inst_count!();
                         if let Err(trap) = self.execute_call_extern(inst, pc) {
+                            self.current_frame_mut_fast()?.pc = pc as u32;
                             self.try_throw_native_error(trap, target_depth)?;
                         }
                         reload_frame!();
@@ -6966,6 +6978,13 @@ impl VirtualMachine {
                         if let Value::Ref(addr) = unsafe { *reg_base.add(inst.dst() as usize) }
                             && addr > 0
                         {
+                            if self.heap.is_multithreaded() {
+                                self.current_frame_mut_fast()?.pc = pc as u32;
+                                self.release_reference_cold(addr)?;
+                                reload_frame!();
+                                finish_instruction!();
+                                continue 'dispatch_loop;
+                            }
                             let addr_usize = addr as usize;
                             if addr_usize < 8 || addr_usize > self.heap.buffer.len() {
                                 return Err(VmTrap::null_reference());
