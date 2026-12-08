@@ -665,7 +665,8 @@ fn set_thread_waiting_state(vm: &VirtualMachine, waiting: bool) {
             & crate::vm::thread::BIT_STW_PAUSE)
             != 0
     {
-        vm.thread_manager.wait_if_stw_paused();
+        vm.thread_manager
+            .wait_if_stw_paused_for(Some(&vm.thread_handle));
     }
 }
 

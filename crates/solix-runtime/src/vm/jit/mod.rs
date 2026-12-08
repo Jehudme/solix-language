@@ -88,6 +88,7 @@ pub struct JitContext {
     pub has_trap: u8,
     pub cycle_collector_enabled: u8,
     pub current_thread_id: u64,
+    pub is_multithreaded_ptr: *const u8,
     pub(crate) pending_trap: Option<VmTrap>,
 }
 
@@ -95,6 +96,7 @@ impl JitContext {
     #[inline(always)]
     fn from_vm(vm: &mut VirtualMachine) -> Self {
         let safepoint_ptr = vm.thread_handle.safepoint_flags.as_ptr();
+        let is_multithreaded_ptr = vm.heap.multithreaded_flag_ptr();
         let mut ctx = Self {
             heap_ptr: std::ptr::null_mut(),
             heap_len: 0,
@@ -108,6 +110,7 @@ impl JitContext {
             has_trap: 0,
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
             current_thread_id: vm.thread_handle.thread_id,
+            is_multithreaded_ptr,
             pending_trap: None,
         };
         ctx.refresh_heap(vm);
