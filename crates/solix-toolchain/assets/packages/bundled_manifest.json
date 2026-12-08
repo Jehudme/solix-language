@@ -6,16 +6,16 @@
       "version": "6.3.0",
       "profile": "release",
       "archive_rel_path": "raylib-release@6.3.0/raylib.slxarc",
-      "sha256": "30d7568ea34344a3beb60f09b3be067de6c19c70f2c281727b2acab01dcf6dbc",
-      "size_bytes": 1535288
+      "sha256": "214fc312028f9eb45638a8f56c16dacfc82475f8068f01e2a7b74a1873f4f3e5",
+      "size_bytes": 1537942
     },
     {
       "name": "solix",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "profile": "release",
-      "archive_rel_path": "solix-release@2.4.0/solix.slxarc",
-      "sha256": "bb21dfa9f63483a191d2c7065a7e67d34ed9567e185ef564d220c48017df087e",
-      "size_bytes": 771891
+      "archive_rel_path": "solix-release@2.5.0/solix.slxarc",
+      "sha256": "bbc9b28d7b89ca457c6dd19df64b4b229a805553ebbccd733893fb55f2666acb",
+      "size_bytes": 803625
     }
   ]
 }
