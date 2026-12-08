@@ -6,6 +6,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.6.0] - 2026-12-08
+
+### Bug Fixes
+
+- *(ffi)* Update test_c_ffi.c for 28-field SolixVmContext with is_stop_requested
+- *(ci)* Always install cross in release workflows and build host target in consumer tests
+- *(runtime)* Pass full tag_and_ref word as decremented arg in jit_set_array_slow
+- *(compiler)* Preserve generic args for extern AllocArray and expression span in inlined guard ternaries
+- *(emitter)* Resolve external class vtable IDs for AllocArray in static linking
+- *(runtime)* Preserve tag_and_ref word in jit_set_array_slow cycle candidate tracking
+- *(runtime)* Track local_peak_delta in TLAB VirtualHeap telemetry (#479)
+- *(binder)* Deduplicate prelude AST declarations only against external AST sources (#479)
+- *(dap)* Preserve 'Solix Main Thread' display name for thread 1 (#479)
+- *(runtime,compiler)* Resolve abort unwinding, STW cycle cleanup, and block ARC ownership (#479)
+
+### Documentation
+
+- *(ffi)* Note 28-field SolixVmContext layout check in c_sdk spec
+- *(cicd)* Document unconditional cross install in dev_release spec
+- *(runtime)* Note tag_and_ref cycle candidate invariant in slow_path_bridge
+- *(compiler)* Document guard-return ternary span and generic extern AllocArray resolution
+- *(emitter)* Document external AllocArray vtable resolution in static_linker.md
+- Sync diagnostics, runtime specs, CLI docs, and multithreading guide (#479)
+
+### Features
+
+- *(raylib)* Add UploadMeshQuads binding and generator support
+- *(toolchain,ffi,dap)* Add OS signal two-stage shutdown, CLI flags, FFI stop poll, and DAP threads (#479)
+- *(runtime)* Add interpreter/JIT safepoints, two-stage abort, and Thread native builtins (#479)
+- *(runtime)* Add ThreadManager, ThreadHandle, worker VM cloning, and thread-safe JIT (#479)
+- *(runtime)* Add fixed-base SharedHeapBuffer, TLABs, and atomic ARC refcounts (#479)
+- *(compiler,runtime)* Add Thread prelude, E0329 uncatchable check, and R0028-R0032 traps (#479)
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump vscode-languageclient (#478)
+
+### Style
+
+- Apply cargo fmt and fix clippy::get_first (#479)
+
+### Testing
+
+- *(runtime)* Add R0028-R0032 coverage to test_runtime_trap_coverage (#479)
+- *(compilation)* Increase constant pool padding in dual_mode_linking_tests for prelude Thread (#479)
+- *(toolchain)* Add OS signal shutdown E2E tests and CLI multithreading flags (#479)
+
 ## [3.5.0] - 2026-12-07
 
 ### Bug Fixes
