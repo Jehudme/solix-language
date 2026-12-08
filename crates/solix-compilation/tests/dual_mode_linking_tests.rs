@@ -186,7 +186,7 @@ fn test_static_linking_relocates_call_symbol_with_high_constant_pool_index() {
 
     // Pad dependency constant pool with unrelated constants so the symbol string sits at a
     // high index exceeding the consumer binary's constant pool length.
-    for padding_idx in 0..64 {
+    for padding_idx in 0..256 {
         dependency_binary
             .constant_pool
             .add_string(format!("unused_constant_{padding_idx}"))
@@ -196,7 +196,7 @@ fn test_static_linking_relocates_call_symbol_with_high_constant_pool_index() {
         .constant_pool
         .add_string("native_mod::bridge_add")
         .expect("add native symbol constant");
-    assert!(sym_const_idx >= 64);
+    assert!(sym_const_idx >= 256);
 
     let mut native_stub = CompiledFunction::new("native_mod::bridge_add", 0, 2, 3);
     native_stub.instructions.push(Instruction::format_call(
@@ -240,7 +240,7 @@ public int32 main() {
 
     // Verify CallSymbol index was relocated within the merged binary's constant pool
     assert!(
-        binary.constant_pool.len() < 64,
+        binary.constant_pool.len() < 256,
         "Consumer constant pool ({}) should be smaller than un-relocated index {sym_const_idx}",
         binary.constant_pool.len()
     );
