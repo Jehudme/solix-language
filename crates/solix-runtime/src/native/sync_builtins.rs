@@ -146,7 +146,15 @@ fn encode_value_bits(repr: FieldRepr, val: &Value) -> Result<u64, RuntimeError> 
         FieldRepr::Int64 | FieldRepr::UInt64 => Ok(val.as_i64()? as u64),
         FieldRepr::Float32 => Ok((val.as_f64()? as f32).to_bits() as u64),
         FieldRepr::Float64 => Ok(val.as_f64()?.to_bits()),
-        FieldRepr::Bool => Ok(u64::from(val.as_bool()?)),
+        FieldRepr::Bool => match val {
+            Value::Bool(flag) => Ok(u64::from(*flag)),
+            Value::I32(int_val) => Ok(u64::from(*int_val != 0)),
+            Value::I64(int_val) => Ok(u64::from(*int_val != 0)),
+            other => Err(invalid_operand(
+                "sync_encode",
+                format!("Expected bool, got {other:?}"),
+            )),
+        },
         FieldRepr::Ref => match val {
             Value::Null => Ok(Value::Null.to_raw_u64()),
             Value::Ref(addr) => Ok(Value::Ref(*addr).to_raw_u64()),
