@@ -95,6 +95,19 @@ public class TestSync {
             Console::println("FAIL: Channel send after close should throw");
             return 5;
         }
+
+        Channel<int32> unbounded = new Channel<int32>();
+        unbounded.send(42);
+        if (unbounded.size() != 1) {
+            Console::println("FAIL: Unbounded Channel size mismatch");
+            return 6;
+        }
+        Optional<int32> u_val = unbounded.try_recv();
+        if (!u_val.is_present() || u_val.get() != 42 || unbounded.size() != 0) {
+            Console::println("FAIL: Unbounded Channel try_recv mismatch");
+            return 7;
+        }
+        unbounded.close();
         return 0;
     }
 
@@ -132,6 +145,13 @@ public class TestSync {
         if (!fast_pool.is_terminated()) {
             Console::println("FAIL: ThreadPool shutdown_now did not terminate");
             return 3;
+        }
+
+        ThreadPool default_pool = new ThreadPool();
+        default_pool.shutdown();
+        if (!default_pool.await_termination(1000L) || !default_pool.is_terminated()) {
+            Console::println("FAIL: Default ThreadPool await_termination(timeout) failed");
+            return 4;
         }
         return 0;
     }

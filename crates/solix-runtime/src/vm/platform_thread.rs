@@ -20,6 +20,12 @@ pub struct PlatformThreadHandle {
     win_thread_id: u32,
 }
 
+// SAFETY: `PlatformThreadHandle` stores opaque OS thread identifiers (`pthread_t`, `pid_t`, Win32 TID)
+// which are safe to send/share across threads (including musl where `pthread_t` is `*mut c_void`).
+unsafe impl Send for PlatformThreadHandle {}
+// SAFETY: `PlatformThreadHandle` is `Copy` and contains only opaque OS thread identifiers.
+unsafe impl Sync for PlatformThreadHandle {}
+
 /// Captures the calling OS thread's platform handle.
 #[must_use]
 pub fn current_platform_thread_handle() -> PlatformThreadHandle {
