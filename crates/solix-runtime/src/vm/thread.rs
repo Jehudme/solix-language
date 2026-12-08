@@ -291,6 +291,19 @@ pub fn current_active_thread_handle() -> Option<Arc<VmThreadHandle>> {
 }
 
 /// Central coordinator for all Solix VM threads, shutdown escalation, and shared state.
+#[derive(Debug, Default)]
+struct SyncWaitQueueState {
+    broadcast_epoch: u64,
+    single_wakeups: u64,
+}
+
+/// Host synchronization wait queue used by guest `Mutex<T>` and `ConditionVariable`.
+#[derive(Debug, Default)]
+pub struct VmSyncWaitQueue {
+    state: Mutex<SyncWaitQueueState>,
+    condvar: Condvar,
+}
+
 pub struct ThreadManager {
     pub vm_epoch: Instant,
     next_thread_id: AtomicU64,
@@ -313,6 +326,8 @@ pub struct ThreadManager {
     pub shared_exit_code: AtomicI32,
     pub has_shared_exit_code: AtomicBool,
     pub aggregated_telemetry: Mutex<VmTelemetry>,
+    next_wait_queue_id: AtomicU64,
+    wait_queues: RwLock<HashMap<u64, Arc<VmSyncWaitQueue>>>,
 }
 
 impl std::fmt::Debug for ThreadManager {
@@ -379,7 +394,122 @@ impl ThreadManager {
             shared_exit_code: AtomicI32::new(0),
             has_shared_exit_code: AtomicBool::new(false),
             aggregated_telemetry: Mutex::new(VmTelemetry::default()),
+            next_wait_queue_id: AtomicU64::new(1),
+            wait_queues: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Allocates a new [`VmSyncWaitQueue`] and returns its non-zero handle ID.
+    #[must_use]
+    pub fn create_wait_queue(&self) -> u64 {
+        let queue_id = self.next_wait_queue_id.fetch_add(1, Ordering::Relaxed);
+        let queue = Arc::new(VmSyncWaitQueue::default());
+        self.wait_queues
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(queue_id, queue);
+        queue_id
+    }
+
+    /// Looks up a [`VmSyncWaitQueue`] by `queue_id`.
+    #[must_use]
+    pub fn get_wait_queue(&self, queue_id: u64) -> Option<Arc<VmSyncWaitQueue>> {
+        if queue_id == 0 {
+            return None;
+        }
+        self.wait_queues
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&queue_id)
+            .cloned()
+    }
+
+    /// Destroys a [`VmSyncWaitQueue`] when its owning `Mutex` or `ConditionVariable` is freed.
+    pub fn destroy_wait_queue(&self, queue_id: u64) {
+        if queue_id == 0 {
+            return;
+        }
+        let removed = self
+            .wait_queues
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&queue_id);
+        if let Some(queue) = removed {
+            let mut state = queue
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
+            queue.condvar.notify_all();
+        }
+    }
+
+    /// Returns the current broadcast epoch of `queue_id` (used to prevent lost wakeups).
+    #[must_use]
+    pub fn current_broadcast_epoch(&self, queue: &VmSyncWaitQueue) -> u64 {
+        queue
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .broadcast_epoch
+    }
+
+    /// Wakes one thread parked on `queue_id`.
+    pub fn notify_one_wait_queue(&self, queue_id: u64) {
+        if let Some(queue) = self.get_wait_queue(queue_id) {
+            let mut state = queue
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.single_wakeups = state.single_wakeups.saturating_add(1);
+            queue.condvar.notify_one();
+        }
+    }
+
+    /// Wakes all threads parked on `queue_id`.
+    pub fn notify_all_wait_queue(&self, queue_id: u64) {
+        if let Some(queue) = self.get_wait_queue(queue_id) {
+            let mut state = queue
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
+            queue.condvar.notify_all();
+        }
+    }
+
+    /// Parks for at most `slice_duration` on `queue`, returning `true` if a signal was consumed.
+    #[must_use]
+    pub fn wait_on_queue_slice(
+        &self,
+        queue: &VmSyncWaitQueue,
+        start_broadcast_epoch: u64,
+        slice_duration: std::time::Duration,
+    ) -> bool {
+        let mut state = queue
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.broadcast_epoch != start_broadcast_epoch {
+            return true;
+        }
+        if state.single_wakeups > 0 {
+            state.single_wakeups -= 1;
+            return true;
+        }
+        let (next_state, _wait_result) = queue
+            .condvar
+            .wait_timeout(state, slice_duration)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state = next_state;
+        if state.broadcast_epoch != start_broadcast_epoch {
+            return true;
+        }
+        if state.single_wakeups > 0 {
+            state.single_wakeups -= 1;
+            return true;
+        }
+        false
     }
 
     /// Returns the main thread handle (ID `1`).

@@ -287,7 +287,7 @@ fn handle_worker_failure(
     }
 }
 
-fn check_current_safepoint_for_blocking(
+pub(crate) fn check_current_safepoint_for_blocking(
     vm: &mut VirtualMachine,
     handle: &Arc<VmThreadHandle>,
     context_label: &str,

@@ -11,7 +11,7 @@ use crate::memory::layout::{BlockTag, GcColor, HEADER_SIZE, MAX_REF_COUNT};
 use std::cell::UnsafeCell;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 struct SharedBufferStorage {
     data: UnsafeCell<Box<[u8]>>,
@@ -80,6 +80,91 @@ impl SharedHeapBuffer {
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
         // SAFETY: `self.storage.data` holds a fixed-address `Box<[u8]>` alive for `Arc` lifetime.
         unsafe { (*self.storage.data.get()).as_mut_ptr() }
+    }
+
+    /// Returns a shared `&AtomicU8` view at `abs_offset`.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds.
+    #[inline]
+    pub fn atomic_u8_ref(&self, abs_offset: usize) -> Result<&AtomicU8, RuntimeError> {
+        if abs_offset >= self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_u8_ref",
+                reason: format!("atomic_u8 offset {abs_offset} out of bounds"),
+            });
+        }
+        // SAFETY: `abs_offset < self.length` and `AtomicU8` has 1-byte alignment.
+        Ok(unsafe { &*(self.as_ptr().add(abs_offset) as *const AtomicU8) })
+    }
+
+    /// Returns a shared `&AtomicU16` view at `abs_offset`.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
+    #[inline]
+    pub fn atomic_u16_ref(&self, abs_offset: usize) -> Result<&AtomicU16, RuntimeError> {
+        if abs_offset + 2 > self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_u16_ref",
+                reason: format!("atomic_u16 offset {abs_offset} out of bounds"),
+            });
+        }
+        let raw_ptr = unsafe { self.as_ptr().add(abs_offset) };
+        if !(raw_ptr as usize).is_multiple_of(std::mem::align_of::<AtomicU16>()) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_u16_ref",
+                reason: format!("atomic_u16 offset {abs_offset} is unaligned"),
+            });
+        }
+        // SAFETY: Bounds and alignment verified above; buffer has a fixed address.
+        Ok(unsafe { &*(raw_ptr as *const AtomicU16) })
+    }
+
+    /// Returns a shared `&AtomicU32` view at `abs_offset`.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
+    #[inline]
+    pub fn atomic_u32_ref(&self, abs_offset: usize) -> Result<&AtomicU32, RuntimeError> {
+        if abs_offset + 4 > self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_u32_ref",
+                reason: format!("atomic_u32 offset {abs_offset} out of bounds"),
+            });
+        }
+        let raw_ptr = unsafe { self.as_ptr().add(abs_offset) };
+        if !(raw_ptr as usize).is_multiple_of(std::mem::align_of::<AtomicU32>()) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_u32_ref",
+                reason: format!("atomic_u32 offset {abs_offset} is unaligned"),
+            });
+        }
+        // SAFETY: Bounds and alignment verified above; buffer has a fixed address.
+        Ok(unsafe { &*(raw_ptr as *const AtomicU32) })
+    }
+
+    /// Returns a shared `&AtomicU64` view at `abs_offset`.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
+    #[inline]
+    pub fn atomic_u64_ref(&self, abs_offset: usize) -> Result<&AtomicU64, RuntimeError> {
+        if abs_offset + 8 > self.length {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_u64_ref",
+                reason: format!("atomic_u64 offset {abs_offset} out of bounds"),
+            });
+        }
+        let raw_ptr = unsafe { self.as_ptr().add(abs_offset) };
+        if !(raw_ptr as usize).is_multiple_of(std::mem::align_of::<AtomicU64>()) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_u64_ref",
+                reason: format!("atomic_u64 offset {abs_offset} is unaligned"),
+            });
+        }
+        // SAFETY: Bounds and alignment verified above; buffer has a fixed address.
+        Ok(unsafe { &*(raw_ptr as *const AtomicU64) })
     }
 
     /// Atomically increments the 26-bit reference count in the 8-byte `BlockHeader` preceding

@@ -22,6 +22,12 @@ impl VmTrap {
 
     #[cold]
     #[inline(never)]
+    pub(crate) fn into_runtime_error(self) -> RuntimeError {
+        *self.0
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(crate) fn into_inner(self) -> RuntimeError {
         *self.0
     }
