@@ -8,6 +8,7 @@ use crate::native::thread_builtins::check_current_safepoint_for_blocking;
 use crate::value::Value;
 use crate::vm::engine::VirtualMachine;
 use crate::vm::thread::ThreadState;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -738,6 +739,53 @@ fn acquire_read_lock_impl(
     }
 }
 
+struct SyncJoinWaitGuard {
+    manager: Arc<crate::vm::thread::ThreadManager>,
+    tid: u64,
+    owner: u64,
+}
+
+impl SyncJoinWaitGuard {
+    fn new(manager: Arc<crate::vm::thread::ThreadManager>, tid: u64) -> Self {
+        Self {
+            manager,
+            tid,
+            owner: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.owner != 0 {
+            self.manager.end_join_wait(self.tid);
+            self.owner = 0;
+        }
+    }
+
+    fn set_owner(&mut self, new_owner: u64) -> Result<(), RuntimeError> {
+        if new_owner == self.owner {
+            return Ok(());
+        }
+        if self.owner != 0 {
+            self.manager.end_join_wait(self.tid);
+            self.owner = 0;
+        }
+        if new_owner != 0 {
+            self.manager.begin_join_wait(self.tid, new_owner)?;
+            self.owner = new_owner;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SyncJoinWaitGuard {
+    fn drop(&mut self) {
+        if self.owner != 0 {
+            self.manager.end_join_wait(self.tid);
+            self.owner = 0;
+        }
+    }
+}
+
 fn acquire_write_lock_impl(
     vm: &mut VirtualMachine,
     mutex_addr: u32,
@@ -747,6 +795,7 @@ fn acquire_write_lock_impl(
     let owner_offset = mutex_addr as usize + MUTEX_OWNER_OFFSET;
     let self_tid = current_thread_id(vm);
     let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
+    let mut wait_edge_guard = SyncJoinWaitGuard::new(vm.thread_manager.clone(), self_tid);
 
     loop {
         let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
@@ -773,6 +822,7 @@ fn acquire_write_lock_impl(
         }
 
         if (current & (WRITER_BIT | READER_MASK)) == 0 {
+            wait_edge_guard.clear();
             let desired = (current & WAITER_BIT) | WRITER_BIT;
             if state_atomic
                 .compare_exchange_weak(current, desired, Ordering::Acquire, Ordering::Relaxed)
@@ -810,12 +860,7 @@ fn acquire_write_lock_impl(
         if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
             continue;
         }
-        let registered_wait_edge = if observed_owner != 0 {
-            manager.begin_join_wait(self_tid, observed_owner)?;
-            true
-        } else {
-            false
-        };
+        wait_edge_guard.set_owner(observed_owner)?;
         let slice = match deadline {
             Some(limit) => limit
                 .saturating_duration_since(Instant::now())
@@ -825,9 +870,6 @@ fn acquire_write_lock_impl(
         set_thread_waiting_state(vm, true);
         let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
         set_thread_waiting_state(vm, false);
-        if registered_wait_edge {
-            manager.end_join_wait(self_tid);
-        }
         poll_sync_safepoint(vm, "Mutex::write_lock")?;
     }
 }
