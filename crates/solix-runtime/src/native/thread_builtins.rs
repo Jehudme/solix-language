@@ -898,6 +898,9 @@ fn sleep_duration_interruptible(
         Ordering::AcqRel,
         Ordering::Acquire,
     );
+    if (handle.safepoint_flags.load(Ordering::Acquire) & crate::vm::thread::BIT_STW_PAUSE) != 0 {
+        vm.thread_manager.wait_if_stw_paused_for(Some(&handle));
+    }
     Ok(Value::Null)
 }
 

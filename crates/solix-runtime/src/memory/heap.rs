@@ -197,6 +197,13 @@ impl VirtualHeap {
         self.is_multithreaded.load(Ordering::Relaxed)
     }
 
+    /// Returns a raw pointer to the `AtomicBool` byte for JIT inline checks.
+    #[must_use]
+    #[inline(always)]
+    pub(crate) fn multithreaded_flag_ptr(&self) -> *const u8 {
+        self.is_multithreaded.as_ptr().cast::<u8>()
+    }
+
     fn lock_meta(&self) -> std::sync::MutexGuard<'_, SharedAllocatorState> {
         self.shared_meta
             .lock()

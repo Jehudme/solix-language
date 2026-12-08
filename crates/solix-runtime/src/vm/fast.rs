@@ -4803,7 +4803,8 @@ impl VirtualMachine {
 
         let mut flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
         if (flags & BIT_STW_PAUSE) != 0 {
-            self.thread_manager.wait_if_stw_paused();
+            self.thread_manager
+                .wait_if_stw_paused_for(Some(&self.thread_handle));
             flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
         }
 

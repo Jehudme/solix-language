@@ -4049,6 +4049,16 @@ fn translate_function(
                     .brif(is_null, done_blk, &[], non_null_blk, &[]);
 
                 builder.switch_to_block(non_null_blk);
+                let single_thread_blk = builder.create_block();
+                emit_multithreaded_guard(
+                    &mut builder,
+                    ctx_ptr,
+                    ptr_ty,
+                    slow_blk,
+                    single_thread_blk,
+                );
+
+                builder.switch_to_block(single_thread_blk);
                 let heap_base = opt_state.peek_or_load_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let addr_ext = builder.ins().uextend(ptr_ty, addr);
                 let payload_ptr = builder.ins().iadd(heap_base, addr_ext);
@@ -4107,6 +4117,16 @@ fn translate_function(
                     .brif(is_null, done_blk, &[], non_null_blk, &[]);
 
                 builder.switch_to_block(non_null_blk);
+                let single_thread_blk = builder.create_block();
+                emit_multithreaded_guard(
+                    &mut builder,
+                    ctx_ptr,
+                    ptr_ty,
+                    slow_blk,
+                    single_thread_blk,
+                );
+
+                builder.switch_to_block(single_thread_blk);
                 let heap_base = opt_state.peek_or_load_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let addr_ext = builder.ins().uextend(ptr_ty, addr);
                 let payload_ptr = builder.ins().iadd(heap_base, addr_ext);
@@ -5064,6 +5084,26 @@ fn emit_trap_return_check(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal) {
     let zero_ret = builder.ins().iconst(types::I64, 0);
     builder.ins().return_(&[zero_ret]);
     builder.switch_to_block(ok_blk);
+}
+
+fn emit_multithreaded_guard(
+    builder: &mut FunctionBuilder<'_>,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    multithreaded_blk: cranelift_codegen::ir::Block,
+    single_thread_blk: cranelift_codegen::ir::Block,
+) {
+    let mt_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, is_multithreaded_ptr) as i32;
+    let mt_ptr = builder
+        .ins()
+        .load(ptr_ty, MemFlagsData::new(), ctx_ptr, mt_ptr_off);
+    let mt_flag = builder
+        .ins()
+        .load(types::I8, MemFlagsData::new(), mt_ptr, 0);
+    let is_mt = builder.ins().icmp_imm_s(IntCC::NotEqual, mt_flag, 0);
+    builder
+        .ins()
+        .brif(is_mt, multithreaded_blk, &[], single_thread_blk, &[]);
 }
 
 fn signed_div_magic_i32(divisor: i32) -> (i32, u32) {

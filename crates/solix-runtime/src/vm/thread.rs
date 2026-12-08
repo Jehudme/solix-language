@@ -125,6 +125,7 @@ pub struct VmThreadHandle {
     pub is_daemon: AtomicBool,
     pub detached: AtomicBool,
     pub in_native_call: AtomicBool,
+    pub stw_parked: AtomicBool,
     pub priority: AtomicU8,
     pub stack_size_bytes: AtomicUsize,
     pub waiting_on_thread_id: AtomicU64,
@@ -163,6 +164,7 @@ impl VmThreadHandle {
             is_daemon: AtomicBool::new(false),
             detached: AtomicBool::new(false),
             in_native_call: AtomicBool::new(false),
+            stw_parked: AtomicBool::new(false),
             priority: AtomicU8::new(ThreadPriority::Normal as u8),
             stack_size_bytes: AtomicUsize::new(0),
             waiting_on_thread_id: AtomicU64::new(0),
@@ -934,11 +936,19 @@ impl ThreadManager {
 
     /// Parks the calling thread on a Stop-The-World (STW) barrier until cycle collection finishes.
     pub fn wait_if_stw_paused(&self) {
+        self.wait_if_stw_paused_for(None);
+    }
+
+    /// Parks `handle` on a Stop-The-World (STW) barrier until cycle collection finishes.
+    pub fn wait_if_stw_paused_for(&self, handle: Option<&VmThreadHandle>) {
         let mut guard = self
             .stw_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if *guard {
+            if let Some(thread_handle) = handle {
+                thread_handle.stw_parked.store(true, Ordering::Release);
+            }
             self.stw_paused_count.fetch_add(1, Ordering::AcqRel);
             self.stw_condvar.notify_all();
             while *guard {
@@ -946,6 +956,9 @@ impl ThreadManager {
                     .stw_condvar
                     .wait(guard)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            if let Some(thread_handle) = handle {
+                thread_handle.stw_parked.store(false, Ordering::Release);
             }
             self.stw_paused_count.fetch_sub(1, Ordering::AcqRel);
         }
@@ -978,34 +991,35 @@ impl ThreadManager {
             .values()
             .cloned()
             .collect();
-        let mut expected_waiters = 0usize;
         for handle in &handles {
             if handle.thread_id != collector_thread_id && handle.is_alive() {
                 handle
                     .safepoint_flags
                     .fetch_or(BIT_STW_PAUSE, Ordering::Release);
-                if !handle.in_native_call.load(Ordering::Acquire)
+            }
+        }
+        let any_unparked = || {
+            handles.iter().any(|handle| {
+                handle.thread_id != collector_thread_id
+                    && handle.is_alive()
+                    && !handle.in_native_call.load(Ordering::Acquire)
                     && !matches!(
                         handle.get_state(),
                         ThreadState::Sleeping | ThreadState::Waiting
                     )
-                {
-                    expected_waiters += 1;
-                }
-            }
-        }
-        if expected_waiters > 0 {
+                    && !handle.stw_parked.load(Ordering::Acquire)
+            })
+        };
+        if any_unparked() {
             let deadline = Instant::now() + Duration::from_millis(250);
             let mut guard = self
                 .stw_lock
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            while self.stw_paused_count.load(Ordering::Acquire) < expected_waiters
-                && Instant::now() < deadline
-            {
+            while any_unparked() && Instant::now() < deadline {
                 let (next_guard, _) = self
                     .stw_condvar
-                    .wait_timeout(guard, Duration::from_millis(2))
+                    .wait_timeout(guard, Duration::from_millis(1))
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard = next_guard;
             }

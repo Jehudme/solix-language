@@ -75,6 +75,10 @@ Case B — Freed Target or Recycled Address (ABA Prevention):
      ──► clears slot_generations[slot] ──► returns Value::Null (no dangling pointer)
 ```
 
+## Multithreaded JIT `IncRef` / `DecRef` Guard
+
+In Cranelift-compiled functions, `OpCode::IncRef` and `OpCode::DecRef` check `JitContext::is_multithreaded_ptr` before using the inline non-atomic header-word fast path. Once `VirtualHeap::enable_multithreading()` sets the flag, JIT code branches directly to `rt_inc_ref` / `rt_dec_ref`, ensuring all reference-count updates across threads go through `SharedHeapBuffer::atomic_inc_ref` and `atomic_dec_ref`.
+
 ---
 
 ## References
