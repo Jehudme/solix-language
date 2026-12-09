@@ -378,6 +378,9 @@ pub(crate) fn collect_cycles_deferred(
         if active_destructors.is_some_and(|active_set| active_set.contains(&address)) {
             continue;
         }
+        if heap.buffer.is_freed(address) {
+            continue;
+        }
         let Ok(header) = heap.read_header(address) else {
             continue;
         };
@@ -563,5 +566,52 @@ impl CycleCollector {
         self.total_time_microseconds += run_start_time.elapsed().as_micros() as u64;
 
         Ok(reclaimed_count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RuntimeOptions;
+
+    #[test]
+    fn stale_freed_purple_root_does_not_corrupt_reused_payload() {
+        let mut heap = VirtualHeap::new(0, 1024);
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+
+        // Allocate two small blocks so the second sits inside a later coalesced/reused span.
+        let prefix = heap.allocate(264, BlockTag::ArrayU8).expect("prefix");
+        let stale_addr = heap.allocate(264, BlockTag::Tuple).expect("stale_addr");
+
+        // Free both blocks so they coalesce in the free list.
+        heap.deallocate(prefix).expect("free prefix");
+        heap.deallocate(stale_addr).expect("free stale_addr");
+        heap.flush_thread_local_state();
+
+        // Reallocate a larger block starting at `prefix` whose payload overlaps `stale_addr - 8`.
+        let merged = heap.allocate(512, BlockTag::ArrayU8).expect("merged");
+        assert_eq!(merged, prefix);
+
+        // Write a NaN-boxed TAG_REF payload value (0x7FFF_0000_0001_9120) at `stale_addr - 8`.
+        // Its upper bits have GcColor::Purple (0x0C00_0000) and BlockTag::Tuple set.
+        let sentinel_raw: u64 = 0x7FFF_0000_0001_9120;
+        let overlap_offset = (stale_addr as usize) - crate::memory::layout::HEADER_SIZE;
+        heap.buffer[overlap_offset..overlap_offset + 8]
+            .copy_from_slice(&sentinel_raw.to_le_bytes());
+
+        // Simulate `stale_addr` still sitting in a thread's `purple_buffer` when cycle collection runs.
+        let batch = collect_cycles_deferred(&mut heap, &context, &[stale_addr], None, None)
+            .expect("collect_cycles_deferred");
+        assert!(batch.reclaimed_addresses.is_empty());
+
+        let observed = u64::from_le_bytes(
+            heap.buffer[overlap_offset..overlap_offset + 8]
+                .try_into()
+                .expect("8 bytes"),
+        );
+        assert_eq!(
+            observed, sentinel_raw,
+            "cycle collector must not mutate payload bytes of a freed+reused address"
+        );
     }
 }

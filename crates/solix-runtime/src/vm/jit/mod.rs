@@ -60,6 +60,73 @@ pub(crate) enum JitCompileState {
     Unsupported,
 }
 
+/// Per-VM, lock-free `Copy` cache entry for fast JIT call dispatch.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct JitCallCacheEntry {
+    pub state: JitCompileState,
+    pub ptr: *const u8,
+    pub param_count: u8,
+    pub param_types: [Option<RegType>; 4],
+    pub return_type: Option<RegType>,
+    pub returns_bool: bool,
+    pub has_loop: bool,
+    pub metadata_initialized: bool,
+    pub call_count: u8,
+}
+
+impl Default for JitCallCacheEntry {
+    fn default() -> Self {
+        Self {
+            state: JitCompileState::Pending,
+            ptr: std::ptr::null(),
+            param_count: 0,
+            param_types: [None; 4],
+            return_type: None,
+            returns_bool: false,
+            has_loop: false,
+            metadata_initialized: false,
+            call_count: 0,
+        }
+    }
+}
+
+impl JitCallCacheEntry {
+    fn set_compiled(&mut self, ptr: *const u8, sig: &JitFuncSig) {
+        let mut param_types = [None; 4];
+        let count = sig.param_types.len().min(4);
+        param_types[..count].copy_from_slice(&sig.param_types[..count]);
+        self.state = JitCompileState::Compiled;
+        self.ptr = ptr;
+        self.param_count = sig.param_types.len() as u8;
+        self.param_types = param_types;
+        self.return_type = sig.return_type;
+        self.returns_bool = sig.returns_bool;
+    }
+}
+
+fn function_has_loop(compiled_fn: &solix_common::bytecode::CompiledFunction) -> bool {
+    compiled_fn.instructions.iter().any(|inst| {
+        matches!(
+            OpCode::from_raw_u8(inst.raw_opcode()),
+            Some(OpCode::ForLoopI32)
+        ) || (matches!(
+            OpCode::from_raw_u8(inst.raw_opcode()),
+            Some(
+                OpCode::Jump
+                    | OpCode::JumpIfTrue
+                    | OpCode::JumpIfFalse
+                    | OpCode::JumpIfI32Imm
+                    | OpCode::JumpIfLtI32
+                    | OpCode::JumpIfLteI32
+                    | OpCode::JumpIfGtI32
+                    | OpCode::JumpIfGteI32
+                    | OpCode::JumpIfEqI32
+                    | OpCode::JumpIfNeqI32
+            )
+        ) && inst.jump_offset() < 0)
+    })
+}
+
 pub(crate) struct JitFunctionSlot {
     pub ptr: *const u8,
     pub clif_id: Option<FuncId>,
@@ -258,27 +325,7 @@ impl JitEngine {
             .zip(vm.context.function_meta.iter())
             .map(|(compiled_fn, meta)| {
                 let is_native = meta.native_fn.is_some();
-                let has_loop = !is_native
-                    && compiled_fn.instructions.iter().any(|inst| {
-                        matches!(
-                            OpCode::from_raw_u8(inst.raw_opcode()),
-                            Some(OpCode::ForLoopI32)
-                        ) || (matches!(
-                            OpCode::from_raw_u8(inst.raw_opcode()),
-                            Some(
-                                OpCode::Jump
-                                    | OpCode::JumpIfTrue
-                                    | OpCode::JumpIfFalse
-                                    | OpCode::JumpIfI32Imm
-                                    | OpCode::JumpIfLtI32
-                                    | OpCode::JumpIfLteI32
-                                    | OpCode::JumpIfGtI32
-                                    | OpCode::JumpIfGteI32
-                                    | OpCode::JumpIfEqI32
-                                    | OpCode::JumpIfNeqI32
-                            )
-                        ) && inst.jump_offset() < 0)
-                    });
+                let has_loop = !is_native && function_has_loop(compiled_fn);
                 let state = if is_native {
                     JitCompileState::Unsupported
                 } else {
@@ -530,61 +577,112 @@ pub(crate) fn try_invoke_jit(
         return None;
     }
     let idx = func_id as usize;
-    {
-        let mut engine_guard = vm
-            .jit_engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if engine_guard.is_none() {
-            let engine = JitEngine::try_new(vm)?;
-            *engine_guard = Some(Box::new(engine));
+    let fn_count = vm.context.all_functions.len();
+    if idx >= fn_count {
+        return None;
+    }
+    if vm.jit_call_cache.len() < fn_count {
+        vm.jit_call_cache
+            .resize(fn_count, JitCallCacheEntry::default());
+    }
+
+    let mut entry = vm.jit_call_cache[idx];
+    match entry.state {
+        JitCompileState::Unsupported => return None,
+        JitCompileState::Compiled => {
+            if entry.ptr.is_null() {
+                return None;
+            }
+        }
+        JitCompileState::Pending => {
+            if !entry.metadata_initialized {
+                let compiled_fn = vm.context.all_functions.get(idx)?;
+                let meta = vm.context.function_meta.get(idx)?;
+                if meta.native_fn.is_some()
+                    || compiled_fn.param_count as usize > 4
+                    || !compiled_fn.exception_handlers.is_empty()
+                {
+                    vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                    vm.jit_call_cache[idx].metadata_initialized = true;
+                    return None;
+                }
+                entry.has_loop = function_has_loop(compiled_fn);
+                entry.metadata_initialized = true;
+                vm.jit_call_cache[idx].has_loop = entry.has_loop;
+                vm.jit_call_cache[idx].metadata_initialized = true;
+            }
+
+            entry.call_count = entry.call_count.saturating_add(1);
+            vm.jit_call_cache[idx].call_count = entry.call_count;
+
+            let trigger = match func_jit_mode {
+                JitMode::Off => false,
+                JitMode::Eager => true,
+                JitMode::Tiered => entry.has_loop || entry.call_count >= 50,
+            };
+            if !trigger {
+                return None;
+            }
+
+            let should_compile = {
+                let mut engine_guard = vm
+                    .jit_engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if engine_guard.is_none() {
+                    let Some(engine) = JitEngine::try_new(vm) else {
+                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        return None;
+                    };
+                    *engine_guard = Some(Box::new(engine));
+                }
+                let engine = engine_guard.as_mut()?;
+                let Some(slot) = engine.slots.get_mut(idx) else {
+                    vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                    return None;
+                };
+                match slot.state {
+                    JitCompileState::Unsupported => {
+                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        return None;
+                    }
+                    JitCompileState::Compiled => {
+                        if let Some(sig) = slot.sig.as_ref()
+                            && !slot.ptr.is_null()
+                        {
+                            entry.set_compiled(slot.ptr, sig);
+                            vm.jit_call_cache[idx] = entry;
+                            false
+                        } else {
+                            vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                            return None;
+                        }
+                    }
+                    JitCompileState::Pending => true,
+                }
+            };
+
+            if should_compile {
+                match compiler::ensure_compiled(vm, func_id) {
+                    Some((ptr, sig)) => {
+                        entry.set_compiled(ptr, &sig);
+                        vm.jit_call_cache[idx] = entry;
+                    }
+                    None => {
+                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        return None;
+                    }
+                }
+            }
         }
     }
 
-    let (should_compile, slot_ptr, sig_opt) = {
-        let mut engine_guard = vm
-            .jit_engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let engine = engine_guard.as_mut()?;
-        let slot = engine.slots.get_mut(idx)?;
-        if slot.state == JitCompileState::Unsupported {
-            return None;
-        }
-        slot.call_count = slot.call_count.saturating_add(1);
-        let trigger = match func_jit_mode {
-            JitMode::Off => false,
-            JitMode::Eager => true,
-            JitMode::Tiered => slot.has_loop || slot.call_count >= 50,
-        };
-        if slot.state == JitCompileState::Pending && !trigger {
-            return None;
-        }
-        (
-            slot.state == JitCompileState::Pending && trigger,
-            slot.ptr,
-            slot.sig.clone(),
-        )
-    };
-
-    let (fn_ptr, sig) = if should_compile {
-        let compiled = compiler::ensure_compiled(vm, func_id);
-        match compiled {
-            Some((ptr, sig)) => (ptr, sig),
-            None => return None,
-        }
-    } else if !slot_ptr.is_null() {
-        (slot_ptr, sig_opt?)
-    } else {
-        return None;
-    };
-
-    if sig.param_types.len() != arg_count {
+    if entry.param_count as usize != arg_count {
         return None;
     }
 
     let mut raw_args = [0u64; 4];
-    for (arg_idx, &reg_ty_opt) in sig.param_types.iter().enumerate() {
+    for (arg_idx, &reg_ty_opt) in entry.param_types[..arg_count].iter().enumerate() {
         let Some(reg_ty) = reg_ty_opt else {
             continue;
         };
@@ -592,6 +690,7 @@ pub(crate) fn try_invoke_jit(
         match value_to_jit_bits(val, reg_ty) {
             Ok(bits) => raw_args[arg_idx] = bits,
             Err(_) => {
+                vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
                 let mut engine_guard = vm
                     .jit_engine
                     .lock()
@@ -609,8 +708,8 @@ pub(crate) fn try_invoke_jit(
     let mut jit_ctx = JitContext::from_vm(vm);
 
     type JitFn4 = unsafe extern "C" fn(*mut JitContext, u64, u64, u64, u64) -> u64;
-    // SAFETY: `fn_ptr` was finalized by `JITModule` with signature `(ptr, i64, i64, i64, i64) -> i64`.
-    let jit_fn: JitFn4 = unsafe { std::mem::transmute(fn_ptr) };
+    // SAFETY: `entry.ptr` was finalized by `JITModule` with signature `(ptr, i64, i64, i64, i64) -> i64`.
+    let jit_fn: JitFn4 = unsafe { std::mem::transmute(entry.ptr) };
     let ret_bits = unsafe {
         jit_fn(
             &mut jit_ctx,
@@ -634,10 +733,10 @@ pub(crate) fn try_invoke_jit(
         return Some(Err(trap));
     }
 
-    let ret_val = if sig.returns_bool {
+    let ret_val = if entry.returns_bool {
         Value::Bool((ret_bits & 1) != 0)
     } else {
-        match sig.return_type {
+        match entry.return_type {
             Some(ret_ty) => jit_bits_to_value(ret_bits, ret_ty),
             None => Value::Null,
         }
