@@ -735,7 +735,7 @@ jobs:
         with:
           rust-cache-prefix-key: pr-bench
           restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled-release
+          bundled-libs-key-prefix: solix-bundled
 
       - name: Resolve current origin/dev commit SHA
         id: dev-sha
