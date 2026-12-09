@@ -472,6 +472,7 @@ impl VirtualHeap {
                 // O(1) Quick-list pop
                 let next_cached = self.read_u32(cached_payload)?;
                 self.quick_lists[class_index] = next_cached;
+                self.buffer.clear_freed(cached_payload);
 
                 let block_abs_addr = cached_payload as usize - HEADER_SIZE;
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
@@ -627,6 +628,7 @@ impl VirtualHeap {
         let header = BlockHeader::new(payload_size as u32, tag, 1);
         let header_bytes = header.to_bytes();
         self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&header_bytes);
+        self.buffer.clear_freed(payload_abs_addr);
 
         let payload_end = block_abs_addr + allocated_block_size;
         self.buffer[payload_abs_addr as usize..payload_end].fill(0);
@@ -673,6 +675,7 @@ impl VirtualHeap {
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
         self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
+        self.buffer.mark_freed(payload_addr);
 
         if total_block_size <= 256 {
             // O(1) Quick-list push
@@ -732,6 +735,7 @@ impl VirtualHeap {
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
         self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
+        self.buffer.mark_freed(payload_addr);
 
         if total_block_size <= 256 {
             let class_index = (total_block_size / 8) - 1;
@@ -792,6 +796,7 @@ impl VirtualHeap {
         let dead_header = BlockHeader::new(size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
         self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
+        self.buffer.mark_freed(payload_addr);
 
         if total_block_size <= 256 {
             // O(1) Quick-list push

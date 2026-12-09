@@ -15,6 +15,11 @@ use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 struct SharedBufferStorage {
     data: UnsafeCell<Box<[u8]>>,
+    /// Lock-free atomic bitset (1 bit per 8-byte aligned address) tracking whether a
+    /// `payload_addr` has been freed and not yet reallocated at the same address.
+    /// Prevents stale `purple_buffer` entries from misinterpreting freed/reused memory
+    /// as live `BlockHeader`s during cycle collection.
+    freed_bits: Box<[AtomicU64]>,
 }
 
 // SAFETY: `SharedBufferStorage` has a fixed heap address and length for its entire lifetime.
@@ -46,12 +51,50 @@ impl SharedHeapBuffer {
     #[must_use]
     pub fn new_zeroed(byte_len: usize) -> Self {
         let backing = vec![0u8; byte_len].into_boxed_slice();
+        let bit_words = (byte_len >> 3).div_ceil(64);
+        let freed_bits = (0..bit_words)
+            .map(|_| AtomicU64::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
             storage: Arc::new(SharedBufferStorage {
                 data: UnsafeCell::new(backing),
+                freed_bits,
             }),
             length: byte_len,
         }
+    }
+
+    /// Marks `payload_addr` as freed in the lock-free freed-block bitmap.
+    #[inline(always)]
+    pub fn mark_freed(&self, payload_addr: u32) {
+        let bit_idx = (payload_addr as usize) >> 3;
+        let word_idx = bit_idx >> 6;
+        if let Some(word) = self.storage.freed_bits.get(word_idx) {
+            word.fetch_or(1u64 << (bit_idx & 63), Ordering::Relaxed);
+        }
+    }
+
+    /// Clears the freed bit for `payload_addr` when that exact address is reallocated.
+    #[inline(always)]
+    pub fn clear_freed(&self, payload_addr: u32) {
+        let bit_idx = (payload_addr as usize) >> 3;
+        let word_idx = bit_idx >> 6;
+        if let Some(word) = self.storage.freed_bits.get(word_idx) {
+            word.fetch_and(!(1u64 << (bit_idx & 63)), Ordering::Relaxed);
+        }
+    }
+
+    /// Returns `true` if `payload_addr` was freed and has not been reallocated at that address.
+    #[inline(always)]
+    #[must_use]
+    pub fn is_freed(&self, payload_addr: u32) -> bool {
+        let bit_idx = (payload_addr as usize) >> 3;
+        let word_idx = bit_idx >> 6;
+        self.storage
+            .freed_bits
+            .get(word_idx)
+            .is_some_and(|word| (word.load(Ordering::Relaxed) & (1u64 << (bit_idx & 63))) != 0)
     }
 
     /// Returns the fixed byte length of this buffer.
