@@ -903,6 +903,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     quickened_calls: vm_telemetry.quickened_instructions_count,
                     jit_compiled_functions: vm_telemetry.jit_compiled_functions,
                     jit_compile_time_ns: vm_telemetry.jit_compile_time_ns,
+                    jit_unsupported_functions: vm_telemetry.jit_unsupported_functions,
                 },
             };
             let json_output = serde_json::to_string_pretty(&report)
@@ -963,6 +964,10 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             println!(
                 "  JIT Compiled Functions  : {}",
                 vm_telemetry.jit_compiled_functions
+            );
+            println!(
+                "  JIT Unsupported Funcs   : {}",
+                vm_telemetry.jit_unsupported_functions
             );
             println!(
                 "  JIT Compile Time        : {:.2} ms",

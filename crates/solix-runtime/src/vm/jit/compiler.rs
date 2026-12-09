@@ -35,9 +35,7 @@ fn ensure_compiled_locked(
 ) -> Option<(*const u8, JitFuncSig)> {
     let idx = func_id as usize;
     if vm.effective_jit_mode(func_id) == crate::options::JitMode::Off {
-        if let Some(slot) = engine.slots.get_mut(idx) {
-            slot.state = JitCompileState::Unsupported;
-        }
+        engine.mark_unsupported(idx);
         return None;
     }
     let state = engine.slots.get(idx)?.state;
@@ -57,7 +55,7 @@ fn ensure_compiled_locked(
         || compiled_fn.param_count as usize > 4
         || !compiled_fn.exception_handlers.is_empty()
     {
-        engine.slots[idx].state = JitCompileState::Unsupported;
+        engine.mark_unsupported(idx);
         return None;
     }
 
@@ -66,7 +64,7 @@ fn ensure_compiled_locked(
         &compiled_fn,
         vm.context.get_constant_pool(meta.binary_id),
     ) else {
-        engine.slots[idx].state = JitCompileState::Unsupported;
+        engine.mark_unsupported(idx);
         return None;
     };
 
@@ -153,9 +151,7 @@ fn ensure_compiled_locked(
     );
 
     if build_ok.is_err() {
-        engine.slots[idx].state = JitCompileState::Unsupported;
-        engine.slots[idx].clif_id = None;
-        engine.slots[idx].sig = None;
+        engine.mark_unsupported(idx);
         engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
         return None;
     }
@@ -166,9 +162,7 @@ fn ensure_compiled_locked(
             .define_function(clif_func_id, &mut clif_ctx)
             .is_err()
         {
-            engine.slots[idx].state = JitCompileState::Unsupported;
-            engine.slots[idx].clif_id = None;
-            engine.slots[idx].sig = None;
+            engine.mark_unsupported(idx);
             engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
             return None;
         }
@@ -177,9 +171,7 @@ fn ensure_compiled_locked(
         engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
         if engine.compiling_depth == 0 {
             if engine.module.finalize_definitions().is_err() {
-                engine.slots[idx].state = JitCompileState::Unsupported;
-                engine.slots[idx].clif_id = None;
-                engine.slots[idx].sig = None;
+                engine.mark_unsupported(idx);
                 return None;
             }
             for slot in &mut engine.slots {

@@ -245,6 +245,7 @@ pub(crate) struct JitEngine {
     pub module: JITModule,
     pub compiled_count: u64,
     pub compile_time_ns: u64,
+    pub unsupported_count: u64,
     pub compiling_depth: usize,
     pub slots: Vec<JitFunctionSlot>,
     pub rt_symbols: JitRuntimeSymbols,
@@ -255,6 +256,7 @@ impl std::fmt::Debug for JitEngine {
         fmt.debug_struct("JitEngine")
             .field("compiled_count", &self.compiled_count)
             .field("compile_time_ns", &self.compile_time_ns)
+            .field("unsupported_count", &self.unsupported_count)
             .field("slots_len", &self.slots.len())
             .finish()
     }
@@ -346,10 +348,34 @@ impl JitEngine {
             module,
             compiled_count: 0,
             compile_time_ns: 0,
+            unsupported_count: 0,
             compiling_depth: 0,
             slots,
             rt_symbols,
         })
+    }
+
+    /// Marks `slots[idx]` as `JitCompileState::Unsupported`, incrementing `unsupported_count`
+    /// only on the first transition to `Unsupported`.
+    pub(crate) fn mark_unsupported(&mut self, idx: usize) {
+        if let Some(slot) = self.slots.get_mut(idx)
+            && slot.state != JitCompileState::Unsupported
+        {
+            slot.state = JitCompileState::Unsupported;
+            slot.clif_id = None;
+            slot.sig = None;
+            self.unsupported_count += 1;
+        }
+    }
+
+    /// Returns `(compiled_count, compile_time_ns, unsupported_count)`.
+    #[must_use]
+    pub(crate) fn metrics(&self) -> (u64, u64, u64) {
+        (
+            self.compiled_count,
+            self.compile_time_ns,
+            self.unsupported_count,
+        )
     }
 }
 
@@ -695,10 +721,8 @@ pub(crate) fn try_invoke_jit(
                     .jit_engine
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(engine) = engine_guard.as_mut()
-                    && let Some(slot) = engine.slots.get_mut(idx)
-                {
-                    slot.state = JitCompileState::Unsupported;
+                if let Some(engine) = engine_guard.as_mut() {
+                    engine.mark_unsupported(idx);
                 }
                 return None;
             }

@@ -110,6 +110,7 @@ pub struct ExecutionTelemetry {
     pub quickened_calls: u64,
     pub jit_compiled_functions: u64,
     pub jit_compile_time_ns: u64,
+    pub jit_unsupported_functions: u64,
 }
 
 /// Structured execution telemetry report output for `solix run --metrics json`.

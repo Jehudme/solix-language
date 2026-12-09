@@ -35,6 +35,8 @@ pub struct VmTelemetry {
     pub jit_compiled_functions: u64,
     /// Cumulative time spent compiling functions in Cranelift JIT (nanoseconds).
     pub jit_compile_time_ns: u64,
+    /// Total count of functions that transitioned to `Unsupported` in Cranelift JIT.
+    pub jit_unsupported_functions: u64,
 }
 
 /// Compact 32-byte cached instruction slice and frame metadata header (`shl $5` indexing).
@@ -1829,18 +1831,18 @@ impl VirtualMachine {
             any(target_arch = "x86_64", target_arch = "aarch64"),
             not(target_family = "wasm")
         ))]
-        let (jit_compiled_functions, jit_compile_time_ns) = self
+        let (jit_compiled_functions, jit_compile_time_ns, jit_unsupported_functions) = self
             .jit_engine
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .map_or((0, 0), |jit| (jit.compiled_count, jit.compile_time_ns));
+            .map_or((0, 0, 0), |jit| jit.metrics());
         #[cfg(not(all(
             feature = "jit",
             any(target_arch = "x86_64", target_arch = "aarch64"),
             not(target_family = "wasm")
         )))]
-        let (jit_compiled_functions, jit_compile_time_ns) = (0, 0);
+        let (jit_compiled_functions, jit_compile_time_ns, jit_unsupported_functions) = (0, 0, 0);
 
         let agg = self
             .thread_manager
@@ -1857,6 +1859,7 @@ impl VirtualMachine {
                 + agg.quickened_instructions_count,
             jit_compiled_functions,
             jit_compile_time_ns,
+            jit_unsupported_functions,
         }
     }
 

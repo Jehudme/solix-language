@@ -80,7 +80,7 @@ pub fn run_embedded_calculator(binary_path: &str) -> Result<Value, RuntimeError>
 
 During `collect_cycles()`, if any reclaimed cyclic `Object` defines a destructor, `VirtualMachine` shields the cycle batch by setting `ref_count = 1`, `GcColor::Black`, and inserting all batch addresses into `active_destructors`, temporarily restores trial-decremented edges to surviving external objects, runs each destructor, releases external children, and force-deallocates the batch.
 
-Execution metrics are exposed via `telemetry() -> VmTelemetry` (`pure_execution_time_ns`, `instructions_dispatched`, `peak_call_stack_depth`, `native_calls_count`, `quickened_instructions_count`, `jit_compiled_functions`, `jit_compile_time_ns`) and `get_metric_by_id(0..=55)`. Calling `shutdown()` (idempotent via `is_shut_down`, and automatically invoked by `Drop`) releases every non-null `Value::Ref` in `static_slots`, while `verify_clean_memory()` frees `interned_string_addrs` and audits the heap for leaks ([`R0019`](../errors/runtime_traps.md#r0019--memoryleak)).
+Execution metrics are exposed via `telemetry() -> VmTelemetry` (`pure_execution_time_ns`, `instructions_dispatched`, `peak_call_stack_depth`, `native_calls_count`, `quickened_instructions_count`, `jit_compiled_functions`, `jit_compile_time_ns`, `jit_unsupported_functions`) and `get_metric_by_id(0..=55)`. Calling `shutdown()` (idempotent via `is_shut_down`, and automatically invoked by `Drop`) releases every non-null `Value::Ref` in `static_slots`, while `verify_clean_memory()` frees `interned_string_addrs` and audits the heap for leaks ([`R0019`](../errors/runtime_traps.md#r0019--memoryleak)).
 
 ---
 
