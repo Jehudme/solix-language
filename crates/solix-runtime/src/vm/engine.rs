@@ -159,6 +159,13 @@ pub struct VirtualMachine {
         not(target_family = "wasm")
     ))]
     pub(crate) jit_engine: Arc<Mutex<Option<Box<crate::vm::jit::JitEngine>>>>,
+    /// Per-VM lock-free `Copy` cache for fast JIT call dispatch without locking `jit_engine`.
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(target_family = "wasm")
+    ))]
+    pub(crate) jit_call_cache: Vec<crate::vm::jit::JitCallCacheEntry>,
 }
 
 /// Inline cache record for a quickened monomorphic call site.
@@ -330,6 +337,12 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             jit_engine: Arc::new(Mutex::new(None)),
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                not(target_family = "wasm")
+            ))]
+            jit_call_cache: Vec::new(),
         })
     }
 
@@ -387,6 +400,12 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             jit_engine: Arc::clone(&self.jit_engine),
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                not(target_family = "wasm")
+            ))]
+            jit_call_cache: Vec::new(),
         }
     }
 
