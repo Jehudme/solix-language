@@ -32,7 +32,7 @@ The composite action exposes ten optional string inputs and one output (`bundled
 | `enable-python` | `"true"` | Provisions Python `3.12` via `actions/setup-python` |
 | `enable-node` | `"false"` | Provisions Node.js `22` with `npm` cache keyed on `editors/vscode/package-lock.json` |
 | `restore-bundled-libs` | `"false"` | Restores `crates/solix-toolchain/assets/packages` via `actions/cache` |
-| `bundled-libs-key-prefix` | `"solix-bundled"` | Prefix for `${{ prefix }}-${{ runner.os }}-${{ hashFiles('libraries/**', 'crates/solix-common/src/**', 'crates/solix-compilation/src/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}` |
+| `bundled-libs-key-prefix` | `"solix-bundled"` | Prefix for `${{ prefix }}-${{ runner.os }}-${{ hashFiles('libraries/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}` |
 | **Output:** `bundled-libs-cache-hit` | — | Mirrors `steps.bundled-libs-cache.outputs.cache-hit` (`"true"` on cache hit) |
 
 ```yaml
