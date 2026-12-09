@@ -2,6 +2,19 @@
 
 All notable changes to the Solix C/C++ FFI SDK (`solix::ffi`) will be documented in this file.
 
+## [3.8.0] - 2026-12-09
+
+### Bug Fixes
+
+- *(runtime)* Guard JIT IncRef/DecRef when multithreaded and track STW parked threads (#494)
+- *(runtime)* Serialize STW cycle collection and sync safepoint wakeup (#493)
+- *(compiler,runtime)* Preserve prelude symbols, CallExtern leaf extern methods, and JIT bool marshaling
+- *(ci)* Collect nested dev-artifacts files with find before gh release upload
+
+### Documentation
+
+- *(emitter,ffi)* Document prelude exclusion, leaf CallExtern dispatch, and JIT bool marshaling
+
 ## [3.7.0] - 2026-12-08
 
 ### Bug Fixes
