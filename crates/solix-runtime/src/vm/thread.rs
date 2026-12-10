@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Barrier, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// Safepoint flag bit: Stage 1 cooperative interrupt (`ThreadInterruptedException`) requested.
@@ -179,6 +179,19 @@ impl VmThreadHandle {
             os_thread_handle: Mutex::new(None),
             parent_inline_handle: Mutex::new(None),
         }
+    }
+
+    /// Publishes the OS join handle before allowing its worker to execute.
+    pub(crate) fn publish_join_handle(
+        &self,
+        join_handle: std::thread::JoinHandle<()>,
+        start_gate: &Barrier,
+    ) {
+        *self
+            .join_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(join_handle);
+        start_gate.wait();
     }
 
     /// Returns the current lifecycle [`ThreadState`].
@@ -1104,6 +1117,42 @@ mod tests {
         manager.mark_thread_finished(&thread_b);
         manager.mark_thread_finished(&thread_a);
         assert_eq!(manager.active_count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_positive_join_handle_is_published_before_worker_can_finish() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let handle = manager.create_thread("worker".to_string());
+        manager.mark_thread_starting(&handle).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&handle);
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            worker_manager.mark_thread_finished(&worker_handle);
+        });
+
+        handle.publish_join_handle(join_handle, &start_gate);
+
+        assert!(
+            manager
+                .join_thread(None, &handle, None)
+                .expect("join worker")
+        );
+        assert!(
+            handle
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
     }
 
     #[test]

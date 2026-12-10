@@ -398,9 +398,12 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
     if stack_size > 0 {
         builder = builder.stack_size(stack_size);
     }
+    let start_gate = Arc::new(std::sync::Barrier::new(2));
+    let worker_start_gate = Arc::clone(&start_gate);
 
     let join_handle = builder
         .spawn(move || {
+            worker_start_gate.wait();
             let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&handle_clone));
             let platform_handle = current_platform_thread_handle();
             *handle_clone
@@ -441,10 +444,7 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
             }
         })?;
 
-    *handle
-        .join_handle
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(join_handle);
+    handle.publish_join_handle(join_handle, &start_gate);
     Ok(Value::Null)
 }
 

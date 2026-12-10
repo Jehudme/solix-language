@@ -742,9 +742,12 @@ impl VirtualMachine {
         }
         let spawn_failure_refs = retained_argument_refs.clone();
         let thread_handle_clone = Arc::clone(&handle);
+        let start_gate = Arc::new(std::sync::Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
         let builder = std::thread::Builder::new().name(handle.get_name());
         let join_handle = builder
             .spawn(move || {
+                worker_start_gate.wait();
                 let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&thread_handle_clone));
                 *thread_handle_clone
                     .os_thread_handle
@@ -784,10 +787,7 @@ impl VirtualMachine {
                 };
                 RuntimeError::ThreadSpawnFailed { reason }
             })?;
-        *handle
-            .join_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(join_handle);
+        handle.publish_join_handle(join_handle, &start_gate);
         Ok(handle)
     }
 
