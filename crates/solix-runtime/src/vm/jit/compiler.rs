@@ -12,7 +12,6 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
 use solix_common::bytecode::{CompiledFunction, OpCode};
-use solix_common::types::{PrimitiveKind, Type};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -227,42 +226,6 @@ fn reg_type_to_clif(reg_ty: RegType) -> types::Type {
     }
 }
 
-fn reg_type_from_declared_type(ty: &Type) -> Option<RegType> {
-    match ty {
-        Type::Primitive(kind) => match kind {
-            PrimitiveKind::Bool
-            | PrimitiveKind::Char
-            | PrimitiveKind::Int8
-            | PrimitiveKind::Int16
-            | PrimitiveKind::Int32
-            | PrimitiveKind::UInt8
-            | PrimitiveKind::UInt16
-            | PrimitiveKind::UInt32 => Some(RegType::I32),
-            PrimitiveKind::Int64 | PrimitiveKind::UInt64 => Some(RegType::I64),
-            PrimitiveKind::Float32 | PrimitiveKind::Float64 => Some(RegType::F64),
-            PrimitiveKind::TuplePrimitive => Some(RegType::Ref),
-            PrimitiveKind::Void => None,
-        },
-        Type::Enum { .. } => Some(RegType::I32),
-        Type::Class { .. }
-        | Type::Interface { .. }
-        | Type::Array { .. }
-        | Type::Tuple(_)
-        | Type::FunctionPointer { .. }
-        | Type::Null => Some(RegType::Ref),
-        Type::Alias { target_type, .. } => reg_type_from_declared_type(target_type),
-        Type::GenericParameter { .. } | Type::Unresolved(_) | Type::Error => None,
-    }
-}
-
-fn declared_type_is_bool(ty: &Type) -> bool {
-    match ty {
-        Type::Primitive(PrimitiveKind::Bool) => true,
-        Type::Alias { target_type, .. } => declared_type_is_bool(target_type),
-        _ => false,
-    }
-}
-
 fn infer_signature_and_types(
     func_id: u32,
     compiled_fn: &CompiledFunction,
@@ -279,29 +242,6 @@ fn infer_signature_and_types(
     let mut returns_bool: Option<bool> = None;
     let mut is_bool_reg: Vec<bool> = vec![false; num_regs];
     let mut has_return = false;
-
-    let parameter_offset = if compiled_fn.parameter_types.len() == param_count {
-        Some(0)
-    } else if !compiled_fn.parameter_types.is_empty()
-        && compiled_fn.parameter_types.len() + 1 == param_count
-    {
-        Some(1)
-    } else {
-        None
-    };
-    if let Some(parameter_offset) = parameter_offset {
-        for (index, declared_type) in compiled_fn.parameter_types.iter().enumerate() {
-            let register = index + parameter_offset;
-            if let Some(reg_type) = reg_type_from_declared_type(declared_type)
-                && register < param_count
-            {
-                param_types[register] = Some(reg_type);
-                if declared_type_is_bool(declared_type) {
-                    is_bool_reg[register] = true;
-                }
-            }
-        }
-    }
 
     for &ref_reg in &compiled_fn.reference_registers {
         let idx = ref_reg as usize;
@@ -485,53 +425,6 @@ fn infer_signature_and_types(
                 reachable_inst[pc] = true;
                 let inst = compiled_fn.instructions[pc];
                 let opcode = OpCode::from_raw_u8(inst.raw_opcode())?;
-                if matches!(
-                    opcode,
-                    OpCode::AddI32
-                        | OpCode::SubI32
-                        | OpCode::MulI32
-                        | OpCode::DivI32
-                        | OpCode::ModI32
-                        | OpCode::DivU32
-                        | OpCode::ModU32
-                        | OpCode::Band
-                        | OpCode::Bor
-                        | OpCode::Bxor
-                        | OpCode::Shl
-                        | OpCode::Shr
-                        | OpCode::Lshr
-                        | OpCode::NegI32
-                        | OpCode::Bnot
-                        | OpCode::AddI32Imm
-                        | OpCode::SubI32Imm
-                        | OpCode::MulI32Imm
-                        | OpCode::ModI32Imm
-                        | OpCode::AddBandI32
-                        | OpCode::AddI64
-                        | OpCode::SubI64
-                        | OpCode::MulI64
-                        | OpCode::DivI64
-                        | OpCode::ModI64
-                        | OpCode::DivU64
-                        | OpCode::ModU64
-                        | OpCode::NegI64
-                        | OpCode::AddI64Imm
-                        | OpCode::AddF64
-                        | OpCode::SubF64
-                        | OpCode::MulF64
-                        | OpCode::DivF64
-                        | OpCode::ModF64
-                        | OpCode::NegF64
-                        | OpCode::AddF64Imm
-                        | OpCode::SubF64Imm
-                        | OpCode::MulF64Imm
-                        | OpCode::MulAddF64
-                        | OpCode::ConvIToF
-                        | OpCode::ConvFToI
-                ) && let Some(is_bool) = is_bool_reg.get_mut(inst.dst() as usize)
-                {
-                    *is_bool = false;
-                }
                 match opcode {
                     OpCode::Nop | OpCode::Jump => {}
                     OpCode::Mov => {
@@ -2040,21 +1933,13 @@ fn infer_signature_and_types(
         }
     }
 
-    let returns_bool = if matches!(
-        &compiled_fn.return_type,
-        Type::Primitive(PrimitiveKind::Void)
-    ) {
-        returns_bool == Some(true)
-    } else {
-        declared_type_is_bool(&compiled_fn.return_type)
-    };
     Some(InferredFunctionTypes {
         used_masks,
         inst_types,
         func_sig: JitFuncSig {
             param_types: resolved_params,
             return_type,
-            returns_bool: returns_bool && return_type == Some(RegType::I32),
+            returns_bool: returns_bool == Some(true) && return_type == Some(RegType::I32),
         },
     })
 }
