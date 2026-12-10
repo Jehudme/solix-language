@@ -72,6 +72,8 @@ Worker boundaries catch Rust panics, record an uncaught `ThreadStateError`, rele
 
 Forced abort uses an atomic lifecycle transition and never overwrites `Terminated`, preserving consistent join and active-thread accounting during shutdown races.
 
+Detaching synchronizes with join-handle publication and drops the OS join handle immediately, including when detach precedes start. Owning `Thread` destruction removes its VM registry entry after required cleanup; non-owning aliases do not remove another object's handle.
+
 Thread startup reserves the configured active-thread limit atomically; concurrent starts cannot collectively exceed it, and the main VM thread is included in the count.
 
 Daemon status and stack size updates share a per-thread configuration lock with startup. Setters reject changes once the thread leaves `New`, keeping non-daemon accounting and OS stack configuration consistent.

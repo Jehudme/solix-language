@@ -189,11 +189,25 @@ impl VmThreadHandle {
         join_handle: std::thread::JoinHandle<()>,
         start_gate: &Barrier,
     ) {
-        *self
+        let mut published = self
             .join_handle
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(join_handle);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.detached.load(Ordering::Acquire) {
+            drop(join_handle);
+        } else {
+            *published = Some(join_handle);
+        }
         start_gate.wait();
+    }
+
+    pub(crate) fn detach(&self) {
+        let mut join_handle = self
+            .join_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.detached.store(true, Ordering::Release);
+        drop(join_handle.take());
     }
 
     pub(crate) fn set_daemon_before_start(&self, daemon: bool) -> Result<(), RuntimeError> {
@@ -584,6 +598,17 @@ impl ThreadManager {
             .cloned()
     }
 
+    /// Removes a non-main thread handle from the registry.
+    pub fn remove_thread(&self, thread_id: u64) -> Option<Arc<VmThreadHandle>> {
+        if thread_id == 1 {
+            return None;
+        }
+        self.threads
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&thread_id)
+    }
+
     /// Allocates and registers a new thread handle in `ThreadState::New`.
     pub fn create_thread(&self, name: String) -> Arc<VmThreadHandle> {
         let thread_id = self.next_thread_id.fetch_add(1, Ordering::Relaxed);
@@ -938,11 +963,17 @@ impl ThreadManager {
         }
 
         if matches!(wait_result, Ok(true)) {
-            let maybe_os_join = target
+            let mut join_handle = target
                 .join_handle
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if target.detached.load(Ordering::Acquire) {
+                return Err(RuntimeError::ThreadStateError {
+                    reason: format!("Cannot join detached thread {}", target.thread_id),
+                });
+            }
+            let maybe_os_join = join_handle.take();
+            drop(join_handle);
             if let Some(os_join) = maybe_os_join {
                 let _ = os_join.join();
             }
@@ -1351,6 +1382,91 @@ mod tests {
 
         aborter.join().expect("join aborter");
         finisher.join().expect("join finisher");
+    }
+
+    #[test]
+    fn test_detach_drops_join_handle_and_registry_can_release_handle() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            8,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let handle = manager.create_thread("detached-worker".to_string());
+        manager.mark_thread_starting(&handle).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&handle);
+        let (finished_sender, finished_receiver) = std::sync::mpsc::channel();
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            worker_manager.mark_thread_finished(&worker_handle);
+            finished_sender.send(()).expect("signal worker completion");
+        });
+
+        handle.detach();
+        handle.publish_join_handle(join_handle, &start_gate);
+        finished_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("detached worker finishes");
+        assert!(
+            handle
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
+        assert!(manager.get_thread(handle.thread_id).is_some());
+
+        manager.remove_thread(handle.thread_id);
+        assert!(manager.get_thread(handle.thread_id).is_none());
+    }
+
+    #[test]
+    fn test_detach_drops_already_published_join_handle() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            8,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let handle = manager.create_thread("late-detached-worker".to_string());
+        manager.mark_thread_starting(&handle).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&handle);
+        let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            entered_sender.send(()).expect("signal worker start");
+            release_receiver.recv().expect("wait for release");
+            worker_manager.mark_thread_finished(&worker_handle);
+        });
+
+        handle.publish_join_handle(join_handle, &start_gate);
+        entered_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("worker starts");
+        handle.detach();
+        assert!(
+            handle
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
+
+        release_sender.send(()).expect("release worker");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while handle.get_state() != ThreadState::Terminated {
+            assert!(Instant::now() < deadline, "detached worker did not finish");
+            std::thread::yield_now();
+        }
     }
 
     #[test]

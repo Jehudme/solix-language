@@ -365,6 +365,7 @@ fn native_destructor_cleanup(
             budget_ticks,
         )?;
     }
+    vm.thread_manager.remove_thread(target.thread_id);
     Ok(Value::Null)
 }
 
@@ -579,7 +580,7 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
 fn native_detach(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let handle_id = read_i64_arg(args, 0, "Thread::native_detach")?;
     let target = get_thread_handle(vm, handle_id, "Thread::native_detach")?;
-    target.detached.store(true, Ordering::Release);
+    target.detach();
     Ok(Value::Null)
 }
 
@@ -1038,4 +1039,48 @@ fn native_set_default_stop_budget(
         .default_stop_budget_ticks
         .store(budget_ticks.max(0), Ordering::Release);
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::RuntimeOptions;
+
+    #[test]
+    fn owning_thread_destructor_releases_registry_handle() {
+        let context =
+            crate::context::RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let handle = vm.thread_manager.create_thread("owned-thread".to_string());
+        let args = [
+            Value::I64(handle.thread_id as i64),
+            Value::Bool(true),
+            Value::I64(-1),
+            Value::I64(-1),
+        ];
+
+        native_destructor_cleanup(&mut vm, &args).expect("destructor cleanup");
+
+        assert!(vm.thread_manager.get_thread(handle.thread_id).is_none());
+    }
+
+    #[test]
+    fn nonowning_thread_destructor_keeps_registry_handle() {
+        let context =
+            crate::context::RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let handle = vm
+            .thread_manager
+            .create_thread("aliased-thread".to_string());
+        let args = [
+            Value::I64(handle.thread_id as i64),
+            Value::Bool(false),
+            Value::I64(-1),
+            Value::I64(-1),
+        ];
+
+        native_destructor_cleanup(&mut vm, &args).expect("destructor cleanup");
+
+        assert!(vm.thread_manager.get_thread(handle.thread_id).is_some());
+    }
 }

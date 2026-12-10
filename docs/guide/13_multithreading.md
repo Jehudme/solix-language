@@ -30,6 +30,8 @@ public class Main {
 
 When a joinable, owning `Thread` instance goes out of scope (and is not detached), its destructor `~Thread()` automatically requests a cooperative stop and joins the underlying thread before returning, preventing dangling background threads.
 
+Destroying an owning `Thread` also removes its handle from the VM registry. `detach()` drops the OS join handle whether called before or after `start()`, while the detached worker continues independently.
+
 ## Two-Stage Cancellation (`ThreadInterruptedException` & `ThreadAbortError`)
 
 Stopping a thread uses a two-stage escalation model:

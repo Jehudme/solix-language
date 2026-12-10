@@ -269,7 +269,6 @@ public class Thread {
     }
 
     public void detach() {
-        this.owns_lifecycle = false;
         Thread::native_detach(this.handle_id);
     }
 
