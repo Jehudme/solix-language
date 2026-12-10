@@ -35,6 +35,8 @@ Stopping a thread uses a two-stage escalation model:
 
 `stop()` waits for the Stage 1 timeout, requests Stage 2 if needed, and waits for one more bounded interval. If the worker still has not terminated, the caller receives `ThreadStateException` instead of waiting forever. Native host callbacks cannot be forcibly killed; they must return or poll the host API's stop-request query for shutdown to complete.
 
+If a worker panics in Rust runtime code, the runtime records it as an uncaught thread failure, releases retained entry references, and marks the worker terminated so joiners can proceed.
+
 ```solix
 Thread worker = new Thread("graceful", () => {
     try {

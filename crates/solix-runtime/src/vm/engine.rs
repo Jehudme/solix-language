@@ -15,6 +15,7 @@ use crate::vm::thread::{
 use solix_common::bytecode::Instruction;
 use solix_common::types::{PrimitiveKind, Type};
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -754,13 +755,11 @@ impl VirtualMachine {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                     Some(crate::vm::platform_thread::current_platform_thread_handle());
-                let exec_res = (|| -> Result<(), RuntimeError> {
+                let exec_res = worker_vm.run_worker_entry(&retained_argument_refs, |worker_vm| {
                     worker_vm.push_frame(func_id, 0, &owned_args)?;
                     worker_vm.run_loop(0)?;
                     Ok(())
-                })();
-                let exec_res =
-                    exec_res.and(worker_vm.release_spawn_entry_refs(&retained_argument_refs));
+                });
                 if let Err(err) = exec_res {
                     let formatted = worker_vm.format_runtime_error(&err);
                     *thread_handle_clone
@@ -789,6 +788,47 @@ impl VirtualMachine {
             })?;
         handle.publish_join_handle(join_handle, &start_gate);
         Ok(handle)
+    }
+
+    pub(crate) fn run_worker_entry<F>(
+        &mut self,
+        retained_refs: &[u32],
+        execute: F,
+    ) -> Result<(), RuntimeError>
+    where
+        F: FnOnce(&mut Self) -> Result<(), RuntimeError>,
+    {
+        let exec_result = self.catch_worker_panic(execute);
+        let cleanup_result = self.release_spawn_entry_refs(retained_refs);
+        match (exec_result, cleanup_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Err(error), Err(cleanup_error)) => Err(RuntimeError::ThreadStateError {
+                reason: format!(
+                    "{error}; additionally failed to release retained entry references: \
+                     {cleanup_error}"
+                ),
+            }),
+        }
+    }
+
+    pub(crate) fn catch_worker_panic<F>(&mut self, execute: F) -> Result<(), RuntimeError>
+    where
+        F: FnOnce(&mut Self) -> Result<(), RuntimeError>,
+    {
+        match catch_unwind(AssertUnwindSafe(|| execute(self))) {
+            Ok(result) => result,
+            Err(payload) => {
+                let reason = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("non-string panic payload");
+                Err(RuntimeError::ThreadStateError {
+                    reason: format!("Worker thread panicked: {reason}"),
+                })
+            }
+        }
     }
 
     fn release_spawn_entry_refs(&mut self, addresses: &[u32]) -> Result<(), RuntimeError> {
@@ -2193,6 +2233,72 @@ mod tests {
             .expect("release retained argument");
 
         assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 1);
+    }
+
+    #[test]
+    fn worker_panic_releases_entry_refs_and_unblocks_joiners() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        let address = vm
+            .heap
+            .allocate(8, BlockTag::Object)
+            .expect("heap allocation");
+        crate::memory::arc::inc_ref(&mut vm.heap, address).expect("retain argument");
+
+        let handle = vm
+            .thread_manager
+            .create_thread("panicking-worker".to_string());
+        vm.thread_manager
+            .mark_thread_starting(&handle)
+            .expect("start worker");
+        let mut worker_vm = vm.clone_for_worker(Arc::clone(&handle));
+        let join_manager = Arc::clone(&vm.thread_manager);
+        let join_waiter = Arc::clone(&vm.thread_handle);
+        let join_target = Arc::clone(&handle);
+        let (joined_sender, joined_receiver) = std::sync::mpsc::channel();
+        let joiner = std::thread::spawn(move || {
+            joined_sender
+                .send(join_manager.join_thread(Some(&join_waiter), &join_target, Some(1000)))
+                .expect("send join result");
+        });
+        let join_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while vm
+            .thread_handle
+            .waiting_on_thread_id
+            .load(Ordering::Acquire)
+            != handle.thread_id
+        {
+            assert!(
+                std::time::Instant::now() < join_deadline,
+                "joiner did not start waiting"
+            );
+            std::thread::yield_now();
+        }
+
+        let result = worker_vm.run_worker_entry(&[address], |_| {
+            panic!("injected worker panic");
+        });
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::ThreadStateError { reason })
+                if reason.contains("Worker thread panicked: injected worker panic")
+        ));
+        assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 1);
+
+        worker_vm.finalize_worker_thread();
+        assert!(
+            joined_receiver
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("joiner wakes when worker terminates")
+                .expect("join succeeds")
+        );
+        joiner.join().expect("joiner thread");
+        assert_eq!(
+            handle.get_state(),
+            crate::vm::thread::ThreadState::Terminated
+        );
     }
 
     #[test]

@@ -421,10 +421,25 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
                 apply_os_thread_priority(Some(platform_handle), configured_prio);
             }
 
-            let exec_result =
-                invoke_thread_entry(&mut worker_vm, entry_no_args, entry_with_args, entry_args);
+            let exec_result = worker_vm.catch_worker_panic(|worker_vm| {
+                if let Err(error) =
+                    invoke_thread_entry(worker_vm, entry_no_args, entry_with_args, entry_args)
+                {
+                    handle_worker_failure(worker_vm, &handle_clone, uncaught_handler, error);
+                }
+                Ok(())
+            });
             if let Err(error) = exec_result {
-                handle_worker_failure(&mut worker_vm, &handle_clone, uncaught_handler, error);
+                let mut uncaught = handle_clone
+                    .uncaught_exception
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if uncaught.is_none() {
+                    *uncaught = Some(UncaughtExceptionRecord {
+                        exception_value: Value::Null,
+                        formatted_message: worker_vm.format_runtime_error(&error),
+                    });
+                }
             }
             worker_vm.finalize_worker_thread();
         })

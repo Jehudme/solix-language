@@ -68,6 +68,8 @@ All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered 
 
 `Thread::stop`, `Thread::stop_all`, RAII thread cleanup, and VM shutdown wait for cooperative Stage 1 cancellation, escalate to Stage 2 after the configured timeout, and allow one additional bounded interval for termination. If a worker remains active, the operation returns `ThreadStateError` rather than blocking indefinitely; host callbacks must cooperate because Rust cannot safely terminate arbitrary native code.
 
+Worker boundaries catch Rust panics, record an uncaught `ThreadStateError`, release retained entry references, finalize thread state, and wake joiners instead of leaving the thread permanently active.
+
 ## `solix.core` Synchronization Native Builtins (`Atomic`, `Mutex`, `ConditionVariable`)
 
 `register_sync_builtins` in `crates/solix-runtime/src/native/sync_builtins.rs` registers the slow-path and interpreter fallback natives for `Atomic<T>`, `Mutex<T>`, `ReadLock<T>`, `WriteLock<T>`, and `ConditionVariable`. Uncontended `Atomic<T>` and `Mutex<T>` operations are intercepted inline by [Cranelift Codegen](jit/codegen.md), while contended locks and `ConditionVariable` waits park interruptibly on `VmSyncWaitQueue` instances managed by `ThreadManager` (`ThreadState::Waiting` for STW cycle-collector safety, `2ms` safepoint slices for Stage 1/2 cancellation, and wait-for deadlock edge tracking).
