@@ -2205,6 +2205,21 @@ fn write_heap_u64_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u64
     }
 }
 
+fn quickened_alloc_object(
+    inst: Instruction,
+    flags: u8,
+    vtable_id: u32,
+    alloc_size: usize,
+) -> Option<Instruction> {
+    Some(Instruction::format_a(
+        OpCode::AllocObject,
+        flags,
+        inst.dst(),
+        u16::try_from(vtable_id).ok()?,
+        u16::try_from(alloc_size).ok()?,
+    ))
+}
+
 impl VirtualMachine {
     #[inline(always)]
     pub(crate) fn current_frame_fast(&self) -> Result<&CallFrame, VmTrap> {
@@ -3106,14 +3121,9 @@ impl VirtualMachine {
         } else {
             0
         };
-        let quickened = Instruction::format_a(
-            OpCode::AllocObject,
-            flags,
-            inst.dst(),
-            vtable_id as u16,
-            alloc_size as u16,
-        );
-        self.patch_instruction(caller_func_id, caller_pc, quickened);
+        if let Some(quickened) = quickened_alloc_object(inst, flags, vtable_id, alloc_size) {
+            self.patch_instruction(caller_func_id, caller_pc, quickened);
+        }
         Ok(Value::Ref(payload_addr))
     }
 
@@ -7879,6 +7889,19 @@ mod tests {
     use crate::context::RuntimeContext;
     use crate::options::RuntimeOptions;
     use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+
+    #[test]
+    fn alloc_object_quickening_requires_encodable_operands() {
+        let inst = Instruction::format_b(OpCode::AllocObjectExtern, 0, 3, 0);
+
+        let quickened = quickened_alloc_object(inst, 0, u16::MAX as u32, u16::MAX as usize)
+            .expect("maximum operands fit");
+        assert_eq!(quickened.src1(), u16::MAX);
+        assert_eq!(quickened.src2(), u16::MAX);
+
+        assert!(quickened_alloc_object(inst, 0, 1, u16::MAX as usize + 1).is_none());
+        assert!(quickened_alloc_object(inst, 0, u16::MAX as u32 + 1, 8).is_none());
+    }
 
     #[test]
     fn test_positive_bitwise_ops_preserve_i32_variant() {

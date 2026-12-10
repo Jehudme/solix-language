@@ -1,6 +1,6 @@
 //! Unit and integration tests for Phase 6: Object Model, Classes, VTables & Flat ITables.
 
-use solix_common::bytecode::{CompiledFunction, OpCode};
+use solix_common::bytecode::{CompiledFunction, ConstantPoolValue, OpCode};
 use solix_common::span::Span;
 use solix_common::tokens::TokenKind;
 use solix_common::types::Type;
@@ -65,6 +65,43 @@ fn test_object_allocation_and_constructor_window_call() {
     assert_eq!(call_inst.opcode(0).unwrap(), OpCode::CallDirect);
     assert_eq!(call_inst.call_target(), 10);
     assert_eq!(call_inst.arg_count(), 2);
+}
+
+#[test]
+fn large_local_object_uses_runtime_resolved_allocation() {
+    let mut func = CompiledFunction::new("test_new_large_instance()", 0, 0, 0);
+    let mut allocator = RegisterAllocator::new(0);
+    let mut pool = ConstantPoolBuilder::new();
+    let sources = vec!["Large".to_string()];
+
+    let mut class_layouts = HashMap::new();
+    let mut large_layout = ClassLayout::new(SymbolId(1), "Large", 5);
+    large_layout.instance_size_bytes = u16::MAX as usize + 1;
+    class_layouts.insert("Large".to_string(), large_layout);
+
+    let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
+        .with_sources(&sources)
+        .with_class_layouts(&class_layouts);
+    let expression = Expression::NewInstance {
+        span: make_span(0, 10),
+        instance_type:
+            solix_compilation::phases::parser::statements::types::TypeAnnotation::Named {
+                span: make_span(0, 5),
+                path: vec![make_span(0, 5)],
+            },
+        arguments: vec![],
+    };
+
+    emitter
+        .emit_expression(&expression, None)
+        .expect("emit large object allocation");
+
+    let alloc_inst = emitter.function.instructions[0];
+    assert_eq!(alloc_inst.opcode(0).unwrap(), OpCode::AllocObjectExtern);
+    assert_eq!(
+        pool.get(alloc_inst.imm32() as usize),
+        Some(&ConstantPoolValue::String("Large".to_string()))
+    );
 }
 
 #[test]

@@ -1445,14 +1445,18 @@ impl<'ctx> Emitter<'ctx> {
                 let dst = self.resolve_dst(target_reg)?;
                 if let Some(layout) = layout_info
                     && !layout.is_extern
+                    && let (Ok(vtable_id), Ok(instance_size)) = (
+                        u16::try_from(layout.vtable_id),
+                        u16::try_from(layout.instance_size_bytes),
+                    )
                 {
                     self.emit_instruction(
                         Instruction::format_a(
                             OpCode::AllocObject,
                             0,
                             dst,
-                            layout.vtable_id as u16,
-                            layout.instance_size_bytes as u16,
+                            vtable_id,
+                            instance_size,
                         ),
                         Some(*span),
                     );
