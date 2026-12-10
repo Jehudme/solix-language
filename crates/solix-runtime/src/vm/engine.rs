@@ -717,13 +717,30 @@ impl VirtualMachine {
 
         let mut worker_vm = self.clone_for_worker(Arc::clone(&handle));
         let owned_args: Vec<Value> = args.to_vec();
+        let mut retained_argument_refs = Vec::new();
         for arg in &owned_args {
             if let Value::Ref(addr) = arg
                 && *addr > 0
             {
-                let _ = crate::memory::arc::inc_ref(&mut worker_vm.heap, *addr);
+                if let Err(error) = crate::memory::arc::inc_ref(&mut worker_vm.heap, *addr) {
+                    let cleanup_error =
+                        self.release_spawn_entry_refs(&retained_argument_refs).err();
+                    self.thread_manager.mark_thread_finished(&handle);
+                    return Err(if let Some(cleanup_error) = cleanup_error {
+                        RuntimeError::ThreadStateError {
+                            reason: format!(
+                                "Failed to retain thread entry argument: {error}; \
+                                 failed to release previously retained arguments: {cleanup_error}"
+                            ),
+                        }
+                    } else {
+                        error
+                    });
+                }
+                retained_argument_refs.push(*addr);
             }
         }
+        let spawn_failure_refs = retained_argument_refs.clone();
         let thread_handle_clone = Arc::clone(&handle);
         let builder = std::thread::Builder::new().name(handle.get_name());
         let join_handle = builder
@@ -739,13 +756,8 @@ impl VirtualMachine {
                     worker_vm.run_loop(0)?;
                     Ok(())
                 })();
-                for arg in owned_args {
-                    if let Value::Ref(addr) = arg
-                        && addr > 0
-                    {
-                        let _ = worker_vm.release_reference(addr);
-                    }
-                }
+                let exec_res =
+                    exec_res.and(worker_vm.release_spawn_entry_refs(&retained_argument_refs));
                 if let Err(err) = exec_res {
                     let formatted = worker_vm.format_runtime_error(&err);
                     *thread_handle_clone
@@ -760,16 +772,35 @@ impl VirtualMachine {
                 worker_vm.finalize_worker_thread();
             })
             .map_err(|io_err| {
+                let cleanup_error = self.release_spawn_entry_refs(&spawn_failure_refs).err();
                 self.thread_manager.mark_thread_finished(&handle);
-                RuntimeError::ThreadSpawnFailed {
-                    reason: format!("Failed to spawn OS thread for '{symbol}': {io_err}"),
-                }
+                let reason = if let Some(cleanup_error) = cleanup_error {
+                    format!(
+                        "Failed to spawn OS thread for '{symbol}': {io_err}; \
+                         failed to release retained arguments: {cleanup_error}"
+                    )
+                } else {
+                    format!("Failed to spawn OS thread for '{symbol}': {io_err}")
+                };
+                RuntimeError::ThreadSpawnFailed { reason }
             })?;
         *handle
             .join_handle
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(join_handle);
         Ok(handle)
+    }
+
+    fn release_spawn_entry_refs(&mut self, addresses: &[u32]) -> Result<(), RuntimeError> {
+        let mut first_error = None;
+        for &address in addresses {
+            if let Err(error) = self.release_reference(address)
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     /// Flushes worker-local heap/telemetry state and marks its `VmThreadHandle` terminated.
@@ -2117,5 +2148,28 @@ impl Drop for VirtualMachine {
         if self.thread_handle.thread_id == 1 {
             let _ = self.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::RuntimeOptions;
+
+    #[test]
+    fn spawn_failure_cleanup_releases_retained_entry_arguments() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let address = vm
+            .heap
+            .allocate(8, BlockTag::Object)
+            .expect("heap allocation");
+        crate::memory::arc::inc_ref(&mut vm.heap, address).expect("retain argument");
+        assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 2);
+
+        vm.release_spawn_entry_refs(&[address])
+            .expect("release retained argument");
+
+        assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 1);
     }
 }
