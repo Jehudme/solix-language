@@ -845,14 +845,24 @@ impl VirtualMachine {
 
     /// Waits for non-daemon threads (or stops all threads if halting/errored), stops remaining
     /// daemon threads, releases uncaught exception refs, and syncs shared VM state back to main.
-    pub fn await_and_finalize_threads(&mut self, force_stop_all: bool) {
+    ///
+    /// # Errors
+    /// Returns `ThreadStateError` if a worker remains alive after forced abort.
+    pub fn await_and_finalize_threads(&mut self, force_stop_all: bool) -> Result<(), RuntimeError> {
         if !self.heap.is_multithreaded() {
-            return;
+            return Ok(());
         }
         if force_stop_all {
             self.thread_manager.request_shutdown_all(-1, -1);
         } else {
             // Wait for all non-daemon worker threads to exit naturally (main is counted as 1).
+            let wait_timeout_ms = self
+                .thread_manager
+                .default_stop_timeout_ms
+                .load(Ordering::Acquire)
+                .max(0) as u64;
+            let wait_deadline =
+                std::time::Instant::now() + std::time::Duration::from_millis(wait_timeout_ms);
             while self.thread_manager.non_daemon_count.load(Ordering::Acquire) > 1 {
                 if self
                     .thread_manager
@@ -860,6 +870,9 @@ impl VirtualMachine {
                     .load(Ordering::Acquire)
                     != VmShutdownStage::Running as u8
                 {
+                    break;
+                }
+                if std::time::Instant::now() >= wait_deadline {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -876,7 +889,7 @@ impl VirtualMachine {
             }
             if let Some(handle) = self.thread_manager.get_thread(tid) {
                 self.thread_manager
-                    .stop_and_wait(Some(&self.thread_handle), &handle, -1, -1);
+                    .stop_and_wait(Some(&self.thread_handle), &handle, -1, -1)?;
             }
         }
 
@@ -944,6 +957,7 @@ impl VirtualMachine {
         {
             self.exit_code = Some(self.thread_manager.shared_exit_code.load(Ordering::Acquire));
         }
+        Ok(())
     }
 
     /// Releases static slot object references (invoking destructors) and cleans up heap constants.
@@ -954,8 +968,8 @@ impl VirtualMachine {
         if self.is_shut_down {
             return Ok(());
         }
+        self.await_and_finalize_threads(true)?;
         self.is_shut_down = true;
-        self.await_and_finalize_threads(true);
 
         for slot_idx in 0..self.static_slots.len() {
             if let Value::Ref(addr) = self.static_slots[slot_idx]
@@ -1710,7 +1724,7 @@ impl VirtualMachine {
             self.initialize_statics()?;
 
             if self.halted {
-                self.await_and_finalize_threads(true);
+                self.await_and_finalize_threads(true)?;
                 return Ok(self.exit_code.map_or(self.last_return_value, Value::I32));
             }
 
@@ -1766,7 +1780,7 @@ impl VirtualMachine {
                 }
             }
 
-            self.await_and_finalize_threads(self.halted || loop_res.is_err());
+            self.await_and_finalize_threads(self.halted || loop_res.is_err())?;
 
             for slot_idx in 0..self.static_slots.len() {
                 if let Value::Ref(addr) = self.static_slots[slot_idx]

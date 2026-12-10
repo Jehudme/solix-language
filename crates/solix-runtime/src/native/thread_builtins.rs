@@ -358,8 +358,12 @@ fn native_destructor_cleanup(
         if vm.pending_abort {
             vm.thread_manager.force_abort(&target);
         }
-        vm.thread_manager
-            .stop_and_wait(Some(&vm.thread_handle), &target, timeout_ms, budget_ticks);
+        vm.thread_manager.stop_and_wait(
+            Some(&vm.thread_handle),
+            &target,
+            timeout_ms,
+            budget_ticks,
+        )?;
     }
     Ok(Value::Null)
 }
@@ -597,7 +601,7 @@ fn native_stop(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
     let target = get_thread_handle(vm, handle_id, "Thread::native_stop")?;
     let waiter = Arc::clone(&vm.thread_handle);
     vm.thread_manager
-        .stop_and_wait(Some(&waiter), &target, timeout_ms, budget_ticks);
+        .stop_and_wait(Some(&waiter), &target, timeout_ms, budget_ticks)?;
     Ok(Value::Null)
 }
 
@@ -990,7 +994,7 @@ fn native_stop_all(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Run
             && let Some(target) = vm.thread_manager.get_thread(tid)
         {
             vm.thread_manager
-                .stop_and_wait(Some(&waiter), &target, timeout_ms, -1);
+                .stop_and_wait(Some(&waiter), &target, timeout_ms, -1)?;
         }
     }
     Ok(Value::Null)

@@ -33,6 +33,8 @@ Stopping a thread uses a two-stage escalation model:
 1. **Stage 1 — `ThreadInterruptedException` (Catchable):** Triggered by `thread.stop()`, `thread.request_stop()`, `Thread::stop_all()`, or the first `SIGINT`/`SIGTERM`. Delivered at periodic safepoint polls (every 256 backward jumps or call boundaries) and when parked in `Thread::sleep`, `Thread::sleep_until`, or `Thread::join`. Guest code can `catch (ThreadInterruptedException err)` to flush buffers, close handles, and exit cleanly.
 2. **Stage 2 — `ThreadAbortError` (Uncatchable):** Escalates automatically if a caught Stage 1 handler fails to exit within **either** the safepoint opcode budget (`thread.set_stop_budget(ticks)` / `--thread-stop-budget`, default `10000`) **or** the wall-clock fallback (`thread.set_stop_timeout(ms)` / `--thread-stop-timeout-ms`, default `5000`), or on a second `SIGINT`/`SIGTERM` or `thread.force_abort()`. Attempting to `catch (ThreadAbortError ...)` is rejected at compile time with [`E0329`](../spec/compilation/diagnostics/binder_errors.md#e0329--uncatchableexceptiontype).
 
+`stop()` waits for the Stage 1 timeout, requests Stage 2 if needed, and waits for one more bounded interval. If the worker still has not terminated, the caller receives `ThreadStateException` instead of waiting forever. Native host callbacks cannot be forcibly killed; they must return or poll the host API's stop-request query for shutdown to complete.
+
 ```solix
 Thread worker = new Thread("graceful", () => {
     try {

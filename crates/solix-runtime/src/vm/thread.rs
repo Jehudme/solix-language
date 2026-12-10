@@ -889,24 +889,27 @@ impl ThreadManager {
         wait_result
     }
 
-    /// Stops `target` using Stage 1 cooperative interrupt, waits up to `timeout_ms`,
-    /// escalates to Stage 2 forced abort if still alive, and joins cleanly.
+    /// Stops `target` using Stage 1 cooperative interrupt, escalates to Stage 2
+    /// after the configured timeout, and waits one additional bounded interval.
+    ///
+    /// # Errors
+    /// Returns `ThreadStateError` if `target` remains alive after Stage 2.
     pub fn stop_and_wait(
         &self,
         waiter: Option<&Arc<VmThreadHandle>>,
         target: &Arc<VmThreadHandle>,
         timeout_ms: i64,
         budget_ticks: i64,
-    ) {
+    ) -> Result<(), RuntimeError> {
         let cur_state = target.get_state();
         if cur_state == ThreadState::Terminated || cur_state == ThreadState::New {
-            return;
+            return Ok(());
         }
         if let Some(waiter_handle) = waiter
             && waiter_handle.thread_id == target.thread_id
         {
             self.request_stop(target, timeout_ms, budget_ticks);
-            return;
+            return Ok(());
         }
         self.request_stop(target, timeout_ms, budget_ticks);
         let (eff_timeout_ms, _) = self.effective_stop_limits(target, timeout_ms, budget_ticks);
@@ -931,7 +934,16 @@ impl ThreadManager {
             }
             let _ = target.park_condvar.wait_timeout(guard, slice);
         }
+        let abort_deadline = Instant::now() + Duration::from_millis(eff_timeout_ms);
         while target.get_state() != ThreadState::Terminated {
+            if Instant::now() >= abort_deadline {
+                return Err(RuntimeError::ThreadStateError {
+                    reason: format!(
+                        "Thread {} did not terminate after forced abort",
+                        target.thread_id
+                    ),
+                });
+            }
             let guard = target
                 .park_mutex
                 .lock()
@@ -939,9 +951,10 @@ impl ThreadManager {
             if guard.finished || target.get_state() == ThreadState::Terminated {
                 break;
             }
+            let remaining = abort_deadline.saturating_duration_since(Instant::now());
             let _ = target
                 .park_condvar
-                .wait_timeout(guard, Duration::from_millis(10));
+                .wait_timeout(guard, remaining.min(Duration::from_millis(10)));
         }
         let maybe_os_join = target
             .join_handle
@@ -951,6 +964,7 @@ impl ThreadManager {
         if let Some(os_join) = maybe_os_join {
             let _ = os_join.join();
         }
+        Ok(())
     }
 
     /// Parks the calling thread on a Stop-The-World (STW) barrier until cycle collection finishes.
@@ -1228,6 +1242,49 @@ mod tests {
         assert!(started_receiver.recv().expect("worker start result"));
         worker_task.join().expect("worker task completes");
         assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_negative_stop_and_wait_returns_when_worker_ignores_abort() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            10,
+            0,
+            64,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let worker = manager.create_thread("unresponsive-worker".to_string());
+        manager.mark_thread_starting(&worker).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&worker);
+        let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            entered_sender.send(()).expect("signal worker entry");
+            release_receiver.recv().expect("wait for test release");
+            worker_manager.mark_thread_finished(&worker_handle);
+        });
+        worker.publish_join_handle(join_handle, &start_gate);
+        entered_receiver
+            .recv()
+            .expect("worker enters uninterruptible wait");
+
+        let stop_result = manager.stop_and_wait(None, &worker, 10, 0);
+        assert!(matches!(
+            stop_result,
+            Err(RuntimeError::ThreadStateError { .. })
+        ));
+        assert_eq!(worker.get_state(), ThreadState::Aborting);
+
+        release_sender.send(()).expect("release worker");
+        assert!(
+            manager
+                .join_thread(None, &worker, Some(1000))
+                .expect("join worker")
+        );
     }
 
     #[test]

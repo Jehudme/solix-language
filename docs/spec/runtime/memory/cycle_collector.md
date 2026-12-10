@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/memory/cycle_collector.rs`](../../../../crates/solix-runtime/src/memory/cycle_collector.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 

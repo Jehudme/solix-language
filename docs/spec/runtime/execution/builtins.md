@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/native/builtins.rs`](../../../../crates/solix-runtime/src/native/builtins.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
@@ -65,6 +65,8 @@ Unlike I/O and heap-allocating helpers in `builtins.rs`, scalar floating-point m
 ## `solix.core.Thread` Native Builtins
 
 All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered by `register_thread_builtins` in `crates/solix-runtime/src/native/thread_builtins.rs` (invoked from `register_all_builtins`). They bridge guest `Thread` instances and static queries (`Thread::start`, `Thread::run`, `Thread::join`, `Thread::stop`, `Thread::sleep`, `Thread::set_priority`, `Thread::set_affinity`, `Thread::all_threads`, `Thread::stop_all`, etc.) to `VirtualMachine::thread_manager`, per-thread OS handles, and wait-for deadlock detection. Asynchronous worker startup is gated until its OS join handle is published, so a short-lived worker cannot terminate before a concurrent join can take and reap that handle.
+
+`Thread::stop`, `Thread::stop_all`, RAII thread cleanup, and VM shutdown wait for cooperative Stage 1 cancellation, escalate to Stage 2 after the configured timeout, and allow one additional bounded interval for termination. If a worker remains active, the operation returns `ThreadStateError` rather than blocking indefinitely; host callbacks must cooperate because Rust cannot safely terminate arbitrary native code.
 
 ## `solix.core` Synchronization Native Builtins (`Atomic`, `Mutex`, `ConditionVariable`)
 

@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/exceptions/errors.rs`](../../../../crates/solix-runtime/src/exceptions/errors.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
@@ -166,7 +166,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0030` — `ThreadStateError`
 
-`RuntimeError::ThreadStateError { reason }` (exit code `30`) triggers on invalid `Thread` lifecycle transitions such as double `start()`/`run()`, `join()` on a detached or unstarted thread, or self-join (`Thread::current().join()`). Catchable as `solix.core.ThreadStateException`.
+`RuntimeError::ThreadStateError { reason }` (exit code `30`) triggers on invalid `Thread` lifecycle transitions such as double `start()`/`run()`, `join()` on a detached or unstarted thread, self-join (`Thread::current().join()`), or a worker that remains alive after `stop()` escalates to Stage 2 and its bounded grace period expires. Catchable as `solix.core.ThreadStateException`.
 
 ### `R0031` — `ThreadSpawnFailed`
 

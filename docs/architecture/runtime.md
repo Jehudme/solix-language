@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/`](../../crates/solix-runtime/src/), [`crates/solix-common/src/bytecode/`](../../crates/solix-common/src/bytecode/), [`ffi/c/`](../../ffi/c/), [`ffi/rust/`](../../ffi/rust/) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
