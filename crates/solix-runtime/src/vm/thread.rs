@@ -747,12 +747,15 @@ impl ThreadManager {
         target
             .safepoint_flags
             .fetch_or(BIT_STOP_INTERRUPT | BIT_STOP_ABORT, Ordering::Release);
-        let cur = target.get_state();
-        if cur != ThreadState::New && cur != ThreadState::Terminated {
+        let _ =
             target
                 .state
-                .store(ThreadState::Aborting as u8, Ordering::Release);
-        }
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |raw_state| {
+                    match ThreadState::from_u8(raw_state) {
+                        ThreadState::New | ThreadState::Terminated => None,
+                        _ => Some(ThreadState::Aborting as u8),
+                    }
+                });
         target.notify_park();
     }
 
@@ -1281,6 +1284,73 @@ mod tests {
 
         manager.mark_thread_finished(&handle);
         assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_force_abort_never_resurrects_terminated_threads() {
+        const ITERATIONS: usize = 2000;
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            ITERATIONS + 1,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let current_handle = Arc::new(Mutex::new(None::<Arc<VmThreadHandle>>));
+        let start_gate = Arc::new(Barrier::new(3));
+        let finish_gate = Arc::new(Barrier::new(3));
+
+        let abort_manager = Arc::clone(&manager);
+        let abort_handle = Arc::clone(&current_handle);
+        let abort_start_gate = Arc::clone(&start_gate);
+        let abort_finish_gate = Arc::clone(&finish_gate);
+        let aborter = std::thread::spawn(move || {
+            for _ in 0..ITERATIONS {
+                abort_start_gate.wait();
+                let handle = Arc::clone(
+                    abort_handle
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .as_ref()
+                        .expect("current worker"),
+                );
+                abort_manager.force_abort(&handle);
+                abort_finish_gate.wait();
+            }
+        });
+
+        let finish_manager = Arc::clone(&manager);
+        let finish_handle = Arc::clone(&current_handle);
+        let finish_start_gate = Arc::clone(&start_gate);
+        let finish_finish_gate = Arc::clone(&finish_gate);
+        let finisher = std::thread::spawn(move || {
+            for _ in 0..ITERATIONS {
+                finish_start_gate.wait();
+                let handle = Arc::clone(
+                    finish_handle
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .as_ref()
+                        .expect("current worker"),
+                );
+                finish_manager.mark_thread_finished(&handle);
+                finish_finish_gate.wait();
+            }
+        });
+
+        for index in 0..ITERATIONS {
+            let handle = manager.create_thread(format!("worker-{index}"));
+            manager.mark_thread_starting(&handle).expect("start worker");
+            *current_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&handle));
+            start_gate.wait();
+            finish_gate.wait();
+            assert_eq!(handle.get_state(), ThreadState::Terminated);
+        }
+
+        aborter.join().expect("join aborter");
+        finisher.join().expect("join finisher");
     }
 
     #[test]

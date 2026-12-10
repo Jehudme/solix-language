@@ -70,6 +70,8 @@ All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered 
 
 Worker boundaries catch Rust panics, record an uncaught `ThreadStateError`, release retained entry references, finalize thread state, and wake joiners instead of leaving the thread permanently active.
 
+Forced abort uses an atomic lifecycle transition and never overwrites `Terminated`, preserving consistent join and active-thread accounting during shutdown races.
+
 Thread startup reserves the configured active-thread limit atomically; concurrent starts cannot collectively exceed it, and the main VM thread is included in the count.
 
 Daemon status and stack size updates share a per-thread configuration lock with startup. Setters reject changes once the thread leaves `New`, keeping non-daemon accounting and OS stack configuration consistent.

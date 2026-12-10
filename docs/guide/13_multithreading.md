@@ -41,6 +41,8 @@ Stopping a thread uses a two-stage escalation model:
 
 If a worker panics in Rust runtime code, the runtime records it as an uncaught thread failure, releases retained entry references, and marks the worker terminated so joiners can proceed.
 
+Thread termination is final: a concurrent or late forced-abort request cannot change a terminated handle back to an active state.
+
 ```solix
 Thread worker = new Thread("graceful", () => {
     try {
