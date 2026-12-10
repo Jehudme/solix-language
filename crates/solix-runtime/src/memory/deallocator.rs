@@ -73,7 +73,31 @@ impl FreeListManager {
     /// Uses O(1) bitmask size-class lookup. Splits the chunk if leftover capacity exceeds `MIN_SPLIT_FRAGMENT`.
     /// Returns `Some((offset, allocated_size))` on success, or `None` if out of memory.
     pub fn allocate(&mut self, required_size: usize) -> Option<(usize, usize)> {
+        self.allocate_with_max_bin(required_size, NUM_SIZE_BINS - 1)
+    }
+
+    /// Allocates a contiguous chunk of at least `required_size` bytes without splitting blocks
+    /// larger than `max_extra_bins` size classes above `required_size`.
+    pub fn allocate_bounded(
+        &mut self,
+        required_size: usize,
+        max_extra_bins: usize,
+    ) -> Option<(usize, usize)> {
+        let max_bin = bin_index_for_size(required_size)
+            .saturating_add(max_extra_bins)
+            .min(NUM_SIZE_BINS - 1);
+        self.allocate_with_max_bin(required_size, max_bin)
+    }
+
+    fn allocate_with_max_bin(
+        &mut self,
+        required_size: usize,
+        max_bin: usize,
+    ) -> Option<(usize, usize)> {
         let start_bin = bin_index_for_size(required_size);
+        if start_bin > max_bin {
+            return None;
+        }
 
         // 1. Check the exact size-class bin first for a fitting block (best-fit within bin).
         let mut chosen: Option<(usize, usize)> = None;
@@ -92,9 +116,14 @@ impl FreeListManager {
             chosen = best_fit;
         }
 
-        // 2. Otherwise jump directly to the smallest non-empty larger size class in O(1).
-        if chosen.is_none() && start_bin + 1 < NUM_SIZE_BINS {
-            let higher_mask = self.non_empty_bins & (!0u32 << (start_bin + 1));
+        // 2. Otherwise jump directly to the smallest non-empty larger size class up to `max_bin`.
+        if chosen.is_none() && start_bin + 1 <= max_bin {
+            let max_mask = if max_bin >= NUM_SIZE_BINS - 1 {
+                !0u32
+            } else {
+                (1u32 << (max_bin + 1)) - 1
+            };
+            let higher_mask = self.non_empty_bins & (!0u32 << (start_bin + 1)) & max_mask;
             if higher_mask != 0 {
                 let target_bin = higher_mask.trailing_zeros() as usize;
                 chosen = self.size_bins[target_bin].last().copied();

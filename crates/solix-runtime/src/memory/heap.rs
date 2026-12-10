@@ -270,21 +270,35 @@ impl VirtualHeap {
     /// Ensures the current thread has a non-empty TLAB (or returns current TLAB bounds) for JIT.
     pub(crate) fn ensure_tlab_for_jit(&mut self) -> (usize, usize) {
         if self.bump_cursor >= self.tlab_limit {
-            let shared = Arc::clone(&self.shared_meta);
-            let mut meta = shared
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.retire_tlab_into(&mut meta);
-            self.flush_local_deltas_into(&mut meta);
-            let remaining_global = self
-                .dynamic_capacity
-                .saturating_sub(meta.global_bump_cursor);
-            let slab = remaining_global.min(TLAB_SLAB_BYTES);
-            if slab > 0 {
-                let start = meta.global_bump_cursor;
-                meta.global_bump_cursor += slab;
-                self.bump_cursor = start;
-                self.tlab_limit = start + slab;
+            let mut reused_slab: Option<(usize, usize)> = None;
+            {
+                let shared = Arc::clone(&self.shared_meta);
+                let mut meta = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                self.retire_tlab_into(&mut meta);
+                self.flush_quick_lists_into(&mut meta);
+                self.flush_local_deltas_into(&mut meta);
+                if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
+                    self.bump_cursor = start;
+                    self.tlab_limit = start + slab;
+                    reused_slab = Some((start, slab));
+                } else {
+                    let remaining_global = self
+                        .dynamic_capacity
+                        .saturating_sub(meta.global_bump_cursor);
+                    let slab = remaining_global.min(TLAB_SLAB_BYTES);
+                    if slab > 0 {
+                        let start = meta.global_bump_cursor;
+                        meta.global_bump_cursor += slab;
+                        self.bump_cursor = start;
+                        self.tlab_limit = start + slab;
+                    }
+                }
+            }
+            if let Some((start, slab)) = reused_slab {
+                let abs_start = self.static_size + start;
+                self.buffer[abs_start..abs_start + slab].fill(0);
             }
         }
         (self.bump_cursor, self.tlab_limit)
@@ -677,6 +691,10 @@ impl VirtualHeap {
         self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
         self.buffer.mark_freed(payload_addr);
 
+        self.local_dealloc_count += 1;
+        self.local_live_delta -= 1;
+        self.local_bytes_delta -= total_block_size as isize;
+
         if total_block_size <= 256 {
             // O(1) Quick-list push
             let class_index = (total_block_size / 8) - 1;
@@ -684,13 +702,13 @@ impl VirtualHeap {
             self.write_u32(payload_addr, current_head)?;
             self.quick_lists[class_index] = payload_addr;
         } else {
-            let mut meta = self.lock_meta();
+            let shared = Arc::clone(&self.shared_meta);
+            let mut meta = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             meta.free_list.deallocate(block_offset, total_block_size);
+            self.flush_local_deltas_into(&mut meta);
         }
-
-        self.local_dealloc_count += 1;
-        self.local_live_delta -= 1;
-        self.local_bytes_delta -= total_block_size as isize;
 
         Ok(())
     }
@@ -798,6 +816,10 @@ impl VirtualHeap {
         self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
         self.buffer.mark_freed(payload_addr);
 
+        self.local_dealloc_count += 1;
+        self.local_live_delta -= 1;
+        self.local_bytes_delta -= total_block_size as isize;
+
         if total_block_size <= 256 {
             // O(1) Quick-list push
             let class_index = (total_block_size / 8) - 1;
@@ -805,13 +827,13 @@ impl VirtualHeap {
             self.write_u32(payload_addr, current_head)?;
             self.quick_lists[class_index] = payload_addr;
         } else {
-            let mut meta = self.lock_meta();
+            let shared = Arc::clone(&self.shared_meta);
+            let mut meta = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             meta.free_list.deallocate(block_offset, total_block_size);
+            self.flush_local_deltas_into(&mut meta);
         }
-
-        self.local_dealloc_count += 1;
-        self.local_live_delta -= 1;
-        self.local_bytes_delta -= total_block_size as isize;
 
         Ok(())
     }
@@ -822,6 +844,10 @@ impl VirtualHeap {
         let mut meta = shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.flush_quick_lists_into(&mut meta);
+    }
+
+    fn flush_quick_lists_into(&mut self, meta: &mut SharedAllocatorState) {
         for class_index in 0..32 {
             let mut current_payload = self.quick_lists[class_index];
             self.quick_lists[class_index] = 0;

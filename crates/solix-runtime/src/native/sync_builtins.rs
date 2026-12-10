@@ -1033,9 +1033,12 @@ fn mutex_try_write_lock_for(
 
 fn mutex_write_unlock(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let mutex_addr = require_obj_addr(args, 0, "Mutex::native_write_unlock")?;
-    let check_abort = args
-        .get(1)
-        .is_some_and(|flag| flag.as_bool().unwrap_or(false));
+    let check_abort = args.get(1).is_some_and(|flag| match flag {
+        Value::Bool(b) => *b,
+        Value::I32(n) => *n != 0,
+        Value::I64(n) => *n != 0,
+        _ => false,
+    });
     release_write_lock_impl(vm, mutex_addr, check_abort)?;
     Ok(Value::Null)
 }

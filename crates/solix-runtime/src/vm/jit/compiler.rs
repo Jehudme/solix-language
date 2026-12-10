@@ -198,6 +198,7 @@ struct InstTypeInfo {
     src_ty: Option<RegType>,
     src2_ty: Option<RegType>,
     call_args: [Option<RegType>; 16],
+    bool_args: u16,
 }
 
 struct InferredFunctionTypes {
@@ -453,6 +454,9 @@ fn infer_signature_and_types(
                                 &mut current_ty,
                                 &mut written_param,
                             );
+                            if dst_idx < is_bool_reg.len() && src_idx < is_bool_reg.len() {
+                                is_bool_reg[dst_idx] = is_bool_reg[src_idx];
+                            }
                         }
                     }
                     OpCode::LoadI32 | OpCode::LoadBool => {
@@ -1392,6 +1396,9 @@ fn infer_signature_and_types(
                         ) {
                             return None;
                         }
+                        if (inst.dst() as usize) < is_bool_reg.len() {
+                            is_bool_reg[inst.dst() as usize] = true;
+                        }
                     }
                     OpCode::GetField => {
                         if (inst.flags() & 1) != 0 {
@@ -1656,6 +1663,11 @@ fn infer_signature_and_types(
                             };
                             if let Some(ty) = inferred {
                                 inst_types[pc].call_args[arg_idx] = Some(ty);
+                                if ty == RegType::I32
+                                    && is_bool_reg.get(arg_base + arg_idx).copied().unwrap_or(false)
+                                {
+                                    inst_types[pc].bool_args |= 1u16 << arg_idx;
+                                }
                                 mark_read(
                                     reg,
                                     ty,
@@ -3693,7 +3705,14 @@ fn translate_function(
                             builder
                                 .ins()
                                 .load(types::I64, MemFlagsData::new(), ptr, field_off);
-                        let addr = builder.ins().ireduce(types::I32, raw);
+                        let tag = builder.ins().ushr_imm_u(raw, 48);
+                        let is_fn = builder.ins().icmp_imm_s(IntCC::Equal, tag, 0x7FFB);
+                        let raw_32 = builder.ins().ireduce(types::I32, raw);
+                        let fn_bit = builder
+                            .ins()
+                            .iconst(types::I32, i64::from(crate::vm::jit::JIT_FNPTR_BIT));
+                        let fn_32 = builder.ins().bor(raw_32, fn_bit);
+                        let addr = builder.ins().select(is_fn, fn_32, raw_32);
                         builder.def_var(vars.get(inst.dst(), RegType::Ref), addr);
                     }
                     _ => return Err(()),
@@ -4311,7 +4330,7 @@ fn translate_function(
                 use crate::memory::MAX_REF_COUNT;
 
                 let addr = builder.use_var(vars.get(inst.dst(), RegType::Ref));
-                let is_null = builder.ins().icmp_imm_s(IntCC::Equal, addr, 0);
+                let is_null = builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, addr, 0);
                 let non_null_blk = builder.create_block();
                 let fast_blk = builder.create_block();
                 let check_immortal_blk = builder.create_block();
@@ -4379,7 +4398,7 @@ fn translate_function(
                 use crate::vm::jit::JitContext;
 
                 let addr = builder.use_var(vars.get(inst.dst(), RegType::Ref));
-                let is_null = builder.ins().icmp_imm_s(IntCC::Equal, addr, 0);
+                let is_null = builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, addr, 0);
                 let non_null_blk = builder.create_block();
                 let check_cc_blk = builder.create_block();
                 let fast_blk = builder.create_block();
@@ -5441,7 +5460,10 @@ fn emit_slow_call_dispatch(
         dynamic_target.unwrap_or_else(|| builder.ins().iconst(types::I32, i64::from(target_id)));
     let cnt_val = builder.ins().iconst(types::I32, arg_count as i64);
     let mask_val = builder.ins().iconst(types::I32, i64::from(arg_types_mask));
-    let ret_ty_val = builder.ins().iconst(types::I32, i64::from(ret_type_code));
+    let ret_ty_val = builder.ins().iconst(
+        types::I32,
+        i64::from(ret_type_code) | (i64::from(inst_ty.bool_args) << 16),
+    );
     let call = if let Some(bin_id) = binary_id {
         let bin_val = builder.ins().iconst(types::I32, i64::from(bin_id));
         builder.ins().call(
@@ -6154,11 +6176,50 @@ fn try_emit_sync_call_symbol(
                 return true;
             }
             "native_write_unlock" if arg_count == 2 => {
+                let check_owner_blk = builder.create_block();
                 let try_cas_blk = builder.create_block();
                 let restore_owner_blk = builder.create_block();
                 let slow_blk = builder.create_block();
                 let done_blk = builder.create_block();
 
+                let check_abort_ty = inst_ty
+                    .call_args
+                    .get(1)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(RegType::I32);
+                let check_abort_val =
+                    builder.use_var(vars.get((arg_base + 1) as u16, check_abort_ty));
+                let check_abort_nonzero =
+                    builder
+                        .ins()
+                        .icmp_imm_s(IntCC::NotEqual, check_abort_val, 0);
+                let vm_ptr_off =
+                    std::mem::offset_of!(crate::vm::jit::JitContext, vm_ptr) as i32;
+                let vm_ptr_val = builder
+                    .ins()
+                    .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, vm_ptr_off);
+                let pending_abort_off =
+                    std::mem::offset_of!(crate::vm::engine::VirtualMachine, pending_abort) as i32;
+                let pending_abort_val = builder.ins().load(
+                    types::I8,
+                    MemFlagsData::trusted(),
+                    vm_ptr_val,
+                    pending_abort_off,
+                );
+                let pending_abort_nonzero =
+                    builder
+                        .ins()
+                        .icmp_imm_s(IntCC::NotEqual, pending_abort_val, 0);
+                let should_poison = builder
+                    .ins()
+                    .band(check_abort_nonzero, pending_abort_nonzero);
+                builder
+                    .ins()
+                    .brif(should_poison, slow_blk, &[], check_owner_blk, &[]);
+
+                builder.switch_to_block(check_owner_blk);
+                builder.seal_block(check_owner_blk);
                 let owner = builder
                     .ins()
                     .load(types::I64, MemFlagsData::trusted(), owner_ptr, 0);

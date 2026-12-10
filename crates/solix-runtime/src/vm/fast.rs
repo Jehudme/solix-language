@@ -4491,6 +4491,8 @@ impl VirtualMachine {
         }
         let new_val = if new_addr == 0 {
             Value::Null
+        } else if (new_addr & crate::vm::jit::JIT_FNPTR_BIT) != 0 {
+            Value::FnPtr(new_addr & !crate::vm::jit::JIT_FNPTR_BIT)
         } else {
             Value::Ref(new_addr)
         };

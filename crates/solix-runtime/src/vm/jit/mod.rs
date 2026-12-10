@@ -590,6 +590,8 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
 }
 
 /// Converts a raw `Value` into a 64-bit JIT register payload according to `RegType`.
+pub(crate) const JIT_FNPTR_BIT: u32 = 0x8000_0000;
+
 #[inline(always)]
 fn value_to_jit_bits(val: Value, reg_ty: RegType) -> Result<u64, VmTrap> {
     match reg_ty {
@@ -612,6 +614,7 @@ fn value_to_jit_bits(val: Value, reg_ty: RegType) -> Result<u64, VmTrap> {
         },
         RegType::Ref => match val {
             Value::Ref(addr) => Ok(u64::from(addr)),
+            Value::FnPtr(func_id) => Ok(u64::from(JIT_FNPTR_BIT | func_id)),
             Value::Null => Ok(0),
             _ => Err(VmTrap::type_mismatch("ref", &val)),
         },
@@ -629,6 +632,8 @@ fn jit_bits_to_value(bits: u64, reg_ty: RegType) -> Value {
             let addr = bits as u32;
             if addr == 0 {
                 Value::Null
+            } else if (addr & JIT_FNPTR_BIT) != 0 {
+                Value::FnPtr(addr & !JIT_FNPTR_BIT)
             } else {
                 Value::Ref(addr)
             }
@@ -1052,6 +1057,7 @@ unsafe fn marshal_jit_args(
     args_ptr: *const u64,
     count: usize,
     arg_types_mask: u32,
+    bool_args_mask: u16,
 ) -> usize {
     let arg_start = vm.register_stack.len();
     vm.register_stack
@@ -1060,7 +1066,12 @@ unsafe fn marshal_jit_args(
         // SAFETY: `args_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *args_ptr.add(arg_idx) };
         let reg_ty = RegType::from_code(arg_types_mask >> (arg_idx * 2));
-        vm.register_stack[arg_start + arg_idx] = jit_bits_to_value(raw_word, reg_ty);
+        let val = if reg_ty == RegType::I32 && arg_idx < 16 && (bool_args_mask & (1u16 << arg_idx)) != 0 {
+            Value::Bool((raw_word & 1) != 0)
+        } else {
+            jit_bits_to_value(raw_word, reg_ty)
+        };
+        vm.register_stack[arg_start + arg_idx] = val;
     }
     arg_start
 }
@@ -1072,6 +1083,7 @@ unsafe fn finish_jit_slow_return(
     out_ptr: *mut u64,
     ret_type_code: u32,
 ) -> u8 {
+    let ret_type_code = ret_type_code & 0xFFFF;
     let ret_raw = if ret_type_code < 4 {
         if matches!(vm.last_return_value, Value::Null) {
             0
@@ -1155,7 +1167,8 @@ unsafe extern "C" fn rt_call_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask) };
+    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     unsafe {
         dispatch_func_from_jit_slow(ctx, vm, func_id, arg_start, count, out_ptr, ret_type_code)
     }
@@ -1175,7 +1188,8 @@ unsafe extern "C" fn rt_call_symbol_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask) };
+    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     match vm.jit_resolve_symbol_call(binary_id as usize, sym_idx as usize, arg_start, count) {
         Ok(Some(func_id)) => unsafe {
             dispatch_func_from_jit_slow(ctx, vm, func_id, arg_start, count, out_ptr, ret_type_code)
@@ -1202,7 +1216,8 @@ unsafe extern "C" fn rt_call_virtual_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask) };
+    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     let obj_addr = match vm.register_stack.get(arg_start) {
         Some(Value::Ref(addr)) => *addr,
         _ => 0,
@@ -1232,7 +1247,8 @@ unsafe extern "C" fn rt_call_interface_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask) };
+    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     let obj_addr = match vm.register_stack.get(arg_start) {
         Some(Value::Ref(addr)) => *addr,
         _ => 0,
@@ -1645,6 +1661,9 @@ unsafe extern "C" fn rt_pack_closure(
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
+    if cap_count == 0 {
+        return JIT_FNPTR_BIT | target_lambda_id;
+    }
     let count = cap_count as usize;
     let payload_size = 8 + count * 16;
     let payload_addr = match vm.heap.allocate(payload_size, BlockTag::Closure) {
@@ -1703,16 +1722,22 @@ unsafe extern "C" fn rt_call_callable_slow(
         ctx.set_trap(VmTrap::null_reference());
         return 1;
     }
-    let global_func_id = match vm.heap.read_u32(callee_ref) {
-        Ok(id) => id,
-        Err(err) => {
-            ctx.set_trap(VmTrap::from_error(err));
-            return 1;
-        }
+    let (global_func_id, cap_count) = if (callee_ref & JIT_FNPTR_BIT) != 0 {
+        (callee_ref & !JIT_FNPTR_BIT, 0)
+    } else {
+        let id = match vm.heap.read_u32(callee_ref) {
+            Ok(id) => id,
+            Err(err) => {
+                ctx.set_trap(VmTrap::from_error(err));
+                return 1;
+            }
+        };
+        let caps = vm.heap.read_u32(callee_ref + 4).unwrap_or(0);
+        (id, caps)
     };
-    let cap_count = vm.heap.read_u32(callee_ref + 4).unwrap_or(0);
     let count = arg_count as usize;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask) };
+    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     if cap_count == 0 {
         return unsafe {
             dispatch_func_from_jit_slow(
