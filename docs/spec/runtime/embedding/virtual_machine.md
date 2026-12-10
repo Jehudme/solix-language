@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/engine.rs`](../../../../crates/solix-runtime/src/vm/engine.rs), [`crates/solix-runtime/src/vm/mod.rs`](../../../../crates/solix-runtime/src/vm/mod.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
@@ -19,7 +19,7 @@ Unlike `options.rs` and `context.rs`, `vm/engine.rs` operates under `#![deny(uns
 
 ## Construction, Constant Interning & `FunctionCodeSpan` Layout
 
-Calling `VirtualMachine::try_new(context)` initializes a `VirtualHeap` sized to `context.total_static_space` plus `context.options.heap_size` (propagating `safe_mode`), allocates `static_slots` initialized to `Value::Null`, and eagerly interns every `ConstantPoolValue` across `context.loaded_binaries`. For each `ConstantPoolValue::String`, `try_new` allocates a `BlockTag::String` block on the heap, writes its UTF-8 bytes, pins its `BlockHeader::ref_count` to `MAX_REF_COUNT` so ARC operations treat literal strings as immortal, and records its address in `interned_string_addrs`. Allocation or header-write failures propagate as `RuntimeError::OutOfMemory` ([`R0001`](../errors/runtime_traps.md#r0001--outofmemory)) or heap corruption errors; `VirtualMachine::new(context)` is a convenience wrapper that panics on failure.
+Calling `VirtualMachine::try_new(context)` initializes a `VirtualHeap` sized to `context.total_static_space` plus `context.options.heap_size` (propagating `safe_mode`), allocates `static_slots` initialized to `Value::Null`, and eagerly interns every `ConstantPoolValue` across `context.loaded_binaries`. The combined static and dynamic address space may not exceed `0x8000_0000` bytes because the JIT reserves the high bit of a 32-bit reference as a function-pointer tag; larger configurations return `RuntimeError::OutOfMemory` before allocating the heap. For each `ConstantPoolValue::String`, `try_new` allocates a `BlockTag::String` block on the heap, writes its UTF-8 bytes, pins its `BlockHeader::ref_count` to `MAX_REF_COUNT` so ARC operations treat literal strings as immortal, and records its address in `interned_string_addrs`. Allocation or header-write failures propagate as `RuntimeError::OutOfMemory` ([`R0001`](../errors/runtime_traps.md#r0001--outofmemory)) or heap corruption errors; `VirtualMachine::new(context)` is a convenience wrapper that panics on failure.
 
 For `O(1)` frame setup without pointer chasing, `try_new` packs each function's dispatch metadata into a `#[repr(C)]` 32-byte `FunctionCodeSpan` (compile-time asserted on 64-bit targets to `size_of::<FunctionCodeSpan>() == 32` for `shl $5` indexing):
 

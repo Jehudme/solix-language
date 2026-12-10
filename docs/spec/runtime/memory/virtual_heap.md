@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/memory/heap.rs`](../../../../crates/solix-runtime/src/memory/heap.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
@@ -16,6 +16,8 @@ Physically, `VirtualHeap` partitions `buffer` into two adjacent regions: an immu
 
 > [!IMPORTANT]
 > Any dynamic allocation whose aligned block size exceeds `dynamic_capacity` or cannot be satisfied after flushing `quick_lists` to `FreeListManager` traps immediately with `RuntimeError::OutOfMemory` ([`R0001`](../errors/runtime_traps.md)) without corrupting existing heap state.
+
+The combined static and dynamic address space must not exceed `0x8000_0000` bytes. The JIT reserves the high bit of 32-bit reference registers to distinguish function pointers from heap addresses; `VirtualMachine::try_new` rejects larger configurations with `OutOfMemory` before allocating the heap.
 
 ## Memory-Safety Boundary & Address Space Partitioning
 

@@ -62,7 +62,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0001` — `OutOfMemory`
 
-`RuntimeError::OutOfMemory { requested, available }` (exit code `1`) is raised by [`VirtualHeap`](../memory/virtual_heap.md) when an allocation request (object, array, string, tuple, closure, or constant-pool string interning during `VirtualMachine::try_new`) cannot be satisfied within the configured `heap_size` capacity even after free-block coalescing. To recover, either increase `RuntimeOptions::heap_size` (default `64 MiB`), break reference cycles earlier via [`Cycle Collector`](../memory/cycle_collector.md) tuning, or reduce peak live object retention in guest code.
+`RuntimeError::OutOfMemory { requested, available }` (exit code `1`) is raised by [`VirtualHeap`](../memory/virtual_heap.md) when an allocation request (object, array, string, tuple, closure, or constant-pool string interning during `VirtualMachine::try_new`) cannot be satisfied within the configured `heap_size` capacity even after free-block coalescing. `VirtualMachine::try_new` also rejects a combined static and dynamic address space above `0x8000_0000` bytes because the JIT uses the high reference bit to tag function pointers. To recover, either increase `RuntimeOptions::heap_size` only within that address limit (default `64 MiB`), break reference cycles earlier via [`Cycle Collector`](../memory/cycle_collector.md) tuning, or reduce peak live object retention in guest code.
 
 ### `R0002` — `StackOverflow`
 

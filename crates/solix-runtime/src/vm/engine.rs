@@ -202,11 +202,24 @@ impl VirtualMachine {
     /// Constructs a new `VirtualMachine` instance from the given runtime context.
     ///
     /// # Errors
-    /// Returns `RuntimeError::OutOfMemory` if heap allocation for string constants fails,
-    /// or `RuntimeError::HeapMemoryCorruption` if writing string data or block headers fails.
+    /// Returns `RuntimeError::OutOfMemory` if the requested address space exceeds the JIT
+    /// reference encoding limit, heap allocation for string constants fails, or
+    /// `RuntimeError::HeapMemoryCorruption` if writing string data or block headers fails.
     pub fn try_new(context: RuntimeContext) -> Result<Self, RuntimeError> {
         let total_static = context.total_static_space;
         let heap_size = context.options.heap_size;
+        let static_size = (total_static as usize).saturating_mul(8);
+        let aligned_heap_size = heap_size
+            .checked_add(7)
+            .map(|size| size & !7)
+            .unwrap_or(usize::MAX);
+        let requested_size = static_size.saturating_add(aligned_heap_size);
+        if requested_size > crate::vm::jit::MAX_JIT_ADDRESS_SPACE {
+            return Err(RuntimeError::OutOfMemory {
+                requested: requested_size,
+                available: crate::vm::jit::MAX_JIT_ADDRESS_SPACE,
+            });
+        }
         let cycle_collector_enabled = context.options.cycle_collector;
         let cycle_threshold = context.options.cycle_threshold;
         let cycle_budget_us = context.options.cycle_budget_us;
@@ -2233,6 +2246,21 @@ mod tests {
             .expect("release retained argument");
 
         assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 1);
+    }
+
+    #[test]
+    fn vm_rejects_heap_address_space_that_collides_with_jit_function_tag() {
+        let oversized_heap = crate::vm::jit::MAX_JIT_ADDRESS_SPACE + 8;
+        let context = RuntimeContext::new(RuntimeOptions::new().with_heap_size(oversized_heap))
+            .expect("runtime context");
+
+        assert!(matches!(
+            VirtualMachine::try_new(context),
+            Err(RuntimeError::OutOfMemory {
+                requested,
+                available
+            }) if requested == oversized_heap && available == crate::vm::jit::MAX_JIT_ADDRESS_SPACE
+        ));
     }
 
     #[test]

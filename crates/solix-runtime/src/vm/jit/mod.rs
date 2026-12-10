@@ -591,6 +591,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
 
 /// Converts a raw `Value` into a 64-bit JIT register payload according to `RegType`.
 pub(crate) const JIT_FNPTR_BIT: u32 = 0x8000_0000;
+pub(crate) const MAX_JIT_ADDRESS_SPACE: usize = JIT_FNPTR_BIT as usize;
 
 #[inline(always)]
 fn value_to_jit_bits(val: Value, reg_ty: RegType) -> Result<u64, VmTrap> {
@@ -1066,7 +1067,10 @@ unsafe fn marshal_jit_args(
         // SAFETY: `args_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *args_ptr.add(arg_idx) };
         let reg_ty = RegType::from_code(arg_types_mask >> (arg_idx * 2));
-        let val = if reg_ty == RegType::I32 && arg_idx < 16 && (bool_args_mask & (1u16 << arg_idx)) != 0 {
+        let val = if reg_ty == RegType::I32
+            && arg_idx < 16
+            && (bool_args_mask & (1u16 << arg_idx)) != 0
+        {
             Value::Bool((raw_word & 1) != 0)
         } else {
             jit_bits_to_value(raw_word, reg_ty)
@@ -1168,7 +1172,8 @@ unsafe extern "C" fn rt_call_slow(
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
     let bool_args_mask = (ret_type_code >> 16) as u16;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
+    let arg_start =
+        unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     unsafe {
         dispatch_func_from_jit_slow(ctx, vm, func_id, arg_start, count, out_ptr, ret_type_code)
     }
@@ -1189,7 +1194,8 @@ unsafe extern "C" fn rt_call_symbol_slow(
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
     let bool_args_mask = (ret_type_code >> 16) as u16;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
+    let arg_start =
+        unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     match vm.jit_resolve_symbol_call(binary_id as usize, sym_idx as usize, arg_start, count) {
         Ok(Some(func_id)) => unsafe {
             dispatch_func_from_jit_slow(ctx, vm, func_id, arg_start, count, out_ptr, ret_type_code)
@@ -1217,7 +1223,8 @@ unsafe extern "C" fn rt_call_virtual_slow(
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
     let bool_args_mask = (ret_type_code >> 16) as u16;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
+    let arg_start =
+        unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     let obj_addr = match vm.register_stack.get(arg_start) {
         Some(Value::Ref(addr)) => *addr,
         _ => 0,
@@ -1248,7 +1255,8 @@ unsafe extern "C" fn rt_call_interface_slow(
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
     let bool_args_mask = (ret_type_code >> 16) as u16;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
+    let arg_start =
+        unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     let obj_addr = match vm.register_stack.get(arg_start) {
         Some(Value::Ref(addr)) => *addr,
         _ => 0,
@@ -1737,7 +1745,8 @@ unsafe extern "C" fn rt_call_callable_slow(
     };
     let count = arg_count as usize;
     let bool_args_mask = (ret_type_code >> 16) as u16;
-    let arg_start = unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
+    let arg_start =
+        unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     if cap_count == 0 {
         return unsafe {
             dispatch_func_from_jit_slow(
@@ -1768,4 +1777,25 @@ unsafe extern "C" fn rt_call_callable_slow(
         }
     }
     unsafe { finish_jit_slow_return(ctx, vm, arg_start, out_ptr, ret_type_code) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jit_ref_encoding_preserves_all_supported_heap_addresses() {
+        let address = JIT_FNPTR_BIT - 1;
+        let encoded = value_to_jit_bits(Value::Ref(address), RegType::Ref)
+            .unwrap_or_else(|_| panic!("encode highest supported heap address"));
+        assert_eq!(
+            jit_bits_to_value(encoded, RegType::Ref),
+            Value::Ref(address)
+        );
+
+        let function_pointer = Value::FnPtr(17);
+        let encoded = value_to_jit_bits(function_pointer, RegType::Ref)
+            .unwrap_or_else(|_| panic!("encode function pointer"));
+        assert_eq!(jit_bits_to_value(encoded, RegType::Ref), function_pointer);
+    }
 }

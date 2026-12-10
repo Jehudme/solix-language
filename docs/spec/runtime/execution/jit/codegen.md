@@ -6,11 +6,13 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/jit/compiler.rs`](../../../../../crates/solix-runtime/src/vm/jit/compiler.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
 `compiler.rs` translates eligible Solix `CompiledFunction` bytecode into native machine code using Cranelift `0.138`'s `FunctionBuilder` API. Because Solix's interpreter operates on tagged 64-bit `Value` enums in a heap-backed `register_stack`, lowering directly to Cranelift SSA `Variable`s eliminates tag-dispatch overhead, unboxes `i32`, `i64`, `f64`, and `Ref` (`u32` heap offset) operands into host CPU registers, and enables hardware-native arithmetic, loop unrolling, and register allocation.
+
+JIT `Ref` registers reserve bit `0x8000_0000` to distinguish function pointers from heap references. Consequently, the combined static and dynamic VM address space is capped at `0x8000_0000` bytes; `VirtualMachine::try_new` rejects larger heaps before allocation, ensuring every valid heap address has the tag bit clear.
 
 Mechanically, `translate_function` builds basic blocks at every jump target and branch fallthrough, declares up to four typed Cranelift `Variable`s per virtual register as dictated by `used_masks`, and emits IR for arithmetic, comparisons, control flow, field/array access, inline bump allocation, inline ARC reference counting, tail-recursion loops, and monomorphic virtual call guards. Across each basic block (and across the whole function when heap reallocation is impossible), `BlockOptState` caches `heap_ptr` and eliminates redundant null-reference traps.
 
