@@ -23,6 +23,24 @@ pub(crate) enum RegType {
     Ref,
 }
 
+#[inline]
+fn should_skip_tiered_interpreter_call(mode: JitMode, has_loop: bool) -> bool {
+    mode == JitMode::Tiered && !has_loop
+}
+
+#[cfg(test)]
+mod jit_dispatch_policy_tests {
+    use super::{JitMode, should_skip_tiered_interpreter_call};
+
+    #[test]
+    fn tiered_interpreter_calls_skip_non_loop_functions_only() {
+        assert!(should_skip_tiered_interpreter_call(JitMode::Tiered, false));
+        assert!(!should_skip_tiered_interpreter_call(JitMode::Tiered, true));
+        assert!(!should_skip_tiered_interpreter_call(JitMode::Eager, false));
+        assert!(!should_skip_tiered_interpreter_call(JitMode::Off, false));
+    }
+}
+
 impl RegType {
     #[inline(always)]
     pub(crate) const fn to_code(self) -> u32 {
@@ -651,6 +669,7 @@ pub(crate) fn try_invoke_jit(
     caller_dst: u16,
     caller_arg_start: usize,
     arg_count: usize,
+    from_interpreter: bool,
 ) -> Option<Result<(), VmTrap>> {
     let func_jit_mode = vm.effective_jit_mode(func_id);
     if func_jit_mode == JitMode::Off || arg_count > 4 {
@@ -667,6 +686,12 @@ pub(crate) fn try_invoke_jit(
     }
 
     let mut entry = vm.jit_call_cache[idx];
+    if from_interpreter
+        && should_skip_tiered_interpreter_call(func_jit_mode, entry.has_loop)
+        && entry.metadata_initialized
+    {
+        return None;
+    }
     match entry.state {
         JitCompileState::Unsupported => return None,
         JitCompileState::Compiled => {
@@ -690,6 +715,12 @@ pub(crate) fn try_invoke_jit(
                 entry.metadata_initialized = true;
                 vm.jit_call_cache[idx].has_loop = entry.has_loop;
                 vm.jit_call_cache[idx].metadata_initialized = true;
+            }
+
+            if from_interpreter
+                && should_skip_tiered_interpreter_call(func_jit_mode, entry.has_loop)
+            {
+                return None;
             }
 
             entry.call_count = entry.call_count.saturating_add(1);
@@ -849,7 +880,7 @@ pub(crate) fn try_run_entry_jit(
     }
     let arg_count = vm.context.all_functions.get(func_id as usize)?.param_count as usize;
     let caller_arg_start = frame.register_base as usize;
-    let res = try_invoke_jit(vm, func_id, u16::MAX, caller_arg_start, arg_count)?;
+    let res = try_invoke_jit(vm, func_id, u16::MAX, caller_arg_start, arg_count, false)?;
     if res.is_ok() {
         let _ = vm.call_frames.pop();
     } else if target_depth == 0
@@ -1122,7 +1153,7 @@ unsafe fn dispatch_func_from_jit_slow(
 ) -> u8 {
     if vm.effective_jit_mode(func_id) != JitMode::Off
         && count <= 4
-        && let Some(jit_res) = try_invoke_jit(vm, func_id, u16::MAX, arg_start, count)
+        && let Some(jit_res) = try_invoke_jit(vm, func_id, u16::MAX, arg_start, count, false)
     {
         if let Err(trap) = jit_res {
             vm.register_stack.truncate(arg_start);
