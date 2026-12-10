@@ -193,7 +193,7 @@ impl SharedHeapBuffer {
     /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
     #[inline]
     pub fn atomic_u16_ref(&self, abs_offset: usize) -> Result<&AtomicU16, RuntimeError> {
-        if abs_offset + 2 > self.length {
+        if abs_offset > self.length || 2 > self.length - abs_offset {
             return Err(RuntimeError::InvalidOperand {
                 operation: "atomic_u16_ref",
                 reason: format!("atomic_u16 offset {abs_offset} out of bounds"),
@@ -216,7 +216,7 @@ impl SharedHeapBuffer {
     /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
     #[inline]
     pub fn atomic_u32_ref(&self, abs_offset: usize) -> Result<&AtomicU32, RuntimeError> {
-        if abs_offset + 4 > self.length {
+        if abs_offset > self.length || 4 > self.length - abs_offset {
             return Err(RuntimeError::InvalidOperand {
                 operation: "atomic_u32_ref",
                 reason: format!("atomic_u32 offset {abs_offset} out of bounds"),
@@ -239,7 +239,7 @@ impl SharedHeapBuffer {
     /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
     #[inline]
     pub fn atomic_u64_ref(&self, abs_offset: usize) -> Result<&AtomicU64, RuntimeError> {
-        if abs_offset + 8 > self.length {
+        if abs_offset > self.length || 8 > self.length - abs_offset {
             return Err(RuntimeError::InvalidOperand {
                 operation: "atomic_u64_ref",
                 reason: format!("atomic_u64 offset {abs_offset} out of bounds"),
@@ -443,6 +443,18 @@ mod tests {
         let buffer = SharedHeapBuffer::new_zeroed(32);
         let result = buffer.atomic_inc_ref(128);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn atomic_views_reject_overflowing_and_truncated_ranges() {
+        let buffer = SharedHeapBuffer::new_zeroed(32);
+
+        assert!(buffer.atomic_u16_ref(usize::MAX).is_err());
+        assert!(buffer.atomic_u32_ref(usize::MAX).is_err());
+        assert!(buffer.atomic_u64_ref(usize::MAX).is_err());
+        assert!(buffer.atomic_u16_ref(31).is_err());
+        assert!(buffer.atomic_u32_ref(29).is_err());
+        assert!(buffer.atomic_u64_ref(25).is_err());
     }
 
     #[test]
