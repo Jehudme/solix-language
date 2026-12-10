@@ -528,6 +528,42 @@ fn test_jit_infers_declared_parameter_type_before_cast() {
 }
 
 #[test]
+fn test_tiered_jit_compiles_hot_non_loop_function() {
+    let mut binary = BinaryProgram::new();
+
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 1);
+    main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+    for _ in 0..50 {
+        main_fn
+            .instructions
+            .push(Instruction::format_call(OpCode::CallDirect, 0, 1, 0, 0));
+    }
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    let mut leaf_fn = CompiledFunction::new("leaf", 0, 0, 1);
+    leaf_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+    leaf_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 42));
+    leaf_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    binary.functions.push(main_fn);
+    binary.functions.push(leaf_fn);
+    binary.entry_point_id = Some(0);
+
+    let (value, compiled, unsupported) =
+        run_with_jit_mode_full_telemetry(binary, JitMode::Tiered).expect("Tiered");
+
+    assert_eq!(value, Value::I32(42));
+    assert_eq!(compiled, 1);
+    assert_eq!(unsupported, 0);
+}
+
+#[test]
 fn test_jit_parity_get_static_direct() {
     let mut binary = BinaryProgram::new();
     binary.static_space_size = 1;

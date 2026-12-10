@@ -7744,7 +7744,6 @@ impl VirtualMachine {
                     call_dst,
                     caller_arg_start,
                     call_arg_count,
-                    true,
                 )
             {
                 if let Err(trap) = jit_ok {
