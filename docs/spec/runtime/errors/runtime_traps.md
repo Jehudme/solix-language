@@ -170,7 +170,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 
 ### `R0031` — `ThreadSpawnFailed`
 
-`RuntimeError::ThreadSpawnFailed { reason }` (exit code `31`) triggers when the underlying OS thread cannot be spawned (for example, due to OS thread limits or invalid stack size). Any argument references retained before the spawn attempt are released on failure; cleanup errors are included in the reported reason. Catchable as `solix.core.ThreadStateException`.
+`RuntimeError::ThreadSpawnFailed { reason }` (exit code `31`) triggers when the configured active-thread limit is reached or the underlying OS thread cannot be spawned (for example, due to OS thread limits or invalid stack size). Any argument references retained before the spawn attempt are released on failure; cleanup errors are included in the reported reason. Catchable as `solix.core.ThreadStateException`.
 
 ### `R0032` — `ThreadDeadlock`
 

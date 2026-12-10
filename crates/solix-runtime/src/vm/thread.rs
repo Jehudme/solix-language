@@ -561,18 +561,33 @@ impl ThreadManager {
         handle
     }
 
-    /// Transitions a handle from `New` to `Running`, enforcing `max_threads`.
+    /// Atomically reserves a slot and transitions a handle from `New` to `Running`.
     ///
     /// # Errors
-    /// Returns `RuntimeError::ThreadStateError` if already started or thread limit is reached.
+    /// Returns `ThreadStateError` if already started or `ThreadSpawnFailed` if the active limit
+    /// is reached.
     pub fn mark_thread_starting(&self, handle: &VmThreadHandle) -> Result<(), RuntimeError> {
         let _start_gate = self
             .stw_start_gate
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if handle.get_state() != ThreadState::New {
+            return Err(RuntimeError::ThreadStateError {
+                reason: format!(
+                    "Thread {} ('{}') has already been started or terminated",
+                    handle.thread_id,
+                    handle.get_name()
+                ),
+            });
+        }
         let limit = self.max_threads.load(Ordering::Relaxed);
-        let current_active = self.active_count.load(Ordering::Acquire);
-        if current_active >= limit {
+        if self
+            .active_count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current_active| {
+                (current_active < limit).then_some(current_active + 1)
+            })
+            .is_err()
+        {
             return Err(RuntimeError::ThreadSpawnFailed {
                 reason: format!(
                     "Active thread limit ({limit}) reached; cannot start thread '{}'",
@@ -590,6 +605,7 @@ impl ThreadManager {
             )
             .is_err()
         {
+            self.active_count.fetch_sub(1, Ordering::AcqRel);
             return Err(RuntimeError::ThreadStateError {
                 reason: format!(
                     "Thread {} ('{}') has already been started or terminated",
@@ -598,7 +614,6 @@ impl ThreadManager {
                 ),
             });
         }
-        self.active_count.fetch_add(1, Ordering::AcqRel);
         if !handle.is_daemon.load(Ordering::Acquire) {
             self.non_daemon_count.fetch_add(1, Ordering::AcqRel);
         }
@@ -1148,6 +1163,57 @@ mod tests {
         manager.mark_thread_finished(&thread_b);
         manager.mark_thread_finished(&thread_a);
         assert_eq!(manager.active_count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_negative_concurrent_thread_starts_respect_active_limit() {
+        const WORKERS: usize = 32;
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            2,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let start_gate = Arc::new(Barrier::new(WORKERS + 1));
+        let finish_gate = Arc::new(Barrier::new(WORKERS + 1));
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        let mut workers = Vec::with_capacity(WORKERS);
+
+        for index in 0..WORKERS {
+            let handle = manager.create_thread(format!("worker-{index}"));
+            let worker_manager = Arc::clone(&manager);
+            let worker_start_gate = Arc::clone(&start_gate);
+            let worker_finish_gate = Arc::clone(&finish_gate);
+            let worker_result_sender = result_sender.clone();
+            workers.push(std::thread::spawn(move || {
+                worker_start_gate.wait();
+                let started = worker_manager.mark_thread_starting(&handle).is_ok();
+                worker_result_sender
+                    .send(started)
+                    .expect("send admission result");
+                worker_finish_gate.wait();
+                if started {
+                    worker_manager.mark_thread_finished(&handle);
+                }
+            }));
+        }
+        drop(result_sender);
+
+        start_gate.wait();
+        let successful_starts = result_receiver
+            .iter()
+            .take(WORKERS)
+            .filter(|started| *started)
+            .count();
+        assert_eq!(successful_starts, 1);
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 2);
+        finish_gate.wait();
+
+        for worker in workers {
+            worker.join().expect("join admission worker");
+        }
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
     }
 
     #[test]

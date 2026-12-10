@@ -9,6 +9,8 @@ Solix provides native OS-backed multithreading through `solix.core.Thread` in th
 - **`thread.start()`**: Spawns a new Rust OS thread with its own VM register stack, call frames, and 32 KiB Thread-Local Allocation Buffer (TLAB) inside the shared `VirtualHeap`.
 - **`thread.run()`**: Creates and runs the VM thread synchronously on the caller's OS thread without spawning a new OS thread.
 
+The configured active-thread limit is reserved atomically across concurrent starts, so racing `start()` calls cannot exceed the cap. The main VM thread counts toward the limit.
+
 ```solix
 public class Main {
     public static int32 main() {
