@@ -596,8 +596,9 @@ mod tests {
         // Its upper bits have GcColor::Purple (0x0C00_0000) and BlockTag::Tuple set.
         let sentinel_raw: u64 = 0x7FFF_0000_0001_9120;
         let overlap_offset = (stale_addr as usize) - crate::memory::layout::HEADER_SIZE;
-        heap.buffer[overlap_offset..overlap_offset + 8]
-            .copy_from_slice(&sentinel_raw.to_le_bytes());
+        heap.buffer
+            .write_at(overlap_offset, &sentinel_raw.to_le_bytes())
+            .expect("write sentinel");
 
         // Simulate `stale_addr` still sitting in a thread's `purple_buffer` when cycle collection runs.
         let batch = collect_cycles_deferred(&mut heap, &context, &[stale_addr], None, None)

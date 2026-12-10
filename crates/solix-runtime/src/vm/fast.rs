@@ -5,6 +5,7 @@
 use crate::exceptions::RuntimeError;
 use crate::frame::CallFrame;
 use crate::memory::layout::BlockTag;
+use crate::memory::shared_buffer::SharedHeapBuffer;
 use crate::value::Value;
 use crate::vm::engine::{MonomorphicCallSite, VirtualMachine};
 use solix_common::bytecode::{ConstantPoolValue, Instruction, OpCode};
@@ -581,7 +582,7 @@ fn inc_ref_trap_cold(heap: &mut crate::memory::VirtualHeap, addr: u32) -> Result
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn try_complete_array_fill_loop(
-    heap_buf: &mut [u8],
+    heap_buf: &mut SharedHeapBuffer,
     reg_base: *mut Value,
     set_inst: Instruction,
     idx_reg: usize,
@@ -654,13 +655,18 @@ fn try_complete_array_fill_loop(
                 Value::I32(num_val) => num_val as u8,
                 _ => return None,
             };
-            let slice = &mut heap_buf[data_base..end_offset];
             if step_usize == 1 {
-                slice[next_usize..=last_usize].fill(byte_val);
+                heap_buf
+                    .fill_at(
+                        data_base + next_usize,
+                        last_usize - next_usize + 1,
+                        byte_val,
+                    )
+                    .ok()?;
             } else {
                 let mut cursor = next_usize;
                 while cursor <= last_usize {
-                    slice[cursor] = byte_val;
+                    heap_buf.write_at(data_base + cursor, &[byte_val]).ok()?;
                     cursor += step_usize;
                 }
             }
@@ -674,11 +680,10 @@ fn try_complete_array_fill_loop(
                 Value::I32(num_val) => (num_val as u32).to_le_bytes(),
                 _ => return None,
             };
-            let slice = &mut heap_buf[data_base..end_offset];
             let mut cursor = next_usize;
             while cursor <= last_usize {
                 let byte_idx = cursor << 2;
-                slice[byte_idx..byte_idx + 4].copy_from_slice(&word_bytes);
+                heap_buf.write_at(data_base + byte_idx, &word_bytes).ok()?;
                 cursor += step_usize;
             }
         }
@@ -691,11 +696,10 @@ fn try_complete_array_fill_loop(
                 Value::F64(float_val) => float_val.to_bits().to_le_bytes(),
                 _ => return None,
             };
-            let slice = &mut heap_buf[data_base..end_offset];
             let mut cursor = next_usize;
             while cursor <= last_usize {
                 let byte_idx = cursor << 3;
-                slice[byte_idx..byte_idx + 8].copy_from_slice(&float_bytes);
+                heap_buf.write_at(data_base + byte_idx, &float_bytes).ok()?;
                 cursor += step_usize;
             }
         }
@@ -713,7 +717,7 @@ fn try_complete_array_fill_loop(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn try_complete_special_for_loop<const TRACK_METRICS: bool>(
-    heap_buffer: &mut [u8],
+    heap_buffer: &mut SharedHeapBuffer,
     reg_base: *mut Value,
     inst_ptr: *const Instruction,
     pc: usize,
@@ -2182,30 +2186,22 @@ fn read_heap_u64_or_zero(heap_buf: &[u8], addr: u32) -> u64 {
 }
 
 #[inline(always)]
-fn write_heap_u32_fast(heap_buf: &mut [u8], addr: u32, word_val: u32) {
+fn write_heap_u32_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u32) {
     let idx = addr as usize;
     if idx + 4 <= heap_buf.len() {
-        // SAFETY: idx + 4 <= heap_buf.len() verified above.
-        unsafe {
-            std::ptr::write_unaligned(
-                heap_buf.as_mut_ptr().add(idx).cast::<u32>(),
-                word_val.to_le(),
-            );
-        }
+        heap_buf
+            .write_at(idx, &word_val.to_le_bytes())
+            .expect("fast u32 write was bounds checked");
     }
 }
 
 #[inline(always)]
-fn write_heap_u64_fast(heap_buf: &mut [u8], addr: u32, word_val: u64) {
+fn write_heap_u64_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u64) {
     let idx = addr as usize;
     if idx + 8 <= heap_buf.len() {
-        // SAFETY: idx + 8 <= heap_buf.len() verified above.
-        unsafe {
-            std::ptr::write_unaligned(
-                heap_buf.as_mut_ptr().add(idx).cast::<u64>(),
-                word_val.to_le(),
-            );
-        }
+        heap_buf
+            .write_at(idx, &word_val.to_le_bytes())
+            .expect("fast u64 write was bounds checked");
     }
 }
 
@@ -2531,9 +2527,14 @@ impl VirtualMachine {
         let old_val = Value::from_tagged_parts(old_tag, old_payload);
 
         let (new_tag, new_payload) = val.to_tagged_parts();
-        self.heap.buffer[elem_offset..elem_offset + 8].copy_from_slice(&new_tag.to_le_bytes());
-        self.heap.buffer[elem_offset + 8..elem_offset + 16]
-            .copy_from_slice(&new_payload.to_le_bytes());
+        self.heap
+            .buffer
+            .write_at(elem_offset, &new_tag.to_le_bytes())
+            .map_err(VmTrap::from_error)?;
+        self.heap
+            .buffer
+            .write_at(elem_offset + 8, &new_payload.to_le_bytes())
+            .map_err(VmTrap::from_error)?;
 
         if !is_move
             && let Value::Ref(child_addr) = val

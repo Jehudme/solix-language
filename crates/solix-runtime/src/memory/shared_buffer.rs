@@ -9,7 +9,7 @@
 use crate::exceptions::RuntimeError;
 use crate::memory::layout::{BlockTag, GcColor, HEADER_SIZE, MAX_REF_COUNT};
 use std::cell::UnsafeCell;
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
@@ -31,6 +31,15 @@ unsafe impl Send for SharedBufferStorage {}
 unsafe impl Sync for SharedBufferStorage {}
 
 /// Cloneable handle to a fixed-address, thread-shared virtual heap byte buffer.
+///
+/// Mutation through indexing is intentionally unavailable because cloned handles share storage:
+///
+/// ```compile_fail
+/// use solix_runtime::memory::SharedHeapBuffer;
+///
+/// let mut buffer = SharedHeapBuffer::new_zeroed(8);
+/// buffer[0] = 1;
+/// ```
 #[derive(Clone)]
 pub struct SharedHeapBuffer {
     storage: Arc<SharedBufferStorage>,
@@ -123,6 +132,43 @@ impl SharedHeapBuffer {
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
         // SAFETY: `self.storage.data` holds a fixed-address `Box<[u8]>` alive for `Arc` lifetime.
         unsafe { (*self.storage.data.get()).as_mut_ptr() }
+    }
+
+    /// Copies bytes into a range without creating a mutable slice over shared storage.
+    ///
+    /// Callers must ensure that writes to the target range are exclusive or synchronized with
+    /// every other access to that range.
+    pub(crate) fn write_at(&mut self, offset: usize, bytes: &[u8]) -> Result<(), RuntimeError> {
+        if offset > self.length || bytes.len() > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: Bounds are checked above. This does not create a Rust reference to the shared
+        // backing bytes; callers preserve the heap's range-ownership/synchronization invariant.
+        unsafe {
+            std::ptr::copy(bytes.as_ptr(), self.as_mut_ptr().add(offset), bytes.len());
+        }
+        Ok(())
+    }
+
+    /// Fills a range without creating a mutable slice over shared storage.
+    ///
+    /// Callers must ensure that writes to the target range are exclusive or synchronized with
+    /// every other access to that range.
+    pub(crate) fn fill_at(
+        &mut self,
+        offset: usize,
+        len: usize,
+        value: u8,
+    ) -> Result<(), RuntimeError> {
+        if offset > self.length || len > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: Bounds are checked above. This does not create a Rust reference to the shared
+        // backing bytes; callers preserve the heap's range-ownership/synchronization invariant.
+        unsafe {
+            std::ptr::write_bytes(self.as_mut_ptr().add(offset), value, len);
+        }
+        Ok(())
     }
 
     /// Returns a shared `&AtomicU8` view at `abs_offset`.
@@ -350,14 +396,6 @@ impl Deref for SharedHeapBuffer {
     }
 }
 
-impl DerefMut for SharedHeapBuffer {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: `self.storage.data` holds a fixed-length slice alive for the `Arc` lifetime.
-        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.length) }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,7 +406,9 @@ mod tests {
         let mut buffer = SharedHeapBuffer::new_zeroed(64);
         let payload_addr: u32 = 16;
         let header = BlockHeader::new(24, BlockTag::Object, 1);
-        buffer[8..16].copy_from_slice(&header.to_bytes());
+        buffer
+            .write_at(8, &header.to_bytes())
+            .expect("write header");
 
         let worker_count = 4usize;
         let iterations = 500usize;
@@ -403,5 +443,35 @@ mod tests {
         let buffer = SharedHeapBuffer::new_zeroed(32);
         let result = buffer.atomic_inc_ref(128);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn cloned_buffers_write_disjoint_ranges_without_mutable_slices() {
+        let buffer = SharedHeapBuffer::new_zeroed(32);
+        let left = buffer.clone();
+        let right = buffer.clone();
+
+        let left_handle = std::thread::spawn(move || {
+            let mut left = left;
+            left.write_at(0, &[1; 16]).expect("left range");
+        });
+        let right_handle = std::thread::spawn(move || {
+            let mut right = right;
+            right.fill_at(16, 16, 2).expect("right range");
+        });
+        left_handle.join().expect("left thread");
+        right_handle.join().expect("right thread");
+
+        assert_eq!(&buffer[0..16], &[1; 16]);
+        assert_eq!(&buffer[16..32], &[2; 16]);
+    }
+
+    #[test]
+    fn writes_reject_ranges_outside_fixed_buffer() {
+        let mut buffer = SharedHeapBuffer::new_zeroed(8);
+
+        assert!(buffer.write_at(7, &[1, 2]).is_err());
+        assert!(buffer.fill_at(usize::MAX, 1, 0).is_err());
+        assert_eq!(&buffer[..], &[0; 8]);
     }
 }

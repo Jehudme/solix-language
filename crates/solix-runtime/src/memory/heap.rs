@@ -246,8 +246,9 @@ impl VirtualHeap {
                 let block_abs_addr = self.static_size + self.bump_cursor;
                 let dead_header =
                     BlockHeader::new((remaining - HEADER_SIZE) as u32, BlockTag::Raw, 0);
-                self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
-                    .copy_from_slice(&dead_header.to_bytes());
+                self.buffer
+                    .write_at(block_abs_addr, &dead_header.to_bytes())
+                    .expect("TLAB header must fit in the fixed heap buffer");
                 meta.free_list.deallocate(self.bump_cursor, remaining);
             }
         }
@@ -298,7 +299,9 @@ impl VirtualHeap {
             }
             if let Some((start, slab)) = reused_slab {
                 let abs_start = self.static_size + start;
-                self.buffer[abs_start..abs_start + slab].fill(0);
+                self.buffer
+                    .fill_at(abs_start, slab, 0)
+                    .expect("reused TLAB slab must fit in the fixed heap buffer");
             }
         }
         (self.bump_cursor, self.tlab_limit)
@@ -491,11 +494,14 @@ impl VirtualHeap {
                 let block_abs_addr = cached_payload as usize - HEADER_SIZE;
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
                 let header_bytes = header.to_bytes();
-                self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
-                    .copy_from_slice(&header_bytes);
+                self.buffer.write_at(block_abs_addr, &header_bytes)?;
 
                 let payload_end = block_abs_addr + required_block_size;
-                self.buffer[cached_payload as usize..payload_end].fill(0);
+                self.buffer.fill_at(
+                    cached_payload as usize,
+                    payload_end - cached_payload as usize,
+                    0,
+                )?;
 
                 (cached_payload, required_block_size)
             } else if self.bump_cursor + required_block_size <= self.tlab_limit {
@@ -507,12 +513,15 @@ impl VirtualHeap {
 
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
                 let header_bytes = header.to_bytes();
-                self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
-                    .copy_from_slice(&header_bytes);
+                self.buffer.write_at(block_abs_addr, &header_bytes)?;
 
                 let payload_end = block_abs_addr + required_block_size;
                 if (payload_addr as usize) < self.high_water_zeroed {
-                    self.buffer[payload_addr as usize..payload_end].fill(0);
+                    self.buffer.fill_at(
+                        payload_addr as usize,
+                        payload_end - payload_addr as usize,
+                        0,
+                    )?;
                 }
 
                 (payload_addr, required_block_size)
@@ -558,11 +567,14 @@ impl VirtualHeap {
             let block_abs_addr = self.static_size + slab_start;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             let header = BlockHeader::new(payload_size as u32, tag, 1);
-            self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
-                .copy_from_slice(&header.to_bytes());
+            self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
             let payload_end = block_abs_addr + required_block_size;
             if (payload_addr as usize) < self.high_water_zeroed {
-                self.buffer[payload_addr as usize..payload_end].fill(0);
+                self.buffer.fill_at(
+                    payload_addr as usize,
+                    payload_end - payload_addr as usize,
+                    0,
+                )?;
             }
             return Ok((payload_addr, required_block_size));
         }
@@ -575,11 +587,14 @@ impl VirtualHeap {
             let block_abs_addr = self.static_size + block_offset;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             let header = BlockHeader::new(payload_size as u32, tag, 1);
-            self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE]
-                .copy_from_slice(&header.to_bytes());
+            self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
             let payload_end = block_abs_addr + required_block_size;
             if (payload_addr as usize) < self.high_water_zeroed {
-                self.buffer[payload_addr as usize..payload_end].fill(0);
+                self.buffer.fill_at(
+                    payload_addr as usize,
+                    payload_end - payload_addr as usize,
+                    0,
+                )?;
             }
             return Ok((payload_addr, required_block_size));
         }
@@ -641,11 +656,15 @@ impl VirtualHeap {
 
         let header = BlockHeader::new(payload_size as u32, tag, 1);
         let header_bytes = header.to_bytes();
-        self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&header_bytes);
+        self.buffer.write_at(block_abs_addr, &header_bytes)?;
         self.buffer.clear_freed(payload_abs_addr);
 
         let payload_end = block_abs_addr + allocated_block_size;
-        self.buffer[payload_abs_addr as usize..payload_end].fill(0);
+        self.buffer.fill_at(
+            payload_abs_addr as usize,
+            payload_end - payload_abs_addr as usize,
+            0,
+        )?;
 
         Ok((payload_abs_addr, allocated_block_size))
     }
@@ -688,7 +707,7 @@ impl VirtualHeap {
         // Clear payload and mark header dead
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
-        self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
+        self.buffer.write_at(block_abs_addr, &dead_bytes)?;
         self.buffer.mark_freed(payload_addr);
 
         self.local_dealloc_count += 1;
@@ -752,7 +771,7 @@ impl VirtualHeap {
 
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
-        self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
+        self.buffer.write_at(block_abs_addr, &dead_bytes)?;
         self.buffer.mark_freed(payload_addr);
 
         if total_block_size <= 256 {
@@ -813,7 +832,7 @@ impl VirtualHeap {
         // Clear payload and mark header dead
         let dead_header = BlockHeader::new(size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
-        self.buffer[block_abs_addr..block_abs_addr + HEADER_SIZE].copy_from_slice(&dead_bytes);
+        self.buffer.write_at(block_abs_addr, &dead_bytes)?;
         self.buffer.mark_freed(payload_addr);
 
         self.local_dealloc_count += 1;
@@ -937,7 +956,7 @@ impl VirtualHeap {
         }
         let header_start = addr - HEADER_SIZE;
         let bytes = header.to_bytes();
-        self.buffer[header_start..header_start + HEADER_SIZE].copy_from_slice(&bytes);
+        self.buffer.write_at(header_start, &bytes)?;
         Ok(())
     }
 
@@ -983,7 +1002,7 @@ impl VirtualHeap {
             });
         }
         let bytes = val.to_le_bytes();
-        self.buffer[offset..offset + 8].copy_from_slice(&bytes);
+        self.buffer.write_at(offset, &bytes)?;
         Ok(())
     }
 
@@ -1005,12 +1024,7 @@ impl VirtualHeap {
     #[inline(always)]
     pub fn write_u8(&mut self, addr: u32, val: u8) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        let cell = self
-            .buffer
-            .get_mut(pos)
-            .ok_or_else(Self::null_reference_error)?;
-        *cell = val;
-        Ok(())
+        self.buffer.write_at(pos, &[val])
     }
 
     /// Reads a little-endian 16-bit unsigned integer at virtual byte address `addr`.
@@ -1031,8 +1045,7 @@ impl VirtualHeap {
         if pos + 2 > self.buffer.len() {
             return Err(Self::null_reference_error());
         }
-        self.buffer[pos..pos + 2].copy_from_slice(&word_val.to_le_bytes());
-        Ok(())
+        self.buffer.write_at(pos, &word_val.to_le_bytes())
     }
 
     /// Reads a little-endian 32-bit unsigned integer at virtual byte address `addr`.
@@ -1058,8 +1071,7 @@ impl VirtualHeap {
         if pos + 4 > self.buffer.len() {
             return Err(Self::null_reference_error());
         }
-        self.buffer[pos..pos + 4].copy_from_slice(&val.to_le_bytes());
-        Ok(())
+        self.buffer.write_at(pos, &val.to_le_bytes())
     }
 
     /// Reads a little-endian 64-bit unsigned integer at virtual byte address `addr`.
@@ -1089,8 +1101,7 @@ impl VirtualHeap {
         if pos + 8 > self.buffer.len() {
             return Err(Self::null_reference_error());
         }
-        self.buffer[pos..pos + 8].copy_from_slice(&val.to_le_bytes());
-        Ok(())
+        self.buffer.write_at(pos, &val.to_le_bytes())
     }
 
     /// Reads a contiguous byte slice from virtual byte address `addr`.
@@ -1108,8 +1119,7 @@ impl VirtualHeap {
         if pos + bytes.len() > self.buffer.len() {
             return Err(RuntimeError::NullReferenceAccess);
         }
-        self.buffer[pos..pos + bytes.len()].copy_from_slice(bytes);
-        Ok(())
+        self.buffer.write_at(pos, bytes)
     }
 
     /// Reads a UTF-8 string from virtual byte address `addr` using the block header size.
