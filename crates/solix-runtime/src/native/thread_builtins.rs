@@ -762,12 +762,7 @@ fn native_set_daemon(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, R
     let handle_id = read_i64_arg(args, 0, "Thread::native_set_daemon")?;
     let daemon = read_bool_arg(args, 1);
     let target = get_thread_handle(vm, handle_id, "Thread::native_set_daemon")?;
-    if target.get_state() != ThreadState::New {
-        return Err(RuntimeError::ThreadStateError {
-            reason: "Cannot change daemon flag after thread has started".to_string(),
-        });
-    }
-    target.is_daemon.store(daemon, Ordering::Release);
+    target.set_daemon_before_start(daemon)?;
     Ok(Value::Null)
 }
 
@@ -775,19 +770,7 @@ fn native_set_stack_size(vm: &mut VirtualMachine, args: &[Value]) -> Result<Valu
     let handle_id = read_i64_arg(args, 0, "Thread::native_set_stack_size")?;
     let stack_bytes = read_i64_arg(args, 1, "Thread::native_set_stack_size")?;
     let target = get_thread_handle(vm, handle_id, "Thread::native_set_stack_size")?;
-    if target.get_state() != ThreadState::New {
-        return Err(RuntimeError::ThreadStateError {
-            reason: "Cannot change stack size after thread has started".to_string(),
-        });
-    }
-    if stack_bytes <= 0 {
-        return Err(RuntimeError::ThreadStateError {
-            reason: format!("Invalid stack size {stack_bytes} bytes"),
-        });
-    }
-    target
-        .stack_size_bytes
-        .store(stack_bytes as usize, Ordering::Release);
+    target.set_stack_size_before_start(stack_bytes)?;
     Ok(Value::Null)
 }
 

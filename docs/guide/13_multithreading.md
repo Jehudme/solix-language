@@ -11,6 +11,8 @@ Solix provides native OS-backed multithreading through `solix.core.Thread` in th
 
 The configured active-thread limit is reserved atomically across concurrent starts, so racing `start()` calls cannot exceed the cap. The main VM thread counts toward the limit.
 
+Daemon status and stack size can only be changed before `start()`. These settings are serialized with the start transition, so shutdown accounting and the OS thread builder use a consistent configuration.
+
 ```solix
 public class Main {
     public static int32 main() {

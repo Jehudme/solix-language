@@ -72,6 +72,8 @@ Worker boundaries catch Rust panics, record an uncaught `ThreadStateError`, rele
 
 Thread startup reserves the configured active-thread limit atomically; concurrent starts cannot collectively exceed it, and the main VM thread is included in the count.
 
+Daemon status and stack size updates share a per-thread configuration lock with startup. Setters reject changes once the thread leaves `New`, keeping non-daemon accounting and OS stack configuration consistent.
+
 ## `solix.core` Synchronization Native Builtins (`Atomic`, `Mutex`, `ConditionVariable`)
 
 `register_sync_builtins` in `crates/solix-runtime/src/native/sync_builtins.rs` registers the slow-path and interpreter fallback natives for `Atomic<T>`, `Mutex<T>`, `ReadLock<T>`, `WriteLock<T>`, and `ConditionVariable`. Uncontended `Atomic<T>` and `Mutex<T>` operations are intercepted inline by [Cranelift Codegen](jit/codegen.md), while contended locks and `ConditionVariable` waits park interruptibly on `VmSyncWaitQueue` instances managed by `ThreadManager` (`ThreadState::Waiting` for STW cycle-collector safety, `2ms` safepoint slices for Stage 1/2 cancellation, and wait-for deadlock edge tracking).

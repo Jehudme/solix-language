@@ -131,6 +131,7 @@ pub struct VmThreadHandle {
     pub waiting_on_thread_id: AtomicU64,
     pub cpu_time_ns: AtomicI64,
     pub name: RwLock<String>,
+    start_config_lock: Mutex<()>,
     park_mutex: Mutex<ParkState>,
     park_condvar: Condvar,
     pub join_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -170,6 +171,7 @@ impl VmThreadHandle {
             waiting_on_thread_id: AtomicU64::new(0),
             cpu_time_ns: AtomicI64::new(0),
             name: RwLock::new(name),
+            start_config_lock: Mutex::new(()),
             park_mutex: Mutex::new(ParkState::default()),
             park_condvar: Condvar::new(),
             join_handle: Mutex::new(None),
@@ -192,6 +194,43 @@ impl VmThreadHandle {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(join_handle);
         start_gate.wait();
+    }
+
+    pub(crate) fn set_daemon_before_start(&self, daemon: bool) -> Result<(), RuntimeError> {
+        let _config_guard = self
+            .start_config_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.get_state() != ThreadState::New {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot change daemon flag after thread has started".to_string(),
+            });
+        }
+        self.is_daemon.store(daemon, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn set_stack_size_before_start(&self, stack_bytes: i64) -> Result<(), RuntimeError> {
+        let _config_guard = self
+            .start_config_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.get_state() != ThreadState::New {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot change stack size after thread has started".to_string(),
+            });
+        }
+        let stack_size =
+            usize::try_from(stack_bytes).map_err(|_| RuntimeError::ThreadStateError {
+                reason: format!("Invalid stack size {stack_bytes} bytes"),
+            })?;
+        if stack_size == 0 {
+            return Err(RuntimeError::ThreadStateError {
+                reason: format!("Invalid stack size {stack_bytes} bytes"),
+            });
+        }
+        self.stack_size_bytes.store(stack_size, Ordering::Release);
+        Ok(())
     }
 
     /// Returns the current lifecycle [`ThreadState`].
@@ -570,6 +609,10 @@ impl ThreadManager {
         let _start_gate = self
             .stw_start_gate
             .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _config_guard = handle
+            .start_config_lock
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if handle.get_state() != ThreadState::New {
             return Err(RuntimeError::ThreadStateError {
@@ -1214,6 +1257,30 @@ mod tests {
             worker.join().expect("join admission worker");
         }
         assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_thread_configuration_is_frozen_atomically_at_start() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let handle = manager.create_thread("configured-worker".to_string());
+        handle
+            .set_daemon_before_start(true)
+            .expect("configure daemon status before start");
+        handle
+            .set_stack_size_before_start(64 * 1024)
+            .expect("configure stack size before start");
+
+        manager
+            .mark_thread_starting(&handle)
+            .expect("start configured worker");
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
+        assert!(handle.is_daemon.load(Ordering::Acquire));
+        assert_eq!(handle.stack_size_bytes.load(Ordering::Acquire), 64 * 1024);
+        assert!(handle.set_daemon_before_start(false).is_err());
+        assert!(handle.set_stack_size_before_start(128 * 1024).is_err());
+
+        manager.mark_thread_finished(&handle);
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
     }
 
     #[test]
