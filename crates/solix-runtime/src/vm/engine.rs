@@ -1203,10 +1203,17 @@ impl VirtualMachine {
             return Ok(0);
         }
         let use_stw = self.heap.is_multithreaded();
-        if use_stw {
-            self.thread_manager
-                .begin_stw_pause(self.thread_handle.thread_id);
-        }
+        let stw_start_gate = if use_stw {
+            let Some(start_gate) = self
+                .thread_manager
+                .begin_stw_pause(self.thread_handle.thread_id)
+            else {
+                return Ok(0);
+            };
+            Some(start_gate)
+        } else {
+            None
+        };
         let run_start_time = std::time::Instant::now();
         self.arc_cycle_collector_runs += 1;
 
@@ -1218,9 +1225,10 @@ impl VirtualMachine {
             self.cycle_budget_us,
             Some(&self.active_destructors),
         );
-        if use_stw {
+        if stw_start_gate.is_some() {
             self.thread_manager.end_stw_pause();
         }
+        drop(stw_start_gate);
         let batch = batch_result?;
 
         self.purple_buffer.extend(batch.deferred_roots);
@@ -2171,5 +2179,24 @@ mod tests {
             .expect("release retained argument");
 
         assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 1);
+    }
+
+    #[test]
+    fn cycle_collection_defers_candidates_when_worker_cannot_park() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        let worker = vm.thread_manager.create_thread("native-worker".to_string());
+        vm.thread_manager
+            .mark_thread_starting(&worker)
+            .expect("start worker");
+        worker.in_native_call.store(true, Ordering::Release);
+        vm.purple_buffer.push(u32::MAX);
+
+        assert_eq!(vm.collect_cycles().expect("deferred collection"), 0);
+        assert_eq!(vm.arc_cycle_collector_runs, 0);
+        assert_eq!(vm.purple_buffer, vec![u32::MAX]);
+
+        vm.thread_manager.mark_thread_finished(&worker);
     }
 }

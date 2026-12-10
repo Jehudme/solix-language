@@ -84,6 +84,8 @@ public class CounterExample {
 - **`Mutex<T>`** supports concurrent readers (`read_lock()`, `try_read_lock()`, `try_read_lock_for(timeout_ms)`) and exclusive writers (`write_lock()`, `lock()`, `try_write_lock()`, `try_write_lock_for(timeout_ms)`), writer-preference scheduling, deadlock detection (`ThreadStateException`), and writer-abort poisoning (`LockPoisonedException`, recoverable via `clear_poison()`).
 - **`ConditionVariable`** supports `wait(guard)`, `wait_for(guard, timeout_ms)`, `notify_one()`, and `notify_all()` with `WriteLock<T>`.
 
+Cycle collection may briefly pause VM workers at safepoints. New workers wait until an active pause ends, and if a running worker cannot park within 250 ms the collection is deferred without consuming its candidate roots. Long-running native callbacks can therefore delay cycle reclamation, but they do not let collection proceed over a mutating heap.
+
 ## High-Level Concurrency (`solix.sync`)
 
 Import `solix.sync.*` for structured concurrency helpers built on top of `Thread`, `Atomic<T>`, `Mutex<T>`, and `ConditionVariable`:

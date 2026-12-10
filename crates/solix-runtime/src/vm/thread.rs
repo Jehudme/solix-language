@@ -332,6 +332,7 @@ pub struct ThreadManager {
     pub threads: RwLock<HashMap<u64, Arc<VmThreadHandle>>>,
     wait_graph_lock: Mutex<()>,
     pub default_uncaught_handler: Mutex<Option<Value>>,
+    stw_start_gate: RwLock<()>,
     stw_lock: Mutex<bool>,
     stw_condvar: Condvar,
     stw_paused_count: AtomicUsize,
@@ -400,6 +401,7 @@ impl ThreadManager {
             threads: RwLock::new(thread_map),
             wait_graph_lock: Mutex::new(()),
             default_uncaught_handler: Mutex::new(None),
+            stw_start_gate: RwLock::new(()),
             stw_lock: Mutex::new(false),
             stw_condvar: Condvar::new(),
             stw_paused_count: AtomicUsize::new(0),
@@ -564,6 +566,10 @@ impl ThreadManager {
     /// # Errors
     /// Returns `RuntimeError::ThreadStateError` if already started or thread limit is reached.
     pub fn mark_thread_starting(&self, handle: &VmThreadHandle) -> Result<(), RuntimeError> {
+        let _start_gate = self
+            .stw_start_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let limit = self.max_threads.load(Ordering::Relaxed);
         let current_active = self.active_count.load(Ordering::Acquire);
         if current_active >= limit {
@@ -978,7 +984,14 @@ impl ThreadManager {
     }
 
     /// Acquires a Stop-The-World pause across all other active VM threads for cycle collection.
-    pub fn begin_stw_pause(&self, collector_thread_id: u64) {
+    pub fn begin_stw_pause(
+        &self,
+        collector_thread_id: u64,
+    ) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
+        let start_gate = self
+            .stw_start_gate
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         {
             let mut stw_guard = self
                 .stw_lock
@@ -1015,7 +1028,6 @@ impl ThreadManager {
             handles.iter().any(|handle| {
                 handle.thread_id != collector_thread_id
                     && handle.is_alive()
-                    && !handle.in_native_call.load(Ordering::Acquire)
                     && !matches!(
                         handle.get_state(),
                         ThreadState::Sleeping | ThreadState::Waiting
@@ -1037,6 +1049,11 @@ impl ThreadManager {
                 guard = next_guard;
             }
         }
+        if any_unparked() {
+            self.end_stw_pause();
+            return None;
+        }
+        Some(start_gate)
     }
 
     /// Releases an active Stop-The-World pause and resumes all parked threads.
@@ -1153,6 +1170,64 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_negative_stw_pause_is_abandoned_when_worker_cannot_park() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
+        let worker = manager.create_thread("native-worker".to_string());
+        manager.mark_thread_starting(&worker).expect("start worker");
+        worker.in_native_call.store(true, Ordering::Release);
+
+        assert!(manager.begin_stw_pause(1).is_none());
+        assert_eq!(
+            worker.safepoint_flags.load(Ordering::Acquire) & BIT_STW_PAUSE,
+            0
+        );
+        assert_eq!(worker.get_state(), ThreadState::Running);
+
+        manager.mark_thread_finished(&worker);
+    }
+
+    #[test]
+    fn test_positive_stw_gate_blocks_new_thread_admission() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(true)),
+        ));
+        let start_gate = manager
+            .begin_stw_pause(1)
+            .expect("main thread is the only active thread");
+        let worker = manager.create_thread("deferred-worker".to_string());
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&worker);
+        let (attempting_sender, attempting_receiver) = std::sync::mpsc::channel();
+        let (started_sender, started_receiver) = std::sync::mpsc::channel();
+        let worker_task = std::thread::spawn(move || {
+            attempting_sender.send(()).expect("signal start attempt");
+            let start_result = worker_manager.mark_thread_starting(&worker_handle);
+            started_sender
+                .send(start_result.is_ok())
+                .expect("signal start result");
+            if start_result.is_ok() {
+                worker_manager.mark_thread_finished(&worker_handle);
+            }
+        });
+
+        attempting_receiver
+            .recv()
+            .expect("worker reaches start attempt");
+        assert_eq!(worker.get_state(), ThreadState::New);
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+
+        manager.end_stw_pause();
+        drop(start_gate);
+        assert!(started_receiver.recv().expect("worker start result"));
+        worker_task.join().expect("worker task completes");
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
     }
 
     #[test]
