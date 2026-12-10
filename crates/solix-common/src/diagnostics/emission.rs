@@ -116,6 +116,15 @@ pub enum EmissionError {
     )]
     MissingEntryPoint { entry_symbol: String },
 
+    #[error("Function ID {function_id} exceeds the 16-bit direct-call limit of {max}")]
+    #[diagnostic(
+        code(solix::emitter::function_id_overflow),
+        help(
+            "Reduce the number of functions in the compilation unit or split it into smaller modules."
+        )
+    )]
+    FunctionIdOverflow { function_id: u32, max: usize },
+
     #[error("Symbol '{symbol}' not found in binary unit symbol table")]
     #[diagnostic(
         code(solix::emitter::symbol_not_found),
@@ -163,6 +172,7 @@ impl EmissionError {
             Self::InvalidOpcode { .. } => "E0308",
             Self::CorruptBinaryContainer { .. } => "E0309",
             Self::MissingEntryPoint { .. } => "E0310",
+            Self::FunctionIdOverflow { .. } => "E0311",
             Self::SymbolNotFound { .. } => "E0312",
             Self::MalformedExportManifest { .. } => "E0313",
             Self::ContainerSerializationFailed { .. } => "E0314",

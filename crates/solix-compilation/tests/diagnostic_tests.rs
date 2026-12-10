@@ -302,6 +302,14 @@ fn test_diagnostics_have_no_debug_leaks_and_unique_codes() {
             EmissionError::JumpOffsetOverflow { offset: 1 }.error_code(),
         ),
         (
+            "EmissionError::FunctionIdOverflow",
+            EmissionError::FunctionIdOverflow {
+                function_id: u16::MAX as u32 + 1,
+                max: u16::MAX as usize,
+            }
+            .error_code(),
+        ),
+        (
             "EmissionError::InvalidMagic",
             EmissionError::InvalidMagic { found: *b"XXXX" }.error_code(),
         ),

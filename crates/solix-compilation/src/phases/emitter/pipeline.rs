@@ -38,6 +38,17 @@ use solix_common::span::Span;
 use solix_common::types::{PrimitiveKind, Type};
 use std::collections::{HashMap, HashSet};
 
+fn ensure_function_count_fits_call_targets(function_count: usize) -> Result<(), EmissionError> {
+    let highest_function_id = function_count.saturating_sub(1);
+    if highest_function_id > u16::MAX as usize {
+        return Err(EmissionError::FunctionIdOverflow {
+            function_id: u32::try_from(highest_function_id).unwrap_or(u32::MAX),
+            max: u16::MAX as usize,
+        });
+    }
+    Ok(())
+}
+
 /// Shared read-only compilation tables threaded through every `Emitter` constructed by `pipeline`.
 struct PipelineEmitEnv<'ctx> {
     root_package: &'ctx str,
@@ -463,6 +474,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
             );
         }
     }
+    ensure_function_count_fits_call_targets(next_func_id as usize)?;
 
     // Precompute symbol->func mapping and safe devirtualized concrete method targets
     let sym_to_func = if let Some(artifacts) = &context.binding_artifacts {
@@ -1452,6 +1464,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         is_static_mode,
         extern_array_elem_symbols,
     )?;
+    ensure_function_count_fits_call_targets(program.functions.len())?;
 
     program.package_name = context.options.package_name.clone();
     program.package_version = context.options.package_version.clone();
@@ -4247,4 +4260,21 @@ fn build_direct_method_targets(
     }
 
     direct_targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_call_function_ids_must_fit_the_instruction_operand() {
+        assert!(ensure_function_count_fits_call_targets(u16::MAX as usize + 1).is_ok());
+        assert_eq!(
+            ensure_function_count_fits_call_targets(u16::MAX as usize + 2),
+            Err(EmissionError::FunctionIdOverflow {
+                function_id: u16::MAX as u32 + 1,
+                max: u16::MAX as usize,
+            })
+        );
+    }
 }
