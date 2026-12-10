@@ -145,12 +145,50 @@ fn get_thread_handle(
         })
 }
 
-fn retain_value_if_ref(vm: &mut VirtualMachine, value: Value) {
+fn retain_value_if_ref(vm: &mut VirtualMachine, value: Value) -> Result<(), RuntimeError> {
     if let Value::Ref(addr) = value
         && addr > 0
     {
-        let _ = crate::memory::arc::inc_ref(&mut vm.heap, addr);
+        crate::memory::arc::inc_ref(&mut vm.heap, addr)?;
     }
+    Ok(())
+}
+
+fn retain_values_if_refs(vm: &mut VirtualMachine, values: &[Value]) -> Result<(), RuntimeError> {
+    let mut retained = Vec::new();
+    for value in values {
+        if let Value::Ref(addr) = value
+            && *addr > 0
+        {
+            if let Err(error) = crate::memory::arc::inc_ref(&mut vm.heap, *addr) {
+                return Err(match release_retained_values(vm, &retained).err() {
+                    Some(cleanup_error) => RuntimeError::ThreadStateError {
+                        reason: format!(
+                            "Failed to retain thread entry value: {error}; \
+                             failed to release prior retained values: {cleanup_error}"
+                        ),
+                    },
+                    None => error,
+                });
+            }
+            retained.push(*value);
+        }
+    }
+    Ok(())
+}
+
+fn release_retained_values(vm: &mut VirtualMachine, values: &[Value]) -> Result<(), RuntimeError> {
+    let mut first_error = None;
+    for value in values {
+        if let Value::Ref(addr) = value
+            && *addr > 0
+            && let Err(error) = vm.release_reference(*addr)
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 fn invoke_guest_callable(
@@ -377,23 +415,28 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
     let uncaught_handler = args.get(4).copied().unwrap_or(Value::Null);
 
     let handle = get_thread_handle(vm, handle_id, "Thread::native_start")?;
-    vm.enable_multithreading();
-    vm.thread_manager.mark_thread_starting(&handle)?;
 
     // Retain entry closures, arguments, and handler across OS thread lifetime.
-    retain_value_if_ref(vm, entry_no_args);
-    retain_value_if_ref(vm, entry_with_args);
-    retain_value_if_ref(vm, entry_args);
-    retain_value_if_ref(vm, uncaught_handler);
+    let retained_values = [entry_no_args, entry_with_args, entry_args, uncaught_handler];
+    retain_values_if_refs(vm, &retained_values)?;
+    if let Err(error) = vm.thread_manager.mark_thread_starting(&handle) {
+        return Err(match release_retained_values(vm, &retained_values).err() {
+            Some(cleanup_error) => RuntimeError::ThreadStateError {
+                reason: format!(
+                    "Failed to start thread: {error}; \
+                     failed to release retained entry values: {cleanup_error}"
+                ),
+            },
+            None => error,
+        });
+    }
+    vm.enable_multithreading();
     {
         let mut retained = handle
             .retained_entry_refs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        retained.push(entry_no_args);
-        retained.push(entry_with_args);
-        retained.push(entry_args);
-        retained.push(uncaught_handler);
+        retained.extend(retained_values);
     }
 
     let mut worker_vm = vm.clone_for_worker(Arc::clone(&handle));
@@ -451,17 +494,17 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()),
             );
-            for val in retained {
-                if let Value::Ref(addr) = val
-                    && addr > 0
-                {
-                    let _ = vm.release_reference(addr);
-                }
-            }
+            let cleanup_error = release_retained_values(vm, &retained).err();
             vm.thread_manager.mark_thread_finished(&handle);
-            RuntimeError::ThreadSpawnFailed {
-                reason: format!("Failed to spawn OS thread: {io_err}"),
-            }
+            let reason = if let Some(cleanup_error) = cleanup_error {
+                format!(
+                    "Failed to spawn OS thread: {io_err}; \
+                     failed to release retained entry values: {cleanup_error}"
+                )
+            } else {
+                format!("Failed to spawn OS thread: {io_err}")
+            };
+            RuntimeError::ThreadSpawnFailed { reason }
         })?;
 
     handle.publish_join_handle(join_handle, &start_gate);
@@ -818,7 +861,7 @@ fn native_get_exception(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value
         if let Value::Ref(addr) = record.exception_value
             && addr > 0
         {
-            let _ = crate::memory::arc::inc_ref(&mut vm.heap, addr);
+            crate::memory::arc::inc_ref(&mut vm.heap, addr)?;
         }
         Ok(record.exception_value)
     } else {
@@ -833,7 +876,7 @@ fn native_set_uncaught_handler(
     let handle_id = read_i64_arg(args, 0, "Thread::native_set_uncaught_handler")?;
     let handler = args.get(1).copied().unwrap_or(Value::Null);
     let target = get_thread_handle(vm, handle_id, "Thread::native_set_uncaught_handler")?;
-    retain_value_if_ref(vm, handler);
+    retain_value_if_ref(vm, handler)?;
     let prev = target
         .uncaught_handler
         .lock()
@@ -1004,7 +1047,7 @@ fn native_set_default_uncaught_handler(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let handler = args.first().copied().unwrap_or(Value::Null);
-    retain_value_if_ref(vm, handler);
+    retain_value_if_ref(vm, handler)?;
     let prev = vm
         .thread_manager
         .default_uncaught_handler
@@ -1082,5 +1125,104 @@ mod tests {
         native_destructor_cleanup(&mut vm, &args).expect("destructor cleanup");
 
         assert!(vm.thread_manager.get_thread(handle.thread_id).is_some());
+    }
+
+    #[test]
+    fn failed_entry_retain_rolls_back_before_thread_start() {
+        let context =
+            crate::context::RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let retained_addr = vm
+            .heap
+            .allocate(8, BlockTag::Object)
+            .expect("heap allocation");
+        let handle = vm.thread_manager.create_thread("invalid-entry".to_string());
+        let invalid_addr = u32::MAX - 7;
+
+        assert!(
+            native_start(
+                &mut vm,
+                &[
+                    Value::I64(handle.thread_id as i64),
+                    Value::Ref(retained_addr),
+                    Value::Ref(invalid_addr),
+                    Value::Null,
+                    Value::Null,
+                ],
+            )
+            .is_err()
+        );
+
+        assert_eq!(handle.get_state(), ThreadState::New);
+        assert_eq!(vm.thread_manager.active_count.load(Ordering::Acquire), 1);
+        assert_eq!(
+            vm.heap
+                .read_header(retained_addr)
+                .expect("retained header")
+                .ref_count,
+            1
+        );
+    }
+
+    #[test]
+    fn failed_exception_retain_is_reported() {
+        let context =
+            crate::context::RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let handle = vm
+            .thread_manager
+            .create_thread("exception-owner".to_string());
+        *handle
+            .uncaught_exception
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(UncaughtExceptionRecord {
+            exception_value: Value::Ref(u32::MAX - 7),
+            formatted_message: "invalid test reference".to_string(),
+        });
+
+        assert!(native_get_exception(&mut vm, &[Value::I64(handle.thread_id as i64)]).is_err());
+    }
+
+    #[test]
+    fn failed_handler_retains_do_not_replace_existing_handlers() {
+        let context =
+            crate::context::RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let handle = vm.thread_manager.create_thread("handler-owner".to_string());
+        *handle
+            .uncaught_handler
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Value::I64(7));
+
+        assert!(
+            native_set_uncaught_handler(
+                &mut vm,
+                &[
+                    Value::I64(handle.thread_id as i64),
+                    Value::Ref(u32::MAX - 7),
+                ],
+            )
+            .is_err()
+        );
+        assert_eq!(
+            *handle
+                .uncaught_handler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            Some(Value::I64(7))
+        );
+
+        *vm.thread_manager
+            .default_uncaught_handler
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Value::I64(9));
+        assert!(native_set_default_uncaught_handler(&mut vm, &[Value::Ref(u32::MAX - 7)]).is_err());
+        assert_eq!(
+            *vm.thread_manager
+                .default_uncaught_handler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            Some(Value::I64(9))
+        );
     }
 }

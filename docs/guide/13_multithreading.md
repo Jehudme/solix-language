@@ -45,6 +45,8 @@ If a worker panics in Rust runtime code, the runtime records it as an uncaught t
 
 Thread termination is final: a concurrent or late forced-abort request cannot change a terminated handle back to an active state.
 
+Starting a thread fails before changing it from `New` if any entry closure, argument, or uncaught handler cannot be retained. Exception retrieval likewise reports retain failures rather than returning an unowned reference.
+
 ```solix
 Thread worker = new Thread("graceful", () => {
     try {

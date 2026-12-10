@@ -70,6 +70,8 @@ All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered 
 
 Worker boundaries catch Rust panics, record an uncaught `ThreadStateError`, release retained entry references, finalize thread state, and wake joiners instead of leaving the thread permanently active.
 
+Thread entry values and uncaught handlers must be successfully retained before a start is committed; partial retains are rolled back on failure. `Thread::get_exception` propagates a failed retain instead of exposing an unowned exception reference.
+
 Forced abort uses an atomic lifecycle transition and never overwrites `Terminated`, preserving consistent join and active-thread accounting during shutdown races.
 
 Detaching synchronizes with join-handle publication and drops the OS join handle immediately, including when detach precedes start. Owning `Thread` destruction removes its VM registry entry after required cleanup; non-owning aliases do not remove another object's handle.
