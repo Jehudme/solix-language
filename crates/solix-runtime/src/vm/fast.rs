@@ -2224,7 +2224,7 @@ impl VirtualMachine {
 
     #[cold]
     #[inline(never)]
-    fn resolve_constant_pool_symbol(
+    pub(crate) fn resolve_constant_pool_symbol(
         &self,
         binary_id: usize,
         pool_idx: usize,
@@ -7747,7 +7747,7 @@ impl VirtualMachine {
                 if let Err(trap) = jit_ok {
                     self.current_frame_mut_fast()?.pc = pc as u32;
                     if let Some(exc_val) = self.pending_jit_exception.take() {
-                        self.execute_throw(exc_val, None, target_depth)?;
+                        self.execute_throw_with_ownership(exc_val, None, target_depth, true)?;
                         reload_frame!();
                         if TRACK_METRICS {
                             self.peak_call_stack_depth =

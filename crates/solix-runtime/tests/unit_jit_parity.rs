@@ -8,15 +8,23 @@ use solix_runtime::value::Value;
 use solix_runtime::vm::VirtualMachine;
 
 fn run_with_jit_mode(binary: BinaryProgram, mode: JitMode) -> Result<Value, RuntimeError> {
+    run_with_jit_mode_telemetry(binary, mode).map(|(val, _)| val)
+}
+
+fn run_with_jit_mode_telemetry(
+    binary: BinaryProgram,
+    mode: JitMode,
+) -> Result<(Value, u64), RuntimeError> {
     let opts = RuntimeOptions::new()
         .with_binary(binary)
         .with_jit_mode(mode);
     let ctx = RuntimeContext::new(opts)?;
     let mut vm = VirtualMachine::new(ctx);
     let res = vm.run()?;
+    let unsupported = vm.telemetry().jit_unsupported_functions;
     vm.shutdown()?;
     vm.verify_clean_memory()?;
-    Ok(res)
+    Ok((res, unsupported))
 }
 
 #[test]
@@ -324,3 +332,409 @@ trait ConstantPoolMutNoop {
     fn constant_pool_mut_noop(&self) {}
 }
 impl ConstantPoolMutNoop for CompiledFunction {}
+
+#[test]
+fn test_jit_parity_f32_and_bool_fields() {
+    // Class 1: { vtable: 0..8, f32_field: 8..12, bool_field: 16..17 }
+    let mut binary = BinaryProgram::new();
+    binary
+        .classes
+        .push(CompiledClass::new("F32BoolBox", 1, None, 24));
+
+    let mut func = CompiledFunction::new("main", 0, 0, 8);
+    func.reference_registers.push(0);
+    // r0 = new F32BoolBox
+    func.instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 24));
+    // r1 = 123 (i32) -> f64(123.5 approx: 123 + 1/2? use LoadI32 + ConvIToF)
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 7));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ConvIToF, 0, 2, 1, 0));
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 3, 2));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ConvIToF, 0, 4, 3, 0));
+    // r2 = 7.0 / 2.0 = 3.5 (exact in f32)
+    func.instructions
+        .push(Instruction::format_a(OpCode::DivF64, 0, 5, 2, 4));
+    // SetField f32 (flags = 9 << 1 = 18) at offset 8: obj=r0, val=r5
+    func.instructions
+        .push(Instruction::format_a(OpCode::SetField, 18, 5, 0, 8));
+    // r6 = true
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadBool, 0, 6, 1));
+    // SetField bool (flags = 11 << 1 = 22) at offset 16: obj=r0, val=r6
+    func.instructions
+        .push(Instruction::format_a(OpCode::SetField, 22, 6, 0, 16));
+    // Read back both fields
+    func.instructions
+        .push(Instruction::format_a(OpCode::GetField, 18, 5, 0, 8));
+    func.instructions
+        .push(Instruction::format_a(OpCode::GetField, 22, 6, 0, 16));
+    // If bool field is true, add 10.0 to f32 field
+    func.instructions
+        .push(Instruction::format_b(OpCode::JumpIfFalse, 0, 6, 3));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ConvIToF, 0, 4, 3, 0));
+    func.instructions
+        .push(Instruction::format_a(OpCode::AddF64, 0, 5, 5, 4));
+    func.instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0));
+
+    binary.functions.push(func);
+    binary.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, unsupported) =
+        run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::F64(5.5));
+    assert_eq!(eager_val, off_val);
+    assert_eq!(unsupported, 0);
+}
+
+#[test]
+fn test_jit_parity_cast_check_f32_and_u8() {
+    let mut binary = BinaryProgram::new();
+    let mut func = CompiledFunction::new("main", 0, 0, 6);
+    // r0 = 300 (i32)
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 300));
+    // r1 = CastCheck u8 (tag=5) -> 300 & 0xFF = 44
+    func.instructions
+        .push(Instruction::format_a(OpCode::CastCheck, 5, 1, 0, 0));
+    // r2 = 1000.0 (f64)
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 2, 1000));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ConvIToF, 0, 3, 2, 0));
+    // r4 = CastCheck u8 (tag=5) from f64 -> clamped to 255
+    func.instructions
+        .push(Instruction::format_a(OpCode::CastCheck, 5, 4, 3, 0));
+    // r5 = CastCheck f32 (tag=9, unsigned=1) from i32(-1 -> 4294967295_u32 as f32 as f64)
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 2, (-1_i32) as u32));
+    func.instructions
+        .push(Instruction::format_a(OpCode::CastCheck, 9, 5, 2, 1));
+    // Combine: r1 + r4 + (r5 > 0.0 ? 1 : 0)
+    func.instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 1, 4));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ConvFToI, 0, 1, 5, 0));
+    // Note: 4294967296.0_f64 saturates to i32::MAX, just check f32 rounding on 16777217 (not exact in f32!)
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 2, 16_777_217));
+    func.instructions
+        .push(Instruction::format_a(OpCode::CastCheck, 9, 5, 2, 0));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ConvFToI, 0, 1, 5, 0));
+    func.instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 1));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    binary.functions.push(func);
+    binary.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, unsupported) =
+        run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    // 44 + 255 + 16777216 = 16777515
+    assert_eq!(off_val, Value::I32(16_777_515));
+    assert_eq!(eager_val, off_val);
+    assert_eq!(unsupported, 0);
+}
+
+#[test]
+fn test_jit_parity_get_static_direct() {
+    let mut binary = BinaryProgram::new();
+    binary.static_space_size = 1;
+
+    // func 0 (interpreted because SetStaticDirect is not JIT-compiled): sets static[0] = 77, calls func 1
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 2);
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 77));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::SetStaticDirect, 0, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_call(OpCode::CallDirect, 0, 1, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    // func 1 (JIT-eligible): reads static[0] via GetStaticDirect and adds 23
+    let mut reader_fn = CompiledFunction::new("reader", 0, 0, 2);
+    reader_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::GetStaticDirect, 0, 0, 0));
+    reader_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::AddI32Imm, 0, 0, 0, 23));
+    reader_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    binary.functions.push(main_fn);
+    binary.functions.push(reader_fn);
+    binary.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, unsupported) =
+        run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::I32(100));
+    assert_eq!(eager_val, off_val);
+    // main_fn uses SetStaticDirect (1 unsupported), reader_fn must compile (not 2)
+    assert_eq!(unsupported, 1);
+}
+
+#[test]
+fn test_jit_parity_call_more_than_4_args() {
+    let mut binary = BinaryProgram::new();
+
+    // func 0 (JIT-compiled): calls func 1 with 6 i32 arguments
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 8);
+    for i in 0..6u16 {
+        main_fn.instructions.push(Instruction::format_b(
+            OpCode::LoadI32,
+            0,
+            i,
+            u32::from(i + 1),
+        ));
+    }
+    main_fn
+        .instructions
+        .push(Instruction::format_call(OpCode::CallDirect, 0, 1, 0, 6));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    // func 1 (6 params -> interpreted): sums all 6 args (1+2+3+4+5+6 = 21)
+    let mut sum6 = CompiledFunction::new("sum6", 6, 0, 8);
+    sum6.instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 1));
+    sum6.instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 2));
+    sum6.instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 3));
+    sum6.instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 4));
+    sum6.instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 5));
+    sum6.instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    binary.functions.push(main_fn);
+    binary.functions.push(sum6);
+    binary.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, unsupported) =
+        run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::I32(21));
+    assert_eq!(eager_val, off_val);
+    // main_fn must compile; sum6 has >4 params so it's 1 unsupported
+    assert_eq!(unsupported, 1);
+}
+
+#[test]
+fn test_jit_parity_throw_in_jit_function() {
+    let mut binary = BinaryProgram::new();
+    binary
+        .classes
+        .push(CompiledClass::new("TestErr", 1, None, 8));
+
+    // func 0 (try/catch -> interpreted): calls JIT func 1 (which throws directly!)
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 4);
+    main_fn.reference_registers.push(2);
+    main_fn
+        .instructions
+        .push(Instruction::format_call(OpCode::CallDirect, 0, 1, 0, 0)); // PC 0 (in try)
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 1)); // PC 1
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)); // PC 2
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 2, 0, 0)); // PC 3 (catch)
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 99)); // PC 4
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)); // PC 5
+    main_fn.exception_handlers.push(ExceptionHandlerEntry {
+        try_start_pc: 0,
+        try_end_pc: 2,
+        handler_pc: 3,
+        catch_reg: 2,
+        catch_type_symbol: Some("TestErr".to_string()),
+        try_ref_regs: vec![],
+        finally_pc: None,
+    });
+
+    // func 1 (JIT-compiled!): allocates TestErr and throws it
+    let mut jit_thrower = CompiledFunction::new("jit_thrower", 0, 0, 2);
+    jit_thrower.reference_registers.push(0);
+    jit_thrower
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 8));
+    jit_thrower
+        .instructions
+        .push(Instruction::format_a(OpCode::Throw, 0, 0, 0, 0));
+
+    binary.functions.push(main_fn);
+    binary.functions.push(jit_thrower);
+    binary.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, unsupported) =
+        run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::I32(99));
+    assert_eq!(eager_val, off_val);
+    // main_fn is entrypoint (not counted in engine.unsupported_count), jit_thrower compiled cleanly
+    assert_eq!(unsupported, 0);
+}
+
+#[test]
+fn test_jit_parity_pack_closure_and_call_callable() {
+    let mut binary = BinaryProgram::new();
+
+    // func 0 (JIT-compiled): packs closure (func 1) capturing r0=30, calls it with arg r1=12 -> 42
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 4);
+    main_fn.reference_registers.push(2);
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 30));
+    main_fn.instructions.push(Instruction::format_call(
+        OpCode::PackClosure,
+        2,
+        1,
+        0,
+        1,
+    ));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 12));
+    main_fn.instructions.push(Instruction::format_call(
+        OpCode::CallCallable,
+        3,
+        2,
+        1,
+        1,
+    ));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 2, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0));
+
+    // func 1 (lambda: param r0=12, UnpackCaptures into r1=30, returns r0 + r1)
+    let mut lambda_fn = CompiledFunction::new("lambda", 1, 0, 3);
+    lambda_fn.instructions.push(Instruction::format_call(
+        OpCode::UnpackCaptures,
+        0,
+        0,
+        1,
+        1,
+    ));
+    lambda_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::AddI32, 0, 0, 0, 1));
+    lambda_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    binary.functions.push(main_fn);
+    binary.functions.push(lambda_fn);
+    binary.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, unsupported) =
+        run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::I32(42));
+    assert_eq!(eager_val, off_val);
+    // main_fn must compile; lambda_fn uses UnpackCaptures (1 unsupported)
+    assert_eq!(unsupported, 1);
+}
+
+#[test]
+fn test_jit_parity_tail_call_unknown_return_and_reused_ref_reg_bool_call() {
+    // 1. Regression test for TailCallDirect followed by ReturnValue when callee return type is
+    //    unknown (must stay unsupported rather than dropping the return value to void/null).
+    // 2. Regression test for a CallDirect returning Bool into a register that is in
+    //    `reference_registers` (because it is reused for AllocObject later) and consumed by JumpIfFalse.
+    let mut binary = BinaryProgram::new();
+    binary
+        .classes
+        .push(CompiledClass::new("Box", 1, None, 16));
+
+    // func 0: returns Bool(true)
+    let mut ret_true = CompiledFunction::new("ret_true", 0, 0, 1);
+    ret_true
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadBool, 0, 0, 1));
+    ret_true
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    // func 1: returns new Box (Ref), uses TailCallDirect to func 2? No, func 1 is main:
+    // r0 is in reference_registers, receives Bool from CallDirect(ret_true), JumpIfFalse r0,
+    // then AllocObject r0, SetFieldI32 77, ReturnValue (calls func 2 via TailCallDirect).
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 3);
+    main_fn.reference_registers.push(0);
+    main_fn
+        .instructions
+        .push(Instruction::format_call(OpCode::CallDirect, 0, 0, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::JumpIfFalse, 0, 0, 4));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 77));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::SetFieldI32, 0, 1, 0, 8));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+    main_fn.instructions.push(Instruction::format_call(
+        OpCode::TailCallDirect,
+        0,
+        2,
+        0,
+        0,
+    ));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    // func 2: returns I32(42) via CallSymbol-like unknown or direct I32
+    let mut ret_42 = CompiledFunction::new("ret_42", 0, 0, 1);
+    ret_42
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 42));
+    ret_42
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    binary.functions.push(ret_true);
+    binary.functions.push(main_fn);
+    binary.functions.push(ret_42);
+    binary.entry_point_id = Some(1);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, _) = run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::I32(42));
+    assert_eq!(eager_val, off_val);
+}
