@@ -1159,6 +1159,7 @@ fn condvar_wait_impl(
     };
 
     let start_epoch = manager.current_broadcast_epoch(&queue);
+    let _waiter_registration = manager.register_waiter(Arc::clone(&queue));
     release_write_lock_impl(vm, mutex_addr, false)?;
 
     let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));

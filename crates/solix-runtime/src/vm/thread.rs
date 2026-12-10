@@ -363,6 +363,7 @@ pub fn current_active_thread_handle() -> Option<Arc<VmThreadHandle>> {
 struct SyncWaitQueueState {
     broadcast_epoch: u64,
     single_wakeups: u64,
+    waiter_count: u64,
 }
 
 /// Host synchronization wait queue used by guest `Mutex<T>` and `ConditionVariable`.
@@ -370,6 +371,22 @@ struct SyncWaitQueueState {
 pub struct VmSyncWaitQueue {
     state: Mutex<SyncWaitQueueState>,
     condvar: Condvar,
+}
+
+pub(crate) struct VmSyncWaiterGuard {
+    queue: Arc<VmSyncWaitQueue>,
+}
+
+impl Drop for VmSyncWaiterGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .queue
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.waiter_count = state.waiter_count.saturating_sub(1);
+        state.single_wakeups = state.single_wakeups.min(state.waiter_count);
+    }
 }
 
 pub struct ThreadManager {
@@ -494,6 +511,17 @@ impl ThreadManager {
             .cloned()
     }
 
+    /// Registers a waiter before it releases the associated guest mutex.
+    pub(crate) fn register_waiter(&self, queue: Arc<VmSyncWaitQueue>) -> VmSyncWaiterGuard {
+        let mut state = queue
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.waiter_count = state.waiter_count.saturating_add(1);
+        drop(state);
+        VmSyncWaiterGuard { queue }
+    }
+
     /// Destroys a [`VmSyncWaitQueue`] when its owning `Mutex` or `ConditionVariable` is freed.
     pub fn destroy_wait_queue(&self, queue_id: u64) {
         if queue_id == 0 {
@@ -531,7 +559,9 @@ impl ThreadManager {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.single_wakeups = state.single_wakeups.saturating_add(1);
+            if state.single_wakeups < state.waiter_count {
+                state.single_wakeups += 1;
+            }
             queue.condvar.notify_one();
         }
     }
@@ -1467,6 +1497,36 @@ mod tests {
             assert!(Instant::now() < deadline, "detached worker did not finish");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn test_notify_one_without_waiters_does_not_signal_future_waiter() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("wait queue");
+
+        manager.notify_one_wait_queue(queue_id);
+        let _registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+
+        assert!(!manager.wait_on_queue_slice(&queue, epoch, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn test_notify_one_wakes_a_registered_waiter_without_stale_credit() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("wait queue");
+        let registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+
+        manager.notify_one_wait_queue(queue_id);
+        assert!(manager.wait_on_queue_slice(&queue, epoch, Duration::ZERO));
+        drop(registration);
+
+        let _next_registration = manager.register_waiter(Arc::clone(&queue));
+        let next_epoch = manager.current_broadcast_epoch(&queue);
+        assert!(!manager.wait_on_queue_slice(&queue, next_epoch, Duration::from_millis(1)));
     }
 
     #[test]

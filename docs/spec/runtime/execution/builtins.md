@@ -82,6 +82,8 @@ Daemon status and stack size updates share a per-thread configuration lock with 
 
 `register_sync_builtins` in `crates/solix-runtime/src/native/sync_builtins.rs` registers the slow-path and interpreter fallback natives for `Atomic<T>`, `Mutex<T>`, `ReadLock<T>`, `WriteLock<T>`, and `ConditionVariable`. Uncontended `Atomic<T>` and `Mutex<T>` operations are intercepted inline by [Cranelift Codegen](jit/codegen.md), while contended locks and `ConditionVariable` waits park interruptibly on `VmSyncWaitQueue` instances managed by `ThreadManager` (`ThreadState::Waiting` for STW cycle-collector safety, `2ms` safepoint slices for Stage 1/2 cancellation, and wait-for deadlock edge tracking).
 
+`ConditionVariable::notify_one` grants a wake credit only when a waiter has registered before releasing its associated `WriteLock`; unused notifications do not persist and cannot spuriously release a later wait.
+
 ---
 
 ## References
