@@ -1,6 +1,7 @@
 use solix_common::bytecode::{
     BinaryProgram, CompiledClass, CompiledFunction, ExceptionHandlerEntry, Instruction, OpCode,
 };
+use solix_common::types::{PrimitiveKind, Type};
 use solix_runtime::context::RuntimeContext;
 use solix_runtime::exceptions::RuntimeError;
 use solix_runtime::options::{JitMode, RuntimeOptions};
@@ -15,16 +16,28 @@ fn run_with_jit_mode_telemetry(
     binary: BinaryProgram,
     mode: JitMode,
 ) -> Result<(Value, u64), RuntimeError> {
+    run_with_jit_mode_full_telemetry(binary, mode)
+        .map(|(value, _, unsupported)| (value, unsupported))
+}
+
+fn run_with_jit_mode_full_telemetry(
+    binary: BinaryProgram,
+    mode: JitMode,
+) -> Result<(Value, u64, u64), RuntimeError> {
     let opts = RuntimeOptions::new()
         .with_binary(binary)
         .with_jit_mode(mode);
     let ctx = RuntimeContext::new(opts)?;
     let mut vm = VirtualMachine::new(ctx);
     let res = vm.run()?;
-    let unsupported = vm.telemetry().jit_unsupported_functions;
+    let telemetry = vm.telemetry();
     vm.shutdown()?;
     vm.verify_clean_memory()?;
-    Ok((res, unsupported))
+    Ok((
+        res,
+        telemetry.jit_compiled_functions,
+        telemetry.jit_unsupported_functions,
+    ))
 }
 
 #[test]
@@ -445,6 +458,73 @@ fn test_jit_parity_cast_check_f32_and_u8() {
     assert_eq!(off_val, Value::I32(16_777_515));
     assert_eq!(eager_val, off_val);
     assert_eq!(unsupported, 0);
+}
+
+#[test]
+fn test_jit_preserves_declared_int_return_after_boolean_register_reuse() {
+    let mut binary = BinaryProgram::new();
+    let mut func = CompiledFunction::new("main", 0, 0, 3);
+    func.return_type = Type::Primitive(PrimitiveKind::Int32);
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 1));
+    func.instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 1));
+    func.instructions
+        .push(Instruction::format_a(OpCode::EqI32, 0, 2, 0, 1));
+    func.instructions
+        .push(Instruction::format_a(OpCode::AddI32Imm, 0, 2, 0, 42));
+    func.instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0));
+    binary.functions.push(func);
+    binary.entry_point_id = Some(0);
+
+    let off_val = run_with_jit_mode(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, unsupported) =
+        run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+
+    assert_eq!(off_val, Value::I32(43));
+    assert_eq!(eager_val, off_val);
+    assert_eq!(unsupported, 0);
+}
+
+#[test]
+fn test_jit_infers_declared_parameter_type_before_cast() {
+    let mut binary = BinaryProgram::new();
+
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 3);
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 16_777_217));
+    main_fn
+        .instructions
+        .push(Instruction::format_call(OpCode::CallDirect, 1, 1, 0, 1));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+
+    let mut cast_fn = CompiledFunction::new("cast_f32", 0, 1, 2);
+    cast_fn
+        .parameter_types
+        .push(Type::Primitive(PrimitiveKind::Int32));
+    cast_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::CastCheck, 9, 1, 0, 0));
+    cast_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+
+    binary.functions.push(main_fn);
+    binary.functions.push(cast_fn);
+    binary.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, compiled, unsupported) =
+        run_with_jit_mode_full_telemetry(binary, JitMode::Eager).expect("Eager");
+
+    assert_eq!(off_val, Value::F64(16_777_216.0));
+    assert_eq!(eager_val, off_val);
+    assert_eq!(compiled, 1);
+    assert_eq!(unsupported, 1);
 }
 
 #[test]
