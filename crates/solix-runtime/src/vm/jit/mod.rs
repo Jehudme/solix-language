@@ -159,6 +159,7 @@ pub struct JitContext {
     pub cycle_collector_enabled: u8,
     pub current_thread_id: u64,
     pub is_multithreaded_ptr: *const u8,
+    pub(crate) tlab_epoch: u64,
     pub(crate) pending_trap: Option<VmTrap>,
 }
 
@@ -181,6 +182,7 @@ impl JitContext {
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
             current_thread_id: vm.thread_handle.thread_id,
             is_multithreaded_ptr,
+            tlab_epoch: 0,
             pending_trap: None,
         };
         ctx.refresh_heap(vm);
@@ -189,8 +191,12 @@ impl JitContext {
 
     #[inline(always)]
     fn sync_to_vm(&mut self, vm: &mut VirtualMachine) {
-        vm.heap
-            .commit_jit_bump(self.bump_cursor, self.jit_alloc_count, self.jit_alloc_bytes);
+        vm.heap.commit_jit_bump(
+            self.tlab_epoch,
+            self.bump_cursor,
+            self.jit_alloc_count,
+            self.jit_alloc_bytes,
+        );
         self.jit_alloc_count = 0;
         self.jit_alloc_bytes = 0;
     }
@@ -204,6 +210,7 @@ impl JitContext {
         let (tlab_cursor, tlab_limit) = vm.heap.ensure_tlab_for_jit();
         self.bump_cursor = tlab_cursor;
         self.bump_limit = tlab_limit;
+        self.tlab_epoch = vm.heap.tlab_epoch();
     }
 
     #[inline(never)]
@@ -807,7 +814,9 @@ pub(crate) fn try_invoke_jit(
             raw_args[3],
         )
     };
-    jit_ctx.sync_to_vm(vm);
+    if jit_ctx.has_trap == 0 {
+        jit_ctx.sync_to_vm(vm);
+    }
 
     if vm.halted {
         return Some(Ok(()));
@@ -1499,21 +1508,29 @@ unsafe extern "C" fn rt_string_eq(ctx_ptr: *mut JitContext, left_addr: u32, righ
 
 unsafe extern "C" fn rt_trap_null(ctx_ptr: *mut JitContext) {
     let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
     ctx.set_trap(VmTrap::null_reference());
 }
 
 unsafe extern "C" fn rt_trap_div_zero(ctx_ptr: *mut JitContext) {
     let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
     ctx.set_trap(VmTrap::divide_by_zero());
 }
 
 unsafe extern "C" fn rt_trap_oob(ctx_ptr: *mut JitContext, idx: i64, len: usize) {
     let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
     ctx.set_trap(VmTrap::index_out_of_bounds(idx, len));
 }
 
 unsafe extern "C" fn rt_trap_neg_shift(ctx_ptr: *mut JitContext) {
     let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
     ctx.set_trap(VmTrap::from_error(
         crate::exceptions::RuntimeError::InvalidOperand {
             operation: "shift",
@@ -2237,6 +2254,40 @@ mod tests {
                 crate::exceptions::RuntimeError::ThreadAborted { .. }
             ),
             "expected ThreadAborted, got: {trap_err2:?}"
+        );
+    }
+
+    #[test]
+    fn stale_tlab_epoch_does_not_clobber_newer_tlab_bump_cursor() {
+        let mut main_fn = CompiledFunction::new("main", 0, 0, 2);
+        main_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 0));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+        let mut vm = make_minimal_jit_vm(main_fn);
+
+        let mut ctx = JitContext::from_vm(&mut vm);
+        let initial_epoch = vm.heap.tlab_epoch();
+        assert_eq!(ctx.tlab_epoch, initial_epoch);
+
+        // Simulate a nested call retiring the initial TLAB and acquiring a newer TLAB slab
+        // at a lower or overlapping address range (e.g. cursor = 64 inside a new slab).
+        vm.heap.bump_cursor = vm.heap.ensure_tlab_for_jit().1;
+        let _ = vm.heap.allocate(32, BlockTag::Object).expect("alloc 1");
+        let _ = vm.heap.allocate(32, BlockTag::Object).expect("alloc 2");
+        let newer_epoch = vm.heap.tlab_epoch();
+        let newer_cursor = vm.heap.bump_cursor;
+        assert_ne!(newer_epoch, initial_epoch);
+
+        // Stale outer JitContext attempts to commit a higher bump_cursor from the retired epoch.
+        ctx.bump_cursor = newer_cursor + 1024;
+        ctx.sync_to_vm(&mut vm);
+
+        assert_eq!(
+            vm.heap.bump_cursor, newer_cursor,
+            "stale TLAB epoch must never clobber the active TLAB's bump_cursor"
         );
     }
 }

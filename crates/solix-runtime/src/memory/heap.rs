@@ -108,6 +108,8 @@ pub struct VirtualHeap {
     pub bump_cursor: usize,
     /// Upper bound (exclusive, dynamic offset space) of the current thread-local TLAB slab.
     tlab_limit: usize,
+    /// Monotonic epoch incremented whenever this thread's TLAB slab changes.
+    tlab_epoch: u64,
     /// High-water byte address in `buffer` guaranteed zero-initialized.
     high_water_zeroed: usize,
     /// Thread-local O(1) intrusive quick-lists for size classes 8B..256B in 8-byte increments.
@@ -150,6 +152,7 @@ impl VirtualHeap {
             safe_mode: false,
             bump_cursor: 0,
             tlab_limit: initial_tlab,
+            tlab_epoch: 0,
             high_water_zeroed: total_size,
             quick_lists: [0u32; 32],
             local_alloc_count: 0,
@@ -173,6 +176,7 @@ impl VirtualHeap {
             safe_mode: self.safe_mode,
             bump_cursor: 0,
             tlab_limit: 0,
+            tlab_epoch: 0,
             high_water_zeroed: self.high_water_zeroed,
             quick_lists: [0u32; 32],
             local_alloc_count: 0,
@@ -254,6 +258,7 @@ impl VirtualHeap {
         }
         self.bump_cursor = 0;
         self.tlab_limit = 0;
+        self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
     }
 
     /// Flushes thread-local TLAB remainder, quick-lists, and stats back into shared heap state
@@ -283,6 +288,7 @@ impl VirtualHeap {
                 if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
                     self.bump_cursor = start;
                     self.tlab_limit = start + slab;
+                    self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                     reused_slab = Some((start, slab));
                 } else {
                     let remaining_global = self
@@ -294,6 +300,7 @@ impl VirtualHeap {
                         meta.global_bump_cursor += slab;
                         self.bump_cursor = start;
                         self.tlab_limit = start + slab;
+                        self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                     }
                 }
             }
@@ -423,6 +430,7 @@ impl VirtualHeap {
             self.static_size = new_static_size;
             self.bump_cursor = 0;
             self.tlab_limit = initial_tlab;
+            self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
             self.high_water_zeroed = total_size;
             self.quick_lists = [0u32; 32];
             self.local_alloc_count = 0;
@@ -563,6 +571,7 @@ impl VirtualHeap {
 
             self.bump_cursor = slab_start + required_block_size;
             self.tlab_limit = slab_start + slab_size;
+            self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
 
             let block_abs_addr = self.static_size + slab_start;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
@@ -604,15 +613,29 @@ impl VirtualHeap {
         self.allocate_from_free_list(required_block_size, payload_size, tag)
     }
 
+    /// Returns the monotonic epoch of the active TLAB slab.
+    #[inline(always)]
+    #[must_use]
+    pub(crate) fn tlab_epoch(&self) -> u64 {
+        self.tlab_epoch
+    }
+
     /// Reconciles inline JIT bump allocations back into `VirtualHeap` accounting.
+    ///
+    /// Ignores `new_bump_cursor` if the active TLAB epoch changed (for example, when a nested
+    /// callee retired the outer TLAB and acquired a lower-offset slab before unwinding).
     #[inline(always)]
     pub(crate) fn commit_jit_bump(
         &mut self,
+        ctx_tlab_epoch: u64,
         new_bump_cursor: usize,
         alloc_count: u64,
         alloc_bytes: usize,
     ) {
-        if new_bump_cursor > self.bump_cursor {
+        if ctx_tlab_epoch == self.tlab_epoch
+            && new_bump_cursor > self.bump_cursor
+            && new_bump_cursor <= self.tlab_limit
+        {
             self.bump_cursor = new_bump_cursor;
         }
         if alloc_count > 0 {

@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/memory/heap.rs`](../../../../crates/solix-runtime/src/memory/heap.rs) |
-| **Last Verified** | `2026-12-10` |
+| **Last Verified** | `2026-12-12` |
 
 ## Summary
 
@@ -44,7 +44,7 @@ Deallocation is available through three specialized entry points depending on ca
 
 ## Telemetry & JIT Synchronization
 
-`VirtualHeap` maintains exact accounting counters exposed via `telemetry() -> HeapTelemetry`: `current_allocated_bytes`, `peak_allocated_bytes`, `total_allocations_count`, `total_deallocations_count`, and `active_live_objects`. When the Cranelift JIT allocates directly via inline bump-pointer codegen, it calls `commit_jit_bump(new_bump_cursor, alloc_count, alloc_bytes)` at safepoints or exits to advance `bump_cursor`, raise `high_water_zeroed`, and synchronize all telemetry counters without per-allocation Rust calls.
+`VirtualHeap` maintains exact accounting counters exposed via `telemetry() -> HeapTelemetry`: `current_allocated_bytes`, `peak_allocated_bytes`, `total_allocations_count`, `total_deallocations_count`, and `active_live_objects`. When the Cranelift JIT allocates directly via inline bump-pointer codegen, it calls `commit_jit_bump(ctx_tlab_epoch, new_bump_cursor, alloc_count, alloc_bytes)` at safepoints or exits to advance `bump_cursor` (only when `ctx_tlab_epoch` matches the active `tlab_epoch` and `new_bump_cursor <= tlab_limit`), raise `high_water_zeroed`, and synchronize all telemetry counters without per-allocation Rust calls.
 
 ---
 
