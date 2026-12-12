@@ -6084,7 +6084,21 @@ fn try_emit_sync_call_symbol(
         let Some(kind) = classify_atomic_type_arg(type_arg) else {
             return false;
         };
-        if arg_count == 0 {
+        let is_handled = match method_name {
+            "native_load" => arg_count == 1,
+            "native_store" | "native_exchange" => arg_count == 2,
+            "native_compare_exchange" => arg_count == 3,
+            "native_fetch_add" | "native_fetch_sub" | "native_fetch_and" | "native_fetch_or"
+            | "native_fetch_xor" => {
+                arg_count == 2
+                    && !matches!(
+                        kind,
+                        SyncAtomicKind::Float32 | SyncAtomicKind::Float64 | SyncAtomicKind::Bool
+                    )
+            }
+            _ => false,
+        };
+        if !is_handled {
             return false;
         }
         let obj_reg = arg_base as u16;
@@ -6345,7 +6359,12 @@ fn try_emit_sync_call_symbol(
         .or_else(|| parse_sync_symbol(sym_name, "WriteLock"))
         .or_else(|| parse_sync_symbol(sym_name, "ReadLock"));
     if let Some((_type_arg, method_name)) = mutex_parsed {
-        if arg_count == 0 {
+        let is_handled = match method_name {
+            "native_write_lock" | "native_read_lock" => arg_count == 1,
+            "native_write_unlock" | "native_read_unlock" => arg_count == 2,
+            _ => false,
+        };
+        if !is_handled {
             return false;
         }
         let mutex_reg = arg_base as u16;

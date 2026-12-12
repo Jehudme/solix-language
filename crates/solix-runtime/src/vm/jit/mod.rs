@@ -2349,4 +2349,57 @@ mod tests {
         vm.verify_clean_memory()
             .expect("JIT unwind must release owned local reference_registers on trap");
     }
+
+    #[test]
+    fn jit_unhandled_sync_symbol_does_not_emit_bogus_ref_null_check_on_i64_arg() {
+        // CallSymbol "WriteLock<int32>::native_wait" where arg0 (r0) is I64(0) queue_id,
+        // NOT a Ref. Previously, try_emit_sync_call_symbol read (r0, Ref) -> Variable(0)
+        // and emitted a null check before matching method_name.
+        let mut main_fn = CompiledFunction::new("main", 0, 1, 3);
+        main_fn.parameter_types = vec![Type::Primitive(PrimitiveKind::Int64)];
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadNull, 0, 1, 0));
+        // CallSymbol dst=r2, sym=0 ("WriteLock<int32>::native_wait"), arg_base=0, arg_count=2
+        main_fn
+            .instructions
+            .push(Instruction::format_call(OpCode::CallSymbol, 2, 0, 0, 2));
+        main_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 2, 1));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0));
+
+        let mut binary = BinaryProgram::new();
+        binary
+            .constant_pool
+            .values
+            .push(solix_common::bytecode::ConstantPoolValue::String(
+                "WriteLock<int32>::native_wait".to_string(),
+            ));
+        binary.functions.push(main_fn);
+        let ctx = crate::RuntimeContext::new(
+            crate::RuntimeOptions::new()
+                .with_binary(binary)
+                .with_jit_mode(crate::options::JitMode::Eager),
+        )
+        .expect("create runtime context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        // Register a mock native symbol for WriteLock<int32>::native_wait that returns Null.
+        std::sync::Arc::get_mut(&mut vm.native_registry)
+            .expect("unique native_registry")
+            .register("WriteLock<int32>::native_wait", |_vm, _args| {
+                Ok(Value::Null)
+            });
+
+        vm.register_stack.resize(4, Value::Null);
+        vm.register_stack[1] = Value::I64(0);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 1, 1)
+            .expect("function calling WriteLock::native_wait must compile cleanly");
+        assert!(res.is_ok(), "must not trap NullReferenceAccess on i64 arg0");
+        assert_eq!(vm.last_return_value, Value::I32(1));
+    }
 }
