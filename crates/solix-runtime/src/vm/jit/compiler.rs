@@ -4544,7 +4544,7 @@ fn translate_function(
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
                 let target_blk = blocks_by_pc[&target_pc];
                 let next_blk = blocks_by_pc[&(pc + 1)];
-                builder.ins().brif(taken, target_blk, &[], next_blk, &[]);
+                emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
             OpCode::IncRef => {
@@ -4737,7 +4737,8 @@ fn translate_function(
                                 }
                             }
                         }
-                        builder.ins().jump(body_entry_block, &[]);
+                        let backedge_pc: usize = 0;
+                        emit_backedge_jump!(pc, backedge_pc, body_entry_block);
                         block_terminated = true;
                     } else {
                         let mut call_args = [builder.ins().iconst(types::I64, 0); 5];

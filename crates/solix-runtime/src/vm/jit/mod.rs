@@ -2089,4 +2089,154 @@ mod tests {
         assert!(res.is_ok());
         assert_eq!(vm.last_return_value, Value::I32(77));
     }
+
+    #[test]
+    fn jit_get_array_jump_and_self_tail_call_backedges_observe_abort() {
+        // Test 1: GetArrayJumpIfTrue backward loop observes BIT_STOP_ABORT even after entry.
+        // Allocate a 1-element bool array [true], set index 0 = true, loop with GetArrayJumpIfTrue(-1),
+        // wait: we set BIT_STOP_ABORT after 1st iteration? No, to test backedge vs entry poll,
+        // we can test self-TailCallDirect and GetArrayJumpIfTrue where another thread sets BIT_STOP_ABORT,
+        // OR set BIT_STOP_ABORT on entry? Setting on entry hits entry poll!
+        // Instead, spawn a thread that sets BIT_STOP_ABORT after a short wait? Even better:
+        // no wall-clock sleep needed if we run a 2-function test or spawn a thread that waits for
+        // `started` atomic, sets `BIT_STOP_ABORT`, and joins? Wait: in a unit test we have `vm.thread_handle`.
+        // Let's use an atomic/condvar or a tiny 2-iteration loop where iteration 0 triggers a native/call?
+        // Actually, if `arr[0] = true` and a background thread sets `handle.safepoint_flags.fetch_or(BIT_STOP_ABORT)`
+        // after `arr_read`? Let's just spawn a thread that sets `BIT_STOP_ABORT` once `vm` is running!
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Self-TailCallDirect infinite loop: param r0 (i32), base case r0 == 0 returns 0,
+        // otherwise TailCallDirect(0, r0) forever.
+        let mut tail_fn = CompiledFunction::new("tail_loop", 0, 1, 2);
+        tail_fn.parameter_types = vec![Type::Primitive(PrimitiveKind::Int32)];
+        tail_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        tail_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 0));
+        tail_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::EqI32, 0, 1, 0, 1));
+        tail_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::JumpIfFalse, 0, 1, 2));
+        tail_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+        tail_fn
+            .instructions
+            .push(Instruction::format_call(OpCode::TailCallDirect, 0, 0, 0, 1));
+
+        let mut vm = make_minimal_jit_vm(tail_fn);
+        vm.register_stack.resize(4, Value::Null);
+        // Base case r0 == 0 initializes the JIT engine and compiles tail_fn while safepoint_flags == 0.
+        vm.register_stack[1] = Value::I32(0);
+        let warmup = try_invoke_jit(&mut vm, 0, u16::MAX, 1, 1)
+            .expect("self-tail-recursive function must compile");
+        assert!(warmup.is_ok());
+        vm.register_stack[1] = Value::I32(1);
+
+        let handle = Arc::clone(&vm.thread_handle);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_bg = Arc::clone(&done);
+        let stopper = std::thread::spawn(move || {
+            while !done_bg.load(Ordering::Acquire) {
+                handle
+                    .safepoint_flags
+                    .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+                std::thread::yield_now();
+            }
+        });
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 1, 1)
+            .expect("self-tail-recursive function must compile");
+        done.store(true, Ordering::Release);
+        stopper.join().expect("stopper join");
+
+        let trap_err = res
+            .err()
+            .expect("self-TailCallDirect loop must observe abort")
+            .into_runtime_error();
+        assert!(
+            matches!(
+                trap_err,
+                crate::exceptions::RuntimeError::ThreadAborted { .. }
+            ),
+            "expected ThreadAborted, got: {trap_err:?}"
+        );
+
+        // Test 2: GetArrayJumpIfTrue backward branch observes BIT_STOP_ABORT.
+        let mut arr_fn = CompiledFunction::new("arr_loop", 0, 0, 3);
+        arr_fn.reference_registers = vec![0];
+        arr_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        arr_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 1));
+        arr_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::AllocArray, 11, 0, 1, 1));
+        arr_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 0));
+        arr_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadBool, 0, 2, 1));
+        arr_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::SetArray, 0, 0, 1, 2));
+        arr_fn.instructions.push(Instruction::format_a(
+            OpCode::GetArrayJumpIfTrue,
+            0,
+            0,
+            1,
+            0, // jump to PC 5 (self-loop on index 0)
+        ));
+        arr_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+        arr_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+
+        let mut vm2 = make_minimal_jit_vm(arr_fn);
+        {
+            let mut guard = vm2
+                .jit_engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.is_none() {
+                *guard = JitEngine::try_new(&vm2).map(Box::new);
+            }
+        }
+        assert!(compiler::ensure_compiled(&mut vm2, 0).is_some());
+
+        let handle2 = Arc::clone(&vm2.thread_handle);
+        let done2 = Arc::new(AtomicBool::new(false));
+        let done2_bg = Arc::clone(&done2);
+        let stopper2 = std::thread::spawn(move || {
+            while !done2_bg.load(Ordering::Acquire) {
+                handle2
+                    .safepoint_flags
+                    .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+                std::thread::yield_now();
+            }
+        });
+
+        let res2 = try_invoke_jit(&mut vm2, 0, u16::MAX, 0, 0)
+            .expect("GetArrayJumpIfTrue loop must compile");
+        done2.store(true, Ordering::Release);
+        stopper2.join().expect("stopper2 join");
+
+        let trap_err2 = res2
+            .err()
+            .expect("GetArrayJumpIfTrue loop must observe abort")
+            .into_runtime_error();
+        assert!(
+            matches!(
+                trap_err2,
+                crate::exceptions::RuntimeError::ThreadAborted { .. }
+            ),
+            "expected ThreadAborted, got: {trap_err2:?}"
+        );
+    }
 }
