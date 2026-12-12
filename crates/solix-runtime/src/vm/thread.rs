@@ -409,6 +409,7 @@ pub struct ThreadManager {
     pub shared_static_slots: Arc<Vec<AtomicU64>>,
     pub shared_stdout_lock: Mutex<()>,
     pub shared_stdout: Mutex<Vec<String>>,
+    pub shared_deferred_purple: Mutex<Vec<u32>>,
     pub shared_exit_code: AtomicI32,
     pub has_shared_exit_code: AtomicBool,
     pub aggregated_telemetry: Mutex<VmTelemetry>,
@@ -478,6 +479,7 @@ impl ThreadManager {
             shared_static_slots: Arc::new(static_atomics),
             shared_stdout_lock: Mutex::new(()),
             shared_stdout: Mutex::new(Vec::new()),
+            shared_deferred_purple: Mutex::new(Vec::new()),
             shared_exit_code: AtomicI32::new(0),
             has_shared_exit_code: AtomicBool::new(false),
             aggregated_telemetry: Mutex::new(VmTelemetry::default()),
@@ -1056,7 +1058,7 @@ impl ThreadManager {
             }
             let _ = target.park_condvar.wait_timeout(guard, slice);
         }
-        let abort_deadline = Instant::now() + Duration::from_millis(eff_timeout_ms);
+        let abort_deadline = Instant::now() + Duration::from_millis(eff_timeout_ms.max(1000));
         while target.get_state() != ThreadState::Terminated {
             if Instant::now() >= abort_deadline {
                 return Err(RuntimeError::ThreadStateError {

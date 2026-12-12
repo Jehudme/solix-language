@@ -891,6 +891,14 @@ impl VirtualMachine {
         if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
             let _ = self.collect_cycles();
         }
+        if !self.purple_buffer.is_empty() {
+            let mut shared_purple = self
+                .thread_manager
+                .shared_deferred_purple
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            shared_purple.append(&mut self.purple_buffer);
+        }
         self.heap.flush_thread_local_state();
         self.thread_manager
             .mark_thread_finished(&self.thread_handle);
@@ -1033,6 +1041,16 @@ impl VirtualMachine {
             }
         }
 
+        {
+            let mut shared_purple = self
+                .thread_manager
+                .shared_deferred_purple
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !shared_purple.is_empty() {
+                self.purple_buffer.append(&mut *shared_purple);
+            }
+        }
         if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
             let _ = self.collect_cycles();
         }
@@ -1266,6 +1284,16 @@ impl VirtualMachine {
     /// # Errors
     /// Returns `RuntimeError` on invalid heap operations.
     pub fn collect_cycles(&mut self) -> Result<u64, RuntimeError> {
+        {
+            let mut shared_purple = self
+                .thread_manager
+                .shared_deferred_purple
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !shared_purple.is_empty() {
+                self.purple_buffer.append(&mut *shared_purple);
+            }
+        }
         if self.purple_buffer.is_empty() {
             return Ok(0);
         }

@@ -403,6 +403,30 @@ fn native_destructor_cleanup(
             budget_ticks,
         )?;
     }
+    if matches!(
+        target.get_state(),
+        ThreadState::Terminated | ThreadState::New
+    ) {
+        if let Some(record) = target
+            .uncaught_exception
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            && let Value::Ref(addr) = record.exception_value
+            && addr > 0
+        {
+            let _ = vm.release_reference(addr);
+        }
+        if let Some(Value::Ref(addr)) = target
+            .uncaught_handler
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            && addr > 0
+        {
+            let _ = vm.release_reference(addr);
+        }
+    }
     vm.thread_manager.remove_thread(target.thread_id);
     Ok(Value::Null)
 }

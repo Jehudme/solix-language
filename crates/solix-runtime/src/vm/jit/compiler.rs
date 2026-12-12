@@ -280,7 +280,9 @@ fn infer_signature_and_types(
     let mut is_bool_reg: Vec<bool> = vec![false; num_regs];
     let mut has_return = false;
 
-    let parameter_offset = if compiled_fn.parameter_types.len() == param_count {
+    let parameter_offset = if compiled_fn.symbol.contains('<') {
+        None
+    } else if compiled_fn.parameter_types.len() == param_count {
         Some(0)
     } else if !compiled_fn.parameter_types.is_empty()
         && compiled_fn.parameter_types.len() + 1 == param_count
@@ -1771,7 +1773,10 @@ fn infer_signature_and_types(
                             if let Some(ty) = inferred {
                                 inst_types[pc].call_args[arg_idx] = Some(ty);
                                 if ty == RegType::I32
-                                    && is_bool_reg.get(arg_base + arg_idx).copied().unwrap_or(false)
+                                    && is_bool_reg
+                                        .get(arg_base + arg_idx)
+                                        .copied()
+                                        .unwrap_or(false)
                                 {
                                     inst_types[pc].bool_args |= 1u16 << arg_idx;
                                 }
@@ -1971,7 +1976,10 @@ fn infer_signature_and_types(
                         );
                         break;
                     }
-                    OpCode::Return | OpCode::ReturnValue | OpCode::TailCallDirect | OpCode::Throw => {
+                    OpCode::Return
+                    | OpCode::ReturnValue
+                    | OpCode::TailCallDirect
+                    | OpCode::Throw => {
                         break;
                     }
                     _ => {}
@@ -2040,10 +2048,12 @@ fn infer_signature_and_types(
         }
     }
 
-    let returns_bool = if matches!(
-        &compiled_fn.return_type,
-        Type::Primitive(PrimitiveKind::Void)
-    ) {
+    let returns_bool = if compiled_fn.symbol.contains('<')
+        || matches!(
+            &compiled_fn.return_type,
+            Type::Primitive(PrimitiveKind::Void)
+        )
+    {
         returns_bool == Some(true)
     } else {
         declared_type_is_bool(&compiled_fn.return_type)
@@ -2488,8 +2498,44 @@ fn translate_function(
             vars.slots[reg_idx][code] = Some(var);
         }
     }
+    let rt_safepoint_poll_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
+    let safepoint_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
+    let safepoint_ptr_val =
+        builder
+            .ins()
+            .load(ptr_ty, MemFlagsData::new(), ctx_ptr, safepoint_ptr_off);
+
     let body_entry_block = blocks_by_pc[&0];
-    builder.ins().jump(body_entry_block, &[]);
+    let entry_flags_word =
+        builder
+            .ins()
+            .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
+    let entry_has_work = builder
+        .ins()
+        .icmp_imm_s(IntCC::NotEqual, entry_flags_word, 0);
+    let entry_poll_blk = builder.create_block();
+    builder
+        .ins()
+        .brif(entry_has_work, entry_poll_blk, &[], body_entry_block, &[]);
+    builder.switch_to_block(entry_poll_blk);
+    let is_entry_poll = builder.ins().iconst(types::I8, 1);
+    let entry_poll_call = builder
+        .ins()
+        .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
+    let entry_poll_ret = builder.inst_results(entry_poll_call)[0];
+    let entry_trapped = builder
+        .ins()
+        .icmp_imm_s(IntCC::NotEqual, entry_poll_ret, 0);
+    let entry_abort_blk = builder.create_block();
+    builder
+        .ins()
+        .brif(entry_trapped, entry_abort_blk, &[], body_entry_block, &[]);
+    builder.switch_to_block(entry_abort_blk);
+    let entry_zero_ret = builder.ins().iconst(types::I64, 0);
+    builder.ins().return_(&[entry_zero_ret]);
+
     builder.switch_to_block(body_entry_block);
 
     let self_func_ref = engine
@@ -2564,9 +2610,6 @@ fn translate_function(
     let rt_trap_neg_shift_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_neg_shift, builder.func);
-    let rt_safepoint_poll_ref = engine
-        .module
-        .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
     let rt_get_static_slot_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_get_static_slot, builder.func);
@@ -2582,11 +2625,6 @@ fn translate_function(
     let rt_throw_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_throw, builder.func);
-    let safepoint_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
-    let safepoint_ptr_val =
-        builder
-            .ins()
-            .load(ptr_ty, MemFlagsData::new(), ctx_ptr, safepoint_ptr_off);
 
     macro_rules! emit_backedge_jump {
         ($cur_pc:expr, $target_pc:expr, $target_blk:expr) => {
@@ -2601,7 +2639,10 @@ fn translate_function(
                     .ins()
                     .brif(has_work, poll_blk, &[], $target_blk, &[]);
                 builder.switch_to_block(poll_blk);
-                let poll_call = builder.ins().call(rt_safepoint_poll_ref, &[ctx_ptr]);
+                let is_entry_poll = builder.ins().iconst(types::I8, 0);
+                let poll_call = builder
+                    .ins()
+                    .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
                 let poll_ret = builder.inst_results(poll_call)[0];
                 let trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, poll_ret, 0);
                 let abort_blk = builder.create_block();
@@ -3761,22 +3802,34 @@ fn translate_function(
                 let ptr = builder.ins().iadd(heap_base, obj_ext);
                 match inst.flags() {
                     2 => {
-                        let raw = builder.ins().load(types::I8, MemFlagsData::new(), ptr, field_off);
+                        let raw =
+                            builder
+                                .ins()
+                                .load(types::I8, MemFlagsData::new(), ptr, field_off);
                         let val = builder.ins().sextend(types::I32, raw);
                         builder.def_var(vars.get(inst.dst(), RegType::I32), val);
                     }
                     4 => {
-                        let raw = builder.ins().load(types::I8, MemFlagsData::new(), ptr, field_off);
+                        let raw =
+                            builder
+                                .ins()
+                                .load(types::I8, MemFlagsData::new(), ptr, field_off);
                         let val = builder.ins().uextend(types::I32, raw);
                         builder.def_var(vars.get(inst.dst(), RegType::I32), val);
                     }
                     6 => {
-                        let raw = builder.ins().load(types::I16, MemFlagsData::new(), ptr, field_off);
+                        let raw =
+                            builder
+                                .ins()
+                                .load(types::I16, MemFlagsData::new(), ptr, field_off);
                         let val = builder.ins().sextend(types::I32, raw);
                         builder.def_var(vars.get(inst.dst(), RegType::I32), val);
                     }
                     8 => {
-                        let raw = builder.ins().load(types::I16, MemFlagsData::new(), ptr, field_off);
+                        let raw =
+                            builder
+                                .ins()
+                                .load(types::I16, MemFlagsData::new(), ptr, field_off);
                         let val = builder.ins().uextend(types::I32, raw);
                         builder.def_var(vars.get(inst.dst(), RegType::I32), val);
                     }
@@ -3810,7 +3863,10 @@ fn translate_function(
                         builder.def_var(vars.get(inst.dst(), RegType::F64), val);
                     }
                     22 => {
-                        let raw = builder.ins().load(types::I8, MemFlagsData::new(), ptr, field_off);
+                        let raw =
+                            builder
+                                .ins()
+                                .load(types::I8, MemFlagsData::new(), ptr, field_off);
                         let nz = builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
                         let val = builder.ins().uextend(types::I32, nz);
                         builder.def_var(vars.get(inst.dst(), RegType::I32), val);
@@ -4445,7 +4501,9 @@ fn translate_function(
                 use crate::memory::MAX_REF_COUNT;
 
                 let addr = builder.use_var(vars.get(inst.dst(), RegType::Ref));
-                let is_null = builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, addr, 0);
+                let is_null = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedLessThanOrEqual, addr, 0);
                 let non_null_blk = builder.create_block();
                 let fast_blk = builder.create_block();
                 let check_immortal_blk = builder.create_block();
@@ -4513,7 +4571,9 @@ fn translate_function(
                 use crate::vm::jit::JitContext;
 
                 let addr = builder.use_var(vars.get(inst.dst(), RegType::Ref));
-                let is_null = builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, addr, 0);
+                let is_null = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedLessThanOrEqual, addr, 0);
                 let non_null_blk = builder.create_block();
                 let check_cc_blk = builder.create_block();
                 let fast_blk = builder.create_block();
@@ -4877,9 +4937,10 @@ fn translate_function(
                 let pool_idx = builder.ins().iconst(types::I32, i64::from(inst.imm32()));
                 let reg_ty_code = inst_ty.dst_ty.map_or(4, RegType::to_code);
                 let ty_val = builder.ins().iconst(types::I32, i64::from(reg_ty_code));
-                let call = builder
-                    .ins()
-                    .call(rt_get_static_global_ref, &[ctx_ptr, bin_val, pool_idx, ty_val]);
+                let call = builder.ins().call(
+                    rt_get_static_global_ref,
+                    &[ctx_ptr, bin_val, pool_idx, ty_val],
+                );
                 let raw = builder.inst_results(call)[0];
                 emit_trap_return_check(&mut builder, ctx_ptr);
                 if let Some(dst_ty) = inst_ty.dst_ty {
@@ -4894,13 +4955,12 @@ fn translate_function(
                 let cap_count = inst.arg_count() as usize;
                 let call_dst = inst.call_dst() as usize;
                 let slot_bytes = (cap_count.max(1) * 8) as u32;
-                let caps_slot = builder.create_sized_stack_slot(
-                    cranelift_codegen::ir::StackSlotData::new(
+                let caps_slot =
+                    builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
                         cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
                         slot_bytes,
                         3,
-                    ),
-                );
+                    ));
                 let mut cap_types_mask: u32 = 0;
                 for (cap_idx, cap_ty_opt) in
                     inst_ty.call_args.iter().enumerate().take(cap_count.min(16))
@@ -4914,7 +4974,9 @@ fn translate_function(
                         .stack_store(types::I64, raw_val, caps_slot, (cap_idx * 8) as i32);
                 }
                 let caps_addr = builder.ins().stack_addr(ptr_ty, caps_slot, 0);
-                let lambda_val = builder.ins().iconst(types::I32, i64::from(target_lambda_id));
+                let lambda_val = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(target_lambda_id));
                 let cnt_val = builder.ins().iconst(types::I32, cap_count as i64);
                 let mask_val = builder.ins().iconst(types::I32, i64::from(cap_types_mask));
                 let call = builder.ins().call(
@@ -4964,7 +5026,9 @@ fn translate_function(
                 let exc_ty = inst_ty.src_ty.unwrap_or(RegType::Ref);
                 let exc_val = builder.use_var(vars.get(inst.dst(), exc_ty));
                 let exc_raw = encode_raw_word(&mut builder, exc_val, exc_ty);
-                let ty_code = builder.ins().iconst(types::I32, i64::from(exc_ty.to_code()));
+                let ty_code = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(exc_ty.to_code()));
                 let is_borrowed = (inst.dst() < compiled_fn.param_count)
                     && !compiled_fn.reference_registers.contains(&inst.dst());
                 let borrowed_val = builder
@@ -5338,7 +5402,9 @@ fn is_reg_used_after(
                     return false;
                 }
             }
-            OpCode::GetStaticDirect | OpCode::GetStaticGlobal if !saw_branch && inst.dst() == reg => {
+            OpCode::GetStaticDirect | OpCode::GetStaticGlobal
+                if !saw_branch && inst.dst() == reg =>
+            {
                 return false;
             }
             OpCode::Jump | OpCode::JumpIfTrue | OpCode::JumpIfFalse => {
@@ -6309,11 +6375,11 @@ fn try_emit_sync_call_symbol(
                     builder
                         .ins()
                         .icmp_imm_s(IntCC::NotEqual, check_abort_val, 0);
-                let vm_ptr_off =
-                    std::mem::offset_of!(crate::vm::jit::JitContext, vm_ptr) as i32;
-                let vm_ptr_val = builder
-                    .ins()
-                    .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, vm_ptr_off);
+                let vm_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, vm_ptr) as i32;
+                let vm_ptr_val =
+                    builder
+                        .ins()
+                        .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, vm_ptr_off);
                 let pending_abort_off =
                     std::mem::offset_of!(crate::vm::engine::VirtualMachine, pending_abort) as i32;
                 let pending_abort_val = builder.ins().load(

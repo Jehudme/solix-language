@@ -2983,7 +2983,9 @@ fn compile_single_method(
             && !method_decl.modifiers.contains(&Modifier::Protected));
     func.return_type = resolve_annotation_type(&method_decl.return_type, node_types, sources);
     for parameter_decl in &method_decl.parameters {
-        let param_type = if let Some(semantic_type) = node_types.get(&parameter_decl.name_span) {
+        let param_type = if !symbol.contains('<')
+            && let Some(semantic_type) = node_types.get(&parameter_decl.name_span)
+        {
             semantic_type.clone()
         } else {
             resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
@@ -3169,7 +3171,9 @@ fn compile_constructor(
             && !ctor.modifiers.contains(&Modifier::Protected));
     func.return_type = solix_common::types::Type::Primitive(PrimitiveKind::Void);
     for parameter_decl in &ctor.parameters {
-        let param_type = if let Some(semantic_type) = node_types.get(&parameter_decl.name_span) {
+        let param_type = if !symbol.contains('<')
+            && let Some(semantic_type) = node_types.get(&parameter_decl.name_span)
+        {
             semantic_type.clone()
         } else {
             resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
@@ -3602,7 +3606,9 @@ fn compile_operator(
             && !op.modifiers.contains(&Modifier::Protected));
     func.return_type = resolve_annotation_type(&op.return_type, node_types, sources);
     for parameter_decl in &op.parameters {
-        let param_type = if let Some(semantic_type) = node_types.get(&parameter_decl.name_span) {
+        let param_type = if !symbol.contains('<')
+            && let Some(semantic_type) = node_types.get(&parameter_decl.name_span)
+        {
             semantic_type.clone()
         } else {
             resolve_annotation_type(&parameter_decl.param_type, node_types, sources)

@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/jit/mod.rs`](../../../../../crates/solix-runtime/src/vm/jit/mod.rs), [`crates/solix-runtime/src/vm/jit/compiler.rs`](../../../../../crates/solix-runtime/src/vm/jit/compiler.rs) |
-| **Last Verified** | `2026-12-09` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
@@ -23,7 +23,7 @@ When `try_invoke_jit` or `try_run_entry_jit` evaluates a candidate function, it 
 
 In `crates/solix-runtime/Cargo.toml`, the `jit` feature is enabled by default and pulls in Cranelift `0.138` dependencies (`cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native`) only on `x86_64` and `aarch64` non-Wasm targets. When the first eligible call reaches `try_invoke_jit` and `vm.jit_engine` is `None`, `JitEngine::try_new(vm)` initializes a `JITModule` configured with `opt_level = "speed"`, `use_colocated_libcalls = "false"`, and `is_pic = "false"` using `cranelift_native::builder()`.
 
-During initialization, `JitEngine::try_new` pre-allocates one `JitFunctionSlot` per function in `vm.context.all_functions`. Native functions (`meta.native_fn.is_some()`) immediately start in `JitCompileState::Unsupported`. All bytecode functions start in `JitCompileState::Pending` with `call_count = 0` and a precomputed `has_loop: bool` flag. A function is marked `has_loop = true` if its instruction stream contains `OpCode::ForLoopI32` or any backward jump (`jump_offset() < 0`) among `Jump`, `JumpIfTrue`, `JumpIfFalse`, `JumpIfI32Imm`, `JumpIfLtI32`, `JumpIfLteI32`, `JumpIfGtI32`, `JumpIfGteI32`, `JumpIfEqI32`, or `JumpIfNeqI32`.
+During initialization, `JitEngine::try_new` pre-allocates one `JitFunctionSlot` per function in `vm.context.all_functions`. Native functions (`meta.native_fn.is_some()`) immediately start in `JitCompileState::Unsupported`. All bytecode functions start in `JitCompileState::Pending` with `call_count = 0` and a precomputed `has_loop: bool` flag. A function is marked `has_loop = true` if its instruction stream contains `OpCode::ForLoopI32`, a backward `Jump`/`JumpIfTrue`/`JumpIfFalse` (`jump_offset() < 0`), or a backward short-offset branch (`src2() as i16 < 0`) among `JumpIfI32Imm`, the `JumpIf{Lt,Lte,Gt,Gte,Eq,Neq}I32` family, `JumpIf{Lt,Lte}I64`, `JumpIf{Lt,Lte}F64`, or `GetArrayJumpIf{False,True}`.
 
 ---
 
