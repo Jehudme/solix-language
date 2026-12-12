@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/jit/compiler.rs`](../../../../../crates/solix-runtime/src/vm/jit/compiler.rs) |
-| **Last Verified** | `2026-12-10` |
+| **Last Verified** | `2026-12-12` |
 
 ## Summary
 
@@ -14,7 +14,7 @@
 
 JIT `Ref` registers reserve bit `0x8000_0000` to distinguish function pointers from heap references. Consequently, the combined static and dynamic VM address space is capped at `0x8000_0000` bytes; `VirtualMachine::try_new` rejects larger heaps before allocation, ensuring every valid heap address has the tag bit clear.
 
-Mechanically, `translate_function` builds basic blocks at every jump target and branch fallthrough, declares up to four typed Cranelift `Variable`s per virtual register as dictated by `used_masks`, and emits IR for arithmetic, comparisons, control flow, field/array access, inline bump allocation, inline ARC reference counting, tail-recursion loops, and monomorphic virtual call guards. Across each basic block (and across the whole function when heap reallocation is impossible), `BlockOptState` caches `heap_ptr` and eliminates redundant null-reference traps.
+Mechanically, `translate_function` builds basic blocks at every jump target and branch fallthrough, declares up to four typed Cranelift `Variable`s per virtual register in `VarTable` as dictated by `used_masks`, and emits IR for arithmetic, comparisons, control flow, field/array access, inline bump allocation, inline ARC reference counting, tail-recursion loops, and monomorphic virtual call guards. To preserve single-tagged-slot equivalence with the interpreter when a register is reused across types, every non-`Ref` or void write through `VarTable::def` clears the corresponding `(reg, RegType::Ref)` slot to `0` so any trailing `DecRef` on that register becomes a no-op. Across each basic block (and across the whole function when heap reallocation is impossible), `BlockOptState` caches `heap_ptr` and eliminates redundant null-reference traps.
 
 > [!NOTE]
 > Cranelift `0.138` requires explicit `MemFlagsData::new()` on memory loads/stores, `BlockArg::Value(...)` for block parameters, and signed/unsigned immediate variants (`iadd_imm_s`, `imul_imm_s`, `icmp_imm_s`, `band_imm_u`, `sshr_imm_u`, `ushr_imm_u`, `ishl_imm_u`).

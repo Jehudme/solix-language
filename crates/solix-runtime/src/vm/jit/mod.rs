@@ -105,12 +105,12 @@ impl JitCallCacheEntry {
 }
 
 fn function_has_loop(compiled_fn: &solix_common::bytecode::CompiledFunction) -> bool {
-    compiled_fn.instructions.iter().any(|inst| {
-        match OpCode::from_raw_u8(inst.raw_opcode()) {
+    compiled_fn
+        .instructions
+        .iter()
+        .any(|inst| match OpCode::from_raw_u8(inst.raw_opcode()) {
             Some(OpCode::ForLoopI32) => true,
-            Some(OpCode::Jump | OpCode::JumpIfTrue | OpCode::JumpIfFalse) => {
-                inst.jump_offset() < 0
-            }
+            Some(OpCode::Jump | OpCode::JumpIfTrue | OpCode::JumpIfFalse) => inst.jump_offset() < 0,
             Some(
                 OpCode::JumpIfI32Imm
                 | OpCode::JumpIfLtI32
@@ -127,8 +127,7 @@ fn function_has_loop(compiled_fn: &solix_common::bytecode::CompiledFunction) -> 
                 | OpCode::GetArrayJumpIfTrue,
             ) => (inst.src2() as i16) < 0,
             _ => false,
-        }
-    })
+        })
 }
 
 pub(crate) struct JitFunctionSlot {
@@ -589,7 +588,11 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_div_zero: declare("solix_rt_trap_div_zero", &[ptr_ty], None)?,
         rt_trap_oob: declare("solix_rt_trap_oob", &[ptr_ty, types::I64, types::I64], None)?,
         rt_trap_neg_shift: declare("solix_rt_trap_neg_shift", &[ptr_ty], None)?,
-        rt_safepoint_poll: declare("solix_rt_safepoint_poll", &[ptr_ty, types::I8], Some(types::I64))?,
+        rt_safepoint_poll: declare(
+            "solix_rt_safepoint_poll",
+            &[ptr_ty, types::I8],
+            Some(types::I64),
+        )?,
     })
 }
 
@@ -1522,7 +1525,10 @@ unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     if is_entry != 0 && !vm.active_destructors.is_empty() {
-        let flags = vm.thread_handle.safepoint_flags.load(std::sync::atomic::Ordering::Acquire);
+        let flags = vm
+            .thread_handle
+            .safepoint_flags
+            .load(std::sync::atomic::Ordering::Acquire);
         if (flags & crate::vm::thread::BIT_STW_PAUSE) != 0 {
             vm.thread_manager
                 .wait_if_stw_paused_for(Some(&vm.thread_handle));
@@ -1839,24 +1845,16 @@ mod tests {
         ];
         for opcode in short_branch_opcodes {
             let mut function = solix_common::bytecode::CompiledFunction::new("loop", 0, 0, 4);
-            function.instructions.push(Instruction::format_a(
-                opcode,
-                0,
-                0,
-                1,
-                (-1_i16) as u16,
-            ));
+            function
+                .instructions
+                .push(Instruction::format_a(opcode, 0, 0, 1, (-1_i16) as u16));
             assert!(function_has_loop(&function), "{opcode:?}");
         }
 
         let mut forward_branch = solix_common::bytecode::CompiledFunction::new("forward", 0, 0, 4);
-        forward_branch.instructions.push(Instruction::format_a(
-            OpCode::JumpIfLtI64,
-            0,
-            0,
-            1,
-            1,
-        ));
+        forward_branch
+            .instructions
+            .push(Instruction::format_a(OpCode::JumpIfLtI64, 0, 0, 1, 1));
         assert!(!function_has_loop(&forward_branch));
 
         let mut long_branch = solix_common::bytecode::CompiledFunction::new("long", 0, 0, 4);
@@ -1889,8 +1887,7 @@ mod tests {
         let options = crate::options::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_mode(crate::options::JitMode::Eager);
-        let context = crate::context::RuntimeContext::new(options)
-            .expect("create runtime context");
+        let context = crate::context::RuntimeContext::new(options).expect("create runtime context");
         VirtualMachine::new(context)
     }
 
@@ -1945,12 +1942,7 @@ mod tests {
         let invalid_addr: u32 = JIT_FNPTR_BIT - 16;
         let mut ctx = JitContext::from_vm(&mut vm);
         unsafe {
-            rt_throw(
-                &mut ctx,
-                u64::from(invalid_addr),
-                RegType::Ref.to_code(),
-                1,
-            );
+            rt_throw(&mut ctx, u64::from(invalid_addr), RegType::Ref.to_code(), 1);
         }
         assert_eq!(ctx.has_trap, 1);
         let trap_err = ctx
@@ -1959,7 +1951,10 @@ mod tests {
             .expect("expected trap")
             .into_runtime_error();
         assert!(
-            matches!(trap_err, crate::exceptions::RuntimeError::NullReferenceAccess),
+            matches!(
+                trap_err,
+                crate::exceptions::RuntimeError::NullReferenceAccess
+            ),
             "unexpected trap: {trap_err:?}"
         );
         assert!(vm.pending_jit_exception.is_none());
@@ -1977,16 +1972,72 @@ mod tests {
         main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
         let mut vm = make_minimal_jit_vm(main_fn);
 
-        vm.thread_handle
-            .safepoint_flags
-            .fetch_or(crate::vm::thread::BIT_STOP_ABORT, std::sync::atomic::Ordering::Release);
+        vm.thread_handle.safepoint_flags.fetch_or(
+            crate::vm::thread::BIT_STOP_ABORT,
+            std::sync::atomic::Ordering::Release,
+        );
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0)
             .expect("function without loops or exceptions must still compile");
-        let trap_err = res.err().expect("expected ThreadAborted trap").into_runtime_error();
+        let trap_err = res
+            .err()
+            .expect("expected ThreadAborted trap")
+            .into_runtime_error();
         assert!(
-            matches!(trap_err, crate::exceptions::RuntimeError::ThreadAborted { .. }),
+            matches!(
+                trap_err,
+                crate::exceptions::RuntimeError::ThreadAborted { .. }
+            ),
             "expected ThreadAborted on entry safepoint, got: {trap_err:?}"
         );
+    }
+
+    #[test]
+    fn jit_non_ref_overwrite_clears_stale_ref_slot_before_decref() {
+        let mut main_fn = CompiledFunction::new("main", 0, 1, 2);
+        main_fn.reference_registers = vec![0];
+        main_fn.parameter_types = vec![Type::Class {
+            symbol_name: "Dummy".to_string(),
+            type_arguments: Vec::new(),
+        }];
+        main_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 42));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        let mut vm = make_minimal_jit_vm(main_fn);
+
+        let obj = vm
+            .heap
+            .allocate(16, BlockTag::Object)
+            .expect("allocate object");
+        vm.register_stack.resize(4, Value::Null);
+        vm.register_stack[1] = Value::Ref(obj);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 1, 1).expect("function must compile");
+        if let Err(trap) = res {
+            panic!(
+                "execution must succeed without double-free or trap: {:?}",
+                trap.into_runtime_error()
+            );
+        }
+        assert_eq!(vm.last_return_value, Value::I32(42));
+        assert_eq!(
+            vm.heap
+                .read_header(obj)
+                .expect("object must remain live with ref_count == 1")
+                .ref_count,
+            1
+        );
+
+        vm.register_stack[1] = Value::Null;
+        vm.release_reference(obj).expect("release object");
+        vm.verify_clean_memory()
+            .expect("clean memory after releasing object");
     }
 }
