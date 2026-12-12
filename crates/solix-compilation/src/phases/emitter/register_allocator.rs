@@ -18,6 +18,8 @@ struct ScopeLevel {
     bindings: HashMap<String, u16>,
     /// Registers allocated in this scope level (to be freed when exiting scope).
     allocated: Vec<u16>,
+    /// Subset of `allocated` registers in this scope that currently hold ARC references.
+    ref_allocated: BTreeSet<u16>,
 }
 
 /// Allocates and manages 16-bit virtual registers for a single function execution frame.
@@ -35,6 +37,8 @@ pub struct RegisterAllocator {
     peak_count: u16,
     /// Chronological log of local variable register allocations for try-block unwind tracking.
     local_alloc_history: Vec<u16>,
+    /// Chronological log of reference-typed local variable allocations for try-block unwind tracking.
+    local_ref_alloc_history: Vec<u16>,
 }
 
 impl RegisterAllocator {
@@ -48,6 +52,7 @@ impl RegisterAllocator {
             free_registers: BTreeSet::new(),
             peak_count: param_count,
             local_alloc_history: Vec::new(),
+            local_ref_alloc_history: Vec::new(),
         };
         allocator.scopes.reserve(8);
         allocator
@@ -117,6 +122,41 @@ impl RegisterAllocator {
     #[must_use]
     pub fn local_alloc_history_since(&self, mark: usize) -> &[u16] {
         self.local_alloc_history.get(mark..).unwrap_or(&[])
+    }
+
+    /// Returns the current length of the reference-local allocation history log.
+    #[must_use]
+    pub fn local_ref_alloc_history_len(&self) -> usize {
+        self.local_ref_alloc_history.len()
+    }
+
+    /// Returns the slice of reference-local registers marked since `mark`.
+    #[must_use]
+    pub fn local_ref_alloc_history_since(&self, mark: usize) -> &[u16] {
+        self.local_ref_alloc_history.get(mark..).unwrap_or(&[])
+    }
+
+    /// Marks `reg` as an active ARC reference in the innermost lexical scope that owns it,
+    /// and records it in `local_ref_alloc_history`.
+    pub fn mark_ref_register(&mut self, reg: u16) {
+        if let Some(owner_scope) = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .find(|scope| scope.allocated.contains(&reg))
+        {
+            if owner_scope.ref_allocated.insert(reg) {
+                self.local_ref_alloc_history.push(reg);
+            }
+        }
+    }
+
+    /// Returns `true` if `reg` is currently an active ARC reference in any open lexical scope.
+    #[must_use]
+    pub fn is_active_ref(&self, reg: u16) -> bool {
+        self.scopes
+            .iter()
+            .any(|scope| scope.ref_allocated.contains(&reg))
     }
 
     /// Allocates a register for a local variable in the current scope.

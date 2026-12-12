@@ -96,6 +96,7 @@ impl<'ctx> Emitter<'ctx> {
 
     /// Registers a register index as an ARC reference-counted heap pointer.
     pub fn track_reference_register(&mut self, reg: u16) {
+        self.allocator.mark_ref_register(reg);
         if !self.function.reference_registers.contains(&reg) {
             self.function.reference_registers.push(reg);
             self.function.reference_registers.sort_unstable();
@@ -150,15 +151,17 @@ impl<'ctx> Emitter<'ctx> {
         Ok(())
     }
 
-    /// Emits `DEC_REF` instructions for all reference registers in the current lexical scope upon exit.
+    /// Emits `DEC_REF` instructions for all reference registers in the current lexical scope upon exit,
+    /// clearing each released slot to `null` so recycled registers never retain stale pointers.
     pub fn emit_block_exit_arc_cleanup(&mut self) {
         if let Some(allocated) = self.allocator.current_scope_allocated() {
             for reg in allocated {
-                if self.function.reference_registers.contains(&reg) {
+                if self.allocator.is_active_ref(reg) {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0),
                         None,
                     );
+                    self.emit_instruction(Instruction::format_b(OpCode::LoadNull, 0, reg, 0), None);
                 }
             }
         }
@@ -168,11 +171,12 @@ impl<'ctx> Emitter<'ctx> {
     pub fn emit_block_exit_arc_cleanup_except(&mut self, preserve_reg: Option<u16>) {
         if let Some(allocated) = self.allocator.current_scope_allocated() {
             for reg in allocated {
-                if self.function.reference_registers.contains(&reg) && Some(reg) != preserve_reg {
+                if self.allocator.is_active_ref(reg) && Some(reg) != preserve_reg {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0),
                         None,
                     );
+                    self.emit_instruction(Instruction::format_b(OpCode::LoadNull, 0, reg, 0), None);
                 }
             }
         }
@@ -183,7 +187,7 @@ impl<'ctx> Emitter<'ctx> {
     /// Preserves the returned register `ret_reg` without decrementing it.
     pub fn emit_return_arc_cleanup(&mut self, ret_reg: Option<u16>) {
         for reg in self.allocator.all_allocated_registers() {
-            if self.function.reference_registers.contains(&reg) && Some(reg) != ret_reg {
+            if self.allocator.is_active_ref(reg) && Some(reg) != ret_reg {
                 self.emit_instruction(Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0), None);
             }
         }
@@ -3605,7 +3609,7 @@ impl<'ctx> Emitter<'ctx> {
             let name = self.get_lexeme(*id_span).to_string();
             if let Some(local_reg) = self.allocator.lookup_local(&name) {
                 if matches!(operator, TokenKind::OperatorAssign) {
-                    let is_ref = self.function.reference_registers.contains(&local_reg)
+                    let is_ref = self.allocator.is_active_ref(local_reg)
                         || self.query_type(target.span()).is_reference_type();
                     let value_type = self.query_type(value.span());
                     let target_type = self.query_type(target.span());

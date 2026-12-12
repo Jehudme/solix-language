@@ -55,7 +55,7 @@ impl<'ctx> Emitter<'ctx> {
                 if let Some(active_loop) = loop_stack.last() {
                     let loop_depth = active_loop.scope_depth;
                     for register in self.allocator.scopes_allocated_from(loop_depth) {
-                        if self.function.reference_registers.contains(&register) {
+                        if self.allocator.is_active_ref(register) {
                             self.emit_instruction(
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
                                 Some(break_stmt.span),
@@ -89,7 +89,7 @@ impl<'ctx> Emitter<'ctx> {
                 {
                     let loop_depth = active_loop.scope_depth;
                     for register in self.allocator.scopes_allocated_from(loop_depth) {
-                        if self.function.reference_registers.contains(&register) {
+                        if self.allocator.is_active_ref(register) {
                             self.emit_instruction(
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
                                 Some(continue_stmt.span),
@@ -906,11 +906,8 @@ impl<'ctx> Emitter<'ctx> {
                     if self.allocator.lookup_local(self.get_lexeme(*span))
                         == Some(evaluated_return_register)
             );
-            let is_returning_owned_local = aliases_local
-                && self
-                    .function
-                    .reference_registers
-                    .contains(&evaluated_return_register);
+            let is_returning_owned_local =
+                aliases_local && self.allocator.is_active_ref(evaluated_return_register);
 
             // When `finally` blocks run after evaluating a local return variable, snapshot the
             // value into a dedicated temp (and retain if reference-typed) so `finally` mutations or
@@ -923,10 +920,7 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::Mov, 0, saved_reg, evaluated_return_register, 0),
                     Some(return_stmt.span),
                 );
-                if self
-                    .function
-                    .reference_registers
-                    .contains(&evaluated_return_register)
+                if self.allocator.is_active_ref(evaluated_return_register)
                     || self
                         .query_type(return_value_expression.span())
                         .is_reference_type()
@@ -1040,6 +1034,19 @@ impl<'ctx> Emitter<'ctx> {
 
         if is_ref {
             self.track_reference_register(local_reg);
+            if let Some(init) = &var_decl.initializer
+                && !matches!(
+                    init,
+                    Expression::Literal { .. } | Expression::Identifier { .. }
+                )
+            {
+                // Zero-initialize recycled reference slots before evaluating fallible initializers
+                // so an exception thrown mid-initializer cannot double-free a stale pointer.
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadNull, 0, local_reg, 0),
+                    Some(var_decl.span),
+                );
+            }
         }
 
         if let Some(init) = &var_decl.initializer {
