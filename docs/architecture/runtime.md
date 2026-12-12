@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/`](../../crates/solix-runtime/src/), [`crates/solix-common/src/bytecode/`](../../crates/solix-common/src/bytecode/), [`ffi/c/`](../../ffi/c/), [`ffi/rust/`](../../ffi/rust/) |
-| **Last Verified** | `2026-12-10` |
+| **Last Verified** | `2026-12-12` |
 
 ## Summary
 
@@ -328,6 +328,15 @@ SolixVmContext (#[repr(C)] Host Accessor Table):
 Every native function conforms to `extern "C-unwind"` taking `(vm_context, arguments, argument_count, out_error)` and returning `SolixCValue`. Through `SolixVmContext`, native extensions read and allocate UTF-8 `String`, `char[]`, `int8[]`, and typed `ArrayRef` blocks (`SOLIX_ARRAY_TAG_I8 = 1` through `SOLIX_ARRAY_TAG_REF = 13`), look up class `vtable_id`s via `solix_vm_get_class_vtable_id` (searching the active `CallFrame`'s `binary_id` first before scanning `all_classes`), allocate objects, read/write 32-bit and 64-bit fields unambiguously via both `*_by_index` and `*_by_offset`, sample `get_vm_metric(0..=55)`, and trigger or tune cycle collection (`collect_cycles`, `set_cycle_threshold`).
 
 The [Dynamic Native Library Loader (`SharedLibraryLoader`)](../spec/runtime/ffi/native_loader.md) validates host platform extensions (`.so`, `.dylib`, `.dll`), opens shared libraries via `libloading`, invokes optional `solix_register_natives` registration hooks, and probes mangled C symbol candidates. Every call in `invoke_c_native` executes inside `std::panic::catch_unwind` (`R0015` on panic) and converts non-null `out_error` payloads back into `RuntimeError::NativeFunctionError`. Extension authors target either the single-header [C/C++ FFI SDK (`solix::ffi` / `solix_ffi.h`)](../spec/runtime/ffi/c_sdk.md) (`SOLIX_REGISTER_MODULE`, `SOLIX_EXPORT_NATIVES_BEGIN`, and all 29 `solix_vm_*` inline helpers including `solix_vm_context_from_ptr`, `solix_vm_alloc_string_len`, `solix_vm_read_string_alloc`, and `solix_vm_set_error`) or the [Rust FFI SDK (`solix-ffi`)](../spec/runtime/ffi/rust_sdk.md) (`SolixVmContext::validate`, `invoke_caught`, and `solix_export!`), while plugins receiving `Value::FnPtr` values coordinate re-entrant [Native-to-Solix Host Callbacks](../spec/runtime/ffi/host_callbacks.md) under the same `SolixCValue` ABI. Step-by-step extension workflows are covered in the [Native Rust Guide](../guide/11_native_rust.md) and [Native C Guide](../guide/12_native_c.md).
+
+---
+
+### STW Safepoint Protocol & Detached Thread Lifecycle
+
+Stop-the-world (STW) cycle collection coordinates with running, blocked, and detached guest threads through `ThreadManager`:
+
+- **Dekker-safe blocked transitions:** Blocking transitions (`Thread::join`, `Thread::join_timeout`, `Thread::sleep`, and `Mutex`/`ConditionVariable` waits) enter `Waiting` or `Sleeping` via `VmThreadHandle::enter_blocked_state` and return to `Running` via `VmThreadHandle::resume_from_blocked` using `SeqCst` atomic ordering on `state` and `safepoint_flags` (matching `SeqCst` in `begin_stw_pause`), ensuring no waking thread can bypass an active `BIT_STW_PAUSE` without parking.
+- **Detached running threads:** Dropping a detached `Thread` handle (`Thread::native_destructor_cleanup`) while the worker is still executing sets `handle_dropped = true` and leaves the `VmThreadHandle` registered in `ThreadManager` until `VirtualMachine::finalize_worker_thread` observes termination and cleans up the entry.
 
 ---
 

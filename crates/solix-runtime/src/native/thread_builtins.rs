@@ -426,8 +426,12 @@ fn native_destructor_cleanup(
         {
             let _ = vm.release_reference(addr);
         }
+        vm.thread_manager.remove_thread(target.thread_id);
+    } else {
+        // Detached running thread: keep it in the ThreadManager registry until it terminates
+        // so STW cycle collection and VM shutdown still observe and coordinate with it.
+        target.handle_dropped.store(true, Ordering::Release);
     }
-    vm.thread_manager.remove_thread(target.thread_id);
     Ok(Value::Null)
 }
 
@@ -592,16 +596,9 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
         return Ok(Value::Null);
     }
     let waiter = Arc::clone(&vm.thread_handle);
-    waiter
-        .state
-        .store(ThreadState::Waiting as u8, Ordering::Release);
+    waiter.enter_blocked_state(ThreadState::Waiting);
     let join_res = vm.thread_manager.join_thread(Some(&waiter), &target, None);
-    let _ = waiter.state.compare_exchange(
-        ThreadState::Waiting as u8,
-        ThreadState::Running as u8,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
     match join_res {
         Ok(_) => Ok(Value::Null),
         Err(err) => {
@@ -629,18 +626,11 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
         return Ok(Value::Bool(true));
     }
     let waiter = Arc::clone(&vm.thread_handle);
-    waiter
-        .state
-        .store(ThreadState::Waiting as u8, Ordering::Release);
+    waiter.enter_blocked_state(ThreadState::Waiting);
     let join_res = vm
         .thread_manager
         .join_thread(Some(&waiter), &target, Some(timeout_ms.max(0)));
-    let _ = waiter.state.compare_exchange(
-        ThreadState::Waiting as u8,
-        ThreadState::Running as u8,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
     join_res.map(Value::Bool)
 }
 
@@ -941,18 +931,13 @@ fn sleep_duration_interruptible(
     let _ = handle.state.compare_exchange(
         ThreadState::Running as u8,
         ThreadState::Sleeping as u8,
-        Ordering::AcqRel,
-        Ordering::Acquire,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
     );
     let start = Instant::now();
     loop {
         if let Err(err) = check_current_safepoint_for_blocking(vm, &handle, "sleep") {
-            let _ = handle.state.compare_exchange(
-                ThreadState::Sleeping as u8,
-                ThreadState::Running as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            handle.resume_from_blocked(&vm.thread_manager, ThreadState::Sleeping);
             return Err(err);
         }
         let elapsed = start.elapsed();
@@ -962,15 +947,7 @@ fn sleep_duration_interruptible(
         let slice = (total_duration - elapsed).min(Duration::from_millis(50));
         handle.wait_park_timeout(slice);
     }
-    let _ = handle.state.compare_exchange(
-        ThreadState::Sleeping as u8,
-        ThreadState::Running as u8,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
-    if (handle.safepoint_flags.load(Ordering::Acquire) & crate::vm::thread::BIT_STW_PAUSE) != 0 {
-        vm.thread_manager.wait_if_stw_paused_for(Some(&handle));
-    }
+    handle.resume_from_blocked(&vm.thread_manager, ThreadState::Sleeping);
     Ok(Value::Null)
 }
 
@@ -1148,6 +1125,31 @@ mod tests {
 
         native_destructor_cleanup(&mut vm, &args).expect("destructor cleanup");
 
+        assert!(vm.thread_manager.get_thread(handle.thread_id).is_some());
+    }
+
+    #[test]
+    fn detached_running_thread_destructor_keeps_registry_until_exit() {
+        let context =
+            crate::context::RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let handle = vm
+            .thread_manager
+            .create_thread("detached-running".to_string());
+        vm.thread_manager
+            .mark_thread_starting(&handle)
+            .expect("start state");
+        handle.detached.store(true, Ordering::Release);
+
+        let args = [
+            Value::I64(handle.thread_id as i64),
+            Value::Bool(true),
+            Value::I64(-1),
+            Value::I64(-1),
+        ];
+        native_destructor_cleanup(&mut vm, &args).expect("destructor cleanup");
+
+        assert!(handle.handle_dropped.load(Ordering::Acquire));
         assert!(vm.thread_manager.get_thread(handle.thread_id).is_some());
     }
 

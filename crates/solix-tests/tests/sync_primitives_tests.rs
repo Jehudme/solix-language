@@ -693,3 +693,63 @@ public class Main {
         ],
     );
 }
+
+#[test]
+fn test_stw_cycle_collection_with_concurrent_sleep_join_and_detached_threads() {
+    let source = r#"
+public class CycleNode {
+    public CycleNode next;
+    public int32 id;
+    public CycleNode(int32 id) {
+        this.id = id;
+    }
+}
+
+public class Main {
+    public static native void println(string text);
+    public static Atomic<int32> detached_done = new Atomic<int32>(0);
+    public static Mutex<int32> mtx = new Mutex<int32>(0);
+    public static ConditionVariable cv = new ConditionVariable();
+
+    public static void detached_worker() {
+        for (int32 i = 0; i < 15; i = i + 1) {
+            CycleNode a = new CycleNode(i);
+            CycleNode b = new CycleNode(i + 1);
+            a.next = b;
+            b.next = a;
+            Thread::sleep(1L);
+        }
+        Main::detached_done.fetch_add(1);
+    }
+
+    public static void waiter_worker() {
+        WriteLock<int32> guard = Main::mtx.write_lock();
+        Main::cv.wait_for(guard, 2L);
+        guard.unlock();
+    }
+
+    public static int32 main() {
+        for (int32 d = 0; d < 2; d = d + 1) {
+            Thread dt = new Thread(Main::detached_worker);
+            dt.detach();
+            dt.start();
+        }
+        for (int32 w = 0; w < 3; w = w + 1) {
+            Thread wt = new Thread(Main::waiter_worker);
+            wt.start();
+            CycleNode x = new CycleNode(w);
+            CycleNode y = new CycleNode(w + 10);
+            x.next = y;
+            y.next = x;
+            wt.join();
+        }
+        while (Main::detached_done.load() < 2) {
+            Thread::sleep(2L);
+        }
+        Main::println("stw_ok:true");
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["stw_ok:true"]);
+}

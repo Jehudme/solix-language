@@ -902,6 +902,33 @@ impl VirtualMachine {
         self.heap.flush_thread_local_state();
         self.thread_manager
             .mark_thread_finished(&self.thread_handle);
+        if self.thread_handle.handle_dropped.load(Ordering::Acquire) {
+            let exc = self
+                .thread_handle
+                .uncaught_exception
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(record) = exc
+                && let Value::Ref(addr) = record.exception_value
+                && addr > 0
+            {
+                let _ = self.release_reference(addr);
+            }
+            let handler = self
+                .thread_handle
+                .uncaught_handler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(Value::Ref(addr)) = handler
+                && addr > 0
+            {
+                let _ = self.release_reference(addr);
+            }
+            self.thread_manager
+                .remove_thread(self.thread_handle.thread_id);
+        }
     }
 
     /// Waits for non-daemon threads (or stops all threads if halting/errored), stops remaining

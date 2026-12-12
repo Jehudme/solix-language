@@ -124,6 +124,7 @@ pub struct VmThreadHandle {
     pub abort_deadline_ns: AtomicU64,
     pub is_daemon: AtomicBool,
     pub detached: AtomicBool,
+    pub handle_dropped: AtomicBool,
     pub in_native_call: AtomicBool,
     pub stw_parked: AtomicBool,
     pub priority: AtomicU8,
@@ -164,6 +165,7 @@ impl VmThreadHandle {
             abort_deadline_ns: AtomicU64::new(0),
             is_daemon: AtomicBool::new(false),
             detached: AtomicBool::new(false),
+            handle_dropped: AtomicBool::new(false),
             in_native_call: AtomicBool::new(false),
             stw_parked: AtomicBool::new(false),
             priority: AtomicU8::new(ThreadPriority::Normal as u8),
@@ -251,6 +253,27 @@ impl VmThreadHandle {
     #[must_use]
     pub fn get_state(&self) -> ThreadState {
         ThreadState::from_u8(self.state.load(Ordering::Acquire))
+    }
+
+    /// Transitions `self` into a blocked state (`Waiting` or `Sleeping`) using `SeqCst`
+    /// ordering so STW `begin_stw_pause` cannot miss a concurrent unblock via StoreLoad reordering.
+    pub fn enter_blocked_state(&self, blocked_state: ThreadState) {
+        self.state.store(blocked_state as u8, Ordering::SeqCst);
+    }
+
+    /// Transitions `self` from `expected_blocked_state` back to `Running` using `SeqCst`
+    /// ordering to prevent Dekker StoreLoad reordering with `begin_stw_pause`, and parks
+    /// immediately if `BIT_STW_PAUSE` is active.
+    pub fn resume_from_blocked(&self, tm: &ThreadManager, expected_blocked_state: ThreadState) {
+        let _ = self.state.compare_exchange(
+            expected_blocked_state as u8,
+            ThreadState::Running as u8,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        if (self.safepoint_flags.load(Ordering::SeqCst) & BIT_STW_PAUSE) != 0 {
+            tm.wait_if_stw_paused_for(Some(self));
+        }
     }
 
     /// Returns `true` if the thread has started and not yet terminated.
@@ -1159,18 +1182,18 @@ impl ThreadManager {
             if handle.thread_id != collector_thread_id && handle.is_alive() {
                 handle
                     .safepoint_flags
-                    .fetch_or(BIT_STW_PAUSE, Ordering::Release);
+                    .fetch_or(BIT_STW_PAUSE, Ordering::SeqCst);
             }
         }
         let any_unparked = || {
             handles.iter().any(|handle| {
+                let state = ThreadState::from_u8(handle.state.load(Ordering::SeqCst));
                 handle.thread_id != collector_thread_id
-                    && handle.is_alive()
-                    && !matches!(
-                        handle.get_state(),
-                        ThreadState::Sleeping | ThreadState::Waiting
+                    && matches!(
+                        state,
+                        ThreadState::Running | ThreadState::Stopping | ThreadState::Aborting
                     )
-                    && !handle.stw_parked.load(Ordering::Acquire)
+                    && !handle.stw_parked.load(Ordering::SeqCst)
             })
         };
         if any_unparked() {

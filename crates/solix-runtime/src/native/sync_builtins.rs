@@ -653,21 +653,11 @@ fn get_or_create_mutex_queue(vm: &VirtualMachine, mutex_addr: u32) -> Result<u64
 }
 
 fn set_thread_waiting_state(vm: &VirtualMachine, waiting: bool) {
-    let target_state = if waiting {
-        ThreadState::Waiting as u8
+    if waiting {
+        vm.thread_handle.enter_blocked_state(ThreadState::Waiting);
     } else {
-        ThreadState::Running as u8
-    };
-    vm.thread_handle
-        .state
-        .store(target_state, Ordering::Release);
-    if !waiting
-        && (vm.thread_handle.safepoint_flags.load(Ordering::Acquire)
-            & crate::vm::thread::BIT_STW_PAUSE)
-            != 0
-    {
-        vm.thread_manager
-            .wait_if_stw_paused_for(Some(&vm.thread_handle));
+        vm.thread_handle
+            .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
     }
 }
 
