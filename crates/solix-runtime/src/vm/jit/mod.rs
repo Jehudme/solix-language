@@ -2402,4 +2402,100 @@ mod tests {
         assert!(res.is_ok(), "must not trap NullReferenceAccess on i64 arg0");
         assert_eq!(vm.last_return_value, Value::I32(1));
     }
+
+    #[test]
+    fn jit_monomorphic_call_site_with_signature_mismatch_falls_back_safely() {
+        // func 0: allocates Obj (vtable 0), calls CallVirtualDirect slot 0 with (r0, i32(5))
+        // expecting i32 return, while MonomorphicCallSite points to func 1 which takes (Ref, F64)
+        // and returns F64. Without signature validation on mono_clif, JIT would emit a direct
+        // call passing raw I32(5) as F64 and reading F64 bits as I32.
+        let mut main_fn = CompiledFunction::new("main", 0, 0, 4);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16));
+        main_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 5));
+        main_fn.instructions.push(Instruction::format_call(
+            OpCode::CallVirtualDirect,
+            2,
+            0,
+            0,
+            2,
+        ));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::AddI32Imm, 0, 2, 2, 1));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0));
+
+        // func 1: (Ref, F64) -> F64 (incompatible with (Ref, I32) -> I32)
+        let mut target_fn = CompiledFunction::new("Obj::foo", 0, 2, 2);
+        target_fn.parameter_types = vec![
+            Type::Class {
+                symbol_name: "Obj".to_string(),
+                type_arguments: Vec::new(),
+            },
+            Type::Primitive(PrimitiveKind::Float64),
+        ];
+        target_fn.return_type = Type::Primitive(PrimitiveKind::Float64);
+        target_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadF64, 0, 1, 0));
+        target_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+
+        let mut cls = solix_common::bytecode::CompiledClass::new("Obj", 0, None, 16);
+        cls.vtable.push(1);
+
+        let mut binary = BinaryProgram::new();
+        binary
+            .constant_pool
+            .values
+            .push(solix_common::bytecode::ConstantPoolValue::Float64(
+                42.5_f64.to_bits(),
+            ));
+        binary.classes.push(cls);
+        binary.functions.push(main_fn);
+        binary.functions.push(target_fn);
+
+        let ctx = crate::RuntimeContext::new(
+            crate::RuntimeOptions::new()
+                .with_binary(binary)
+                .with_jit_mode(crate::options::JitMode::Eager),
+        )
+        .expect("create runtime context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        // Populate a monomorphic cache at func 0 PC 2 pointing to func 1 (with mismatched sig).
+        if vm.monomorphic_call_caches.is_empty() {
+            vm.monomorphic_call_caches.resize_with(2, Vec::new);
+        }
+        if vm.monomorphic_call_caches[0].len() <= 2 {
+            vm.monomorphic_call_caches[0].resize(3, None);
+        }
+        vm.monomorphic_call_caches[0][2] = Some(crate::vm::engine::MonomorphicCallSite {
+            expected_vtable_id: 0,
+            original_slot: 0,
+            target_func_id: 1,
+        });
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        // Slow path detects TypeMismatch when converting I32(5) to F64 (or mismatches cleanly)
+        // rather than silently reinterpreting F64 bit patterns as I32.
+        assert!(
+            res.is_err(),
+            "expected TypeMismatch trap, got Ok with return value: {:?}",
+            vm.last_return_value
+        );
+        vm.verify_clean_memory()
+            .expect("clean memory after safe fallback");
+    }
 }

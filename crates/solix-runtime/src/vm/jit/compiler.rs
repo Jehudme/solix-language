@@ -2425,6 +2425,28 @@ fn infer_next_consumer_type(
     None
 }
 
+fn is_direct_jit_sig_compatible(
+    target_sig: &JitFuncSig,
+    arg_count: usize,
+    inst_ty: InstTypeInfo,
+    is_tail_call: bool,
+) -> bool {
+    target_sig.param_types.len() == arg_count
+        && target_sig
+            .param_types
+            .iter()
+            .enumerate()
+            .all(|(idx, param_ty_opt)| {
+                param_ty_opt.is_none_or(|param_ty| {
+                    inst_ty.call_args[idx].unwrap_or(RegType::I32) == param_ty
+                })
+            })
+        && (is_tail_call
+            || inst_ty.dst_ty.is_none()
+            || target_sig.return_type.is_none()
+            || target_sig.return_type == inst_ty.dst_ty)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn translate_function(
     compiled_fn: &CompiledFunction,
@@ -4769,18 +4791,12 @@ fn translate_function(
                         || target_slot.state == JitCompileState::Compiled
                         || engine.pending_finalization.contains(&(target_id as usize)))
                     && target_slot.sig.as_ref().is_some_and(|target_sig| {
-                        target_sig.param_types.len() == arg_count
-                            && target_sig.param_types.iter().enumerate().all(
-                                |(idx, param_ty_opt)| {
-                                    param_ty_opt.is_none_or(|param_ty| {
-                                        inst_ty.call_args[idx].unwrap_or(RegType::I32) == param_ty
-                                    })
-                                },
-                            )
-                            && (opcode == OpCode::TailCallDirect
-                                || inst_ty.dst_ty.is_none()
-                                || target_sig.return_type.is_none()
-                                || target_sig.return_type == inst_ty.dst_ty)
+                        is_direct_jit_sig_compatible(
+                            target_sig,
+                            arg_count,
+                            inst_ty,
+                            opcode == OpCode::TailCallDirect,
+                        )
                     })
                 {
                     let target_ref = if target_clif_id == self_clif_id {
@@ -4929,11 +4945,20 @@ fn translate_function(
                 let effective_target =
                     mono_site.map_or(raw_target, |site| u32::from(site.original_slot) | 0x8000);
                 let mono_clif = mono_site.and_then(|site| {
-                    engine
-                        .slots
-                        .get(site.target_func_id as usize)
-                        .and_then(|slot| slot.clif_id)
-                        .map(|clif_id| (site.expected_vtable_id, clif_id))
+                    let target_idx = site.target_func_id as usize;
+                    let slot = engine.slots.get(target_idx)?;
+                    let clif_id = slot.clif_id?;
+                    if clif_id != self_clif_id
+                        && slot.state != JitCompileState::Compiled
+                        && !engine.pending_finalization.contains(&target_idx)
+                    {
+                        return None;
+                    }
+                    let target_sig = slot.sig.as_ref()?;
+                    if !is_direct_jit_sig_compatible(target_sig, arg_count, inst_ty, false) {
+                        return None;
+                    }
+                    Some((site.expected_vtable_id, clif_id))
                 });
                 let mono_target_ref = mono_clif.map(|(expected_vt, target_clif_id)| {
                     let func_ref = if target_clif_id == self_clif_id {
