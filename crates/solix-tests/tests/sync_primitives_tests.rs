@@ -617,3 +617,79 @@ public class Main {
 "#;
     assert_parity_modes(source, 0, &["stw_and_mixed:true"]);
 }
+
+#[test]
+fn test_condvar_wait_keeps_writelock_state_consistent_on_abort_and_poison() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+
+    public static Mutex<int32> wait_mtx = new Mutex<int32>(0);
+    public static ConditionVariable wait_cv = new ConditionVariable();
+    public static Atomic<bool> waiter_parked = new Atomic<bool>(false);
+    public static Atomic<bool> interrupt_caught = new Atomic<bool>(false);
+    public static Atomic<bool> lock_still_held_after_interrupt = new Atomic<bool>(false);
+
+    public static void waiter_abort_worker() {
+        WriteLock<int32> guard = Main::wait_mtx.write_lock();
+        Main::waiter_parked.store(true);
+        while (guard.get() == 0) {
+            Main::wait_cv.wait(guard);
+        }
+        guard.unlock();
+    }
+
+    public static void waiter_interrupt_worker() {
+        WriteLock<int32> guard = Main::wait_mtx.write_lock();
+        Main::waiter_parked.store(true);
+        try {
+            Main::wait_cv.wait(guard);
+        } catch (ThreadInterruptedException ex) {
+            Main::interrupt_caught.store(true);
+            Main::lock_still_held_after_interrupt.store(guard.is_locked());
+        }
+        if (guard.is_locked()) {
+            guard.unlock();
+        }
+    }
+
+    public static int32 main() {
+        // Case 1: Worker blocked in cv.wait(guard) is aborted via stop().
+        // ~WriteLock() must NOT throw LockStateException during unwind.
+        Thread abort_thread = new Thread(Main::waiter_abort_worker);
+        abort_thread.start();
+        while (!Main::waiter_parked.load()) {
+            Thread::sleep(1L);
+        }
+        Thread::sleep(10L);
+        abort_thread.stop(10L);
+        Main::println("abort_poisoned:" + Main::wait_mtx.is_poisoned());
+
+        // Case 2: Worker blocked in cv.wait(guard) is interrupted while mutex stays valid;
+        // WriteLock must be re-acquired so guard.is_locked() == true.
+        Main::waiter_parked.store(false);
+        Thread int_thread = new Thread(Main::waiter_interrupt_worker);
+        int_thread.start();
+        while (!Main::waiter_parked.load()) {
+            Thread::sleep(1L);
+        }
+        Thread::sleep(10L);
+        int_thread.request_stop();
+        int_thread.join();
+
+        Main::println("interrupt_caught:" + Main::interrupt_caught.load());
+        Main::println("locked_after_interrupt:" + Main::lock_still_held_after_interrupt.load());
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(
+        source,
+        0,
+        &[
+            "abort_poisoned:false",
+            "interrupt_caught:true",
+            "locked_after_interrupt:true",
+        ],
+    );
+}

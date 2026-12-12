@@ -6,11 +6,14 @@
 | **Architecture** | `solixlib` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`libraries/solixlib/src/sync/`](../../../libraries/solixlib/src/sync/) |
-| **Last Verified** | `2026-12-08` |
+| **Last Verified** | `2026-12-12` |
 
 ## Summary
 
 The `solix.sync` namespace provides high-level, thread-safe concurrency utilities implemented in pure Solix atop `solix.core` primitives (`Thread`, `Atomic<T>`, `Mutex<T>` with `ReadLock<T>`/`WriteLock<T>`, and `ConditionVariable`). Every type is safe against spurious wakeups, integrates with cooperative Stage 1 thread interruption (`ThreadInterruptedException`), and maintains ARC memory safety across worker threads.
+
+> [!NOTE]
+> `ConditionVariable::wait` and `ConditionVariable::wait_for` keep `WriteLock.is_locked()` synchronized with actual mutex ownership: `WriteLock` is marked unlocked while parked and re-marked locked only when re-acquisition succeeds, so unwinding after `ThreadAbortError` or `LockPoisonedException` never triggers a secondary `LockStateException`.
 
 ## Concurrency Primitives (`libraries/solixlib/src/sync/`)
 

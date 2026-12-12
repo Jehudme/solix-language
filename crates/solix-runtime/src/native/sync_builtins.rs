@@ -21,6 +21,7 @@ const MUTEX_QUEUE_OFFSET: usize = 24;
 const MUTEX_VALUE_OFFSET: usize = 32;
 
 const GUARD_MUTEX_OFFSET: usize = 8;
+const GUARD_LOCKED_OFFSET: usize = 16;
 
 const WRITER_BIT: u32 = 0x8000_0000;
 const WAITER_BIT: u32 = 0x4000_0000;
@@ -1161,6 +1162,9 @@ fn condvar_wait_impl(
     let start_epoch = manager.current_broadcast_epoch(&queue);
     let _waiter_registration = manager.register_waiter(Arc::clone(&queue));
     release_write_lock_impl(vm, mutex_addr, false)?;
+    vm.heap
+        .buffer
+        .write_at(guard_addr as usize + GUARD_LOCKED_OFFSET, &[0])?;
 
     let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.max(0) as u64));
     let mut signaled = false;
@@ -1195,11 +1199,27 @@ fn condvar_wait_impl(
     set_thread_waiting_state(vm, false);
 
     // Always re-acquire the WriteLock before returning (even if interrupted/timed out),
-    // unless the thread is already in a Stage 2 forced abort.
-    if !vm.pending_abort
-        && let Err(reacquire_err) = acquire_write_lock_impl(vm, mutex_addr, None)
-    {
-        return Err(wait_err.unwrap_or(reacquire_err));
+    // unless the thread is already in a Stage 2 forced abort. Keep `WriteLock.locked`
+    // synchronized with actual ownership so `~WriteLock()` never unlocks an unowned mutex.
+    if !vm.pending_abort {
+        match acquire_write_lock_impl(vm, mutex_addr, None) {
+            Ok(_) => {
+                vm.heap
+                    .buffer
+                    .write_at(guard_addr as usize + GUARD_LOCKED_OFFSET, &[1])?;
+            }
+            Err(reacquire_err) => {
+                if matches!(
+                    reacquire_err,
+                    RuntimeError::ThreadAborted { .. }
+                        | RuntimeError::LockPoisoned { .. }
+                        | RuntimeError::ThreadDeadlock { .. }
+                ) {
+                    return Err(reacquire_err);
+                }
+                return Err(wait_err.unwrap_or(reacquire_err));
+            }
+        }
     }
 
     if let Some(err) = wait_err {

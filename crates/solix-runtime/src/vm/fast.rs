@@ -3660,10 +3660,12 @@ impl VirtualMachine {
             .or_else(|| find_class("RuntimeException"))
             .or_else(|| find_class("Exception"))
         else {
+            self.unwind_all_frames_for_abort(target_depth);
             return Err(trap);
         };
 
         if !self.has_matching_exception_handler(exc_vtable_id, target_depth) {
+            self.unwind_all_frames_for_abort(target_depth);
             return Err(trap);
         }
 
@@ -4154,6 +4156,7 @@ impl VirtualMachine {
                 .is_some_and(|func| !func.exception_handlers.is_empty())
         });
         if !has_handler {
+            self.unwind_all_frames_for_abort(target_depth);
             return Err(trap);
         }
         let exc_class = if reason.starts_with("[E0332]") || reason.contains("JsonException") {
@@ -4819,6 +4822,12 @@ impl VirtualMachine {
             self.thread_manager
                 .wait_if_stw_paused_for(Some(&self.thread_handle));
             flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
+        }
+
+        // Allow active RAII destructors (e.g. `~WriteLock`, `~ReadLock`) to complete
+        // lock/resource cleanup without being aborted mid-destructor by stop/abort flags.
+        if !self.active_destructors.is_empty() {
+            return Ok(());
         }
 
         let global_stage = self
