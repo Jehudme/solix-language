@@ -2550,6 +2550,7 @@ fn translate_function(
             vars.slots[reg_idx][code] = Some(var);
         }
     }
+    let unwind_blk = builder.create_block();
     let rt_safepoint_poll_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
@@ -2700,8 +2701,7 @@ fn translate_function(
                     .ins()
                     .brif(trapped, abort_blk, &[], $target_blk, &[]);
                 builder.switch_to_block(abort_blk);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                builder.ins().jump(unwind_blk, &[]);
             } else {
                 builder.ins().jump($target_blk, &[]);
             }
@@ -2728,7 +2728,7 @@ fn translate_function(
     } else {
         Some(builder.ins().load(ptr_ty, MemFlagsData::new(), ctx_ptr, 0))
     };
-    let mut opt_state = BlockOptState::new(hoisted_heap_base);
+    let mut opt_state = BlockOptState::new(hoisted_heap_base, unwind_blk);
 
     for (pc, inst) in compiled_fn.instructions.iter().enumerate() {
         if pc > 0
@@ -2866,8 +2866,7 @@ fn translate_function(
 
                 builder.switch_to_block(trap_blk);
                 builder.ins().call(rt_trap_div_zero_ref, &[ctx_ptr]);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(non_zero_blk);
                 let is_min = builder
@@ -2931,8 +2930,7 @@ fn translate_function(
                 builder.ins().brif(is_neg, trap_blk, &[], ok_blk, &[]);
                 builder.switch_to_block(trap_blk);
                 builder.ins().call(rt_trap_neg_shift_ref, &[ctx_ptr]);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(ok_blk);
                 let shift_mask = if lhs_ty == RegType::I64 { 63 } else { 31 };
@@ -2989,8 +2987,7 @@ fn translate_function(
                 let divisor = inst.src2() as i16 as i32;
                 if divisor == 0 {
                     builder.ins().call(rt_trap_div_zero_ref, &[ctx_ptr]);
-                    let zero_ret = builder.ins().iconst(types::I64, 0);
-                    builder.ins().return_(&[zero_ret]);
+                    builder.ins().jump(unwind_blk, &[]);
                     block_terminated = true;
                 } else if divisor == 1 || divisor == -1 {
                     let zero = builder.ins().iconst(types::I32, 0);
@@ -3065,8 +3062,7 @@ fn translate_function(
 
                 builder.switch_to_block(trap_blk);
                 builder.ins().call(rt_trap_div_zero_ref, &[ctx_ptr]);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(non_zero_blk);
                 let is_min = builder.ins().icmp_imm_s(IntCC::Equal, lhs, i64::MIN);
@@ -3109,8 +3105,7 @@ fn translate_function(
 
                 builder.switch_to_block(trap_blk);
                 builder.ins().call(rt_trap_div_zero_ref, &[ctx_ptr]);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(div_blk);
                 let res = if matches!(opcode, OpCode::DivU32 | OpCode::DivU64) {
@@ -3619,7 +3614,7 @@ fn translate_function(
                     .ins()
                     .call(rt_alloc_obj_ref, &[ctx_ptr, vtable, size, is_pod]);
                 let slow_addr = builder.inst_results(call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 builder.ins().jump(merge_blk, &[BlockArg::Value(slow_addr)]);
 
                 builder.switch_to_block(merge_blk);
@@ -3750,7 +3745,7 @@ fn translate_function(
                     &[ctx_ptr, raw_len, elem_sz_val, type_tag_val, vtable_val],
                 );
                 let slow_addr = builder.inst_results(call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 builder.ins().jump(merge_blk, &[BlockArg::Value(slow_addr)]);
 
                 builder.switch_to_block(merge_blk);
@@ -3782,6 +3777,7 @@ fn translate_function(
                     obj_ext,
                     i64::from(field_off) + field_width,
                     rt_trap_null_ref,
+                    unwind_blk,
                 );
                 let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let ptr = builder.ins().iadd(heap_base, obj_ext);
@@ -3814,6 +3810,7 @@ fn translate_function(
                     obj_ext,
                     i64::from(field_off) + field_width,
                     rt_trap_null_ref,
+                    unwind_blk,
                 );
                 let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let ptr = builder.ins().iadd(heap_base, obj_ext);
@@ -3847,6 +3844,7 @@ fn translate_function(
                     obj_ext,
                     i64::from(field_off) + field_width,
                     rt_trap_null_ref,
+                    unwind_blk,
                 );
                 let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                 let ptr = builder.ins().iadd(heap_base, obj_ext);
@@ -3966,7 +3964,7 @@ fn translate_function(
                     builder
                         .ins()
                         .call(rt_set_field_ref_fn, &[ctx_ptr, obj, off_val, val, move_val]);
-                    emit_trap_return_check(&mut builder, ctx_ptr);
+                    emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                     opt_state.invalidate_heap();
                 } else {
                     let obj_ext = builder.ins().uextend(ptr_ty, obj);
@@ -3985,6 +3983,7 @@ fn translate_function(
                         obj_ext,
                         i64::from(field_off) + field_width,
                         rt_trap_null_ref,
+                        unwind_blk,
                     );
                     let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                     let ptr = builder.ins().iadd(heap_base, obj_ext);
@@ -4261,8 +4260,7 @@ fn translate_function(
                 builder
                     .ins()
                     .call(rt_trap_oob_ref, &[ctx_ptr, idx_i64_oob, len_i64_oob]);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(slow_blk);
                 let idx_i64_slow = builder.ins().sextend(types::I64, idx_i32);
@@ -4274,7 +4272,7 @@ fn translate_function(
                     &[ctx_ptr, arr, idx_i64_slow, ty_code_val],
                 );
                 let raw_word = builder.inst_results(call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 let typed = decode_raw_word(&mut builder, raw_word, dst_ty);
                 builder.ins().jump(merge_blk, &[BlockArg::Value(typed)]);
 
@@ -4311,7 +4309,7 @@ fn translate_function(
                         rt_set_array_slow_ref,
                         &[ctx_ptr, arr, idx_i64, raw_val, ty_code_val, move_val],
                     );
-                    emit_trap_return_check(&mut builder, ctx_ptr);
+                    emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                     opt_state.invalidate_heap();
                 } else {
                     let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
@@ -4434,8 +4432,7 @@ fn translate_function(
                     builder
                         .ins()
                         .call(rt_trap_oob_ref, &[ctx_ptr, idx_i64_oob, len_i64_oob]);
-                    let zero_ret = builder.ins().iconst(types::I64, 0);
-                    builder.ins().return_(&[zero_ret]);
+                    builder.ins().jump(unwind_blk, &[]);
 
                     builder.switch_to_block(slow_blk);
                     let idx_i64_slow = builder.ins().sextend(types::I64, idx_i32);
@@ -4452,7 +4449,7 @@ fn translate_function(
                         rt_set_array_slow_ref,
                         &[ctx_ptr, arr, idx_i64_slow, raw_val, ty_code_val, move_val],
                     );
-                    emit_trap_return_check(&mut builder, ctx_ptr);
+                    emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                     builder.ins().jump(done_blk, &[]);
 
                     builder.switch_to_block(done_blk);
@@ -4507,8 +4504,7 @@ fn translate_function(
                 builder
                     .ins()
                     .call(rt_trap_oob_ref, &[ctx_ptr, idx_i64_oob, len_i64_oob]);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(ok_blk);
                 let idx_ext = builder.ins().uextend(ptr_ty, idx_i32);
@@ -4529,7 +4525,7 @@ fn translate_function(
                     &[ctx_ptr, arr, idx_i64_slow, ty_code_val],
                 );
                 let slow_raw = builder.inst_results(slow_call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 let slow_i32 = builder.ins().ireduce(types::I32, slow_raw);
                 builder.ins().jump(merge_blk, &[BlockArg::Value(slow_i32)]);
 
@@ -4611,7 +4607,7 @@ fn translate_function(
 
                 builder.switch_to_block(slow_blk);
                 builder.ins().call(rt_inc_ref, &[ctx_ptr, addr]);
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 builder.ins().jump(done_blk, &[]);
 
                 builder.switch_to_block(done_blk);
@@ -4682,8 +4678,20 @@ fn translate_function(
 
                 builder.switch_to_block(slow_blk);
                 builder.ins().call(rt_dec_ref, &[ctx_ptr, addr]);
-                emit_trap_return_check(&mut builder, ctx_ptr);
-                builder.ins().jump(done_blk, &[]);
+                let dec_trap_off =
+                    std::mem::offset_of!(crate::vm::jit::JitContext, has_trap) as i32;
+                let dec_has_trap =
+                    builder
+                        .ins()
+                        .load(types::I8, MemFlagsData::new(), ctx_ptr, dec_trap_off);
+                let dec_trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, dec_has_trap, 0);
+                let dec_trap_blk = builder.create_block();
+                builder
+                    .ins()
+                    .brif(dec_trapped, dec_trap_blk, &[], done_blk, &[]);
+                builder.switch_to_block(dec_trap_blk);
+                vars.clear_ref_if_present(&mut builder, inst.dst());
+                builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(done_blk);
                 opt_state.invalidate_heap();
@@ -4751,7 +4759,7 @@ fn translate_function(
                         }
                         let call = builder.ins().call(self_func_ref, &call_args);
                         let ret_raw = builder.inst_results(call)[0];
-                        emit_trap_return_check(&mut builder, ctx_ptr);
+                        emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                         builder.ins().return_(&[ret_raw]);
                         block_terminated = true;
                     }
@@ -4792,7 +4800,7 @@ fn translate_function(
                     }
                     let call = builder.ins().call(target_ref, &call_args);
                     let ret_raw = builder.inst_results(call)[0];
-                    emit_trap_return_check(&mut builder, ctx_ptr);
+                    emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                     if opcode == OpCode::TailCallDirect {
                         builder.ins().return_(&[ret_raw]);
                         block_terminated = true;
@@ -4820,6 +4828,7 @@ fn translate_function(
                         opcode == OpCode::TailCallDirect,
                         &vars,
                         inst_ty,
+                        unwind_blk,
                     );
                     if opcode == OpCode::TailCallDirect {
                         block_terminated = true;
@@ -4847,6 +4856,7 @@ fn translate_function(
                     false,
                     &vars,
                     inst_ty,
+                    unwind_blk,
                 );
             }
             OpCode::CallSymbol => {
@@ -4903,6 +4913,7 @@ fn translate_function(
                         false,
                         &vars,
                         inst_ty,
+                        unwind_blk,
                     );
                 }
             }
@@ -4986,7 +4997,7 @@ fn translate_function(
                     .ins()
                     .call(rt_get_static_slot_ref, &[ctx_ptr, slot, ty_val]);
                 let raw = builder.inst_results(call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 if let Some(dst_ty) = inst_ty.dst_ty {
                     let typed = decode_raw_word(&mut builder, raw, dst_ty);
                     vars.def(&mut builder, inst.dst(), dst_ty, typed);
@@ -5005,7 +5016,7 @@ fn translate_function(
                     &[ctx_ptr, bin_val, pool_idx, ty_val],
                 );
                 let raw = builder.inst_results(call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 if let Some(dst_ty) = inst_ty.dst_ty {
                     let typed = decode_raw_word(&mut builder, raw, dst_ty);
                     vars.def(&mut builder, inst.dst(), dst_ty, typed);
@@ -5049,7 +5060,7 @@ fn translate_function(
                     &[ctx_ptr, lambda_val, caps_addr, cnt_val, mask_val],
                 );
                 let closure_addr = builder.inst_results(call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr);
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 vars.def(&mut builder, call_dst as u16, RegType::Ref, closure_addr);
                 opt_state.invalidate_heap();
                 opt_state.clear_non_null(call_dst as u16);
@@ -5083,6 +5094,7 @@ fn translate_function(
                     false,
                     &vars,
                     inst_ty,
+                    unwind_blk,
                 );
                 opt_state.invalidate_heap();
                 opt_state.clear_non_null(call_dst as u16);
@@ -5102,8 +5114,10 @@ fn translate_function(
                 builder
                     .ins()
                     .call(rt_throw_ref, &[ctx_ptr, exc_raw, ty_code, borrowed_val]);
-                let zero_ret = builder.ins().iconst(types::I64, 0);
-                builder.ins().return_(&[zero_ret]);
+                if !is_borrowed && exc_ty == RegType::Ref {
+                    vars.clear_ref_if_present(&mut builder, inst.dst());
+                }
+                builder.ins().jump(unwind_blk, &[]);
                 block_terminated = true;
             }
             OpCode::Return => {
@@ -5141,6 +5155,28 @@ fn translate_function(
         builder.ins().return_(&[zero_ret]);
     }
 
+    builder.switch_to_block(unwind_blk);
+    for &reg in &compiled_fn.reference_registers {
+        if reg < compiled_fn.param_count {
+            continue;
+        }
+        if let Some(ref_var) = vars.get_opt(reg, RegType::Ref) {
+            let addr = builder.use_var(ref_var);
+            let is_non_null = builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, addr, 0);
+            let dec_blk = builder.create_block();
+            let next_reg_blk = builder.create_block();
+            builder
+                .ins()
+                .brif(is_non_null, dec_blk, &[], next_reg_blk, &[]);
+            builder.switch_to_block(dec_blk);
+            builder.ins().call(rt_dec_ref, &[ctx_ptr, addr]);
+            builder.ins().jump(next_reg_blk, &[]);
+            builder.switch_to_block(next_reg_blk);
+        }
+    }
+    let unwind_zero_ret = builder.ins().iconst(types::I64, 0);
+    builder.ins().return_(&[unwind_zero_ret]);
+
     builder.seal_all_blocks();
     builder.finalize(target_config);
     Ok(())
@@ -5166,14 +5202,16 @@ struct BlockOptState {
     hoisted_heap_base: Option<ClifVal>,
     block_heap_base: Option<ClifVal>,
     non_null_mask: u128,
+    unwind_blk: Block,
 }
 
 impl BlockOptState {
-    fn new(hoisted_heap_base: Option<ClifVal>) -> Self {
+    fn new(hoisted_heap_base: Option<ClifVal>, unwind_blk: Block) -> Self {
         Self {
             hoisted_heap_base,
             block_heap_base: hoisted_heap_base,
             non_null_mask: 0,
+            unwind_blk,
         }
     }
 
@@ -5218,7 +5256,7 @@ impl BlockOptState {
         if self.is_non_null(reg) {
             return;
         }
-        emit_null_check(builder, ctx_ptr, obj, rt_trap_null_ref);
+        emit_null_check(builder, ctx_ptr, obj, rt_trap_null_ref, self.unwind_blk);
         self.set_non_null(reg, true);
     }
 
@@ -5290,6 +5328,7 @@ fn emit_null_check(
     ctx_ptr: ClifVal,
     obj: ClifVal,
     rt_trap_null_ref: cranelift_codegen::ir::FuncRef,
+    unwind_blk: Block,
 ) {
     let is_null = builder.ins().icmp_imm_s(IntCC::Equal, obj, 0);
     let trap_blk = builder.create_block();
@@ -5297,8 +5336,7 @@ fn emit_null_check(
     builder.ins().brif(is_null, trap_blk, &[], ok_blk, &[]);
     builder.switch_to_block(trap_blk);
     builder.ins().call(rt_trap_null_ref, &[ctx_ptr]);
-    let zero_ret = builder.ins().iconst(types::I64, 0);
-    builder.ins().return_(&[zero_ret]);
+    builder.ins().jump(unwind_blk, &[]);
     builder.switch_to_block(ok_blk);
 }
 
@@ -5548,6 +5586,7 @@ fn emit_virtual_or_interface_call(
             false,
             vars,
             inst_ty,
+            opt_state.unwind_blk,
         );
         opt_state.invalidate_heap();
         opt_state.clear_non_null(call_dst as u16);
@@ -5590,7 +5629,7 @@ fn emit_virtual_or_interface_call(
         builder.switch_to_block(mono_blk);
         let direct_call = builder.ins().call(direct_ref, &call_args);
         let ret_raw = builder.inst_results(direct_call)[0];
-        emit_trap_return_check(builder, ctx_ptr);
+        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ret_raw)]);
     } else {
         builder.ins().jump(resolve_blk, &[]);
@@ -5618,11 +5657,11 @@ fn emit_virtual_or_interface_call(
         .ins()
         .call_indirect(jit_call_sig_ref, fn_ptr, &call_args);
     let ind_ret = builder.inst_results(ind_call)[0];
-    emit_trap_return_check(builder, ctx_ptr);
+    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
     builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
 
     builder.switch_to_block(slow_blk);
-    emit_trap_return_check(builder, ctx_ptr);
+    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
     emit_slow_call_dispatch(
         builder,
         slow_callee_ref,
@@ -5638,6 +5677,7 @@ fn emit_virtual_or_interface_call(
         false,
         vars,
         inst_ty,
+        opt_state.unwind_blk,
     );
     let slow_ret = if let Some(dst_ty) = inst_ty.dst_ty {
         let val = builder.use_var(vars.get(call_dst as u16, dst_ty));
@@ -5675,6 +5715,7 @@ fn emit_slow_call_dispatch(
     is_tail: bool,
     vars: &VarTable,
     inst_ty: InstTypeInfo,
+    unwind_blk: Block,
 ) {
     let slot_bytes = (arg_count.max(1) * 8) as u32;
     let args_slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
@@ -5734,8 +5775,7 @@ fn emit_slow_call_dispatch(
     let ok_blk = builder.create_block();
     builder.ins().brif(is_trap, trap_blk, &[], ok_blk, &[]);
     builder.switch_to_block(trap_blk);
-    let zero_ret = builder.ins().iconst(types::I64, 0);
-    builder.ins().return_(&[zero_ret]);
+    builder.ins().jump(unwind_blk, &[]);
     builder.switch_to_block(ok_blk);
     let ret_raw = builder.ins().stack_load(ptr_ty, types::I64, out_slot, 0);
     if is_tail {
@@ -5755,6 +5795,7 @@ fn emit_heap_bounds_guard(
     obj_ext: ClifVal,
     required_end_delta: i64,
     rt_trap_null_ref: cranelift_codegen::ir::FuncRef,
+    unwind_blk: Block,
 ) {
     let heap_len_off = std::mem::offset_of!(crate::vm::jit::JitContext, heap_len) as i32;
     let heap_len = builder
@@ -5769,12 +5810,11 @@ fn emit_heap_bounds_guard(
     builder.ins().brif(in_bounds, ok_blk, &[], trap_blk, &[]);
     builder.switch_to_block(trap_blk);
     builder.ins().call(rt_trap_null_ref, &[ctx_ptr]);
-    let zero_ret = builder.ins().iconst(types::I64, 0);
-    builder.ins().return_(&[zero_ret]);
+    builder.ins().jump(unwind_blk, &[]);
     builder.switch_to_block(ok_blk);
 }
 
-fn emit_trap_return_check(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal) {
+fn emit_trap_return_check(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal, unwind_blk: Block) {
     let trap_off = std::mem::offset_of!(crate::vm::jit::JitContext, has_trap) as i32;
     let has_trap = builder
         .ins()
@@ -5784,8 +5824,7 @@ fn emit_trap_return_check(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal) {
     let ok_blk = builder.create_block();
     builder.ins().brif(trapped, trap_blk, &[], ok_blk, &[]);
     builder.switch_to_block(trap_blk);
-    let zero_ret = builder.ins().iconst(types::I64, 0);
-    builder.ins().return_(&[zero_ret]);
+    builder.ins().jump(unwind_blk, &[]);
     builder.switch_to_block(ok_blk);
 }
 
@@ -6365,6 +6404,7 @@ fn try_emit_sync_call_symbol(
                     false,
                     vars,
                     inst_ty,
+                    opt_state.unwind_blk,
                 );
                 builder.ins().jump(done_blk, &[]);
 
@@ -6417,6 +6457,7 @@ fn try_emit_sync_call_symbol(
                     false,
                     vars,
                     inst_ty,
+                    opt_state.unwind_blk,
                 );
                 builder.ins().jump(done_blk, &[]);
 
@@ -6526,6 +6567,7 @@ fn try_emit_sync_call_symbol(
                     false,
                     vars,
                     inst_ty,
+                    opt_state.unwind_blk,
                 );
                 builder.ins().jump(done_blk, &[]);
 
@@ -6580,6 +6622,7 @@ fn try_emit_sync_call_symbol(
                     false,
                     vars,
                     inst_ty,
+                    opt_state.unwind_blk,
                 );
                 builder.ins().jump(done_blk, &[]);
 

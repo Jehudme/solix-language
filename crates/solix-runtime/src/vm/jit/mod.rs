@@ -986,10 +986,12 @@ unsafe extern "C" fn rt_dec_ref(ctx_ptr: *mut JitContext, addr: u32) {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     if vm.heap.is_multithreaded() {
-        ctx.sync_to_vm(vm);
+        if ctx.has_trap == 0 {
+            ctx.sync_to_vm(vm);
+        }
         if let Err(trap) = vm.release_reference_cold(addr) {
             ctx.set_trap(trap);
-        } else {
+        } else if ctx.has_trap == 0 {
             ctx.refresh_heap(vm);
         }
         return;
@@ -1020,18 +1022,22 @@ unsafe extern "C" fn rt_dec_ref(ctx_ptr: *mut JitContext, addr: u32) {
                 ((updated >> 28) & 0x0F) as u8,
             ))
         {
-            ctx.sync_to_vm(vm);
+            if ctx.has_trap == 0 {
+                ctx.sync_to_vm(vm);
+            }
             if let Err(trap) = vm.push_purple_candidate_cold(addr, updated) {
                 ctx.set_trap(trap);
-            } else {
+            } else if ctx.has_trap == 0 {
                 ctx.refresh_heap(vm);
             }
         }
     } else if ref_count == 1 {
-        ctx.sync_to_vm(vm);
+        if ctx.has_trap == 0 {
+            ctx.sync_to_vm(vm);
+        }
         if let Err(trap) = vm.release_reference_cold(addr) {
             ctx.set_trap(trap);
-        } else {
+        } else if ctx.has_trap == 0 {
             ctx.refresh_heap(vm);
         }
     }
@@ -2289,5 +2295,58 @@ mod tests {
             vm.heap.bump_cursor, newer_cursor,
             "stale TLAB epoch must never clobber the active TLAB's bump_cursor"
         );
+    }
+
+    #[test]
+    fn jit_trap_unwinds_owned_local_reference_registers() {
+        let mut main_fn = CompiledFunction::new("main", 0, 0, 3);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        // r0 = new Obj; r1 = 10; r2 = 0; r1 = r1 / r2 (traps DivideByZero)
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16));
+        main_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 10));
+        main_fn
+            .instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 2, 0));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::DivI32, 0, 1, 1, 2));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+
+        let mut binary = BinaryProgram::new();
+        binary
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "Obj", 0, None, 16,
+            ));
+        binary.functions.push(main_fn);
+        let ctx = crate::RuntimeContext::new(
+            crate::RuntimeOptions::new()
+                .with_binary(binary)
+                .with_jit_mode(crate::options::JitMode::Eager),
+        )
+        .expect("create runtime context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        let trap_err = res
+            .err()
+            .expect("expected DivideByZero")
+            .into_runtime_error();
+        assert!(
+            matches!(trap_err, crate::exceptions::RuntimeError::DivideByZero),
+            "expected DivideByZero, got: {trap_err:?}"
+        );
+        vm.verify_clean_memory()
+            .expect("JIT unwind must release owned local reference_registers on trap");
     }
 }
