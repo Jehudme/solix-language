@@ -255,6 +255,7 @@ pub(crate) struct JitEngine {
     pub compile_time_ns: u64,
     pub unsupported_count: u64,
     pub compiling_depth: usize,
+    pub pending_finalization: Vec<usize>,
     pub slots: Vec<JitFunctionSlot>,
     pub rt_symbols: JitRuntimeSymbols,
 }
@@ -369,6 +370,7 @@ impl JitEngine {
             compile_time_ns: 0,
             unsupported_count: 0,
             compiling_depth: 0,
+            pending_finalization: Vec::new(),
             slots,
             rt_symbols,
         })
@@ -765,7 +767,7 @@ pub(crate) fn try_invoke_jit(
         }
     }
 
-    if entry.param_count as usize != arg_count {
+    if entry.param_count as usize != arg_count || entry.ptr.is_null() {
         return None;
     }
 
@@ -2039,5 +2041,52 @@ mod tests {
         vm.release_reference(obj).expect("release object");
         vm.verify_clean_memory()
             .expect("clean memory after releasing object");
+    }
+
+    #[test]
+    fn failed_recursive_precompile_still_finalizes_eligible_callees_without_null_ptr() {
+        // func 0 (outer A): calls func 1 (B), then hits AllocTuple (unsupported by translate_function).
+        let mut fn_a = CompiledFunction::new("outer_unsupported", 0, 0, 3);
+        fn_a.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_a.instructions
+            .push(Instruction::format_call(OpCode::CallDirect, 0, 1, 0, 0));
+        fn_a.instructions
+            .push(Instruction::format_a(OpCode::AllocTuple, 0, 1, 1, 0));
+        fn_a.instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+        // func 1 (callee B): has an untaken CallDirect edge back to A (mutual recursion), returns 77.
+        let mut fn_b = CompiledFunction::new("callee_ok", 0, 0, 2);
+        fn_b.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_b.instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 0));
+        fn_b.instructions
+            .push(Instruction::format_b(OpCode::JumpIfFalse, 0, 0, 2));
+        fn_b.instructions
+            .push(Instruction::format_call(OpCode::CallDirect, 0, 0, 0, 0));
+        fn_b.instructions
+            .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 77));
+        fn_b.instructions
+            .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+        let mut binary = BinaryProgram::new();
+        binary.functions.push(fn_a);
+        binary.functions.push(fn_b);
+        let ctx = crate::RuntimeContext::new(
+            crate::RuntimeOptions::new()
+                .with_binary(binary)
+                .with_jit_mode(crate::options::JitMode::Eager),
+        )
+        .expect("create runtime context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        // Compiling A must fail cleanly (returning None), while finalizing B.
+        assert!(try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).is_none());
+
+        // B must be compiled with a valid non-null pointer and return 77 without SIGSEGV.
+        let res = try_invoke_jit(&mut vm, 1, u16::MAX, 0, 0)
+            .expect("callee B must be finalized and executable");
+        assert!(res.is_ok());
+        assert_eq!(vm.last_return_value, Value::I32(77));
     }
 }

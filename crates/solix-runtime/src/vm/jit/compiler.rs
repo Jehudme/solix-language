@@ -155,42 +155,71 @@ fn ensure_compiled_locked(
     if build_ok.is_err() {
         engine.mark_unsupported(idx);
         engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
+        if engine.compiling_depth == 0 {
+            finalize_pending_definitions(engine);
+        }
         return None;
     }
 
-    let compiled_ptr = {
-        if engine
-            .module
-            .define_function(clif_func_id, &mut clif_ctx)
-            .is_err()
-        {
-            engine.mark_unsupported(idx);
-            engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
-            return None;
-        }
-        engine.module.clear_context(&mut clif_ctx);
-        engine.slots[idx].state = JitCompileState::Compiled;
+    if engine
+        .module
+        .define_function(clif_func_id, &mut clif_ctx)
+        .is_err()
+    {
+        engine.mark_unsupported(idx);
         engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
         if engine.compiling_depth == 0 {
-            if engine.module.finalize_definitions().is_err() {
-                engine.mark_unsupported(idx);
-                return None;
-            }
-            for slot in &mut engine.slots {
-                if slot.state == JitCompileState::Compiled
-                    && slot.ptr.is_null()
-                    && let Some(slot_clif_id) = slot.clif_id
-                {
-                    slot.ptr = engine.module.get_finalized_function(slot_clif_id);
-                }
+            finalize_pending_definitions(engine);
+        }
+        return None;
+    }
+    engine.module.clear_context(&mut clif_ctx);
+    engine.pending_finalization.push(idx);
+    engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
+    if engine.compiling_depth == 0 {
+        finalize_pending_definitions(engine);
+    }
+
+    let slot = &engine.slots[idx];
+    if slot.state != JitCompileState::Compiled || slot.ptr.is_null() {
+        return None;
+    }
+    engine.compile_time_ns += start_time.elapsed().as_nanos() as u64;
+    Some((slot.ptr, sig_info.func_sig))
+}
+
+/// Finalizes all functions defined during the current recursive `ensure_compiled_locked` batch.
+///
+/// Marks every pending slot as `Unsupported` if `finalize_definitions()` fails or yields a null
+/// pointer, ensuring no `Compiled` slot ever holds a null function pointer.
+fn finalize_pending_definitions(engine: &mut crate::vm::jit::JitEngine) {
+    if engine.pending_finalization.is_empty() {
+        return;
+    }
+    let pending = std::mem::take(&mut engine.pending_finalization);
+    if engine.module.finalize_definitions().is_err() {
+        for pending_idx in pending {
+            engine.mark_unsupported(pending_idx);
+        }
+        return;
+    }
+    for pending_idx in pending {
+        let slot_clif_id = engine.slots.get(pending_idx).and_then(|s| s.clif_id);
+        let ptr = slot_clif_id.map_or(std::ptr::null(), |id| {
+            engine.module.get_finalized_function(id)
+        });
+        if ptr.is_null() {
+            engine.mark_unsupported(pending_idx);
+            continue;
+        }
+        if let Some(slot) = engine.slots.get_mut(pending_idx) {
+            slot.ptr = ptr;
+            if slot.state != JitCompileState::Compiled {
+                slot.state = JitCompileState::Compiled;
+                engine.compiled_count += 1;
             }
         }
-        engine.compiled_count += 1;
-        engine.compile_time_ns += start_time.elapsed().as_nanos() as u64;
-        engine.slots[idx].ptr
-    };
-
-    Some((compiled_ptr, sig_info.func_sig))
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -4727,6 +4756,9 @@ fn translate_function(
                     }
                 } else if let Some(target_slot) = engine.slots.get(target_id as usize)
                     && let Some(target_clif_id) = target_slot.clif_id
+                    && (target_clif_id == self_clif_id
+                        || target_slot.state == JitCompileState::Compiled
+                        || engine.pending_finalization.contains(&(target_id as usize)))
                     && target_slot.sig.as_ref().is_some_and(|target_sig| {
                         target_sig.param_types.len() == arg_count
                             && target_sig.param_types.iter().enumerate().all(
