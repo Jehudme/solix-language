@@ -2498,4 +2498,79 @@ mod tests {
         vm.verify_clean_memory()
             .expect("clean memory after safe fallback");
     }
+
+    #[test]
+    fn jit_atomic_ref_store_propagates_inc_ref_trap_without_corrupting_slot() {
+        // func 0: takes (r0: Atomic<Obj>, r1: invalid Ref), calls Atomic<Obj>::native_store(r0, r1).
+        // Must trap on rt_inc_ref(r1) WITHOUT overwriting the existing ref in r0 or dec_ref'ing it.
+        let mut main_fn = CompiledFunction::new("main", 0, 2, 3);
+        main_fn.parameter_types = vec![
+            Type::Class {
+                symbol_name: "Atomic<Obj>".to_string(),
+                type_arguments: Vec::new(),
+            },
+            Type::Class {
+                symbol_name: "Obj".to_string(),
+                type_arguments: Vec::new(),
+            },
+        ];
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Void);
+        main_fn
+            .instructions
+            .push(Instruction::format_call(OpCode::CallSymbol, 2, 0, 0, 2));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+        let mut binary = BinaryProgram::new();
+        binary
+            .constant_pool
+            .values
+            .push(solix_common::bytecode::ConstantPoolValue::String(
+                "Atomic<Obj>::native_store".to_string(),
+            ));
+        binary.functions.push(main_fn);
+
+        let ctx = crate::RuntimeContext::new(
+            crate::RuntimeOptions::new()
+                .with_binary(binary)
+                .with_jit_mode(crate::options::JitMode::Eager),
+        )
+        .expect("create runtime context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        // Allocate Atomic<Obj> (24B payload: spinlock at +8, tagged ref at +16) holding `existing`.
+        let existing = vm
+            .heap
+            .allocate(16, BlockTag::Object)
+            .expect("alloc existing");
+        let atomic_addr = vm
+            .heap
+            .allocate(24, BlockTag::Object)
+            .expect("alloc atomic");
+        vm.heap
+            .write_u64(atomic_addr + 8, Value::Ref(existing).to_raw_u64())
+            .expect("write initial atomic slot");
+
+        let invalid_addr = JIT_FNPTR_BIT - 16;
+        vm.register_stack.resize(4, Value::Null);
+        vm.register_stack[1] = Value::Ref(atomic_addr);
+        vm.register_stack[2] = Value::Ref(invalid_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 1, 2).expect("must compile");
+        assert!(res.is_err(), "invalid desired_addr must trap in rt_inc_ref");
+        assert_eq!(
+            vm.heap
+                .read_header(existing)
+                .expect("existing ref must remain live with rc=1")
+                .ref_count,
+            1
+        );
+
+        vm.register_stack[1] = Value::Null;
+        vm.register_stack[2] = Value::Null;
+        vm.release_reference(existing).expect("release existing");
+        vm.release_reference(atomic_addr).expect("release atomic");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }

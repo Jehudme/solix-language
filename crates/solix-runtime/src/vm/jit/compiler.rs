@@ -5928,6 +5928,9 @@ enum SyncAtomicKind {
 fn parse_sync_symbol<'a>(sym_name: &'a str, class_prefix: &str) -> Option<(&'a str, &'a str)> {
     let clean = sym_name.split(['(', '/']).next().unwrap_or(sym_name);
     let prefix_pos = clean.find(class_prefix)?;
+    if prefix_pos > 0 && !clean[..prefix_pos].ends_with("::") {
+        return None;
+    }
     let after_prefix = &clean[prefix_pos + class_prefix.len()..];
     if !after_prefix.starts_with('<') {
         return None;
@@ -6136,6 +6139,13 @@ fn try_emit_sync_call_symbol(
         let val_ptr = builder.ins().iadd_imm_s(obj_ptr, 16);
 
         if matches!(kind, SyncAtomicKind::Ref) {
+            let arg1_non_ref = inst_ty.call_args[1].is_some_and(|ty| ty != RegType::Ref);
+            let dst_non_ref = inst_ty.dst_ty.is_some_and(|ty| ty != RegType::Ref);
+            if arg1_non_ref
+                || (matches!(method_name, "native_load" | "native_exchange") && dst_non_ref)
+            {
+                return false;
+            }
             match method_name {
                 "native_load" if arg_count == 1 => {
                     let locked_blk = builder.create_block();
@@ -6155,6 +6165,7 @@ fn try_emit_sync_call_symbol(
                     builder
                         .ins()
                         .atomic_store(MemFlagsData::trusted(), zero_i32, lock_ptr);
+                    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                     if is_dst_used {
                         vars.def(builder, call_dst as u16, RegType::Ref, child_addr);
                     }
@@ -6165,6 +6176,7 @@ fn try_emit_sync_call_symbol(
                     let desired_ty = inst_ty.call_args[1].unwrap_or(RegType::Ref);
                     let desired_addr = builder.use_var(vars.get((arg_base + 1) as u16, desired_ty));
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
+                    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                     let locked_blk = builder.create_block();
                     emit_spin_lock_acquire(
                         builder,
@@ -6186,6 +6198,7 @@ fn try_emit_sync_call_symbol(
                         .atomic_store(MemFlagsData::trusted(), zero_i32, lock_ptr);
                     let old_addr = builder.ins().ireduce(types::I32, old_i64);
                     builder.ins().call(rt_dec_ref, &[ctx_ptr, old_addr]);
+                    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                     opt_state.invalidate_heap();
                     return true;
                 }
@@ -6193,6 +6206,7 @@ fn try_emit_sync_call_symbol(
                     let desired_ty = inst_ty.call_args[1].unwrap_or(RegType::Ref);
                     let desired_addr = builder.use_var(vars.get((arg_base + 1) as u16, desired_ty));
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
+                    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                     let locked_blk = builder.create_block();
                     emit_spin_lock_acquire(
                         builder,
@@ -6217,6 +6231,7 @@ fn try_emit_sync_call_symbol(
                         vars.def(builder, call_dst as u16, RegType::Ref, old_addr);
                     } else {
                         builder.ins().call(rt_dec_ref, &[ctx_ptr, old_addr]);
+                        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                     }
                     opt_state.invalidate_heap();
                     return true;
@@ -6229,6 +6244,8 @@ fn try_emit_sync_call_symbol(
 
                     let locked_blk = builder.create_block();
                     let match_blk = builder.create_block();
+                    let inc_trap_blk = builder.create_block();
+                    let inc_ok_blk = builder.create_block();
                     let miss_blk = builder.create_block();
                     let merge_blk = builder.create_block();
                     merge_blk_add_param(builder, merge_blk, types::I32);
@@ -6250,6 +6267,27 @@ fn try_emit_sync_call_symbol(
                     builder.switch_to_block(match_blk);
                     builder.seal_block(match_blk);
                     builder.ins().call(rt_inc_ref, &[ctx_ptr, desired_addr]);
+                    let trap_off =
+                        std::mem::offset_of!(crate::vm::jit::JitContext, has_trap) as i32;
+                    let has_trap =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlagsData::new(), ctx_ptr, trap_off);
+                    let is_inc_trap = builder.ins().icmp_imm_s(IntCC::NotEqual, has_trap, 0);
+                    builder
+                        .ins()
+                        .brif(is_inc_trap, inc_trap_blk, &[], inc_ok_blk, &[]);
+
+                    builder.switch_to_block(inc_trap_blk);
+                    builder.seal_block(inc_trap_blk);
+                    let zero_trap = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .atomic_store(MemFlagsData::trusted(), zero_trap, lock_ptr);
+                    builder.ins().jump(opt_state.unwind_blk, &[]);
+
+                    builder.switch_to_block(inc_ok_blk);
+                    builder.seal_block(inc_ok_blk);
                     let desired_i64 = encode_ref_addr_to_tagged_i64(builder, desired_addr);
                     builder
                         .ins()
@@ -6259,6 +6297,7 @@ fn try_emit_sync_call_symbol(
                         .ins()
                         .atomic_store(MemFlagsData::trusted(), zero_match, lock_ptr);
                     builder.ins().call(rt_dec_ref, &[ctx_ptr, cur_addr]);
+                    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
                     let one_bool = builder.ins().iconst(types::I32, 1);
                     builder.ins().jump(merge_blk, &[BlockArg::Value(one_bool)]);
 
@@ -6702,7 +6741,27 @@ fn encode_ref_addr_to_tagged_i64(builder: &mut FunctionBuilder<'_>, addr_i32: Cl
 
 #[cfg(test)]
 mod tests {
-    use super::signed_div_magic_i32;
+    use super::{parse_sync_symbol, signed_div_magic_i32};
+
+    #[test]
+    fn test_parse_sync_symbol_requires_module_boundary() {
+        assert_eq!(
+            parse_sync_symbol("MyAtomic<int32>::native_load", "Atomic"),
+            None
+        );
+        assert_eq!(
+            parse_sync_symbol("FooMutex<int32>::native_write_lock", "Mutex"),
+            None
+        );
+        assert_eq!(
+            parse_sync_symbol("solix::sync::Atomic<int32>::native_load", "Atomic"),
+            Some(("int32", "native_load"))
+        );
+        assert_eq!(
+            parse_sync_symbol("Atomic<Box>::native_store", "Atomic"),
+            Some(("Box", "native_store"))
+        );
+    }
 
     #[test]
     fn test_signed_div_magic_i32_exactness() {
