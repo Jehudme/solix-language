@@ -1755,8 +1755,11 @@ unsafe extern "C" fn rt_pack_closure(
         // SAFETY: `caps_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *caps_ptr.add(index) };
         let reg_ty = RegType::from_code(cap_types_mask >> (index * 2));
+        let is_bool = (cap_types_mask & (1u32 << (16 + index))) != 0;
         let cap_val = if reg_ty == RegType::Ref && raw_word == 0 {
             Value::Null
+        } else if reg_ty == RegType::I32 && is_bool {
+            Value::Bool(raw_word != 0)
         } else {
             jit_bits_to_value(raw_word, reg_ty)
         };
@@ -2633,6 +2636,49 @@ mod tests {
 
         vm.register_stack[0] = Value::Null;
         vm.release_reference(atomic_addr).expect("release atomic");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn jit_is_bool_reg_clears_on_int_overwrite_and_boxes_bool_captures() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 5);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadBool, 0, 0, 1),
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 42),
+            Instruction::format_b(OpCode::LoadBool, 0, 1, 1),
+            Instruction::format_call(OpCode::PackClosure, 2, 0, 0, 2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        vm.register_stack.resize(5, Value::Null);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "must succeed");
+        let closure_addr = match vm.last_return_value {
+            Value::Ref(addr) => addr,
+            other => panic!("expected closure ref, got {other:?}"),
+        };
+        let cap0_tag = vm.heap.read_u64(closure_addr + 8).expect("cap0 tag");
+        let cap0_pay = vm.heap.read_u64(closure_addr + 16).expect("cap0 pay");
+        let cap1_tag = vm.heap.read_u64(closure_addr + 24).expect("cap1 tag");
+        let cap1_pay = vm.heap.read_u64(closure_addr + 32).expect("cap1 pay");
+        assert_eq!(Value::from_tagged_parts(cap0_tag, cap0_pay), Value::I32(42));
+        assert_eq!(
+            Value::from_tagged_parts(cap1_tag, cap1_pay),
+            Value::Bool(true)
+        );
+
+        vm.last_return_value = Value::Null;
+        vm.release_reference(closure_addr).expect("release closure");
         vm.verify_clean_memory().expect("clean memory");
     }
 }

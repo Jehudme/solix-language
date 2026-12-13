@@ -456,6 +456,11 @@ fn infer_signature_and_types(
 
     let mut reachable_inst = vec![false; inst_count];
     for _iter in 0..3 {
+        // Recompute per-instruction bool_args on each inference pass so stale bits from
+        // earlier passes never survive register overwrites.
+        for inst_ty in &mut inst_types {
+            inst_ty.bool_args = 0;
+        }
         let mut block_in: Vec<Option<Vec<Option<RegType>>>> = vec![None; inst_count];
         let mut block_written: Vec<Option<Vec<bool>>> = vec![None; inst_count];
         if inst_count > 0 {
@@ -583,6 +588,23 @@ fn infer_signature_and_types(
                         | OpCode::MulAddF64
                         | OpCode::ConvIToF
                         | OpCode::ConvFToI
+                        | OpCode::ArrayLength
+                        | OpCode::GetFieldI32
+                        | OpCode::GetFieldF64
+                        | OpCode::GetStatic
+                        | OpCode::GetStaticDirect
+                        | OpCode::GetStaticGlobal
+                        | OpCode::AllocObject
+                        | OpCode::AllocObjectExtern
+                        | OpCode::AllocArray
+                        | OpCode::AllocTuple
+                        | OpCode::CastCheck
+                        | OpCode::ForLoopI32
+                        | OpCode::LoadConst
+                        | OpCode::LoadI32
+                        | OpCode::LoadI64
+                        | OpCode::LoadF64
+                        | OpCode::LoadNull
                 ) && let Some(is_bool) = is_bool_reg.get_mut(inst.dst() as usize)
                 {
                     *is_bool = false;
@@ -1755,6 +1777,14 @@ fn infer_signature_and_types(
                             });
                             if let Some(ty) = inferred {
                                 inst_types[pc].call_args[cap_idx] = Some(ty);
+                                if ty == RegType::I32
+                                    && is_bool_reg
+                                        .get(cap_base + cap_idx)
+                                        .copied()
+                                        .unwrap_or(false)
+                                {
+                                    inst_types[pc].bool_args |= 1u16 << cap_idx;
+                                }
                                 mark_read(
                                     reg,
                                     ty,
@@ -1764,6 +1794,11 @@ fn infer_signature_and_types(
                                     &written_param,
                                 );
                             }
+                        }
+                        if inst.call_dst() as usize != u16::MAX as usize
+                            && let Some(is_bool) = is_bool_reg.get_mut(inst.call_dst() as usize)
+                        {
+                            *is_bool = false;
                         }
                         if !mark_write(
                             inst.call_dst(),
@@ -1862,18 +1897,25 @@ fn infer_signature_and_types(
                                 }
                             }
                         } else if call_dst < num_regs {
-                            let sync_ret_ty = if opcode == OpCode::CallSymbol {
+                            let (sync_ret_ty, sync_ret_is_bool) = if opcode == OpCode::CallSymbol {
                                 const_pool
                                     .and_then(|pool| pool.get(inst.call_target() as usize))
                                     .and_then(|c| match c {
                                         solix_common::bytecode::ConstantPoolValue::String(sym) => {
-                                            infer_sync_call_symbol_return_type(sym)
+                                            Some((
+                                                infer_sync_call_symbol_return_type(sym),
+                                                infer_sync_call_symbol_returns_bool(sym),
+                                            ))
                                         }
                                         _ => None,
                                     })
+                                    .unwrap_or((None, false))
                             } else {
-                                None
+                                (None, false)
                             };
+                            if let Some(is_bool) = is_bool_reg.get_mut(call_dst) {
+                                *is_bool = sync_ret_is_bool;
+                            }
                             let dst_ty = sync_ret_ty
                                 .or_else(|| {
                                     infer_next_consumer_type(
@@ -5096,6 +5138,9 @@ fn translate_function(
                     .ins()
                     .iconst(types::I32, i64::from(target_lambda_id));
                 let cnt_val = builder.ins().iconst(types::I32, cap_count as i64);
+                // Encode each capture's RegType in bits 0..15 (2 bits/capture) and its
+                // is_bool flag in bits 16..23 so rt_pack_closure boxes bools as Value::Bool.
+                cap_types_mask |= u32::from(inst_ty.bool_args) << 16;
                 let mask_val = builder.ins().iconst(types::I32, i64::from(cap_types_mask));
                 let call = builder.ins().call(
                     rt_pack_closure_ref,
@@ -6009,6 +6054,33 @@ fn infer_sync_call_symbol_return_type(sym_name: &str) -> Option<RegType> {
         return Some(RegType::I32);
     }
     None
+}
+
+fn infer_sync_call_symbol_returns_bool(sym_name: &str) -> bool {
+    if let Some((type_arg, method_name)) = parse_sync_symbol(sym_name, "Atomic") {
+        if method_name == "native_compare_exchange" {
+            return true;
+        }
+        if matches!(method_name, "native_load" | "native_exchange") {
+            return matches!(
+                classify_atomic_type_arg(type_arg),
+                Some(SyncAtomicKind::Bool)
+            );
+        }
+    }
+    if let Some((_, method_name)) = parse_sync_symbol(sym_name, "Mutex")
+        && matches!(
+            method_name,
+            "native_try_read_lock"
+                | "native_try_read_lock_for"
+                | "native_try_write_lock"
+                | "native_try_write_lock_for"
+                | "native_is_poisoned"
+        )
+    {
+        return true;
+    }
+    false
 }
 
 fn classify_atomic_type_arg(type_arg: &str) -> Option<SyncAtomicKind> {
