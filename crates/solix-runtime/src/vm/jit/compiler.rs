@@ -617,9 +617,11 @@ fn infer_signature_and_types(
                         if src_idx >= num_regs || dst_idx >= num_regs {
                             return None;
                         }
-                        let chosen = current_ty[src_idx]
-                            .or(inst_types[pc].dst_ty)
-                            .or(current_ty[dst_idx]);
+                        // Only adopt the source register's type (or downstream consumer type), never
+                        // stale types previously held in `dst`.
+                        let chosen = current_ty[src_idx].or(inst_types[pc].dst_ty).or_else(|| {
+                            infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
+                        });
                         if let Some(reg_ty) = chosen {
                             inst_types[pc].src_ty = Some(reg_ty);
                             inst_types[pc].dst_ty = Some(reg_ty);
@@ -640,6 +642,11 @@ fn infer_signature_and_types(
                             );
                             if dst_idx < is_bool_reg.len() && src_idx < is_bool_reg.len() {
                                 is_bool_reg[dst_idx] = is_bool_reg[src_idx];
+                            }
+                        } else {
+                            current_ty[dst_idx] = None;
+                            if dst_idx < written_param.len() {
+                                written_param[dst_idx] = true;
                             }
                         }
                     }
@@ -742,74 +749,88 @@ fn infer_signature_and_types(
                         }
                     }
                     OpCode::Band | OpCode::Bor | OpCode::Bxor => {
-                        let op_ty = current_ty
+                        // Avoid locking unknown polymorphic operands to I32 before backedges
+                        // propagate I64; only fall back to I32 on the final inference pass.
+                        let op_ty_opt = current_ty
                             .get(inst.src1() as usize)
                             .copied()
                             .flatten()
                             .or_else(|| current_ty.get(inst.src2() as usize).copied().flatten())
-                            .unwrap_or(RegType::I32);
-                        inst_types[pc].src_ty = Some(op_ty);
-                        inst_types[pc].dst_ty = Some(op_ty);
-                        if !mark_read(
-                            inst.src1(),
-                            op_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut param_types,
-                            &written_param,
-                        ) || !mark_read(
-                            inst.src2(),
-                            op_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut param_types,
-                            &written_param,
-                        ) || !mark_write(
-                            inst.dst(),
-                            op_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut written_param,
-                        ) {
-                            return None;
+                            .or(inst_types[pc].dst_ty)
+                            .or_else(|| {
+                                infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
+                            })
+                            .or(if _iter == 2 { Some(RegType::I32) } else { None });
+                        if let Some(op_ty) = op_ty_opt {
+                            inst_types[pc].src_ty = Some(op_ty);
+                            inst_types[pc].dst_ty = Some(op_ty);
+                            if !mark_read(
+                                inst.src1(),
+                                op_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut param_types,
+                                &written_param,
+                            ) || !mark_read(
+                                inst.src2(),
+                                op_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut param_types,
+                                &written_param,
+                            ) || !mark_write(
+                                inst.dst(),
+                                op_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut written_param,
+                            ) {
+                                return None;
+                            }
                         }
                     }
                     OpCode::Shl | OpCode::Shr | OpCode::Lshr => {
-                        let lhs_ty = current_ty
+                        let lhs_ty_opt = current_ty
                             .get(inst.src1() as usize)
                             .copied()
                             .flatten()
-                            .unwrap_or(RegType::I32);
-                        let rhs_ty = current_ty
+                            .or(inst_types[pc].dst_ty)
+                            .or_else(|| {
+                                infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
+                            })
+                            .or(if _iter == 2 { Some(RegType::I32) } else { None });
+                        let rhs_ty_opt = current_ty
                             .get(inst.src2() as usize)
                             .copied()
                             .flatten()
-                            .unwrap_or(RegType::I32);
-                        inst_types[pc].src_ty = Some(lhs_ty);
-                        inst_types[pc].src2_ty = Some(rhs_ty);
-                        inst_types[pc].dst_ty = Some(lhs_ty);
-                        if !mark_read(
-                            inst.src1(),
-                            lhs_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut param_types,
-                            &written_param,
-                        ) || !mark_read(
-                            inst.src2(),
-                            rhs_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut param_types,
-                            &written_param,
-                        ) || !mark_write(
-                            inst.dst(),
-                            lhs_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut written_param,
-                        ) {
-                            return None;
+                            .or(if _iter == 2 { Some(RegType::I32) } else { None });
+                        if let (Some(lhs_ty), Some(rhs_ty)) = (lhs_ty_opt, rhs_ty_opt) {
+                            inst_types[pc].src_ty = Some(lhs_ty);
+                            inst_types[pc].src2_ty = Some(rhs_ty);
+                            inst_types[pc].dst_ty = Some(lhs_ty);
+                            if !mark_read(
+                                inst.src1(),
+                                lhs_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut param_types,
+                                &written_param,
+                            ) || !mark_read(
+                                inst.src2(),
+                                rhs_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut param_types,
+                                &written_param,
+                            ) || !mark_write(
+                                inst.dst(),
+                                lhs_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut written_param,
+                            ) {
+                                return None;
+                            }
                         }
                     }
                     OpCode::NegI32 => {
@@ -831,36 +852,46 @@ fn infer_signature_and_types(
                         }
                     }
                     OpCode::Bnot => {
-                        let op_ty = current_ty
+                        let op_ty_opt = current_ty
                             .get(inst.src1() as usize)
                             .copied()
                             .flatten()
-                            .unwrap_or(RegType::I32);
-                        inst_types[pc].src_ty = Some(op_ty);
-                        inst_types[pc].dst_ty = Some(op_ty);
-                        if !mark_read(
-                            inst.src1(),
-                            op_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut param_types,
-                            &written_param,
-                        ) || !mark_write(
-                            inst.dst(),
-                            op_ty,
-                            &mut used_masks,
-                            &mut current_ty,
-                            &mut written_param,
-                        ) {
-                            return None;
+                            .or(inst_types[pc].dst_ty)
+                            .or_else(|| {
+                                infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
+                            })
+                            .or(if _iter == 2 { Some(RegType::I32) } else { None });
+                        if let Some(op_ty) = op_ty_opt {
+                            inst_types[pc].src_ty = Some(op_ty);
+                            inst_types[pc].dst_ty = Some(op_ty);
+                            if !mark_read(
+                                inst.src1(),
+                                op_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut param_types,
+                                &written_param,
+                            ) || !mark_write(
+                                inst.dst(),
+                                op_ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut written_param,
+                            ) {
+                                return None;
+                            }
                         }
                     }
                     OpCode::Not => {
-                        let src_ty = current_ty
+                        let src_ty_opt = current_ty
                             .get(inst.src1() as usize)
                             .copied()
                             .flatten()
-                            .unwrap_or(RegType::I32);
+                            .or(inst_types[pc].src_ty)
+                            .or(if _iter == 2 { Some(RegType::I32) } else { None });
+                        let Some(src_ty) = src_ty_opt else {
+                            continue;
+                        };
                         inst_types[pc].src_ty = Some(src_ty);
                         if (inst.dst() as usize) < is_bool_reg.len() {
                             is_bool_reg[inst.dst() as usize] = true;

@@ -2961,4 +2961,51 @@ mod tests {
 
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_mov_does_not_adopt_stale_dst_type_over_i64_param() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let big_idx = program
+            .constant_pool
+            .add_i64(0x0000_0055_0000_0001_i64)
+            .expect("big i64");
+        // r0 = i64 param (only used after Mov into r1 which previously held I32)
+        // 0: LoadI32 r1 = 0
+        // 1: Mov r1 = r0 (must NOT adopt stale I32 from r1 on pass 0)
+        // 2: LoadConst r2 = big_i64
+        // 3: Band r3 = r1 & r2
+        // 4: AddI64 r3 = r3 + r0 (establishes r0: I64 on pass 0)
+        // 5: ReturnValue r3
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 1, 4);
+        main_fn.return_type =
+            solix_common::types::Type::Primitive(solix_common::types::PrimitiveKind::Int64);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0),
+            Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadConst, 0, 2, big_idx as u32),
+            Instruction::format_a(OpCode::Band, 0, 3, 1, 2),
+            Instruction::format_a(OpCode::AddI64, 0, 3, 3, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        vm.register_stack.resize(4, Value::Null);
+        vm.register_stack[0] = Value::I64(0x0000_0055_0000_0003_i64);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("must compile");
+        assert!(res.is_ok(), "must succeed");
+        assert_eq!(
+            vm.last_return_value,
+            Value::I64(0x0000_0055_0000_0001_i64 + 0x0000_0055_0000_0003_i64)
+        );
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
