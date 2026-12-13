@@ -390,3 +390,52 @@ fn test_float_modulo_uses_ieee754_fmod_semantics() {
     "#;
     assert_o0_equals_o3(source);
 }
+
+#[test]
+fn test_numeric_conversions_in_assignment_ternary_and_inlined_blocks() {
+    let source = r#"
+        public int64 id_i64(int64 x) {
+            return x;
+        }
+
+        public int32 main() {
+            int32 small = -7;
+            int64 wide = 0L;
+            wide = small;
+            if (wide != -7L) {
+                return 1;
+            }
+
+            uint32 u32_val = (uint32)4000000000L;
+            uint64 u64_val = (uint64)0;
+            u64_val = u32_val;
+            if (u64_val != (uint64)4000000000L) {
+                return 2;
+            }
+
+            float64 f = 0.0;
+            f = small;
+            if (f != -7.0) {
+                return 3;
+            }
+
+            bool pick_left = true;
+            int64 t1 = pick_left ? small : 100L;
+            if (t1 != -7L) {
+                return 4;
+            }
+
+            float64 t2 = pick_left ? small : 1.0;
+            if (t2 != -7.0) {
+                return 5;
+            }
+
+            int64 inl = id_i64(small);
+            if (inl != -7L) {
+                return 6;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}

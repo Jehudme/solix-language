@@ -1305,17 +1305,13 @@ impl<'ctx> Emitter<'ctx> {
                 let dst = if let Some(res) = result {
                     let mut val_reg = self.emit_expression(res, None)?;
                     let res_type = self.query_type(res.span());
-                    if block_type.is_floating_point()
-                        && (res_type.is_signed_integer() || res_type.is_unsigned_integer())
-                    {
-                        let conv_reg = self.allocator.alloc_temp()?;
-                        self.emit_instruction(
-                            Instruction::format_a(OpCode::ConvIToF, 0, conv_reg, val_reg, 0),
-                            Some(*span),
-                        );
-                        self.allocator.free_temp(val_reg);
-                        val_reg = conv_reg;
-                    } else if block_type.is_reference_type()
+                    val_reg = self.convert_temp_if_numeric_differs(
+                        val_reg,
+                        &res_type,
+                        &block_type,
+                        *span,
+                    )?;
+                    if block_type.is_reference_type()
                         && self.is_borrowed_reference(res)
                         && !self
                             .allocator
@@ -3578,20 +3574,20 @@ impl<'ctx> Emitter<'ctx> {
                         || self.query_type(target.span()).is_reference_type();
                     let value_type = self.query_type(value.span());
                     let target_type = self.query_type(target.span());
-                    let needs_conv = target_type.is_floating_point()
-                        && (value_type.is_signed_integer() || value_type.is_unsigned_integer());
+                    let needs_conv = target_type.unwrap_alias() != value_type.unwrap_alias()
+                        && Self::is_numeric_or_char(target_type.unwrap_alias())
+                        && Self::is_numeric_or_char(value_type.unwrap_alias());
                     let direct_target =
                         (!is_ref && !needs_conv && is_direct_eval_safe(value)).then_some(local_reg);
 
                     let mut r_val = self.emit_expression(value, direct_target)?;
                     if needs_conv {
-                        let converted_reg = self.allocator.alloc_temp()?;
-                        self.emit_instruction(
-                            Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                            Some(span),
-                        );
-                        self.allocator.free_temp(r_val);
-                        r_val = converted_reg;
+                        r_val = self.convert_temp_if_numeric_differs(
+                            r_val,
+                            &value_type,
+                            &target_type,
+                            span,
+                        )?;
                     }
                     if is_ref && self.is_borrowed_reference(value) {
                         self.emit_instruction(
@@ -4181,17 +4177,23 @@ impl<'ctx> Emitter<'ctx> {
         self.allocator.free_temp(condition_register);
 
         let result_type = self.query_type(span);
+        let result_unwrapped = result_type.unwrap_alias();
         let is_reference_result = result_type.is_reference_type();
-        let needs_float_result = result_type.is_floating_point();
 
         self.emit_expression(then_branch, Some(dst))?;
         let then_type = self.query_type(then_branch.span());
-        if needs_float_result && (then_type.is_signed_integer() || then_type.is_unsigned_integer())
+        let then_unwrapped = then_type.unwrap_alias();
+        if Self::is_numeric_or_char(then_unwrapped)
+            && Self::is_numeric_or_char(result_unwrapped)
+            && then_unwrapped != result_unwrapped
         {
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, dst, dst, 0),
-                Some(then_branch.span()),
-            );
+            self.emit_numeric_conversion(
+                dst,
+                dst,
+                then_unwrapped,
+                result_unwrapped,
+                then_branch.span(),
+            )?;
         }
         if is_reference_result && self.is_borrowed_reference(then_branch) {
             self.emit_instruction(
@@ -4209,12 +4211,18 @@ impl<'ctx> Emitter<'ctx> {
 
         self.emit_expression(else_branch, Some(dst))?;
         let else_type = self.query_type(else_branch.span());
-        if needs_float_result && (else_type.is_signed_integer() || else_type.is_unsigned_integer())
+        let else_unwrapped = else_type.unwrap_alias();
+        if Self::is_numeric_or_char(else_unwrapped)
+            && Self::is_numeric_or_char(result_unwrapped)
+            && else_unwrapped != result_unwrapped
         {
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, dst, dst, 0),
-                Some(else_branch.span()),
-            );
+            self.emit_numeric_conversion(
+                dst,
+                dst,
+                else_unwrapped,
+                result_unwrapped,
+                else_branch.span(),
+            )?;
         }
         if is_reference_result && self.is_borrowed_reference(else_branch) {
             self.emit_instruction(
