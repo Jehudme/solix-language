@@ -49,6 +49,7 @@ Positional arguments:
 | `-v`, `--verbose` (`--gc-stats`) | flag | `false` | `all` | Print post-run exit code, `last_return_value`, and `verify_clean_memory()` leak report. |
 | `--safe` | flag | `false` | `all` | Enable bounds-checked safe execution mode with defensive invariant validation. |
 | `--jit` | `<off\|tiered\|eager>` | Per-function metadata | `all` | Global Cranelift JIT mode override across all loaded functions. |
+| `--jit-strict` | flag | `false` | `all` | Trap immediately if any non-native Solix function fails JIT compilation (also via `SOLIX_JIT_STRICT=1`). |
 | `--metrics` | `[text\|json]` | `None` (`text` if flag has no value) | `all` | Emit execution telemetry, timing, memory, and JIT statistics. |
 | `--no-verify` (`--ignore-checksum`) | flag | `false` | `all` | Bypass SHA-256 checksum verification for dependencies and native libraries (warns on `stderr`). |
 | `--thread-stop-timeout-ms` | `<MILLIS>` | `5000` | `all` | Wall-clock grace period in milliseconds before Stage 1 thread cancellation escalates to Stage 2 `ThreadAbortError` (`0` disables wall-clock escalation). |

@@ -267,6 +267,7 @@ pub(crate) struct JitEngine {
     pub compiling_depth: usize,
     pub pending_finalization: Vec<usize>,
     pub slots: Vec<JitFunctionSlot>,
+    pub unsupported_reasons: std::collections::HashMap<usize, String>,
     pub rt_symbols: JitRuntimeSymbols,
 }
 
@@ -382,6 +383,7 @@ impl JitEngine {
             compiling_depth: 0,
             pending_finalization: Vec::new(),
             slots,
+            unsupported_reasons: std::collections::HashMap::new(),
             rt_symbols,
         })
     }
@@ -397,6 +399,16 @@ impl JitEngine {
             slot.sig = None;
             self.unsupported_count += 1;
         }
+    }
+
+    /// Marks `slots[idx]` as `Unsupported` and records a human-readable reason for strict JIT diagnostics.
+    pub(crate) fn mark_unsupported_with_reason(
+        &mut self,
+        idx: usize,
+        reason: impl Into<String>,
+    ) {
+        self.mark_unsupported(idx);
+        self.unsupported_reasons.entry(idx).or_insert_with(|| reason.into());
     }
 
     /// Returns `(compiled_count, compile_time_ns, unsupported_count)`.
@@ -665,6 +677,19 @@ fn jit_bits_to_value(bits: u64, reg_ty: RegType) -> Value {
 ///
 /// Returns `None` if the function is cold or unsupported by JIT (caller should run `fast.rs`).
 #[inline(never)]
+#[cold]
+fn jit_strict_trap(vm: &VirtualMachine, func_id: u32, reason: &str) -> VmTrap {
+    let symbol = vm
+        .context
+        .all_functions
+        .get(func_id as usize)
+        .map_or("<unknown>", |f| f.symbol.as_str());
+    VmTrap::from_error(crate::exceptions::RuntimeError::NativeFunctionError {
+        name: "JIT".to_string(),
+        reason: format!("JIT strict mode failure for '{symbol}' (#{func_id}): {reason}"),
+    })
+}
+
 pub(crate) fn try_invoke_jit(
     vm: &mut VirtualMachine,
     func_id: u32,
@@ -673,12 +698,28 @@ pub(crate) fn try_invoke_jit(
     arg_count: usize,
 ) -> Option<Result<(), VmTrap>> {
     let func_jit_mode = vm.effective_jit_mode(func_id);
-    if func_jit_mode == JitMode::Off || arg_count > 4 {
+    if func_jit_mode == JitMode::Off {
         return None;
     }
     let idx = func_id as usize;
     let fn_count = vm.context.all_functions.len();
     if idx >= fn_count {
+        return None;
+    }
+    if arg_count > 4 {
+        if vm.jit_strict
+            && vm
+                .context
+                .function_meta
+                .get(idx)
+                .is_some_and(|meta| meta.native_fn.is_none())
+        {
+            return Some(Err(jit_strict_trap(
+                vm,
+                func_id,
+                &format!("arg_count {arg_count} exceeds 4-argument JIT ABI limit"),
+            )));
+        }
         return None;
     }
     if vm.jit_call_cache.len() < fn_count {
@@ -688,7 +729,25 @@ pub(crate) fn try_invoke_jit(
 
     let mut entry = vm.jit_call_cache[idx];
     match entry.state {
-        JitCompileState::Unsupported => return None,
+        JitCompileState::Unsupported => {
+            if vm.jit_strict
+                && vm
+                    .context
+                    .function_meta
+                    .get(idx)
+                    .is_some_and(|meta| meta.native_fn.is_none())
+            {
+                let reason = vm
+                    .jit_engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_ref()
+                    .and_then(|eng| eng.unsupported_reasons.get(&idx).cloned())
+                    .unwrap_or_else(|| "marked unsupported".to_string());
+                return Some(Err(jit_strict_trap(vm, func_id, &reason)));
+            }
+            return None;
+        }
         JitCompileState::Compiled => {
             if entry.ptr.is_null() {
                 return None;
@@ -698,12 +757,30 @@ pub(crate) fn try_invoke_jit(
             if !entry.metadata_initialized {
                 let compiled_fn = vm.context.all_functions.get(idx)?;
                 let meta = vm.context.function_meta.get(idx)?;
-                if meta.native_fn.is_some()
-                    || compiled_fn.param_count as usize > 4
+                if meta.native_fn.is_some() {
+                    vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                    vm.jit_call_cache[idx].metadata_initialized = true;
+                    return None;
+                }
+                if compiled_fn.param_count as usize > 4
                     || !compiled_fn.exception_handlers.is_empty()
                 {
                     vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
                     vm.jit_call_cache[idx].metadata_initialized = true;
+                    if vm.jit_strict {
+                        let reason = if compiled_fn.param_count as usize > 4 {
+                            format!(
+                                "param_count {} exceeds 4-argument JIT ABI limit",
+                                compiled_fn.param_count
+                            )
+                        } else {
+                            format!(
+                                "function has {} exception handler(s)",
+                                compiled_fn.exception_handlers.len()
+                            )
+                        };
+                        return Some(Err(jit_strict_trap(vm, func_id, &reason)));
+                    }
                     return None;
                 }
                 entry.has_loop = function_has_loop(compiled_fn);
@@ -732,6 +809,13 @@ pub(crate) fn try_invoke_jit(
                 if engine_guard.is_none() {
                     let Some(engine) = JitEngine::try_new(vm) else {
                         vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        if vm.jit_strict {
+                            return Some(Err(jit_strict_trap(
+                                vm,
+                                func_id,
+                                "JitEngine::try_new failed",
+                            )));
+                        }
                         return None;
                     };
                     *engine_guard = Some(Box::new(engine));
@@ -739,11 +823,22 @@ pub(crate) fn try_invoke_jit(
                 let engine = engine_guard.as_mut()?;
                 let Some(slot) = engine.slots.get_mut(idx) else {
                     vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                    if vm.jit_strict {
+                        return Some(Err(jit_strict_trap(vm, func_id, "missing JIT slot")));
+                    }
                     return None;
                 };
                 match slot.state {
                     JitCompileState::Unsupported => {
                         vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        if vm.jit_strict {
+                            let reason = engine
+                                .unsupported_reasons
+                                .get(&idx)
+                                .cloned()
+                                .unwrap_or_else(|| "marked unsupported".to_string());
+                            return Some(Err(jit_strict_trap(vm, func_id, &reason)));
+                        }
                         return None;
                     }
                     JitCompileState::Compiled => {
@@ -755,6 +850,13 @@ pub(crate) fn try_invoke_jit(
                             false
                         } else {
                             vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                            if vm.jit_strict {
+                                return Some(Err(jit_strict_trap(
+                                    vm,
+                                    func_id,
+                                    "compiled slot missing pointer or signature",
+                                )));
+                            }
                             return None;
                         }
                     }
@@ -770,6 +872,16 @@ pub(crate) fn try_invoke_jit(
                     }
                     None => {
                         vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        if vm.jit_strict {
+                            let reason = vm
+                                .jit_engine
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .as_ref()
+                                .and_then(|eng| eng.unsupported_reasons.get(&idx).cloned())
+                                .unwrap_or_else(|| "compilation failed".to_string());
+                            return Some(Err(jit_strict_trap(vm, func_id, &reason)));
+                        }
                         return None;
                     }
                 }
@@ -791,12 +903,20 @@ pub(crate) fn try_invoke_jit(
             Ok(bits) => raw_args[arg_idx] = bits,
             Err(_) => {
                 vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                let reason = format!(
+                    "runtime argument {} type mismatch (expected {:?}, got {:?})",
+                    arg_idx, reg_ty, val
+                );
                 let mut engine_guard = vm
                     .jit_engine
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(engine) = engine_guard.as_mut() {
-                    engine.mark_unsupported(idx);
+                    engine.mark_unsupported_with_reason(idx, reason.clone());
+                }
+                drop(engine_guard);
+                if vm.jit_strict {
+                    return Some(Err(jit_strict_trap(vm, func_id, &reason)));
                 }
                 return None;
             }
@@ -3354,5 +3474,70 @@ mod tests {
 
         vm.release_reference(obj_addr).expect("release holder");
         vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_strict_allows_supported_and_native_but_traps_on_unsupported_guest_fn() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        // Function 0: simple supported guest function returning 42.
+        let mut ok_fn = CompiledFunction::new("Main::ok".to_string(), 0, 0, 1);
+        ok_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        ok_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 42),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(ok_fn);
+
+        // Function 1: 5-parameter guest function (currently ineligible for 4-arg JIT ABI).
+        let mut five_param_fn = CompiledFunction::new("Main::five".to_string(), 1, 5, 5);
+        five_param_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        five_param_fn.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(five_param_fn);
+
+        // Function 2: native function (always allowed in strict mode).
+        let mut native_fn = CompiledFunction::new("Native::ping".to_string(), 2, 0, 1);
+        native_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        program.functions.push(native_fn);
+
+        let opts = RuntimeOptions::new()
+            .with_binary(program.clone())
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::ping", |_vm, _args| Ok(Value::I32(7)));
+        let ctx = RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        // Supported guest function passes under jit_strict.
+        let ok_res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(ok_res.is_ok(), "supported fn must succeed");
+        assert_eq!(vm.last_return_value, Value::I32(42));
+
+        // Native function returns None (runs natively without strict failure).
+        assert!(try_invoke_jit(&mut vm, 2, u16::MAX, 0, 0).is_none());
+
+        // Unsupported non-native guest function traps immediately under jit_strict.
+        let strict_res =
+            try_invoke_jit(&mut vm, 1, u16::MAX, 0, 5).expect("strict mode must return Some(Err)");
+        let Err(err) = strict_res else {
+            panic!("strict mode must fail on unsupported guest function");
+        };
+        let msg = err.into_runtime_error().to_string();
+        assert!(
+            msg.contains("JIT strict mode failure") && msg.contains("Main::five"),
+            "unexpected strict error message: {msg}"
+        );
+
+        // Non-strict mode still falls back to None (interpreter).
+        let non_strict_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager))
+                .with_jit_strict(false),
+        )
+        .expect("context");
+        let mut non_strict_vm = VirtualMachine::new(non_strict_ctx);
+        assert!(try_invoke_jit(&mut non_strict_vm, 1, u16::MAX, 0, 5).is_none());
     }
 }

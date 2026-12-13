@@ -35,6 +35,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         verbose: false,
         safe: false,
         jit: None,
+        jit_strict: false,
         metrics: None,
         metrics_json: false,
         args: Vec::new(),
@@ -104,6 +105,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
 
         match arg_str {
             "--safe" => run_args.safe = true,
+            "--jit-strict" => run_args.jit_strict = true,
             "--verbose" | "-v" | "--gc-stats" => run_args.verbose = true,
             "--metrics-json" => run_args.metrics_json = true,
             "--metrics" => {

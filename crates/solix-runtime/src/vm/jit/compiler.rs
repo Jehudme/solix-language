@@ -52,11 +52,23 @@ fn ensure_compiled_locked(
     let start_time = Instant::now();
     let compiled_fn = vm.context.all_functions.get(idx)?.clone();
     let meta = vm.context.function_meta.get(idx)?.clone();
-    if meta.native_fn.is_some()
-        || compiled_fn.param_count as usize > 4
-        || !compiled_fn.exception_handlers.is_empty()
-    {
+    if meta.native_fn.is_some() {
         engine.mark_unsupported(idx);
+        return None;
+    }
+    if compiled_fn.param_count as usize > 4 || !compiled_fn.exception_handlers.is_empty() {
+        let reason = if compiled_fn.param_count as usize > 4 {
+            format!(
+                "param_count {} exceeds 4-argument JIT ABI limit",
+                compiled_fn.param_count
+            )
+        } else {
+            format!(
+                "function has {} exception handler(s)",
+                compiled_fn.exception_handlers.len()
+            )
+        };
+        engine.mark_unsupported_with_reason(idx, reason);
         return None;
     }
 
@@ -66,7 +78,14 @@ fn ensure_compiled_locked(
         vm.context.get_constant_pool(meta.binary_id),
         &engine.slots,
     ) else {
-        engine.mark_unsupported(idx);
+        engine.mark_unsupported_with_reason(
+            idx,
+            format!(
+                "infer_signature_and_types failed (regs={}, insts={})",
+                compiled_fn.num_registers,
+                compiled_fn.instructions.len()
+            ),
+        );
         return None;
     };
 
@@ -153,7 +172,7 @@ fn ensure_compiled_locked(
     );
 
     if build_ok.is_err() {
-        engine.mark_unsupported(idx);
+        engine.mark_unsupported_with_reason(idx, "translate_function failed");
         engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
         if engine.compiling_depth == 0 {
             finalize_pending_definitions(engine);
@@ -166,7 +185,7 @@ fn ensure_compiled_locked(
         .define_function(clif_func_id, &mut clif_ctx)
         .is_err()
     {
-        engine.mark_unsupported(idx);
+        engine.mark_unsupported_with_reason(idx, "Cranelift define_function failed");
         engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
         if engine.compiling_depth == 0 {
             finalize_pending_definitions(engine);
@@ -199,7 +218,7 @@ fn finalize_pending_definitions(engine: &mut crate::vm::jit::JitEngine) {
     let pending = std::mem::take(&mut engine.pending_finalization);
     if engine.module.finalize_definitions().is_err() {
         for pending_idx in pending {
-            engine.mark_unsupported(pending_idx);
+            engine.mark_unsupported_with_reason(pending_idx, "Cranelift finalize_definitions failed");
         }
         return;
     }
@@ -209,7 +228,7 @@ fn finalize_pending_definitions(engine: &mut crate::vm::jit::JitEngine) {
             engine.module.get_finalized_function(id)
         });
         if ptr.is_null() {
-            engine.mark_unsupported(pending_idx);
+            engine.mark_unsupported_with_reason(pending_idx, "Cranelift finalized pointer was null");
             continue;
         }
         if let Some(slot) = engine.slots.get_mut(pending_idx) {

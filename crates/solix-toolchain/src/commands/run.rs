@@ -189,6 +189,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         verbose: args.verbose,
         safe: args.safe,
         jit: args.jit,
+        jit_strict: args.jit_strict,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -223,6 +224,7 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         verbose: args.verbose,
         safe: args.safe,
         jit: args.jit,
+        jit_strict: args.jit_strict,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -271,6 +273,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             pkg_dir: args.pkg_dir,
             safe: args.safe,
             jit: args.jit,
+        jit_strict: args.jit_strict,
             verbose: args.verbose,
             metrics: args.metrics,
             metrics_json: args.metrics_json,
@@ -303,6 +306,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 pkg_dir: args.pkg_dir,
                 safe: args.safe,
                 jit: args.jit,
+        jit_strict: args.jit_strict,
                 verbose: args.verbose,
                 metrics: args.metrics,
                 metrics_json: args.metrics_json,
@@ -360,6 +364,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         .with_args(args.args)
         .with_safe_mode(args.safe)
         .with_jit_override(jit_override)
+        .with_jit_strict(args.jit_strict)
         .with_metrics_tracking(is_json_metrics || is_text_metrics)
         .with_thread_stop_timeout_ms(args.thread_stop_timeout_ms)
         .with_thread_stop_budget(args.thread_stop_budget)

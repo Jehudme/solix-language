@@ -143,6 +143,7 @@ pub struct VirtualMachine {
     pub monomorphic_call_caches: Vec<Vec<Option<MonomorphicCallSite>>>,
     /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
     pub jit_mode: Option<crate::options::JitMode>,
+    pub jit_strict: bool,
     /// Preserved guest exception value when unwinding out of an interpreted callee into a JIT frame.
     pub(crate) pending_jit_exception: Option<Value>,
     /// Shared VM thread registry and cancellation coordinator.
@@ -280,6 +281,9 @@ impl VirtualMachine {
         let track_metrics = context.options.track_metrics;
         let output_sink = context.options.output_sink.clone();
         let jit_mode = context.options.jit_mode;
+        let jit_strict = context.options.jit_strict
+            || std::env::var("SOLIX_JIT_STRICT")
+                .is_ok_and(|val| val == "1" || val.eq_ignore_ascii_case("true"));
         let max_threads = context
             .options
             .max_threads
@@ -342,6 +346,7 @@ impl VirtualMachine {
             arc_elided_ops_count: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode,
+            jit_strict,
             pending_jit_exception: None,
             thread_manager,
             thread_handle: main_thread_handle,
@@ -406,6 +411,7 @@ impl VirtualMachine {
             arc_elided_ops_count: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode: self.jit_mode,
+            jit_strict: self.jit_strict,
             pending_jit_exception: None,
             thread_manager: Arc::clone(&self.thread_manager),
             thread_handle,
