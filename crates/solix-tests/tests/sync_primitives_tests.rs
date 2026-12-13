@@ -753,3 +753,60 @@ public class Main {
 "#;
     assert_parity_modes(source, 0, &["stw_ok:true"]);
 }
+
+#[test]
+fn test_stw_cycle_destructor_restores_external_child_refcounts_before_resume() {
+    let source = r#"
+public class SharedChild {
+    public int32 tag;
+    public SharedChild(int32 tag) {
+        this.tag = tag;
+    }
+}
+
+public class CycleWithDtor {
+    public CycleWithDtor peer;
+    public SharedChild shared;
+    public CycleWithDtor(SharedChild shared) {
+        this.shared = shared;
+    }
+    ~CycleWithDtor() {
+        if (this.shared != null) {
+            Main::dtor_saw_tag.fetch_add(this.shared.tag);
+        }
+    }
+}
+
+public class Main {
+    public static native void println(string text);
+    public static Atomic<int32> dtor_saw_tag = new Atomic<int32>(0);
+    public static Atomic<bool> stop_worker = new Atomic<bool>(false);
+    public static SharedChild global_shared = new SharedChild(1);
+
+    public static void churn_shared_refs() {
+        while (!Main::stop_worker.load()) {
+            SharedChild local = Main::global_shared;
+            if (local.tag != 1) {
+                Main::dtor_saw_tag.store(-999999);
+            }
+        }
+    }
+
+    public static int32 main() {
+        Thread worker = new Thread(Main::churn_shared_refs);
+        worker.start();
+        for (int32 i = 0; i < 2500; i = i + 1) {
+            CycleWithDtor a = new CycleWithDtor(Main::global_shared);
+            CycleWithDtor b = new CycleWithDtor(Main::global_shared);
+            a.peer = b;
+            b.peer = a;
+        }
+        Main::stop_worker.store(true);
+        worker.join();
+        Main::println("dtor_saw:" + (Main::dtor_saw_tag.load() > 0));
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["dtor_saw:true"]);
+}

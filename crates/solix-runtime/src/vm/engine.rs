@@ -1347,14 +1347,23 @@ impl VirtualMachine {
             self.cycle_budget_us,
             Some(&self.active_destructors),
         );
-        if stw_start_gate.is_some() {
-            self.thread_manager.end_stw_pause();
-        }
-        drop(stw_start_gate);
-        let batch = batch_result?;
+        let batch = match batch_result {
+            Ok(batch) => batch,
+            Err(err) => {
+                if stw_start_gate.is_some() {
+                    self.thread_manager.end_stw_pause();
+                }
+                drop(stw_start_gate);
+                return Err(err);
+            }
+        };
 
         self.purple_buffer.extend(batch.deferred_roots);
         if batch.reclaimed_addresses.is_empty() {
+            if stw_start_gate.is_some() {
+                self.thread_manager.end_stw_pause();
+            }
+            drop(stw_start_gate);
             self.arc_cycle_collector_time_micros += run_start_time.elapsed().as_micros() as u64;
             return Ok(0);
         }
@@ -1378,16 +1387,27 @@ impl VirtualMachine {
         let reclaimed_count = batch.reclaimed_addresses.len() as u64;
         if destructors_to_run.is_empty() {
             for block_addr in batch.reclaimed_addresses {
-                self.heap.force_deallocate(block_addr)?;
+                if let Err(err) = self.heap.force_deallocate(block_addr) {
+                    if stw_start_gate.is_some() {
+                        self.thread_manager.end_stw_pause();
+                    }
+                    drop(stw_start_gate);
+                    return Err(err);
+                }
             }
+            if stw_start_gate.is_some() {
+                self.thread_manager.end_stw_pause();
+            }
+            drop(stw_start_gate);
             self.arc_cycles_collected += reclaimed_count;
             self.arc_cycle_collector_time_micros += run_start_time.elapsed().as_micros() as u64;
             return Ok(reclaimed_count);
         }
 
-        // At least one reclaimed cyclic object defines a destructor. Shield all blocks in the
-        // cycle batch via active_destructors + ref_count=1 and temporarily restore trial-decremented
-        // edges to surviving external objects so destructors can safely inspect/mutate fields.
+        // Required STW ordering: `trial_restore -> end_stw_pause -> run_destructors`.
+        // Restore trial-decremented edges to surviving external objects and shield the reclaimed
+        // cycle batch BEFORE releasing the STW pause, so no concurrent thread can observe a
+        // reduced refcount or perform a non-atomic/racy update on surviving children.
         let reclaimed_set: std::collections::HashSet<u32> =
             batch.reclaimed_addresses.iter().copied().collect();
         for ((parent_addr, child_addr), decremented_count) in &batch.trial_decrements {
@@ -1410,10 +1430,23 @@ impl VirtualMachine {
                 if block_header.ref_count == 0 {
                     block_header.ref_count = 1;
                 }
-                self.heap.write_header(block_addr, block_header)?;
+                if let Err(err) = self.heap.write_header(block_addr, block_header) {
+                    if stw_start_gate.is_some() {
+                        self.thread_manager.end_stw_pause();
+                    }
+                    drop(stw_start_gate);
+                    return Err(err);
+                }
             }
             self.active_destructors.insert(block_addr);
         }
+
+        // Release STW only after all surviving external refcounts and cycle shields are restored;
+        // guest destructors run outside STW so they can safely allocate and acquire locks.
+        if stw_start_gate.is_some() {
+            self.thread_manager.end_stw_pause();
+        }
+        drop(stw_start_gate);
 
         let mut first_destructor_error: Option<RuntimeError> = None;
         for (block_addr, dtor_id) in destructors_to_run {
