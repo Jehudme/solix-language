@@ -394,6 +394,7 @@ struct SyncWaitQueueState {
 pub struct VmSyncWaitQueue {
     state: Mutex<SyncWaitQueueState>,
     condvar: Condvar,
+    pub waiting_writers: AtomicU32,
 }
 
 pub(crate) struct VmSyncWaiterGuard {

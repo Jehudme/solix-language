@@ -1020,3 +1020,53 @@ public class Main {
 "#;
     assert_parity_modes(source, 0, &["inline_run_stw:ok"]);
 }
+
+#[test]
+fn test_mutex_writer_timeout_clears_waiter_bit_for_concurrent_readers() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+    public static Mutex<int32> mtx = new Mutex<int32>(42);
+    public static Atomic<bool> writer_timed_out = new Atomic<bool>(false);
+    public static Atomic<bool> second_reader_acquired = new Atomic<bool>(false);
+
+    public static void writer_timeout_worker() {
+        WriteLock<int32> wg = Main::mtx.try_write_lock_for(5L);
+        if (wg == null) {
+            Main::writer_timed_out.store(true);
+        } else {
+            wg.unlock();
+        }
+    }
+
+    public static void second_reader_worker() {
+        ReadLock<int32> rg2 = Main::mtx.read_lock();
+        if (rg2.get() == 42) {
+            Main::second_reader_acquired.store(true);
+        }
+        rg2.unlock();
+    }
+
+    public static int32 main() {
+        ReadLock<int32> rg1 = Main::mtx.read_lock();
+        Thread w = new Thread(Main::writer_timeout_worker);
+        w.start();
+        w.join();
+
+        Thread r2 = new Thread(Main::second_reader_worker);
+        r2.start();
+        r2.join();
+        rg1.unlock();
+
+        Main::println("writer_timed_out:" + Main::writer_timed_out.load());
+        Main::println("second_reader_acquired:" + Main::second_reader_acquired.load());
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(
+        source,
+        0,
+        &["writer_timed_out:true", "second_reader_acquired:true"],
+    );
+}

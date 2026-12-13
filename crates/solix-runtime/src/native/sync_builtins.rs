@@ -856,6 +856,51 @@ fn acquire_write_lock_impl(
             poll_sync_safepoint(vm, "Mutex::write_lock")?;
             continue;
         };
+        // WAITER_BIT lifecycle: track active waiting writers via an RAII guard so any writer
+        // exit (grant, try_write_lock_for timeout, ThreadDeadlock, or interrupt/abort) clears
+        // WAITER_BIT when the last waiting writer leaves and no writer holds WRITER_BIT.
+        struct WriterWaiterGuard {
+            queue: Arc<crate::vm::thread::VmSyncWaitQueue>,
+            heap_buffer: crate::memory::shared_buffer::SharedHeapBuffer,
+            state_offset: usize,
+            manager: Arc<crate::vm::thread::ThreadManager>,
+            queue_id: u64,
+        }
+        impl Drop for WriterWaiterGuard {
+            fn drop(&mut self) {
+                if self.queue.waiting_writers.fetch_sub(1, Ordering::AcqRel) == 1
+                    && let Ok(state_atomic) = self.heap_buffer.atomic_u32_ref(self.state_offset)
+                {
+                    let mut current = state_atomic.load(Ordering::Acquire);
+                    loop {
+                        if (current & (WRITER_BIT | WAITER_BIT)) != WAITER_BIT {
+                            break;
+                        }
+                        if state_atomic
+                            .compare_exchange_weak(
+                                current,
+                                current & !WAITER_BIT,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            )
+                            .is_ok()
+                        {
+                            self.manager.notify_all_wait_queue(self.queue_id);
+                            break;
+                        }
+                        current = state_atomic.load(Ordering::Acquire);
+                    }
+                }
+            }
+        }
+        queue.waiting_writers.fetch_add(1, Ordering::AcqRel);
+        let _writer_waiter_guard = WriterWaiterGuard {
+            queue: Arc::clone(&queue),
+            heap_buffer: vm.heap.buffer.clone(),
+            state_offset,
+            manager: Arc::clone(&manager),
+            queue_id,
+        };
         let epoch = manager.current_broadcast_epoch(&queue);
         let _ = state_atomic.compare_exchange(
             current,
