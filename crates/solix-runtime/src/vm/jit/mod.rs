@@ -1224,7 +1224,18 @@ unsafe extern "C" fn rt_call_symbol_slow(
         Ok(Some(func_id)) => unsafe {
             dispatch_func_from_jit_slow(ctx, vm, func_id, arg_start, count, out_ptr, ret_type_code)
         },
-        Ok(None) => unsafe { finish_jit_slow_return(ctx, vm, arg_start, out_ptr, ret_type_code) },
+        Ok(None) => {
+            if vm.halted {
+                // Propagate halt from native symbol calls (e.g. exit) immediately so JIT does not
+                // continue executing subsequent instructions.
+                vm.register_stack.truncate(arg_start);
+                ctx.refresh_heap(vm);
+                ctx.has_trap = 1;
+                ctx.pending_trap = None;
+                return 1;
+            }
+            unsafe { finish_jit_slow_return(ctx, vm, arg_start, out_ptr, ret_type_code) }
+        }
         Err(trap) => {
             vm.register_stack.truncate(arg_start);
             ctx.set_trap(trap);
@@ -1842,6 +1853,14 @@ unsafe extern "C" fn rt_call_callable_slow(
         if let Err(trap) = vm.run_fast_trap::<false, false>(base_depth) {
             vm.register_stack.truncate(arg_start);
             ctx.set_trap(trap);
+            return 1;
+        }
+        if vm.halted {
+            // Propagate halt from closure execution (e.g. OpCode::Exit) immediately.
+            vm.register_stack.truncate(arg_start);
+            ctx.refresh_heap(vm);
+            ctx.has_trap = 1;
+            ctx.pending_trap = None;
             return 1;
         }
     }
@@ -2894,6 +2913,52 @@ mod tests {
 
         vm.register_stack[0] = Value::Null;
         vm.release_reference(mutex_addr).expect("release mutex");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn jit_halted_in_closure_with_captures_unwinds_immediately() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        // Function 0: main() -> packs closure with 1 capture (r0=7), calls it, then would return 99
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.reference_registers = vec![1];
+        main_fn.return_type =
+            solix_common::types::Type::Primitive(solix_common::types::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 7),
+            Instruction::format_call(OpCode::PackClosure, 1, 1, 0, 1),
+            Instruction::format_call(OpCode::CallCallable, 2, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 99),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        // Function 1: lambda(capture r0) -> exit(0)
+        let mut lambda_fn = CompiledFunction::new("Main::lambda".to_string(), 0, 0, 2);
+        lambda_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0),
+            Instruction::format_a(OpCode::Exit, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.functions.push(lambda_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        vm.register_stack.resize(4, Value::Null);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "exit(0) must unwind cleanly without error");
+        assert!(vm.halted, "vm.halted must remain true");
+        assert_eq!(vm.exit_code, Some(0));
+        assert_ne!(
+            vm.last_return_value,
+            Value::I32(99),
+            "post-call instructions must not execute after exit(0)"
+        );
+
         vm.verify_clean_memory().expect("clean memory");
     }
 }
