@@ -814,9 +814,7 @@ pub(crate) fn try_invoke_jit(
             raw_args[3],
         )
     };
-    if jit_ctx.has_trap == 0 {
-        jit_ctx.sync_to_vm(vm);
-    }
+    jit_ctx.sync_to_vm(vm);
 
     if vm.halted {
         return Some(Ok(()));
@@ -3195,6 +3193,92 @@ mod tests {
 
         vm.register_stack[0] = Value::Null;
         vm.release_reference(arr_addr).expect("release arr");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_alloc_object_and_array_zero_dirty_tlab() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let cls = solix_common::bytecode::CompiledClass::new("DummyObj", 0, None, 24);
+        program.classes.push(cls);
+
+        // Function 0: allocate 24B object in r0 and 4-element ref[] in r1, return r0
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.reference_registers = vec![0, 1];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 24),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 4),
+            Instruction::format_a(OpCode::AllocArray, 0x80 | 13, 1, 2, 8),
+            Instruction::format_b(OpCode::LoadNull, 0, 3, 0),
+            Instruction::format_a(OpCode::SetField, 24, 3, 0, 8), // verify no stale ref in r0+8
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        // Dirty the active TLAB ahead of bump_cursor to ensure JIT fast-path zeroes payloads.
+        let (cursor, limit) = vm.heap.ensure_tlab_for_jit();
+        let abs_start = vm.heap.static_size() + cursor;
+        let len = (limit - cursor).min(256);
+        vm.heap
+            .buffer
+            .fill_at(abs_start, len, 0xAB)
+            .expect("dirty tlab");
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "must succeed even on dirty TLAB");
+        if let Value::Ref(obj_addr) = vm.last_return_value {
+            assert_eq!(vm.heap.read_u64(obj_addr + 8).expect("field 8") as u32, 0);
+            assert_eq!(vm.heap.read_u64(obj_addr + 16).expect("field 16"), 0);
+            vm.release_reference(obj_addr).expect("release obj");
+        } else {
+            panic!("expected Ref return value, got {:?}", vm.last_return_value);
+        }
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_syncs_tlab_bump_cursor_on_trap() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let cls = solix_common::bytecode::CompiledClass::new("DummyErr", 0, None, 16);
+        program.classes.push(cls);
+
+        // Function 0: allocate an object in JIT TLAB, then throw it.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 2);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16),
+            Instruction::format_a(OpCode::Throw, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+        let (before_cursor, _) = vm.heap.ensure_tlab_for_jit();
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_err(), "must trap with thrown object");
+        let (after_cursor, _) = vm.heap.ensure_tlab_for_jit();
+        assert!(
+            after_cursor > before_cursor,
+            "TLAB bump_cursor must be synced back on trap/throw ({before_cursor} -> {after_cursor})"
+        );
+        if let Some(Value::Ref(exc_addr)) = vm.pending_jit_exception.take() {
+            vm.release_reference(exc_addr).expect("release exc");
+        }
         vm.verify_clean_memory().expect("clean memory");
     }
 }

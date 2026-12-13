@@ -3724,6 +3724,14 @@ fn translate_function(
                 builder
                     .ins()
                     .store(MemFlagsData::new(), vtable_const, block_ptr, 8);
+                let zero_i32 = builder.ins().iconst(types::I32, 0);
+                let mut z_off = 12i32;
+                while z_off + 4 <= required_block as i32 {
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), zero_i32, block_ptr, z_off);
+                    z_off += 4;
+                }
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
                 builder
@@ -3855,6 +3863,39 @@ fn translate_function(
                 builder
                     .ins()
                     .store(MemFlagsData::new(), meta2, block_ptr, 12);
+
+                let zero_ptr = builder.ins().iadd_imm_s(block_ptr, 16);
+                let zero_end = builder.ins().iadd(block_ptr, required_block);
+                let zero_loop_blk = builder.create_block();
+                builder.append_block_param(zero_loop_blk, ptr_ty);
+                let zero_done_blk = builder.create_block();
+                let needs_zero =
+                    builder
+                        .ins()
+                        .icmp(IntCC::UnsignedLessThan, zero_ptr, zero_end);
+                builder.ins().brif(
+                    needs_zero,
+                    zero_loop_blk,
+                    &[BlockArg::Value(zero_ptr)],
+                    zero_done_blk,
+                    &[],
+                );
+                builder.switch_to_block(zero_loop_blk);
+                let cur_z = builder.block_params(zero_loop_blk)[0];
+                let zero_i64 = builder.ins().iconst(types::I64, 0);
+                builder.ins().store(MemFlagsData::new(), zero_i64, cur_z, 0);
+                let next_z = builder.ins().iadd_imm_s(cur_z, 8);
+                let more_z = builder
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThan, next_z, zero_end);
+                builder.ins().brif(
+                    more_z,
+                    zero_loop_blk,
+                    &[BlockArg::Value(next_z)],
+                    zero_done_blk,
+                    &[],
+                );
+                builder.switch_to_block(zero_done_blk);
 
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
