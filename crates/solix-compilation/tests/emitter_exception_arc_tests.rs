@@ -197,7 +197,7 @@ fn test_function_return_arc_cleanup_preserves_returned_register() {
     };
 
     emitter
-        .emit_return_statement(&ret_stmt)
+        .emit_return_statement(&ret_stmt, &mut Vec::new())
         .expect("emit return");
 
     // Verify DEC_REF r_b is emitted, but r_a is NOT decremented

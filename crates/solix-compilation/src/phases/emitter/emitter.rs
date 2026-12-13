@@ -108,19 +108,23 @@ impl<'ctx> Emitter<'ctx> {
     /// # Errors
     /// Returns `EmissionError` if finally block compilation fails.
     pub fn emit_active_finally_blocks(&mut self) -> Result<(), EmissionError> {
-        self.emit_active_finally_blocks_up_to(0)
+        let mut loop_stack = Vec::new();
+        self.emit_active_finally_blocks_up_to(0, &mut loop_stack)
     }
 
     /// Emits active finally blocks down to `target_depth` in LIFO order.
     ///
     /// Temporarily truncates `finally_stack` during recursive emission to prevent re-entrant emission
     /// and compiler stack overflows when finally blocks contain `return`, `break`, or `continue`.
+    /// Propagates the enclosing `loop_stack` so `break`/`continue` inside an inlined `finally`
+    /// block patches against the real enclosing loop or switch rather than emitting `Jump 0`.
     ///
     /// # Errors
     /// Returns `EmissionError` if finally block compilation fails.
     pub fn emit_active_finally_blocks_up_to(
         &mut self,
         target_depth: usize,
+        loop_stack: &mut Vec<crate::phases::emitter::control_flow::LoopContext>,
     ) -> Result<(), EmissionError> {
         let current_depth = self.finally_stack.len();
         if current_depth <= target_depth {
@@ -132,9 +136,7 @@ impl<'ctx> Emitter<'ctx> {
         let mut popped_blocks = Vec::with_capacity(current_depth - target_depth);
         while self.finally_stack.len() > target_depth {
             if let Some(block_statement) = self.finally_stack.pop() {
-                let mut inner_loop_stack = Vec::new();
-                let emit_result =
-                    self.emit_block_statement(&block_statement, &mut inner_loop_stack);
+                let emit_result = self.emit_block_statement(&block_statement, loop_stack);
                 popped_blocks.push(block_statement);
                 if let Err(emission_error) = emit_result {
                     while let Some(saved_block) = popped_blocks.pop() {

@@ -50,7 +50,7 @@ impl<'ctx> Emitter<'ctx> {
                     .last()
                     .map(|context_item| context_item.finally_depth)
                     .unwrap_or(0);
-                self.emit_active_finally_blocks_up_to(target_finally_depth)?;
+                self.emit_active_finally_blocks_up_to(target_finally_depth, loop_stack)?;
 
                 if let Some(active_loop) = loop_stack.last() {
                     let loop_depth = active_loop.scope_depth;
@@ -80,7 +80,7 @@ impl<'ctx> Emitter<'ctx> {
                     .find(|context_item| !context_item.is_switch)
                     .map(|context_item| context_item.finally_depth)
                     .unwrap_or(0);
-                self.emit_active_finally_blocks_up_to(target_finally_depth)?;
+                self.emit_active_finally_blocks_up_to(target_finally_depth, loop_stack)?;
 
                 if let Some(active_loop) = loop_stack
                     .iter()
@@ -111,7 +111,7 @@ impl<'ctx> Emitter<'ctx> {
                 }
                 Ok(())
             }
-            Statement::Return(return_stmt) => self.emit_return_statement(return_stmt),
+            Statement::Return(return_stmt) => self.emit_return_statement(return_stmt, loop_stack),
             Statement::VariableDeclaration(var_decl) => {
                 self.emit_variable_declaration_statement(var_decl)
             }
@@ -911,6 +911,7 @@ impl<'ctx> Emitter<'ctx> {
     pub fn emit_return_statement(
         &mut self,
         return_stmt: &ReturnStatement,
+        loop_stack: &mut Vec<LoopContext>,
     ) -> Result<(), EmissionError> {
         if let Some(return_value_expression) = &return_stmt.value {
             let mut evaluated_return_register =
@@ -977,7 +978,7 @@ impl<'ctx> Emitter<'ctx> {
                 );
             }
 
-            self.emit_active_finally_blocks_up_to(0)?;
+            self.emit_active_finally_blocks_up_to(0, loop_stack)?;
 
             self.emit_return_arc_cleanup(Some(active_return_register));
             self.emit_instruction(
@@ -989,7 +990,7 @@ impl<'ctx> Emitter<'ctx> {
             }
             self.allocator.free_temp(evaluated_return_register);
         } else {
-            self.emit_active_finally_blocks_up_to(0)?;
+            self.emit_active_finally_blocks_up_to(0, loop_stack)?;
             self.emit_return_arc_cleanup(None);
             self.emit_instruction(
                 Instruction::format_a(OpCode::Return, 0, 0, 0, 0),

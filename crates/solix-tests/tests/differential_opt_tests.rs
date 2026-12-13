@@ -439,3 +439,50 @@ fn test_numeric_conversions_in_assignment_ternary_and_inlined_blocks() {
     "#;
     assert_o0_equals_o3(source);
 }
+
+#[test]
+fn test_break_and_continue_inside_inlined_finally_target_enclosing_loop() {
+    let source = r#"
+        public int32 run_break() {
+            int32 x = 0;
+            while (x < 10) {
+                try {
+                    return 99;
+                } finally {
+                    x = x + 42;
+                    break;
+                }
+            }
+            return x;
+        }
+
+        public int32 run_continue() {
+            int32 sum = 0;
+            int32 i = 0;
+            while (i < 4) {
+                i = i + 1;
+                try {
+                    if (i == 2) {
+                        return 77;
+                    }
+                } finally {
+                    if (i == 2) {
+                        continue;
+                    }
+                }
+                sum = sum + i;
+            }
+            return sum;
+        }
+
+        public int32 main() {
+            int32 a = run_break();
+            int32 b = run_continue();
+            if (a != 42 || b != 8) {
+                return 1;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
