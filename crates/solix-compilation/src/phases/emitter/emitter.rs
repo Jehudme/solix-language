@@ -62,6 +62,8 @@ pub struct Emitter<'ctx> {
     pub non_null_locals: HashSet<String>,
     /// Local variable names that may be reassigned or declared nullable within the current function.
     pub unsafe_non_null_locals: HashSet<String>,
+    /// Stack of temporary reference registers allocated inside active `try` blocks.
+    pub try_temp_ref_stack: Vec<Vec<u16>>,
 }
 
 impl<'ctx> Emitter<'ctx> {
@@ -94,6 +96,25 @@ impl<'ctx> Emitter<'ctx> {
             extern_array_elem_symbols: None,
             non_null_locals: HashSet::new(),
             unsafe_non_null_locals: HashSet::new(),
+            try_temp_ref_stack: Vec::new(),
+        }
+    }
+
+    /// Records a temporary reference register allocated inside the innermost `try` block.
+    pub fn record_try_temp_ref(&mut self, reg: u16) {
+        if let Some(frame) = self.try_temp_ref_stack.last_mut()
+            && !frame.contains(&reg)
+        {
+            frame.push(reg);
+        }
+    }
+
+    /// Emits `DecRef` for a temporary reference register and clears it with `LoadNull` when
+    /// inside a `try` block so catch-handler unwinding cannot double-free recycled slots.
+    pub fn emit_try_temp_dec_ref(&mut self, reg: u16, span: Option<Span>) {
+        self.emit_instruction(Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0), span);
+        if !self.try_temp_ref_stack.is_empty() {
+            self.emit_instruction(Instruction::format_a(OpCode::LoadNull, 0, reg, 0, 0), span);
         }
     }
 
@@ -1957,9 +1978,16 @@ impl<'ctx> Emitter<'ctx> {
                         let total_args = 1 + arguments.len();
                         let arg_base = self.allocator.alloc_window(total_args)?;
                         self.emit_expression(object, Some(arg_base))?;
+                        if self.is_reference_expr(object) && !self.is_borrowed_reference(object) {
+                            self.record_try_temp_ref(arg_base);
+                        }
 
                         for (idx, arg) in arguments.iter().enumerate() {
-                            self.emit_expression(arg, Some(arg_base + 1 + idx as u16))?;
+                            let arg_reg = arg_base + 1 + idx as u16;
+                            self.emit_expression(arg, Some(arg_reg))?;
+                            if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
+                                self.record_try_temp_ref(arg_reg);
+                            }
                         }
 
                         let dst = self.resolve_dst(target_reg)?;
@@ -1998,23 +2026,11 @@ impl<'ctx> Emitter<'ctx> {
                             );
                         }
                         if self.is_reference_expr(object) && !self.is_borrowed_reference(object) {
-                            self.emit_instruction(
-                                Instruction::format_a(OpCode::DecRef, 0, arg_base, 0, 0),
-                                Some(*span),
-                            );
+                            self.emit_try_temp_dec_ref(arg_base, Some(*span));
                         }
                         for (idx, arg) in arguments.iter().enumerate() {
                             if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
-                                self.emit_instruction(
-                                    Instruction::format_a(
-                                        OpCode::DecRef,
-                                        0,
-                                        arg_base + 1 + idx as u16,
-                                        0,
-                                        0,
-                                    ),
-                                    Some(*span),
-                                );
+                                self.emit_try_temp_dec_ref(arg_base + 1 + idx as u16, Some(*span));
                             }
                         }
                         self.allocator.free_window(arg_base, total_args);

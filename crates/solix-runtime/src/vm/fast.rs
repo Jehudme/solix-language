@@ -4832,10 +4832,8 @@ impl VirtualMachine {
             flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
         }
 
-        // Allow active RAII destructors (e.g. `~WriteLock`, `~ReadLock`) to complete
-        // lock/resource cleanup without being aborted mid-destructor by stop/abort flags.
-        if !self.active_destructors.is_empty() {
-            return Ok(());
+        if self.active_destructors.is_empty() {
+            self.destructor_abort_polls = 0;
         }
 
         let global_stage = self
@@ -4846,6 +4844,7 @@ impl VirtualMachine {
             flags |= BIT_STOP_ABORT;
         } else if global_stage == VmShutdownStage::Stopping as u8
             && (flags & BIT_STOP_INTERRUPT) == 0
+            && self.active_destructors.is_empty()
         {
             self.thread_manager
                 .request_stop(&self.thread_handle, -1, -1);
@@ -4853,11 +4852,26 @@ impl VirtualMachine {
         }
 
         if self.pending_abort || (flags & BIT_STOP_ABORT) != 0 {
+            if !self.active_destructors.is_empty() {
+                // Give short RAII destructors (e.g. `~WriteLock`, `~ReadLock`) a small grace
+                // budget to finish unlocking before forcibly aborting runaway destructors.
+                const MAX_DESTRUCTOR_ABORT_POLLS: u32 = 4;
+                if self.destructor_abort_polls < MAX_DESTRUCTOR_ABORT_POLLS {
+                    self.destructor_abort_polls += 1;
+                    return Ok(());
+                }
+            }
             self.pending_abort = true;
             return Err(VmTrap::thread_abort(
                 self.thread_handle.thread_id,
                 "Thread forcefully aborted after stop timeout or budget expired".to_string(),
             ));
+        }
+
+        // Allow active RAII destructors (e.g. `~WriteLock`, `~ReadLock`) to complete
+        // lock/resource cleanup without being interrupted by cooperative Stage 1 stop.
+        if !self.active_destructors.is_empty() {
+            return Ok(());
         }
 
         if (flags & BIT_STOP_INTERRUPT) != 0 {

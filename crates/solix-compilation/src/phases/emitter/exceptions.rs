@@ -38,9 +38,16 @@ impl<'ctx> Emitter<'ctx> {
         }
 
         let ref_alloc_mark = self.allocator.local_ref_alloc_history_len();
+        self.try_temp_ref_stack.push(Vec::new());
         self.emit_block_statement(&try_stmt.try_block, loop_stack)?;
+        let try_temp_refs = self.try_temp_ref_stack.pop().unwrap_or_default();
         let mut try_ref_regs: Vec<u16> = Vec::new();
         for &reg in self.allocator.local_ref_alloc_history_since(ref_alloc_mark) {
+            if !try_ref_regs.contains(&reg) {
+                try_ref_regs.push(reg);
+            }
+        }
+        for reg in try_temp_refs {
             if !try_ref_regs.contains(&reg) {
                 try_ref_regs.push(reg);
             }

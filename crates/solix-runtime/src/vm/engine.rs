@@ -153,6 +153,7 @@ pub struct VirtualMachine {
     pub(crate) safepoint_countdown: u32,
     /// Remaining Stage 1 -> Stage 2 safepoint tick budget after `ThreadInterruptedException` is thrown.
     pub(crate) abort_budget_remaining: u64,
+    pub(crate) destructor_abort_polls: u32,
     /// Sticky flag indicating Stage 2 uncatchable abort (`ThreadAbortError`) is unwinding this thread.
     pub(crate) pending_abort: bool,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
@@ -346,6 +347,7 @@ impl VirtualMachine {
             thread_handle: main_thread_handle,
             safepoint_countdown: DEFAULT_SAFEPOINT_POLL_INTERVAL,
             abort_budget_remaining: 0,
+            destructor_abort_polls: 0,
             pending_abort: false,
             #[cfg(all(
                 feature = "jit",
@@ -409,6 +411,7 @@ impl VirtualMachine {
             thread_handle,
             safepoint_countdown: DEFAULT_SAFEPOINT_POLL_INTERVAL,
             abort_budget_remaining: 0,
+            destructor_abort_polls: 0,
             pending_abort: false,
             #[cfg(all(
                 feature = "jit",

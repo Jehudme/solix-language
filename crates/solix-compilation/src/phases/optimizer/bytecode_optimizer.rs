@@ -5369,6 +5369,21 @@ fn apply_pc_relocation(
     }
 
     function.source_map = updated_source_map;
+
+    // Translate LocalVariableDebugInfo PC ranges so unwind/debug liveness stays accurate.
+    let last_new_pc = old_pc_to_new_pc.last().copied().unwrap_or(0);
+    for local in &mut function.local_variables {
+        let start_idx = local.start_pc as usize;
+        if start_idx < old_pc_to_new_pc.len() {
+            local.start_pc = old_pc_to_new_pc[start_idx];
+        }
+        let end_idx = local.end_pc as usize;
+        if end_idx < old_pc_to_new_pc.len() {
+            local.end_pc = old_pc_to_new_pc[end_idx];
+        } else if !old_pc_to_new_pc.is_empty() {
+            local.end_pc = last_new_pc;
+        }
+    }
 }
 
 /// Collects all critical branch targets and exception handler entry targets.
