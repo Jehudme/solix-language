@@ -2161,3 +2161,51 @@ fn test_relocate_jump_instruction_guards_range_and_optimizer_emits_error() {
         "BytecodeOptimizerPhase must return EmissionError::JumpOffsetOverflow when inlining overflows Format-A branch: {opt_result:?}"
     );
 }
+
+#[test]
+fn test_arc_elision_respects_call_virtual_direct_external_jumps_and_try_throws() {
+    use solix_common::bytecode::CompiledFunction;
+    use solix_compilation::phases::optimizer::escape_analysis::apply_arc_elision;
+
+    // 1. CallVirtualDirect between IncRef and DecRef must NOT be elided.
+    let mut func_call = CompiledFunction::new("arc_call_virtual_direct".to_string(), 0, 8, 0);
+    func_call.instructions = vec![
+        Instruction::format_a(OpCode::IncRef, 1, 0, 0, 0),
+        Instruction::format_call(OpCode::CallVirtualDirect, 2, 0, 0, 1),
+        Instruction::format_a(OpCode::DecRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    assert_eq!(apply_arc_elision(&mut func_call), 0);
+
+    // 2. External jump landing directly on DecRef must NOT be elided.
+    let mut func_jump = CompiledFunction::new("arc_external_jump_to_decref".to_string(), 0, 8, 0);
+    func_jump.instructions = vec![
+        Instruction::format_b(OpCode::JumpIfFalse, 0, 0, 2), // jumps to pc 3 (DecRef)
+        Instruction::format_a(OpCode::IncRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Nop, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    assert_eq!(apply_arc_elision(&mut func_jump), 0);
+
+    // 3. Throwing op (GetArray) inside a try region between IncRef and DecRef must NOT be elided.
+    let mut func_try = CompiledFunction::new("arc_try_throwing_op".to_string(), 0, 8, 0);
+    func_try.instructions = vec![
+        Instruction::format_a(OpCode::IncRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::GetArray, 3, 2, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    func_try
+        .exception_handlers
+        .push(solix_common::bytecode::ExceptionHandlerEntry {
+            try_start_pc: 0,
+            try_end_pc: 3,
+            handler_pc: 3,
+            finally_pc: None,
+            catch_reg: 4,
+            catch_type_symbol: None,
+            try_ref_regs: vec![1],
+        });
+    assert_eq!(apply_arc_elision(&mut func_try), 0);
+}
