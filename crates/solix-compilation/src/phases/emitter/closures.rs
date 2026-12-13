@@ -835,23 +835,30 @@ pub fn synthesize_lambda_function_with_context(
             if let Some(aliases) = import_aliases {
                 emitter = emitter.with_import_aliases(aliases);
             }
-            if let LambdaBody::Block(block) = body {
-                emitter.populate_reassigned_locals_from_block(block);
-                if let Some(capture_base) = capture_base_opt {
-                    // Reassigned reference captures must hold their own RC increment so
-                    // local reassignments (`captured = null`) and cleanup never drop the
-                    // closure object's own capture slot prematurely.
-                    for (idx, var_name) in captured_vars.iter().enumerate() {
-                        if emitter.unsafe_non_null_locals.contains(var_name)
-                            && capture_may_be_reference(block, var_name, node_types, sources)
-                        {
-                            let reg = capture_base + idx as u16;
-                            emitter.emit_instruction(
-                                Instruction::format_a(OpCode::IncRef, 0, reg, 0, 0),
-                                Some(*span),
-                            );
-                            emitter.track_reference_register(reg);
-                        }
+            let body_span = match body {
+                LambdaBody::Block(block) => {
+                    emitter.populate_reassigned_locals_from_block(block);
+                    block.span
+                }
+                LambdaBody::Expression(expr) => {
+                    emitter.collect_unsafe_locals_in_expr(expr);
+                    expr.span()
+                }
+            };
+            if let Some(capture_base) = capture_base_opt {
+                // Reassigned reference captures must hold their own RC increment so
+                // local reassignments (`captured = null`) and cleanup never drop the
+                // closure object's own capture slot prematurely (for both block and expression lambdas).
+                for (idx, var_name) in captured_vars.iter().enumerate() {
+                    if emitter.unsafe_non_null_locals.contains(var_name)
+                        && capture_may_be_reference(body_span, var_name, node_types, sources)
+                    {
+                        let reg = capture_base + idx as u16;
+                        emitter.emit_instruction(
+                            Instruction::format_a(OpCode::IncRef, 0, reg, 0, 0),
+                            Some(*span),
+                        );
+                        emitter.track_reference_register(reg);
                     }
                 }
             }
@@ -904,7 +911,7 @@ pub fn synthesize_lambda_function_with_context(
 }
 
 fn capture_may_be_reference(
-    block: &BlockStatement,
+    body_span: Span,
     var_name: &str,
     node_types: Option<&HashMap<Span, Type>>,
     sources: Option<&[String]>,
@@ -912,13 +919,13 @@ fn capture_may_be_reference(
     let (Some(types), Some(srcs)) = (node_types, sources) else {
         return true;
     };
-    let src_id = block.span.id;
+    let src_id = body_span.id;
     let Some(src_text) = srcs.get(src_id as usize) else {
         return true;
     };
     let mut found_known_non_ref = false;
     for (&span, resolved_type) in types {
-        if span.id == src_id && span.start >= block.span.start && span.end <= block.span.end {
+        if span.id == src_id && span.start >= body_span.start && span.end <= body_span.end {
             let end = (span.end as usize).min(src_text.len());
             let start = (span.start as usize).min(end);
             if &src_text[start..end] == var_name {

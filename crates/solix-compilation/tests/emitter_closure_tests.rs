@@ -226,3 +226,54 @@ fn test_callable_invocation_and_function_pointer() {
     assert_eq!(call_inst.call_target(), r_fn); // callable register target
     assert_eq!(call_inst.arg_count(), 1); // 1 argument passed
 }
+
+#[test]
+fn test_expression_lambda_reassigning_ref_capture_retains_capture_slot() {
+    use solix_compilation::{
+        BuildProfile,
+        CompilationContext::{CompilationContext, CompilationOptions},
+        pipeline::CompilationPipeline,
+    };
+
+    let source = r#"
+public class Foo {
+    public int32 v;
+    public Foo(int32 v) { this.v = v; }
+}
+
+public class Main {
+    public static int32 main() {
+        Foo x = new Foo(1);
+        Foo(*)() f = () => x = null;
+        f();
+        f();
+        return 0;
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut context)
+        .expect("expression lambda reassigning ref capture should compile");
+    let program = context
+        .emission_artifacts
+        .take()
+        .expect("artifacts")
+        .program;
+    let lambda_fn = program
+        .functions
+        .iter()
+        .find(|f| f.symbol.contains("lambda"))
+        .expect("lambda function present");
+    assert!(
+        lambda_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::IncRef as u8),
+        "expression lambda reassigning ref capture must emit IncRef on capture slot: {:?}",
+        lambda_fn.instructions
+    );
+}

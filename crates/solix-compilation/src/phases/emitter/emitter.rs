@@ -501,7 +501,7 @@ impl<'ctx> Emitter<'ctx> {
         }
     }
 
-    fn collect_unsafe_locals_in_expr(&mut self, expr: &Expression) {
+    pub(super) fn collect_unsafe_locals_in_expr(&mut self, expr: &Expression) {
         match expr {
             Expression::Assignment { target, value, .. } => {
                 if let Expression::Identifier { span } = target.as_ref() {
