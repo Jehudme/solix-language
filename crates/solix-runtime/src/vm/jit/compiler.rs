@@ -5446,8 +5446,13 @@ fn function_can_reallocate_heap(
             return true;
         };
         match opcode {
+            // Every opcode that can allocate, release references, or enter runtime/VM code
+            // may grow or reallocate the heap buffer, invalidating cached heap_base.
             OpCode::AllocObject
+            | OpCode::AllocObjectExtern
             | OpCode::AllocArray
+            | OpCode::AllocTuple
+            | OpCode::PackClosure
             | OpCode::DecRef
             | OpCode::CallDirect
             | OpCode::TailCallDirect
@@ -5456,6 +5461,7 @@ fn function_can_reallocate_heap(
             | OpCode::CallVirtual
             | OpCode::CallVirtualDirect
             | OpCode::CallInterface
+            | OpCode::CallCallable
             | OpCode::Throw => return true,
             OpCode::SetField => {
                 let raw_flags = inst.flags();
@@ -6936,7 +6942,10 @@ fn encode_ref_addr_to_tagged_i64(builder: &mut FunctionBuilder<'_>, addr_i32: Cl
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_sync_symbol, signed_div_magic_i32};
+    use super::{
+        InferredFunctionTypes, function_can_reallocate_heap, parse_sync_symbol,
+        signed_div_magic_i32,
+    };
 
     #[test]
     fn test_parse_sync_symbol_requires_module_boundary() {
@@ -7001,5 +7010,29 @@ mod tests {
                 assert_eq!(rem, sample % divisor, "sample={sample}, divisor={divisor}");
             }
         }
+    }
+
+    #[test]
+    fn test_function_can_reallocate_heap_includes_closure_and_callable_ops() {
+        use solix_common::bytecode::{Instruction, OpCode};
+
+        let empty_types = InferredFunctionTypes {
+            used_masks: Vec::new(),
+            inst_types: vec![Default::default()],
+            func_sig: crate::vm::jit::JitFuncSig {
+                param_types: Vec::new(),
+                return_type: None,
+                returns_bool: false,
+            },
+        };
+
+        let pack_inst = [Instruction::format_call(OpCode::PackClosure, 0, 1, 0, 0)];
+        assert!(function_can_reallocate_heap(&pack_inst, &empty_types));
+
+        let call_inst = [Instruction::format_call(OpCode::CallCallable, 0, 1, 0, 0)];
+        assert!(function_can_reallocate_heap(&call_inst, &empty_types));
+
+        let pure_inst = [Instruction::format_b(OpCode::LoadI32, 0, 0, 7)];
+        assert!(!function_can_reallocate_heap(&pure_inst, &empty_types));
     }
 }
