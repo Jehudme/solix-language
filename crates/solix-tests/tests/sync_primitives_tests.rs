@@ -1174,3 +1174,32 @@ public class Main {
 "#;
     assert_parity_modes(source, 0, &["handoff_ok:true"]);
 }
+
+#[test]
+fn test_negative_cannot_forge_lock_guards_from_user_code() {
+    for ctor in [
+        "WriteLock<int32> g = new WriteLock<int32>(m, true);",
+        "ReadLock<int32> g = new ReadLock<int32>(m, true);",
+    ] {
+        let source = format!(
+            r#"
+public class Main {{
+    public static int32 main() {{
+        Mutex<int32> m = new Mutex<int32>(0);
+        {ctor}
+        return 0;
+    }}
+}}
+"#
+        );
+        let options = CompilationOptions::new()
+            .with_source("main.slx", source)
+            .with_profile(BuildProfile::Debug);
+        let mut context = CompilationContext::new(options);
+        let res = CompilationPipeline::for_profile(BuildProfile::Debug).execute(&mut context);
+        assert!(
+            res.is_err(),
+            "forging lock guard via `{ctor}` must be rejected by compiler"
+        );
+    }
+}

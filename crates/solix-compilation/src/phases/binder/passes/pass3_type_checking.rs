@@ -2090,6 +2090,30 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                             );
                                         }
                                     }
+                                    let caller_pkg = self
+                                        .symbol_table
+                                        .file_packages
+                                        .get(self.source_id as usize)
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    let ctor_pkg = self
+                                        .symbol_table
+                                        .file_packages
+                                        .get(ctor_symbol.source_id as usize)
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    if (ctor_symbol.is_private()
+                                        && self.current_class != Some(class_id))
+                                        || (ctor_symbol.modifiers.contains(
+                                            &crate::phases::parser::declarations::Modifier::Internal,
+                                        ) && caller_pkg != ctor_pkg)
+                                    {
+                                        self.errors.push(BindingError::PrivateAccessViolation {
+                                            member_name: "constructor".to_string(),
+                                            owner_class: symbol_name.clone(),
+                                            span: instance_type.span().to_source_span(),
+                                        });
+                                    }
                                     self.resolved_symbols.insert(*span, ctor_id);
                                     found_ctor = true;
                                     break;

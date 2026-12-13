@@ -14,6 +14,8 @@ The `solix.sync` namespace provides high-level, thread-safe concurrency utilitie
 
 > [!NOTE]
 > `ConditionVariable::wait` and `ConditionVariable::wait_for` keep `WriteLock.is_locked()` synchronized with actual mutex ownership: `WriteLock` is marked unlocked while parked and re-marked locked only when re-acquisition succeeds, so unwinding after `ThreadAbortError` or `LockPoisonedException` never triggers a secondary `LockStateException`.
+>
+> `ReadLock<T>` and `WriteLock<T>` constructors are `internal` to `solix.sync`; guards can only be obtained from `Mutex<T>` lock methods (`read_lock`, `try_read_lock*`, `write_lock`, `try_write_lock*`), preventing user code from forging a locked guard.
 
 ## Concurrency Primitives (`libraries/solixlib/src/sync/`)
 

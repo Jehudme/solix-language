@@ -706,7 +706,7 @@ public class ReadLock<T> {
     private Mutex<T> mutex_ref;
     private bool locked;
 
-    public ReadLock(Mutex<T> mutex_ref, bool locked) {
+    internal ReadLock(Mutex<T> mutex_ref, bool locked) {
         this.mutex_ref = mutex_ref;
         this.locked = locked;
     }
@@ -745,7 +745,7 @@ public class WriteLock<T> {
     private Mutex<T> mutex_ref;
     private bool locked;
 
-    public WriteLock(Mutex<T> mutex_ref, bool locked) {
+    internal WriteLock(Mutex<T> mutex_ref, bool locked) {
         this.mutex_ref = mutex_ref;
         this.locked = locked;
     }
