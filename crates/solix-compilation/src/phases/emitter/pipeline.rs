@@ -2973,13 +2973,50 @@ fn resolve_compiled_signature_type(
         {
             return mono_type.clone();
         }
+        if let Some((_, short_cls)) = cls_name.rsplit_once("::") {
+            let short_prefix = short_cls.to_string();
+            if let Some(mono_type) = env
+                .monomorphized_node_types
+                .get(&(short_prefix.clone(), lookup_span))
+                .or_else(|| {
+                    env.monomorphized_node_types
+                        .get(&(short_prefix, annotation.span()))
+                })
+            {
+                return mono_type.clone();
+            }
+        }
     }
-    if !symbol.contains('<')
-        && let Some(semantic_type) = env.node_types.get(&lookup_span)
+    if !symbol.contains('<') {
+        if let Some(semantic_type) = env.node_types.get(&lookup_span) {
+            return semantic_type.clone();
+        }
+        return resolve_annotation_type(annotation, env.node_types, env.sources);
+    }
+    static EMPTY_NODE_TYPES: std::sync::OnceLock<HashMap<solix_common::span::Span, solix_common::types::Type>> =
+        std::sync::OnceLock::new();
+    let empty_map = EMPTY_NODE_TYPES.get_or_init(HashMap::new);
+    let resolved = resolve_annotation_type(annotation, empty_map, env.sources);
+    if let solix_common::types::Type::Class {
+        ref symbol_name,
+        ref type_arguments,
+    } = resolved
+        && type_arguments.is_empty()
+        && !env.class_layouts.contains_key(symbol_name)
+        && symbol_name != "std.string"
+        && symbol_name.len() <= 3
+        && !symbol_name.contains("::")
+        && symbol_name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
     {
-        return semantic_type.clone();
+        return solix_common::types::Type::GenericParameter {
+            name: symbol_name.clone(),
+            index: 0,
+        };
     }
-    resolve_annotation_type(annotation, env.node_types, env.sources)
+    resolved
 }
 
 fn extract_class_name_from_method_symbol(symbol: &str) -> &str {

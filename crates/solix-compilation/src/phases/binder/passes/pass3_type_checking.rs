@@ -3770,6 +3770,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
         let return_type = self.resolve_type(&node.return_type);
         self.ensure_type_monomorphized(&return_type);
+        self.node_types
+            .insert(node.return_type.span(), return_type.clone());
 
         if let Some(unresolved_name) = return_type.first_unresolved_name()
             && !self.current_class_generic_names.contains(unresolved_name)
@@ -3810,6 +3812,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 self.ensure_type_monomorphized(&resolved_param);
                 resolved_param
             };
+            self.node_types
+                .insert(parameter.name_span, param_type.clone());
 
             if param_type == Type::Primitive(PrimitiveKind::Void) {
                 self.errors.push(BindingError::VoidTypeNotAllowedHere {
@@ -3938,6 +3942,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 self.ensure_type_monomorphized(&resolved_param);
                 resolved_param
             };
+            self.node_types
+                .insert(parameter.name_span, param_type.clone());
             if param_type == Type::Primitive(PrimitiveKind::Void) {
                 self.errors.push(BindingError::VoidTypeNotAllowedHere {
                     span: parameter.span.to_source_span(),
@@ -4144,6 +4150,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     fn visit_operator_declaration(&mut self, node: &OperatorDeclaration) {
         let return_type = self.resolve_type(&node.return_type);
         self.ensure_type_monomorphized(&return_type);
+        self.node_types
+            .insert(node.return_type.span(), return_type.clone());
 
         let previous_return = self.current_method_return_type.take();
         self.current_method_return_type = Some(return_type.clone());
@@ -4170,6 +4178,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 self.ensure_type_monomorphized(&resolved_param);
                 resolved_param
             };
+            self.node_types
+                .insert(parameter.name_span, param_type.clone());
 
             let param_symbol = SymbolEntry {
                 id: SymbolId(0),

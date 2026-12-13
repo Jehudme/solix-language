@@ -3183,7 +3183,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_alloc_tuple(&mut self, tuple_count: usize) -> Result<Value, VmTrap> {
+    pub(crate) fn execute_alloc_tuple(&mut self, tuple_count: usize) -> Result<Value, VmTrap> {
         let payload_size = tuple_count
             .checked_mul(16)
             .and_then(|bytes| bytes.checked_add(8))
@@ -3360,7 +3360,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_cast_check(
+    pub(crate) fn execute_cast_check(
         &self,
         val: Value,
         tag: u8,

@@ -314,7 +314,8 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
     {
         let eager_options = RuntimeOptions::new()
             .with_binary(program)
-            .with_jit_mode(JitMode::Eager);
+            .with_jit_mode(JitMode::Eager)
+            .with_jit_strict(false);
         let eager_ctx =
             RuntimeContext::new(eager_options).expect("Runtime context should succeed");
         let mut eager_vm = VirtualMachine::new(eager_ctx);

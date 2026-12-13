@@ -53,10 +53,11 @@ fn test_case_57_1_multi_binary_vtable_and_itable_relocation() {
     app_ctx.execute().unwrap();
     let app_bin = app_ctx.emission_artifacts.unwrap().program;
 
-    // Load both binaries
+    // Load both binaries (interpreter mode to test in-place instruction quickening)
     let options = RuntimeOptions::new()
         .with_binary(lib_bin)
-        .with_binary(app_bin);
+        .with_binary(app_bin)
+        .with_jit_mode(solix_runtime::options::JitMode::Off);
     let context = RuntimeContext::new(options).expect("Context init failed");
 
     // Verify vtable IDs were relocated and do not collide
@@ -118,10 +119,11 @@ fn test_case_57_2_in_place_instruction_quickening_for_dynamic_calls() {
     app_ctx.execute().unwrap();
     let app_bin = app_ctx.emission_artifacts.unwrap().program;
 
-    // Load both binaries
+    // Load both binaries (interpreter mode to test in-place instruction quickening)
     let options = RuntimeOptions::new()
         .with_binary(lib_bin)
-        .with_binary(app_bin);
+        .with_binary(app_bin)
+        .with_jit_mode(solix_runtime::options::JitMode::Off);
     let context = RuntimeContext::new(options).expect("Context init failed");
 
     // Locate Main::main function

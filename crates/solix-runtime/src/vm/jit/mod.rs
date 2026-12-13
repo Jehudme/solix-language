@@ -269,6 +269,8 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_get_field_slow: FuncId,
     pub rt_set_field_slow: FuncId,
     pub rt_exit: FuncId,
+    pub rt_alloc_tuple: FuncId,
+    pub rt_cast_check: FuncId,
     pub rt_match_jit_exception_handler: FuncId,
     pub rt_safepoint_poll: FuncId,
 }
@@ -372,6 +374,8 @@ impl JitEngine {
         builder.symbol("solix_rt_get_field_slow", rt_get_field_slow as *const u8);
         builder.symbol("solix_rt_set_field_slow", rt_set_field_slow as *const u8);
         builder.symbol("solix_rt_exit", rt_exit as *const u8);
+        builder.symbol("solix_rt_alloc_tuple", rt_alloc_tuple as *const u8);
+        builder.symbol("solix_rt_cast_check", rt_cast_check as *const u8);
         builder.symbol(
             "solix_rt_match_jit_exception_handler",
             rt_match_jit_exception_handler as *const u8,
@@ -589,7 +593,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_pack_closure: declare(
             "solix_rt_pack_closure",
-            &[ptr_ty, types::I32, ptr_ty, types::I32, types::I32],
+            &[ptr_ty, types::I32, ptr_ty, types::I32, types::I64],
             Some(types::I32),
         )?,
         rt_throw: declare(
@@ -689,6 +693,16 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             Some(types::I8),
         )?,
         rt_exit: declare("solix_rt_exit", &[ptr_ty, types::I32], None)?,
+        rt_alloc_tuple: declare(
+            "solix_rt_alloc_tuple",
+            &[ptr_ty, types::I32],
+            Some(types::I32),
+        )?,
+        rt_cast_check: declare(
+            "solix_rt_cast_check",
+            &[ptr_ty, types::I64, types::I32, types::I8, types::I32, types::I32],
+            Some(types::I64),
+        )?,
         rt_match_jit_exception_handler: declare(
             "solix_rt_match_jit_exception_handler",
             &[ptr_ty, types::I32, types::I32, ptr_ty],
@@ -1707,7 +1721,12 @@ unsafe extern "C" fn rt_set_array_slow(
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
-    let val = jit_bits_to_value(raw_val, RegType::from_code(val_ty_code));
+    let reg_ty = RegType::from_code(val_ty_code & 0xFFFF);
+    let val = if reg_ty == RegType::I32 && (val_ty_code >> 16) != 0 {
+        Value::Bool(raw_val != 0)
+    } else {
+        jit_bits_to_value(raw_val, reg_ty)
+    };
     if let Err(trap) = vm.jit_set_array_slow(arr_addr, index_i64, val, is_move != 0) {
         ctx.set_trap(trap);
     } else {
@@ -1962,7 +1981,12 @@ unsafe extern "C" fn rt_set_field_slow(
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
-    let val = jit_bits_to_value(raw_val, RegType::from_code(val_ty_code));
+    let reg_ty = RegType::from_code(val_ty_code & 0xFFFF);
+    let val = if reg_ty == RegType::I32 && (val_ty_code >> 16) != 0 {
+        Value::Bool(raw_val != 0)
+    } else {
+        jit_bits_to_value(raw_val, reg_ty)
+    };
     match vm.execute_set_field_slow(obj_addr, offset as usize, raw_flags, val, None) {
         Ok(should_collect) => {
             if should_collect && let Err(trap) = vm.collect_cycles() {
@@ -1998,6 +2022,63 @@ unsafe extern "C" fn rt_exit(ctx_ptr: *mut JitContext, code: i32) {
                 .store(code, Ordering::Release);
         }
         vm.thread_manager.request_shutdown_all(-1, -1);
+    }
+}
+
+unsafe extern "C" fn rt_alloc_tuple(ctx_ptr: *mut JitContext, tuple_count: u32) -> u32 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    match vm.execute_alloc_tuple(tuple_count as usize) {
+        Ok(Value::Ref(addr)) => {
+            ctx.refresh_heap(vm);
+            addr
+        }
+        Ok(_) => 0,
+        Err(trap) => {
+            ctx.refresh_heap(vm);
+            ctx.set_trap(trap);
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn rt_cast_check(
+    ctx_ptr: *mut JitContext,
+    raw_val: u64,
+    val_ty_code: u32,
+    tag: u8,
+    target_vtable_id: u32,
+    expected_dst_ty_code: u32,
+) -> u64 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let reg_ty = RegType::from_code(val_ty_code & 0xFFFF);
+    let val = if reg_ty == RegType::I32 && (val_ty_code >> 16) != 0 {
+        Value::Bool(raw_val != 0)
+    } else {
+        jit_bits_to_value(raw_val, reg_ty)
+    };
+    match vm.execute_cast_check(val, tag, target_vtable_id) {
+        Ok(converted) => {
+            if matches!(converted, Value::Null)
+                && expected_dst_ty_code != RegType::Boxed.to_code()
+            {
+                0
+            } else {
+                match value_to_jit_bits(converted, RegType::from_code(expected_dst_ty_code)) {
+                    Ok(bits) => bits,
+                    Err(trap) => {
+                        ctx.set_trap(trap);
+                        0
+                    }
+                }
+            }
+        }
+        Err(trap) => {
+            ctx.set_trap(trap);
+            0
+        }
     }
 }
 
@@ -2122,7 +2203,9 @@ unsafe extern "C" fn rt_get_static_slot(
         ctx.set_trap(VmTrap::invalid_static_offset(slot, total as u32));
         return 0;
     };
-    if reg_type_code >= 4 || matches!(val, Value::Null) {
+    if reg_type_code > RegType::Boxed.to_code()
+        || (matches!(val, Value::Null) && reg_type_code != RegType::Boxed.to_code())
+    {
         // Consistent with finish_jit_slow_return and rt_get_array_slow: uninitialized
         // static primitive/ref slots read as zero/null instead of trapping TypeMismatch.
         return 0;
@@ -2302,7 +2385,7 @@ unsafe extern "C" fn rt_pack_closure(
     target_lambda_id: u32,
     caps_ptr: *const u64,
     cap_count: u32,
-    cap_types_mask: u32,
+    cap_types_mask: u64,
 ) -> u32 {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
@@ -2345,8 +2428,8 @@ unsafe extern "C" fn rt_pack_closure(
         let cell_addr = payload_addr + 8 + (index * 16) as u32;
         // SAFETY: `caps_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *caps_ptr.add(index) };
-        let reg_ty = RegType::from_code(cap_types_mask >> (index * 2));
-        let is_bool = (cap_types_mask & (1u32 << (16 + index))) != 0;
+        let reg_ty = RegType::from_code((cap_types_mask >> (index * 3)) as u32);
+        let is_bool = (cap_types_mask & (1u64 << (48 + index))) != 0;
         let cap_val = if reg_ty == RegType::Ref && raw_word == 0 {
             Value::Null
         } else if reg_ty == RegType::I32 && is_bool {
@@ -2535,7 +2618,7 @@ mod tests {
             .expect("allocate capture object");
         let invalid_addr: u32 = JIT_FNPTR_BIT - 16;
         let caps = [u64::from(valid_obj), u64::from(invalid_addr)];
-        let mask = (RegType::Ref.to_code()) | (RegType::Ref.to_code() << 2);
+        let mask = u64::from(RegType::Ref.to_code()) | (u64::from(RegType::Ref.to_code()) << 3);
 
         let mut ctx = JitContext::from_vm(&mut vm);
         let res = unsafe { rt_pack_closure(&mut ctx, 0, caps.as_ptr(), 2, mask) };
@@ -2670,13 +2753,13 @@ mod tests {
 
     #[test]
     fn failed_recursive_precompile_still_finalizes_eligible_callees_without_null_ptr() {
-        // func 0 (outer A): calls func 1 (B), then hits AllocTuple (unsupported by translate_function).
-        let mut fn_a = CompiledFunction::new("outer_unsupported", 0, 0, 3);
+        // func 0 (outer A): calls func 1 (B), then uses PackClosure with 17 captures so JIT rejects it cleanly.
+        let mut fn_a = CompiledFunction::new("outer_unsupported", 0, 0, 20);
         fn_a.return_type = Type::Primitive(PrimitiveKind::Int32);
         fn_a.instructions
             .push(Instruction::format_call(OpCode::CallDirect, 0, 1, 0, 0));
         fn_a.instructions
-            .push(Instruction::format_a(OpCode::AllocTuple, 0, 1, 1, 0));
+            .push(Instruction::format_call(OpCode::PackClosure, 0, 0, 0, 17));
         fn_a.instructions
             .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
 
@@ -2704,6 +2787,7 @@ mod tests {
         )
         .expect("create runtime context");
         let mut vm = VirtualMachine::new(ctx);
+        vm.jit_strict = false;
 
         // Compiling A must fail cleanly (returning None), while finalizing B.
         assert!(try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).is_none());
@@ -3998,6 +4082,7 @@ mod tests {
         )
         .expect("context");
         let mut non_strict_vm = VirtualMachine::new(non_strict_ctx);
+        non_strict_vm.jit_strict = false;
         assert!(try_invoke_jit(&mut non_strict_vm, 1, u16::MAX, 0, 0).is_none());
     }
 

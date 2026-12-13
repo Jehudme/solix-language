@@ -281,9 +281,11 @@ impl VirtualMachine {
         let track_metrics = context.options.track_metrics;
         let output_sink = context.options.output_sink.clone();
         let jit_mode = context.options.jit_mode;
-        let jit_strict = context.options.jit_strict
-            || std::env::var("SOLIX_JIT_STRICT")
-                .is_ok_and(|val| val == "1" || val.eq_ignore_ascii_case("true"));
+        let jit_strict = context.options.jit_strict_override.unwrap_or_else(|| {
+            context.options.jit_strict
+                || std::env::var("SOLIX_JIT_STRICT")
+                    .is_ok_and(|val| val == "1" || val.eq_ignore_ascii_case("true"))
+        });
         let max_threads = context
             .options
             .max_threads
