@@ -72,10 +72,12 @@ fn ensure_compiled_locked(
         return None;
     }
 
+    let const_pool = vm.context.get_constant_pool(meta.binary_id);
     let Some(sig_info) = infer_signature_and_types(
         func_id,
         &compiled_fn,
-        vm.context.get_constant_pool(meta.binary_id),
+        const_pool,
+        &vm.context,
         &engine.slots,
     ) else {
         engine.mark_unsupported_with_reason(
@@ -115,14 +117,23 @@ fn ensure_compiled_locked(
 
     let mut direct_callees: Vec<u32> = Vec::new();
     for inst in &compiled_fn.instructions {
-        if matches!(
-            OpCode::from_raw_u8(inst.raw_opcode()),
-            Some(OpCode::CallDirect | OpCode::TailCallDirect)
-        ) {
-            let target_id = u32::from(inst.call_target());
-            if target_id != func_id && !direct_callees.contains(&target_id) {
-                direct_callees.push(target_id);
+        match OpCode::from_raw_u8(inst.raw_opcode()) {
+            Some(OpCode::CallDirect | OpCode::TailCallDirect) => {
+                let target_id = u32::from(inst.call_target());
+                if target_id != func_id && !direct_callees.contains(&target_id) {
+                    direct_callees.push(target_id);
+                }
             }
+            Some(OpCode::CallExtern | OpCode::CallSymbol) => {
+                if let Some(sym) = resolve_const_symbol(const_pool, inst.call_target() as usize)
+                    && let Some(target_id) = vm.context.resolve_function_symbol(sym)
+                    && target_id != func_id
+                    && !direct_callees.contains(&target_id)
+                {
+                    direct_callees.push(target_id);
+                }
+            }
+            _ => {}
         }
     }
     if let Some(mono_sites) = vm.monomorphic_call_caches.get(func_id as usize) {
@@ -163,6 +174,7 @@ fn ensure_compiled_locked(
         meta.binary_id as u32,
         const_pool,
         const_pool_cache,
+        &vm.context,
         monomorphic_caches,
         &sig_info,
         clif_func_id,
@@ -335,10 +347,21 @@ fn declared_type_is_bool(ty: &Type) -> bool {
     }
 }
 
+fn resolve_const_symbol<'a>(
+    const_pool: Option<&'a solix_common::bytecode::ConstantPool>,
+    pool_idx: usize,
+) -> Option<&'a str> {
+    match const_pool?.get(pool_idx)? {
+        solix_common::bytecode::ConstantPoolValue::String(sym) => Some(sym.as_str()),
+        _ => None,
+    }
+}
+
 fn infer_signature_and_types(
     func_id: u32,
     compiled_fn: &CompiledFunction,
     const_pool: Option<&solix_common::bytecode::ConstantPool>,
+    context: &crate::RuntimeContext,
     engine_slots: &[crate::vm::jit::JitFunctionSlot],
 ) -> Option<InferredFunctionTypes> {
     let num_regs = (compiled_fn.num_registers as usize).max(compiled_fn.param_count as usize);
@@ -1479,7 +1502,7 @@ fn infer_signature_and_types(
                             return None;
                         }
                     }
-                    OpCode::AllocObject | OpCode::AllocArray => {
+                    OpCode::AllocObject | OpCode::AllocObjectExtern | OpCode::AllocArray => {
                         if opcode == OpCode::AllocArray
                             && !mark_read(
                                 inst.src1(),
@@ -1783,7 +1806,7 @@ fn infer_signature_and_types(
                             return None;
                         }
                     }
-                    OpCode::GetStaticDirect | OpCode::GetStaticGlobal => {
+                    OpCode::GetStatic | OpCode::GetStaticDirect | OpCode::GetStaticGlobal => {
                         let dst = inst.dst();
                         if (dst as usize) >= num_regs {
                             return None;
@@ -1807,6 +1830,37 @@ fn infer_signature_and_types(
                             current_ty[dst as usize] = None;
                             if (dst as usize) < written_param.len() {
                                 written_param[dst as usize] = true;
+                            }
+                        }
+                    }
+                    OpCode::SetStatic | OpCode::SetStaticDirect | OpCode::SetStaticGlobal => {
+                        let src_reg = inst.dst();
+                        if (src_reg as usize) >= num_regs {
+                            return None;
+                        }
+                        let inferred = current_ty[src_reg as usize].or_else(|| {
+                            if compiled_fn.reference_registers.contains(&src_reg) {
+                                Some(RegType::Ref)
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(ty) = inferred {
+                            inst_types[pc].src_ty = Some(ty);
+                            if ty == RegType::I32
+                                && is_bool_reg.get(src_reg as usize).copied().unwrap_or(false)
+                            {
+                                inst_types[pc].bool_args = 1;
+                            }
+                            if !mark_read(
+                                src_reg,
+                                ty,
+                                &mut used_masks,
+                                &mut current_ty,
+                                &mut param_types,
+                                &written_param,
+                            ) {
+                                return None;
                             }
                         }
                     }
@@ -1864,6 +1918,7 @@ fn infer_signature_and_types(
                     | OpCode::TailCallDirect
                     | OpCode::CallNativeDirect
                     | OpCode::CallSymbol
+                    | OpCode::CallExtern
                     | OpCode::CallVirtual
                     | OpCode::CallVirtualDirect
                     | OpCode::CallInterface
@@ -1988,6 +2043,15 @@ fn infer_signature_and_types(
                                             .get(inst.call_target() as usize)
                                             .and_then(|s| s.sig.as_ref())
                                             .and_then(|sig| sig.return_type)
+                                    } else if opcode == OpCode::CallExtern {
+                                        resolve_const_symbol(
+                                            const_pool,
+                                            inst.call_target() as usize,
+                                        )
+                                        .and_then(|sym| context.resolve_function_symbol(sym))
+                                        .and_then(|gid| engine_slots.get(gid as usize))
+                                        .and_then(|s| s.sig.as_ref())
+                                        .and_then(|sig| sig.return_type)
                                     } else {
                                         None
                                     }
@@ -2177,7 +2241,12 @@ fn infer_signature_and_types(
             OpCode::GetArray => {
                 inst_types[pc].dst_ty?;
             }
-            OpCode::SetArray | OpCode::SetField | OpCode::ReturnValue => {
+            OpCode::SetArray
+            | OpCode::SetField
+            | OpCode::SetStatic
+            | OpCode::SetStaticDirect
+            | OpCode::SetStaticGlobal
+            | OpCode::ReturnValue => {
                 inst_types[pc].src_ty?;
             }
             OpCode::PackClosure => {
@@ -2190,6 +2259,7 @@ fn infer_signature_and_types(
             | OpCode::TailCallDirect
             | OpCode::CallNativeDirect
             | OpCode::CallSymbol
+            | OpCode::CallExtern
             | OpCode::CallVirtual
             | OpCode::CallVirtualDirect
             | OpCode::CallInterface
@@ -2576,6 +2646,7 @@ fn translate_function(
     binary_id: u32,
     const_pool: Option<&solix_common::bytecode::ConstantPool>,
     const_pool_cache: Option<&[crate::Value]>,
+    context: &crate::RuntimeContext,
     monomorphic_caches: Option<&[Option<crate::vm::engine::MonomorphicCallSite>]>,
     types_info: &InferredFunctionTypes,
     self_clif_id: FuncId,
@@ -2812,6 +2883,12 @@ fn translate_function(
     let rt_get_static_global_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_get_static_global, builder.func);
+    let rt_set_static_slot_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_set_static_slot, builder.func);
+    let rt_set_static_global_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_set_static_global, builder.func);
     let rt_call_callable_slow_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_call_callable_slow, builder.func);
@@ -3665,14 +3742,23 @@ fn translate_function(
                 emit_cond_branch!(pc, keep_going, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
-            OpCode::AllocObject => {
+            OpCode::AllocObject | OpCode::AllocObjectExtern => {
                 use crate::memory::{BlockHeader, BlockTag};
                 use crate::vm::jit::JitContext;
 
-                let payload_size = inst.src2() as usize;
+                let (vtable_id, payload_size, is_pod) = if opcode == OpCode::AllocObjectExtern {
+                    let sym = resolve_const_symbol(const_pool, inst.imm32() as usize).ok_or(())?;
+                    let (vt, sz) = context.resolve_vtable_info(sym).ok_or(())?;
+                    let pod = context
+                        .get_class_by_vtable_id(vt)
+                        .is_some_and(|c| c.is_pod());
+                    (vt, sz.max(8), pod)
+                } else {
+                    (u32::from(inst.src1()), inst.src2() as usize, inst.is_pod())
+                };
                 let aligned_payload = ((payload_size + 7) & !7).max(8);
                 let required_block = 8 + aligned_payload;
-                let tag = if inst.is_pod() {
+                let tag = if is_pod {
                     BlockTag::ObjectPod
                 } else {
                     BlockTag::Object
@@ -3739,7 +3825,7 @@ fn translate_function(
                 builder
                     .ins()
                     .store(MemFlagsData::new(), hdr_const, block_ptr, 0);
-                let vtable_const = builder.ins().iconst(types::I32, i64::from(inst.src1()));
+                let vtable_const = builder.ins().iconst(types::I32, i64::from(vtable_id));
                 builder
                     .ins()
                     .store(MemFlagsData::new(), vtable_const, block_ptr, 8);
@@ -3759,14 +3845,14 @@ fn translate_function(
                     .jump(merge_blk, &[BlockArg::Value(payload_i32)]);
 
                 builder.switch_to_block(slow_blk);
-                let vtable = builder.ins().iconst(types::I32, i64::from(inst.src1()));
-                let size = builder.ins().iconst(types::I32, i64::from(inst.src2()));
-                let is_pod = builder
+                let vtable = builder.ins().iconst(types::I32, i64::from(vtable_id));
+                let size = builder.ins().iconst(types::I32, payload_size as i64);
+                let is_pod_val = builder
                     .ins()
-                    .iconst(types::I8, if inst.is_pod() { 1 } else { 0 });
+                    .iconst(types::I8, i64::from(u8::from(is_pod)));
                 let call = builder
                     .ins()
-                    .call(rt_alloc_obj_ref, &[ctx_ptr, vtable, size, is_pod]);
+                    .call(rt_alloc_obj_ref, &[ctx_ptr, vtable, size, is_pod_val]);
                 let slow_addr = builder.inst_results(call)[0];
                 emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 builder.ins().jump(merge_blk, &[BlockArg::Value(slow_addr)]);
@@ -4912,137 +4998,170 @@ fn translate_function(
                 }
                 opt_state.invalidate_heap();
             }
-            OpCode::CallDirect | OpCode::TailCallDirect => {
-                let target_id = inst.call_target() as u32;
+            OpCode::CallDirect | OpCode::TailCallDirect | OpCode::CallExtern => {
+                let resolved_extern_id = if opcode == OpCode::CallExtern {
+                    resolve_const_symbol(const_pool, inst.call_target() as usize)
+                        .and_then(|sym| context.resolve_function_symbol(sym))
+                } else {
+                    Some(u32::from(inst.call_target()))
+                };
                 let arg_base = inst.arg_base() as usize;
                 let arg_count = inst.arg_count() as usize;
                 let call_dst = inst.call_dst() as usize;
 
-                if opcode == OpCode::TailCallDirect
-                    && engine
-                        .slots
-                        .get(target_id as usize)
-                        .and_then(|slot| slot.clif_id)
-                        == Some(self_clif_id)
-                    && arg_count == types_info.func_sig.param_types.len()
-                    && arg_count <= 4
-                {
-                    let mut next_params: [Option<(Variable, ClifVal)>; 4] = [None; 4];
-                    let mut all_match = true;
-                    for (arg_idx, &param_ty_opt) in
-                        types_info.func_sig.param_types.iter().enumerate()
+                if let Some(target_id) = resolved_extern_id {
+                    if opcode == OpCode::TailCallDirect
+                        && engine
+                            .slots
+                            .get(target_id as usize)
+                            .and_then(|slot| slot.clif_id)
+                            == Some(self_clif_id)
+                        && arg_count == types_info.func_sig.param_types.len()
+                        && arg_count <= 4
                     {
-                        let Some(param_ty) = param_ty_opt else {
-                            continue;
+                        let mut next_params: [Option<(Variable, ClifVal)>; 4] = [None; 4];
+                        let mut all_match = true;
+                        for (arg_idx, &param_ty_opt) in
+                            types_info.func_sig.param_types.iter().enumerate()
+                        {
+                            let Some(param_ty) = param_ty_opt else {
+                                continue;
+                            };
+                            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
+                            if reg_ty != param_ty {
+                                all_match = false;
+                                break;
+                            }
+                            let arg_val =
+                                builder.use_var(vars.get((arg_base + arg_idx) as u16, reg_ty));
+                            next_params[arg_idx] =
+                                Some((vars.get(arg_idx as u16, param_ty), arg_val));
+                        }
+                        if all_match {
+                            for (arg_idx, next_param) in next_params.into_iter().enumerate() {
+                                if let Some((param_var, next_val)) = next_param {
+                                    builder.def_var(param_var, next_val);
+                                    if types_info.func_sig.param_types[arg_idx]
+                                        != Some(RegType::Ref)
+                                    {
+                                        vars.clear_ref_if_present(&mut builder, arg_idx as u16);
+                                    }
+                                }
+                            }
+                            if !compiled_fn.reference_registers.is_empty() {
+                                let zero_ref = builder.ins().iconst(types::I32, 0);
+                                for &ref_reg in &compiled_fn.reference_registers {
+                                    if (ref_reg as usize) >= arg_count {
+                                        vars.def(&mut builder, ref_reg, RegType::Ref, zero_ref);
+                                    }
+                                }
+                            }
+                            let backedge_pc: usize = 0;
+                            emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            block_terminated = true;
+                        } else {
+                            let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
+                            call_args[0] = ctx_ptr;
+                            for arg_idx in 0..arg_count.min(4) {
+                                let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
+                                let reg_val =
+                                    builder.use_var(vars.get((arg_base + arg_idx) as u16, reg_ty));
+                                call_args[1 + arg_idx] =
+                                    encode_raw_word(&mut builder, reg_val, reg_ty);
+                            }
+                            let call = builder.ins().call(self_func_ref, &call_args);
+                            let ret_raw = builder.inst_results(call)[0];
+                            emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
+                            builder.ins().return_(&[ret_raw]);
+                            block_terminated = true;
+                        }
+                    } else if let Some(target_slot) = engine.slots.get(target_id as usize)
+                        && let Some(target_clif_id) = target_slot.clif_id
+                        && (target_clif_id == self_clif_id
+                            || target_slot.state == JitCompileState::Compiled
+                            || engine.pending_finalization.contains(&(target_id as usize)))
+                        && target_slot.sig.as_ref().is_some_and(|target_sig| {
+                            is_direct_jit_sig_compatible(
+                                target_sig,
+                                arg_count,
+                                inst_ty,
+                                opcode == OpCode::TailCallDirect,
+                            )
+                        })
+                    {
+                        let target_ref = if target_clif_id == self_clif_id {
+                            self_func_ref
+                        } else {
+                            engine
+                                .module
+                                .declare_func_in_func(target_clif_id, builder.func)
                         };
-                        let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
-                        if reg_ty != param_ty {
-                            all_match = false;
-                            break;
-                        }
-                        let arg_val =
-                            builder.use_var(vars.get((arg_base + arg_idx) as u16, reg_ty));
-                        next_params[arg_idx] = Some((vars.get(arg_idx as u16, param_ty), arg_val));
-                    }
-                    if all_match {
-                        for (arg_idx, next_param) in next_params.into_iter().enumerate() {
-                            if let Some((param_var, next_val)) = next_param {
-                                builder.def_var(param_var, next_val);
-                                if types_info.func_sig.param_types[arg_idx] != Some(RegType::Ref) {
-                                    vars.clear_ref_if_present(&mut builder, arg_idx as u16);
-                                }
-                            }
-                        }
-                        if !compiled_fn.reference_registers.is_empty() {
-                            let zero_ref = builder.ins().iconst(types::I32, 0);
-                            for &ref_reg in &compiled_fn.reference_registers {
-                                if (ref_reg as usize) >= arg_count {
-                                    vars.def(&mut builder, ref_reg, RegType::Ref, zero_ref);
-                                }
-                            }
-                        }
-                        let backedge_pc: usize = 0;
-                        emit_backedge_jump!(pc, backedge_pc, body_entry_block);
-                        block_terminated = true;
-                    } else {
                         let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
                         call_args[0] = ctx_ptr;
                         for arg_idx in 0..arg_count.min(4) {
                             let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
                             let reg_val =
                                 builder.use_var(vars.get((arg_base + arg_idx) as u16, reg_ty));
-                            call_args[1 + arg_idx] = encode_raw_word(&mut builder, reg_val, reg_ty);
+                            call_args[1 + arg_idx] =
+                                encode_raw_word(&mut builder, reg_val, reg_ty);
                         }
-                        let call = builder.ins().call(self_func_ref, &call_args);
+                        let call = builder.ins().call(target_ref, &call_args);
                         let ret_raw = builder.inst_results(call)[0];
                         emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
-                        builder.ins().return_(&[ret_raw]);
-                        block_terminated = true;
-                    }
-                } else if let Some(target_slot) = engine.slots.get(target_id as usize)
-                    && let Some(target_clif_id) = target_slot.clif_id
-                    && (target_clif_id == self_clif_id
-                        || target_slot.state == JitCompileState::Compiled
-                        || engine.pending_finalization.contains(&(target_id as usize)))
-                    && target_slot.sig.as_ref().is_some_and(|target_sig| {
-                        is_direct_jit_sig_compatible(
-                            target_sig,
+                        if opcode == OpCode::TailCallDirect {
+                            builder.ins().return_(&[ret_raw]);
+                            block_terminated = true;
+                        } else if let Some(dst_ty) = inst_ty.dst_ty {
+                            let typed = decode_raw_word(&mut builder, ret_raw, dst_ty);
+                            vars.def(&mut builder, call_dst as u16, dst_ty, typed);
+                        } else {
+                            vars.clear_ref_if_present(&mut builder, call_dst as u16);
+                        }
+                    } else {
+                        let is_dst_used =
+                            is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
+                        emit_slow_call_dispatch(
+                            &mut builder,
+                            rt_call_slow_ref,
+                            ctx_ptr,
+                            ptr_ty,
+                            None,
+                            target_id,
+                            None,
+                            arg_base,
                             arg_count,
-                            inst_ty,
+                            call_dst,
+                            is_dst_used,
                             opcode == OpCode::TailCallDirect,
-                        )
-                    })
-                {
-                    let target_ref = if target_clif_id == self_clif_id {
-                        self_func_ref
-                    } else {
-                        engine
-                            .module
-                            .declare_func_in_func(target_clif_id, builder.func)
-                    };
-                    let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
-                    call_args[0] = ctx_ptr;
-                    for arg_idx in 0..arg_count.min(4) {
-                        let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
-                        let reg_val =
-                            builder.use_var(vars.get((arg_base + arg_idx) as u16, reg_ty));
-                        call_args[1 + arg_idx] = encode_raw_word(&mut builder, reg_val, reg_ty);
-                    }
-                    let call = builder.ins().call(target_ref, &call_args);
-                    let ret_raw = builder.inst_results(call)[0];
-                    emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
-                    if opcode == OpCode::TailCallDirect {
-                        builder.ins().return_(&[ret_raw]);
-                        block_terminated = true;
-                    } else if let Some(dst_ty) = inst_ty.dst_ty {
-                        let typed = decode_raw_word(&mut builder, ret_raw, dst_ty);
-                        vars.def(&mut builder, call_dst as u16, dst_ty, typed);
-                    } else {
-                        vars.clear_ref_if_present(&mut builder, call_dst as u16);
+                            &vars,
+                            inst_ty,
+                            unwind_blk,
+                        );
+                        if opcode == OpCode::TailCallDirect {
+                            block_terminated = true;
+                        }
                     }
                 } else {
+                    // Direct host native symbol via CallExtern (not in context.all_functions).
                     let is_dst_used =
                         is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
                     emit_slow_call_dispatch(
                         &mut builder,
-                        rt_call_slow_ref,
+                        rt_call_symbol_slow_ref,
                         ctx_ptr,
                         ptr_ty,
-                        None,
-                        target_id,
+                        Some(binary_id),
+                        u32::from(inst.call_target()),
                         None,
                         arg_base,
                         arg_count,
                         call_dst,
                         is_dst_used,
-                        opcode == OpCode::TailCallDirect,
+                        false,
                         &vars,
                         inst_ty,
                         unwind_blk,
                     );
-                    if opcode == OpCode::TailCallDirect {
-                        block_terminated = true;
-                    }
                 }
             }
             OpCode::CallNativeDirect => {
@@ -5208,13 +5327,31 @@ fn translate_function(
                     &mut opt_state,
                 );
             }
-            OpCode::GetStaticDirect => {
-                let slot = builder.ins().iconst(types::I32, i64::from(inst.imm32()));
+            OpCode::GetStatic | OpCode::GetStaticDirect | OpCode::GetStaticGlobal => {
+                let direct_slot = match opcode {
+                    OpCode::GetStatic => Some(compiled_fn.static_base_offset + inst.imm32()),
+                    OpCode::GetStaticDirect => Some(inst.imm32()),
+                    OpCode::GetStaticGlobal => {
+                        resolve_const_symbol(const_pool, inst.imm32() as usize)
+                            .and_then(|sym| context.resolve_static_slot(sym))
+                    }
+                    _ => unreachable!(),
+                };
                 let reg_ty_code = inst_ty.dst_ty.map_or(4, RegType::to_code);
                 let ty_val = builder.ins().iconst(types::I32, i64::from(reg_ty_code));
-                let call = builder
-                    .ins()
-                    .call(rt_get_static_slot_ref, &[ctx_ptr, slot, ty_val]);
+                let call = if let Some(slot_id) = direct_slot {
+                    let slot = builder.ins().iconst(types::I32, i64::from(slot_id));
+                    builder
+                        .ins()
+                        .call(rt_get_static_slot_ref, &[ctx_ptr, slot, ty_val])
+                } else {
+                    let bin_val = builder.ins().iconst(types::I32, i64::from(binary_id));
+                    let pool_idx = builder.ins().iconst(types::I32, i64::from(inst.imm32()));
+                    builder.ins().call(
+                        rt_get_static_global_ref,
+                        &[ctx_ptr, bin_val, pool_idx, ty_val],
+                    )
+                };
                 let raw = builder.inst_results(call)[0];
                 emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                 if let Some(dst_ty) = inst_ty.dst_ty {
@@ -5225,24 +5362,39 @@ fn translate_function(
                 }
                 opt_state.clear_non_null(inst.dst());
             }
-            OpCode::GetStaticGlobal => {
-                let bin_val = builder.ins().iconst(types::I32, i64::from(binary_id));
-                let pool_idx = builder.ins().iconst(types::I32, i64::from(inst.imm32()));
-                let reg_ty_code = inst_ty.dst_ty.map_or(4, RegType::to_code);
-                let ty_val = builder.ins().iconst(types::I32, i64::from(reg_ty_code));
-                let call = builder.ins().call(
-                    rt_get_static_global_ref,
-                    &[ctx_ptr, bin_val, pool_idx, ty_val],
-                );
-                let raw = builder.inst_results(call)[0];
-                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
-                if let Some(dst_ty) = inst_ty.dst_ty {
-                    let typed = decode_raw_word(&mut builder, raw, dst_ty);
-                    vars.def(&mut builder, inst.dst(), dst_ty, typed);
+            OpCode::SetStatic | OpCode::SetStaticDirect | OpCode::SetStaticGlobal => {
+                let direct_slot = match opcode {
+                    OpCode::SetStatic => Some(compiled_fn.static_base_offset + inst.imm32()),
+                    OpCode::SetStaticDirect => Some(inst.imm32()),
+                    OpCode::SetStaticGlobal => {
+                        resolve_const_symbol(const_pool, inst.imm32() as usize)
+                            .and_then(|sym| context.resolve_static_slot(sym))
+                    }
+                    _ => unreachable!(),
+                };
+                let src_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
+                let src_val = builder.use_var(vars.get(inst.dst(), src_ty));
+                let raw_val = encode_raw_word(&mut builder, src_val, src_ty);
+                let ty_val = builder.ins().iconst(types::I32, i64::from(src_ty.to_code()));
+                let is_bool_val = builder
+                    .ins()
+                    .iconst(types::I8, i64::from(u8::from(inst_ty.bool_args != 0)));
+                if let Some(slot_id) = direct_slot {
+                    let slot = builder.ins().iconst(types::I32, i64::from(slot_id));
+                    builder.ins().call(
+                        rt_set_static_slot_ref,
+                        &[ctx_ptr, slot, raw_val, ty_val, is_bool_val],
+                    );
                 } else {
-                    vars.clear_ref_if_present(&mut builder, inst.dst());
+                    let bin_val = builder.ins().iconst(types::I32, i64::from(binary_id));
+                    let pool_idx = builder.ins().iconst(types::I32, i64::from(inst.imm32()));
+                    builder.ins().call(
+                        rt_set_static_global_ref,
+                        &[ctx_ptr, bin_val, pool_idx, raw_val, ty_val, is_bool_val],
+                    );
                 }
-                opt_state.clear_non_null(inst.dst());
+                emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
+                opt_state.invalidate_heap();
             }
             OpCode::PackClosure => {
                 let target_lambda_id = inst.call_target() as u32;
@@ -5361,7 +5513,8 @@ fn translate_function(
             OpCode::CallDirect
             | OpCode::TailCallDirect
             | OpCode::CallNativeDirect
-            | OpCode::CallSymbol => {
+            | OpCode::CallSymbol
+            | OpCode::CallExtern => {
                 opt_state.invalidate_heap();
                 opt_state.clear_non_null(inst.call_dst());
             }
@@ -5716,6 +5869,7 @@ fn is_reg_used_after(
             | OpCode::TailCallDirect
             | OpCode::CallNativeDirect
             | OpCode::CallSymbol
+            | OpCode::CallExtern
             | OpCode::CallVirtual
             | OpCode::CallVirtualDirect
             | OpCode::CallInterface
@@ -5733,7 +5887,12 @@ fn is_reg_used_after(
                     return false;
                 }
             }
-            OpCode::GetStaticDirect | OpCode::GetStaticGlobal
+            OpCode::SetStatic | OpCode::SetStaticDirect | OpCode::SetStaticGlobal
+                if inst.dst() == reg =>
+            {
+                return true;
+            }
+            OpCode::GetStatic | OpCode::GetStaticDirect | OpCode::GetStaticGlobal
                 if !saw_branch && inst.dst() == reg =>
             {
                 return false;

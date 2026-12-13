@@ -237,6 +237,8 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_get_static_slot: FuncId,
     pub rt_get_static_global: FuncId,
     pub rt_set_static: FuncId,
+    pub rt_set_static_slot: FuncId,
+    pub rt_set_static_global: FuncId,
     pub rt_load_const: FuncId,
     pub rt_call_slow: FuncId,
     pub rt_call_symbol_slow: FuncId,
@@ -310,6 +312,8 @@ impl JitEngine {
             rt_get_static_global as *const u8,
         );
         builder.symbol("solix_rt_set_static", rt_set_static as *const u8);
+        builder.symbol("solix_rt_set_static_slot", rt_set_static_slot as *const u8);
+        builder.symbol("solix_rt_set_static_global", rt_set_static_global as *const u8);
         builder.symbol("solix_rt_load_const", rt_load_const as *const u8);
         builder.symbol("solix_rt_call_slow", rt_call_slow as *const u8);
         builder.symbol(
@@ -474,6 +478,16 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_set_static: declare(
             "solix_rt_set_static",
             &[ptr_ty, types::I32, types::I64],
+            None,
+        )?,
+        rt_set_static_slot: declare(
+            "solix_rt_set_static_slot",
+            &[ptr_ty, types::I32, types::I64, types::I32, types::I8],
+            None,
+        )?,
+        rt_set_static_global: declare(
+            "solix_rt_set_static_global",
+            &[ptr_ty, types::I32, types::I32, types::I64, types::I32, types::I8],
             None,
         )?,
         rt_load_const: declare(
@@ -1732,6 +1746,62 @@ unsafe extern "C" fn rt_get_static_slot(
             ctx.set_trap(trap);
             0
         }
+    }
+}
+
+fn decode_jit_word_for_slot(raw_val: u64, reg_type_code: u32, is_bool: u8) -> Value {
+    let reg_ty = RegType::from_code(reg_type_code);
+    if reg_ty == RegType::I32 && is_bool != 0 {
+        Value::Bool((raw_val & 1) != 0)
+    } else {
+        jit_bits_to_value(raw_val, reg_ty)
+    }
+}
+
+unsafe extern "C" fn rt_set_static_slot(
+    ctx_ptr: *mut JitContext,
+    slot: u32,
+    raw_val: u64,
+    reg_type_code: u32,
+    is_bool: u8,
+) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let val = decode_jit_word_for_slot(raw_val, reg_type_code, is_bool);
+    if let Err(err) = vm.set_static(slot, val) {
+        ctx.set_trap(VmTrap::from_error(err));
+    }
+}
+
+unsafe extern "C" fn rt_set_static_global(
+    ctx_ptr: *mut JitContext,
+    binary_id: u32,
+    pool_idx: u32,
+    raw_val: u64,
+    reg_type_code: u32,
+    is_bool: u8,
+) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let resolved_slot = {
+        let sym_str = match vm.resolve_constant_pool_symbol(binary_id as usize, pool_idx as usize) {
+            Ok(s) => s,
+            Err(trap) => {
+                ctx.set_trap(trap);
+                return;
+            }
+        };
+        match vm.context.resolve_static_slot(sym_str) {
+            Some(slot) => slot,
+            None => {
+                ctx.set_trap(VmTrap::unresolved_static_symbol(sym_str));
+                return;
+            }
+        }
+    };
+    let val = decode_jit_word_for_slot(raw_val, reg_type_code, is_bool);
+    if let Err(err) = vm.set_static(resolved_slot, val) {
+        ctx.set_trap(VmTrap::from_error(err));
     }
 }
 
@@ -3539,5 +3609,59 @@ mod tests {
         .expect("context");
         let mut non_strict_vm = VirtualMachine::new(non_strict_ctx);
         assert!(try_invoke_jit(&mut non_strict_vm, 1, u16::MAX, 0, 5).is_none());
+    }
+
+    #[test]
+    fn test_jit_extern_and_static_opcodes_lower_to_fast_paths_under_strict_mode() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        program.static_space_size = 1;
+        program.classes.push(solix_common::bytecode::CompiledClass::new(
+            "ExtObj", 0, None, 16,
+        ));
+        program.constant_pool.add_string("Main::callee").expect("const"); // 0
+        program.constant_pool.add_string("ExtObj").expect("const"); // 1
+
+        // Function 0: sets static slot 0 to 99, reads it back via GetStatic, allocates ExtObj via
+        // AllocObjectExtern, and calls Main::callee via CallExtern.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.reference_registers = vec![1];
+        main_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 99),
+            Instruction::format_b(OpCode::SetStatic, 0, 0, 0),
+            Instruction::format_b(OpCode::GetStatic, 0, 2, 0),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 2, 0),
+            Instruction::format_b(OpCode::AllocObjectExtern, 0, 1, 1),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_call(OpCode::CallExtern, 3, 0, 2, 1),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 3, 3, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        // Function 1: Main::callee(x) -> x + 1
+        let mut callee_fn = CompiledFunction::new("Main::callee".to_string(), 1, 1, 2);
+        callee_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        callee_fn.instructions = vec![
+            Instruction::format_a(OpCode::AddI32Imm, 0, 1, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(callee_fn);
+
+        let opts = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+        }
+        assert_eq!(vm.last_return_value, Value::I32(100));
+        vm.verify_clean_memory().expect("clean memory");
     }
 }

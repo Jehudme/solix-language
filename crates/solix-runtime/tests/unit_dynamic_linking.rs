@@ -384,8 +384,8 @@ fn test_mixed_profile_per_function_jit_mode_and_runtime_override() {
     if cfg!(feature = "jit") && (cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64")) {
         assert_eq!(
             eager_vm.telemetry().jit_compiled_functions,
-            2,
-            "--jit eager runtime override must compile Main::cold_helper (JitMode::Off) and rel_lib::hot_compute"
+            3,
+            "--jit eager runtime override must compile Main::main (with CallExtern), Main::cold_helper (JitMode::Off), and rel_lib::hot_compute"
         );
     }
 }
