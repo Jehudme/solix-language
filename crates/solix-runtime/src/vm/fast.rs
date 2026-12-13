@@ -3992,13 +3992,6 @@ impl VirtualMachine {
                     }
                 }
 
-                if let Value::Ref(old_catch_addr) =
-                    self.register_stack[curr_reg_base + handler.catch_reg as usize]
-                    && old_catch_addr > 0
-                    && old_catch_addr != exception_address
-                {
-                    let _ = self.release_reference(old_catch_addr);
-                }
                 if is_throwing_frame
                     && !retained_flight_ref
                     && !already_owned

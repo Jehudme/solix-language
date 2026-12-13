@@ -1105,6 +1105,14 @@ impl VirtualMachine {
                 continue;
             }
 
+            // Skip blocks whose custom destructor or cycle-collector teardown is already running
+            // BEFORE decrementing refcount (the object's header already has ref_count == 0).
+            if !self.active_destructors.is_empty()
+                && self.active_destructors.contains(&current_addr)
+            {
+                continue;
+            }
+
             let (header_tag, header_size) = if self.heap.is_multithreaded() {
                 let (new_rc, payload_size, block_tag, became_purple) = self
                     .heap
@@ -1151,13 +1159,6 @@ impl VirtualMachine {
                 }
                 (header.tag, header.size)
             };
-
-            // Skip blocks whose custom destructor or cycle-collector teardown is already running.
-            if !self.active_destructors.is_empty()
-                && self.active_destructors.contains(&current_addr)
-            {
-                continue;
-            }
 
             // ref_count hit 0!
             if header_tag == BlockTag::ObjectPod {

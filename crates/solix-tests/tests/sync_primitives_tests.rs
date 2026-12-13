@@ -29,7 +29,7 @@ fn run_solix_with_mode(
     profile: BuildProfile,
     jit_mode: JitMode,
     safe_mode: bool,
-) -> (i32, Vec<String>, VirtualMachine) {
+) -> (i32, Vec<String>, VirtualMachine, Option<String>) {
     let binary = compile_solix(source_code, profile).expect("program should compile");
     let runtime_options = RuntimeOptions::new()
         .with_binary(binary)
@@ -41,9 +41,18 @@ fn run_solix_with_mode(
         .with_thread_stop_budget(500);
     let context = RuntimeContext::new(runtime_options).expect("runtime context");
     let mut vm = VirtualMachine::new(context);
-    let exit_code = vm.execute();
+    let (exit_code, run_err) = match vm.run() {
+        Ok(solix_runtime::Value::I32(code)) => (code, None),
+        Ok(solix_runtime::Value::I64(code)) => (code as i32, None),
+        Ok(_) => (vm.exit_code.unwrap_or(0), None),
+        Err(err) => {
+            let code = err.error_code().as_i32();
+            vm.exit_code = Some(code);
+            (code, Some(vm.format_runtime_error(&err)))
+        }
+    };
     let stdout = vm.stdout.clone();
-    (exit_code, stdout, vm)
+    (exit_code, stdout, vm, run_err)
 }
 
 fn assert_parity_modes(source_code: &str, expected_exit: i32, expected_lines: &[&str]) {
@@ -54,11 +63,11 @@ fn assert_parity_modes(source_code: &str, expected_exit: i32, expected_lines: &[
         (BuildProfile::Debug, JitMode::Tiered, false),
     ];
     for (profile, jit_mode, safe_mode) in configs {
-        let (exit_code, stdout, mut vm) =
+        let (exit_code, stdout, mut vm, run_err) =
             run_solix_with_mode(source_code, profile, jit_mode, safe_mode);
         assert_eq!(
             exit_code, expected_exit,
-            "exit code mismatch for ({profile:?}, {jit_mode:?}, safe={safe_mode}); stdout={stdout:?}"
+            "exit code mismatch for ({profile:?}, {jit_mode:?}, safe={safe_mode}); stdout={stdout:?}; err={run_err:?}"
         );
         for expected_line in expected_lines {
             assert!(
