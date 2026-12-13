@@ -73,21 +73,25 @@ fn ensure_compiled_locked(
     }
 
     let const_pool = vm.context.get_constant_pool(meta.binary_id);
+    let mut infer_reason = String::new();
     let Some(sig_info) = infer_signature_and_types(
         func_id,
         &compiled_fn,
         const_pool,
         &vm.context,
         &engine.slots,
+        &mut infer_reason,
     ) else {
-        engine.mark_unsupported_with_reason(
-            idx,
+        let detail = if infer_reason.is_empty() {
             format!(
                 "infer_signature_and_types failed (regs={}, insts={})",
                 compiled_fn.num_registers,
                 compiled_fn.instructions.len()
-            ),
-        );
+            )
+        } else {
+            infer_reason
+        };
+        engine.mark_unsupported_with_reason(idx, detail);
         return None;
     };
 
@@ -363,6 +367,40 @@ fn infer_signature_and_types(
     const_pool: Option<&solix_common::bytecode::ConstantPool>,
     context: &crate::RuntimeContext,
     engine_slots: &[crate::vm::jit::JitFunctionSlot],
+    failure_reason: &mut String,
+) -> Option<InferredFunctionTypes> {
+    let mut last_pc = 0usize;
+    let res = infer_signature_and_types_inner(
+        func_id,
+        compiled_fn,
+        const_pool,
+        context,
+        engine_slots,
+        failure_reason,
+        &mut last_pc,
+    );
+    if res.is_none() && failure_reason.is_empty() {
+        let op = compiled_fn
+            .instructions
+            .get(last_pc)
+            .and_then(|i| OpCode::from_raw_u8(i.raw_opcode()));
+        *failure_reason = format!(
+            "early None at pc {last_pc} ({op:?}, regs={}, insts={})",
+            compiled_fn.num_registers,
+            compiled_fn.instructions.len()
+        );
+    }
+    res
+}
+
+fn infer_signature_and_types_inner(
+    func_id: u32,
+    compiled_fn: &CompiledFunction,
+    const_pool: Option<&solix_common::bytecode::ConstantPool>,
+    context: &crate::RuntimeContext,
+    engine_slots: &[crate::vm::jit::JitFunctionSlot],
+    failure_reason: &mut String,
+    last_pc: &mut usize,
 ) -> Option<InferredFunctionTypes> {
     let num_regs = (compiled_fn.num_registers as usize).max(compiled_fn.param_count as usize);
     let param_count = compiled_fn.param_count as usize;
@@ -374,10 +412,10 @@ fn infer_signature_and_types(
     let mut returns_bool: Option<bool> = None;
     let mut is_bool_reg: Vec<bool> = vec![false; num_regs];
     let mut has_return = false;
+    let mut local_static_types: std::collections::HashMap<u32, RegType> =
+        std::collections::HashMap::new();
 
-    let parameter_offset = if compiled_fn.symbol.contains('<') {
-        None
-    } else if compiled_fn.parameter_types.len() == param_count {
+    let parameter_offset = if compiled_fn.parameter_types.len() == param_count {
         Some(0)
     } else if !compiled_fn.parameter_types.is_empty()
         && compiled_fn.parameter_types.len() + 1 == param_count
@@ -400,12 +438,19 @@ fn infer_signature_and_types(
         }
     }
 
-    for &ref_reg in &compiled_fn.reference_registers {
-        let idx = ref_reg as usize;
-        if idx < num_regs {
-            used_masks[idx] |= 1 << RegType::Ref.to_code();
-            if idx < param_count {
-                param_types[idx] = Some(RegType::Ref);
+    if !compiled_fn.symbol.contains('<') {
+        for &ref_reg in &compiled_fn.reference_registers {
+            let idx = ref_reg as usize;
+            if idx < num_regs {
+                let already_non_ref = idx < param_count
+                    && param_types[idx].is_some()
+                    && param_types[idx] != Some(RegType::Ref);
+                if !already_non_ref {
+                    used_masks[idx] |= 1 << RegType::Ref.to_code();
+                    if idx < param_count && param_types[idx].is_none() {
+                        param_types[idx] = Some(RegType::Ref);
+                    }
+                }
             }
         }
     }
@@ -572,6 +617,7 @@ fn infer_signature_and_types(
                 continue;
             };
             for pc in block_pc..inst_count {
+                *last_pc = pc;
                 if pc > block_pc && is_block_start[pc] {
                     join_block(
                         pc,
@@ -1464,7 +1510,10 @@ fn infer_signature_and_types(
                             1..=3 | 5..=7 | 11 | 12 => RegType::I32,
                             4 | 8 => RegType::I64,
                             9 | 10 => RegType::F64,
-                            _ => return None,
+                            other => {
+                        *failure_reason = format!("unsupported opcode {other:?} at pc {pc}");
+                        return None;
+                    }
                         };
                         let src_ty = if tag == 11 {
                             let src_reg = inst.src1() as usize;
@@ -1666,7 +1715,10 @@ fn infer_signature_and_types(
                             14 | 16 => RegType::I64,
                             18 | 20 => RegType::F64,
                             24 => RegType::Ref,
-                            _ => return None,
+                            other => {
+                        *failure_reason = format!("unsupported opcode {other:?} at pc {pc}");
+                        return None;
+                    }
                         };
                         if (inst.dst() as usize) < is_bool_reg.len() {
                             is_bool_reg[inst.dst() as usize] = inst.flags() == 22;
@@ -1700,7 +1752,10 @@ fn infer_signature_and_types(
                             7 | 8 => RegType::I64,
                             9 | 10 => RegType::F64,
                             12 => RegType::Ref,
-                            _ => return None,
+                            other => {
+                        *failure_reason = format!("unsupported opcode {other:?} at pc {pc}");
+                        return None;
+                    }
                         };
                         inst_types[pc].src_ty = Some(field_ty);
                         if !mark_read(
@@ -1811,8 +1866,20 @@ fn infer_signature_and_types(
                         if (dst as usize) >= num_regs {
                             return None;
                         }
+                        let static_slot_key = match opcode {
+                            OpCode::GetStatic => Some(compiled_fn.static_base_offset + inst.imm32()),
+                            OpCode::GetStaticDirect => Some(inst.imm32()),
+                            OpCode::GetStaticGlobal => {
+                                resolve_const_symbol(const_pool, inst.imm32() as usize)
+                                    .and_then(|sym| context.resolve_static_slot(sym))
+                            }
+                            _ => None,
+                        };
                         let dst_ty = infer_next_consumer_type(&compiled_fn.instructions, pc, dst)
-                            .or(inst_types[pc].dst_ty);
+                            .or(inst_types[pc].dst_ty)
+                            .or_else(|| {
+                                static_slot_key.and_then(|k| local_static_types.get(&k).copied())
+                            });
                         if let Some(ty) = dst_ty {
                             inst_types[pc].dst_ty = Some(ty);
                             if !mark_write(
@@ -1846,6 +1913,19 @@ fn infer_signature_and_types(
                             }
                         });
                         if let Some(ty) = inferred {
+                            if let Some(slot_key) = match opcode {
+                                OpCode::SetStatic => {
+                                    Some(compiled_fn.static_base_offset + inst.imm32())
+                                }
+                                OpCode::SetStaticDirect => Some(inst.imm32()),
+                                OpCode::SetStaticGlobal => {
+                                    resolve_const_symbol(const_pool, inst.imm32() as usize)
+                                        .and_then(|sym| context.resolve_static_slot(sym))
+                                }
+                                _ => None,
+                            } {
+                                local_static_types.insert(slot_key, ty);
+                            }
                             inst_types[pc].src_ty = Some(ty);
                             if ty == RegType::I32
                                 && is_bool_reg.get(src_reg as usize).copied().unwrap_or(false)
@@ -1985,15 +2065,20 @@ fn infer_signature_and_types(
                         }
                         let call_dst = inst.call_dst() as usize;
                         if opcode == OpCode::TailCallDirect {
+                            let target_ret_ty = engine_slots
+                                .get(inst.call_target() as usize)
+                                .and_then(|s| s.sig.as_ref())
+                                .and_then(|sig| sig.return_type)
+                                .or_else(|| {
+                                    context
+                                        .all_functions
+                                        .get(inst.call_target() as usize)
+                                        .and_then(|f| reg_type_from_declared_type(&f.return_type))
+                                });
                             let dst_ty = inst_types[pc]
                                 .dst_ty
                                 .or(return_type)
-                                .or_else(|| {
-                                    engine_slots
-                                        .get(inst.call_target() as usize)
-                                        .and_then(|s| s.sig.as_ref())
-                                        .and_then(|sig| sig.return_type)
-                                })
+                                .or(target_ret_ty)
                                 .or(if is_self_call { return_type } else { None })
                                 .or_else(|| {
                                     infer_next_consumer_type(
@@ -2001,11 +2086,32 @@ fn infer_signature_and_types(
                                         pc,
                                         inst.call_dst(),
                                     )
+                                })
+                                .or_else(|| {
+                                    if compiled_fn
+                                        .instructions
+                                        .get(pc + 1)
+                                        .and_then(|next| OpCode::from_raw_u8(next.raw_opcode()))
+                                        == Some(OpCode::ReturnValue)
+                                    {
+                                        reg_type_from_declared_type(&compiled_fn.return_type)
+                                    } else {
+                                        None
+                                    }
                                 });
                             if let Some(ty) = dst_ty {
                                 inst_types[pc].dst_ty = Some(ty);
                                 if return_type.is_none() {
                                     return_type = Some(ty);
+                                }
+                                if !mark_write(
+                                    inst.call_dst(),
+                                    ty,
+                                    &mut used_masks,
+                                    &mut current_ty,
+                                    &mut written_param,
+                                ) {
+                                    return None;
                                 }
                             }
                         } else if call_dst < num_regs {
@@ -2038,23 +2144,32 @@ fn infer_signature_and_types(
                                 })
                                 .or(inst_types[pc].dst_ty)
                                 .or_else(|| {
-                                    if opcode == OpCode::CallDirect {
-                                        engine_slots
-                                            .get(inst.call_target() as usize)
-                                            .and_then(|s| s.sig.as_ref())
-                                            .and_then(|sig| sig.return_type)
+                                    let target_id = if matches!(
+                                        opcode,
+                                        OpCode::CallDirect | OpCode::CallNativeDirect
+                                    ) {
+                                        Some(inst.call_target() as usize)
                                     } else if opcode == OpCode::CallExtern {
                                         resolve_const_symbol(
                                             const_pool,
                                             inst.call_target() as usize,
                                         )
                                         .and_then(|sym| context.resolve_function_symbol(sym))
-                                        .and_then(|gid| engine_slots.get(gid as usize))
-                                        .and_then(|s| s.sig.as_ref())
-                                        .and_then(|sig| sig.return_type)
+                                        .map(|gid| gid as usize)
                                     } else {
                                         None
-                                    }
+                                    };
+                                    target_id.and_then(|tid| {
+                                        engine_slots
+                                            .get(tid)
+                                            .and_then(|s| s.sig.as_ref())
+                                            .and_then(|sig| sig.return_type)
+                                            .or_else(|| {
+                                                context.all_functions.get(tid).and_then(|f| {
+                                                    reg_type_from_declared_type(&f.return_type)
+                                                })
+                                            })
+                                    })
                                 })
                                 .or(if is_self_call { return_type } else { None })
                                 .or_else(|| {
@@ -2137,7 +2252,10 @@ fn infer_signature_and_types(
                             );
                         }
                     }
-                    _ => return None,
+                    other => {
+                        *failure_reason = format!("unsupported opcode {other:?} at pc {pc}");
+                        return None;
+                    }
                 }
                 match opcode {
                     OpCode::Jump => {
@@ -2223,6 +2341,7 @@ fn infer_signature_and_types(
     }
 
     if !has_return {
+        *failure_reason = "no reachable Return/ReturnValue/TailCallDirect/Throw".to_string();
         return None;
     }
 
@@ -2235,11 +2354,16 @@ fn infer_signature_and_types(
         let opcode = OpCode::from_raw_u8(inst.raw_opcode())?;
         match opcode {
             OpCode::Mov => {
-                inst_types[pc].src_ty?;
-                inst_types[pc].dst_ty?;
+                if inst_types[pc].src_ty.is_none() || inst_types[pc].dst_ty.is_none() {
+                    *failure_reason = format!("Mov at pc {pc} missing type");
+                    return None;
+                }
             }
             OpCode::GetArray => {
-                inst_types[pc].dst_ty?;
+                if inst_types[pc].dst_ty.is_none() {
+                    *failure_reason = format!("GetArray at pc {pc} missing dst_ty");
+                    return None;
+                }
             }
             OpCode::SetArray
             | OpCode::SetField
@@ -2247,12 +2371,23 @@ fn infer_signature_and_types(
             | OpCode::SetStaticDirect
             | OpCode::SetStaticGlobal
             | OpCode::ReturnValue => {
-                inst_types[pc].src_ty?;
+                if inst_types[pc].src_ty.is_none() {
+                    *failure_reason = format!("{opcode:?} at pc {pc} missing src_ty");
+                    return None;
+                }
             }
             OpCode::PackClosure => {
                 let cap_count = inst.arg_count() as usize;
-                for cap_ty in inst_types[pc].call_args.iter().take(cap_count.min(16)) {
-                    (*cap_ty)?;
+                for (cap_idx, cap_ty) in inst_types[pc]
+                    .call_args
+                    .iter()
+                    .take(cap_count.min(16))
+                    .enumerate()
+                {
+                    if cap_ty.is_none() {
+                        *failure_reason = format!("PackClosure at pc {pc} cap {cap_idx} missing type");
+                        return None;
+                    }
                 }
             }
             OpCode::CallDirect
@@ -2265,8 +2400,16 @@ fn infer_signature_and_types(
             | OpCode::CallInterface
             | OpCode::CallCallable => {
                 let arg_count = inst.arg_count() as usize;
-                for arg_ty in inst_types[pc].call_args.iter().take(arg_count.min(16)) {
-                    (*arg_ty)?;
+                for (arg_idx, arg_ty) in inst_types[pc]
+                    .call_args
+                    .iter()
+                    .take(arg_count.min(16))
+                    .enumerate()
+                {
+                    if arg_ty.is_none() {
+                        *failure_reason = format!("{opcode:?} at pc {pc} arg {arg_idx} missing type");
+                        return None;
+                    }
                 }
                 if opcode == OpCode::TailCallDirect {
                     if inst_types[pc].dst_ty.is_none()
@@ -2276,12 +2419,45 @@ fn infer_signature_and_types(
                             .and_then(|next| OpCode::from_raw_u8(next.raw_opcode()))
                             == Some(OpCode::ReturnValue)
                     {
+                        *failure_reason = format!("TailCallDirect at pc {pc} missing dst_ty");
                         return None;
                     }
                 } else if inst_types[pc].dst_ty.is_none()
                     && is_reg_used_after(&compiled_fn.instructions, pc, inst.call_dst())
                 {
-                    return None;
+                    let target_is_void = match opcode {
+                        OpCode::CallDirect | OpCode::CallNativeDirect => context
+                            .all_functions
+                            .get(inst.call_target() as usize)
+                            .is_some_and(|f| {
+                                matches!(
+                                    f.return_type,
+                                    solix_common::Type::Primitive(
+                                        solix_common::PrimitiveKind::Void
+                                    )
+                                ) && !f.symbol.contains('<')
+                            }),
+                        OpCode::CallExtern => resolve_const_symbol(
+                            const_pool,
+                            inst.call_target() as usize,
+                        )
+                        .and_then(|sym| context.resolve_function_symbol(sym))
+                        .and_then(|gid| context.all_functions.get(gid as usize))
+                        .is_some_and(|f| {
+                            matches!(
+                                f.return_type,
+                                solix_common::Type::Primitive(solix_common::PrimitiveKind::Void)
+                            ) && !f.symbol.contains('<')
+                        }),
+                        _ => false,
+                    };
+                    if !target_is_void {
+                        *failure_reason = format!(
+                            "{opcode:?} at pc {pc} dst r{} used after without type",
+                            inst.call_dst()
+                        );
+                        return None;
+                    }
                 }
             }
             _ => {}
@@ -2480,7 +2656,11 @@ fn infer_next_consumer_type(
             {
                 return Some(RegType::I32);
             }
-            OpCode::JumpIfI32Imm if inst.dst() == reg => return Some(RegType::I32),
+            OpCode::JumpIfI32Imm | OpCode::JumpIfTrue | OpCode::JumpIfFalse
+                if inst.dst() == reg =>
+            {
+                return Some(RegType::I32);
+            }
             OpCode::JumpIfLtI64 | OpCode::JumpIfLteI64
                 if inst.dst() == reg || inst.src1() == reg =>
             {
@@ -2511,6 +2691,7 @@ fn infer_next_consumer_type(
             | OpCode::LoadNull
             | OpCode::LoadF64
             | OpCode::LoadConst
+            | OpCode::GetStatic
             | OpCode::GetStaticDirect
             | OpCode::GetStaticGlobal
             | OpCode::AddI32
@@ -5899,7 +6080,7 @@ fn is_reg_used_after(
             }
             OpCode::Jump | OpCode::JumpIfTrue | OpCode::JumpIfFalse => {
                 let target = (cur_pc as i32) + inst.jump_offset();
-                if target <= cur_pc as i32 {
+                if target <= call_pc as i32 {
                     return true;
                 }
                 saw_branch = true;
@@ -5919,7 +6100,7 @@ fn is_reg_used_after(
             | OpCode::GetArrayJumpIfTrue
             | OpCode::ForLoopI32 => {
                 let target = (cur_pc as i32) + i32::from(inst.src2() as i16);
-                if target <= cur_pc as i32 {
+                if target <= call_pc as i32 {
                     return true;
                 }
                 saw_branch = true;

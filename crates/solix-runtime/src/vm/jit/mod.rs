@@ -3664,4 +3664,42 @@ mod tests {
         assert_eq!(vm.last_return_value, Value::I32(100));
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn test_jit_monomorphized_param_and_jump_if_false_static_inference() {
+        let mut program = BinaryProgram::new();
+        program.static_space_size = 1;
+
+        let mut fn_main = CompiledFunction::new("Box<int32>::get(int32)".to_string(), 0, 2, 3);
+        fn_main.parameter_types = vec![
+            solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32),
+        ];
+        fn_main.reference_registers = vec![0, 1];
+        fn_main.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        fn_main.instructions = vec![
+            Instruction::format_b(OpCode::GetStaticDirect, 0, 2, 0),
+            Instruction::format_b(OpCode::JumpIfFalse, 0, 2, 3),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 1, 10),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 1, 20),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(fn_main);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        vm.register_stack[0] = Value::Null;
+        vm.register_stack[1] = Value::I32(5);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+        }
+        assert_eq!(vm.last_return_value, Value::I32(25));
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }

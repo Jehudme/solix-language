@@ -2953,6 +2953,35 @@ fn extract_simple_class_name(name: &str) -> String {
     format!("{simple_base}{generic_part}")
 }
 
+/// Resolves a parameter or return type annotation, honoring monomorphized substitutions.
+fn resolve_compiled_signature_type(
+    symbol: &str,
+    lookup_span: solix_common::span::Span,
+    annotation: &TypeAnnotation,
+    env: &PipelineEmitEnv<'_>,
+) -> solix_common::types::Type {
+    let cls_name = extract_class_name_from_method_symbol(symbol);
+    if !cls_name.is_empty() {
+        let key_prefix = cls_name.to_string();
+        if let Some(mono_type) = env
+            .monomorphized_node_types
+            .get(&(key_prefix.clone(), lookup_span))
+            .or_else(|| {
+                env.monomorphized_node_types
+                    .get(&(key_prefix, annotation.span()))
+            })
+        {
+            return mono_type.clone();
+        }
+    }
+    if !symbol.contains('<')
+        && let Some(semantic_type) = env.node_types.get(&lookup_span)
+    {
+        return semantic_type.clone();
+    }
+    resolve_annotation_type(annotation, env.node_types, env.sources)
+}
+
 fn extract_class_name_from_method_symbol(symbol: &str) -> &str {
     let symbol_without_params = symbol.split('(').next().unwrap_or(symbol);
     symbol_without_params
@@ -2973,7 +3002,6 @@ fn compile_single_method(
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
     let sources = env.sources;
-    let node_types = env.node_types;
     let param_offset = if is_instance { 1 } else { 0 };
     let param_count = (param_offset + method_decl.parameters.len()) as u16;
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
@@ -2981,16 +3009,19 @@ fn compile_single_method(
         || (!method_decl.modifiers.contains(&Modifier::Private)
             && !method_decl.modifiers.contains(&Modifier::Internal)
             && !method_decl.modifiers.contains(&Modifier::Protected));
-    func.return_type = resolve_annotation_type(&method_decl.return_type, node_types, sources);
+    func.return_type = resolve_compiled_signature_type(
+        symbol,
+        method_decl.return_type.span(),
+        &method_decl.return_type,
+        env,
+    );
     for parameter_decl in &method_decl.parameters {
-        let param_type = if !symbol.contains('<')
-            && let Some(semantic_type) = node_types.get(&parameter_decl.name_span)
-        {
-            semantic_type.clone()
-        } else {
-            resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
-        };
-        func.parameter_types.push(param_type);
+        func.parameter_types.push(resolve_compiled_signature_type(
+            symbol,
+            parameter_decl.name_span,
+            &parameter_decl.param_type,
+            env,
+        ));
     }
     let mut allocator = RegisterAllocator::new(param_count);
 
@@ -3161,7 +3192,6 @@ fn compile_constructor(
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
     let sources = env.sources;
-    let node_types = env.node_types;
     let class_layouts = env.class_layouts;
     let param_count = (1 + ctor.parameters.len()) as u16; // this is r0
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
@@ -3171,14 +3201,12 @@ fn compile_constructor(
             && !ctor.modifiers.contains(&Modifier::Protected));
     func.return_type = solix_common::types::Type::Primitive(PrimitiveKind::Void);
     for parameter_decl in &ctor.parameters {
-        let param_type = if !symbol.contains('<')
-            && let Some(semantic_type) = node_types.get(&parameter_decl.name_span)
-        {
-            semantic_type.clone()
-        } else {
-            resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
-        };
-        func.parameter_types.push(param_type);
+        func.parameter_types.push(resolve_compiled_signature_type(
+            symbol,
+            parameter_decl.name_span,
+            &parameter_decl.param_type,
+            env,
+        ));
     }
     let mut allocator = RegisterAllocator::new(param_count);
 
@@ -3586,23 +3614,25 @@ fn compile_operator(
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
     let sources = env.sources;
-    let node_types = env.node_types;
     let param_count = (1 + op.parameters.len()) as u16;
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
     func.is_public = op.modifiers.contains(&Modifier::Public)
         || (!op.modifiers.contains(&Modifier::Private)
             && !op.modifiers.contains(&Modifier::Internal)
             && !op.modifiers.contains(&Modifier::Protected));
-    func.return_type = resolve_annotation_type(&op.return_type, node_types, sources);
+    func.return_type = resolve_compiled_signature_type(
+        symbol,
+        op.return_type.span(),
+        &op.return_type,
+        env,
+    );
     for parameter_decl in &op.parameters {
-        let param_type = if !symbol.contains('<')
-            && let Some(semantic_type) = node_types.get(&parameter_decl.name_span)
-        {
-            semantic_type.clone()
-        } else {
-            resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
-        };
-        func.parameter_types.push(param_type);
+        func.parameter_types.push(resolve_compiled_signature_type(
+            symbol,
+            parameter_decl.name_span,
+            &parameter_decl.param_type,
+            env,
+        ));
     }
     let mut allocator = RegisterAllocator::new(param_count);
 
