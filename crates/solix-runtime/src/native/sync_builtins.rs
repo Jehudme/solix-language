@@ -344,26 +344,44 @@ fn atomic_cas_primitive(
     Ok(swapped)
 }
 
+/// RAII guard for per-object atomic spinlocks so early error returns always release the lock.
+struct SpinLockGuard<'a> {
+    buffer: &'a SharedHeapBuffer,
+    lock_offset: usize,
+}
+
+impl<'a> SpinLockGuard<'a> {
+    fn acquire(buffer: &'a SharedHeapBuffer, lock_offset: usize) -> Result<Self, RuntimeError> {
+        acquire_spin_lock(buffer, lock_offset)?;
+        Ok(Self {
+            buffer,
+            lock_offset,
+        })
+    }
+}
+
+impl Drop for SpinLockGuard<'_> {
+    fn drop(&mut self) {
+        let _ = release_spin_lock(self.buffer, self.lock_offset);
+    }
+}
+
 fn atomic_load(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let obj_addr = require_obj_addr(args, 0, "Atomic::native_load")?;
     let repr = resolve_field_repr(vm, obj_addr, ATOMIC_VALUE_OFFSET)?;
     let abs_offset = obj_addr as usize + ATOMIC_VALUE_OFFSET;
     if matches!(repr, FieldRepr::Ref) {
         let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
-        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let _guard = SpinLockGuard::acquire(&vm.heap.buffer, lock_offset)?;
         let raw_bits = vm
             .heap
             .buffer
             .atomic_u64_ref(abs_offset)?
             .load(Ordering::Relaxed);
         let child_addr = (raw_bits & 0xFFFF_FFFF) as u32;
-        let inc_res = if child_addr != 0 {
-            vm.heap.buffer.atomic_inc_ref(child_addr).map(|_| ())
-        } else {
-            Ok(())
-        };
-        release_spin_lock(&vm.heap.buffer, lock_offset)?;
-        inc_res?;
+        if child_addr != 0 {
+            vm.heap.buffer.atomic_inc_ref(child_addr)?;
+        }
         return Ok(if child_addr == 0 {
             Value::Null
         } else {
@@ -388,13 +406,13 @@ fn atomic_store(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
             vm.heap.buffer.atomic_inc_ref(new_addr)?;
         }
         let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
-        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
-        let old_bits = vm
-            .heap
-            .buffer
-            .atomic_u64_ref(abs_offset)?
-            .swap(desired_bits, Ordering::Relaxed);
-        release_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let old_bits = {
+            let _guard = SpinLockGuard::acquire(&vm.heap.buffer, lock_offset)?;
+            vm.heap
+                .buffer
+                .atomic_u64_ref(abs_offset)?
+                .swap(desired_bits, Ordering::Relaxed)
+        };
         let old_addr = (old_bits & 0xFFFF_FFFF) as u32;
         if old_addr != 0 {
             vm.release_reference_cold(old_addr)
@@ -420,13 +438,13 @@ fn atomic_exchange(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Run
             vm.heap.buffer.atomic_inc_ref(new_addr)?;
         }
         let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
-        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
-        let old_bits = vm
-            .heap
-            .buffer
-            .atomic_u64_ref(abs_offset)?
-            .swap(desired_bits, Ordering::Relaxed);
-        release_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let old_bits = {
+            let _guard = SpinLockGuard::acquire(&vm.heap.buffer, lock_offset)?;
+            vm.heap
+                .buffer
+                .atomic_u64_ref(abs_offset)?
+                .swap(desired_bits, Ordering::Relaxed)
+        };
         let old_addr = (old_bits & 0xFFFF_FFFF) as u32;
         // Ownership of `old_addr`'s stored reference transfers directly to the returned `Value`.
         return Ok(if old_addr == 0 {
@@ -460,25 +478,17 @@ fn atomic_compare_exchange(vm: &mut VirtualMachine, args: &[Value]) -> Result<Va
     if matches!(repr, FieldRepr::Ref) {
         let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
         let lock_offset = obj_addr as usize + ATOMIC_LOCK_OFFSET;
-        acquire_spin_lock(&vm.heap.buffer, lock_offset)?;
+        let _guard = SpinLockGuard::acquire(&vm.heap.buffer, lock_offset)?;
         let slot = vm.heap.buffer.atomic_u64_ref(abs_offset)?;
         let current_bits = slot.load(Ordering::Relaxed);
         let matched = (current_bits & 0xFFFF_FFFF) == (expected_bits & 0xFFFF_FFFF);
-        let mut inc_error: Option<RuntimeError> = None;
         if matched {
-            if new_addr != 0
-                && let Err(err) = vm.heap.buffer.atomic_inc_ref(new_addr)
-            {
-                inc_error = Some(err);
+            if new_addr != 0 {
+                vm.heap.buffer.atomic_inc_ref(new_addr)?;
             }
-            if inc_error.is_none() {
-                slot.store(desired_bits, Ordering::Relaxed);
-            }
+            slot.store(desired_bits, Ordering::Relaxed);
         }
-        release_spin_lock(&vm.heap.buffer, lock_offset)?;
-        if let Some(err) = inc_error {
-            return Err(err);
-        }
+        drop(_guard);
         if matched {
             let old_addr = (current_bits & 0xFFFF_FFFF) as u32;
             if old_addr != 0 {
@@ -1316,4 +1326,34 @@ fn condvar_notify_all(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, 
         vm.thread_manager.notify_all_wait_queue(queue_id);
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_spin_lock_guard_releases_on_early_error() {
+        let buffer = SharedHeapBuffer::new_zeroed(32);
+        let lock_offset = 0usize;
+        let res: Result<(), RuntimeError> = (|| {
+            let _guard = SpinLockGuard::acquire(&buffer, lock_offset)?;
+            assert_eq!(
+                buffer.atomic_u32_ref(lock_offset)?.load(Ordering::Acquire),
+                1
+            );
+            // Simulate an early `?` error such as out-of-bounds atomic_u64_ref.
+            let _ = buffer.atomic_u64_ref(64)?;
+            Ok(())
+        })();
+        assert!(res.is_err());
+        assert_eq!(
+            buffer
+                .atomic_u32_ref(lock_offset)
+                .expect("lock word")
+                .load(Ordering::Acquire),
+            0,
+            "SpinLockGuard must release spinlock on early error return"
+        );
+    }
 }
