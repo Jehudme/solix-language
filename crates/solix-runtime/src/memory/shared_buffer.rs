@@ -138,6 +138,13 @@ impl SharedHeapBuffer {
             .is_some_and(|word| (word.load(Ordering::Relaxed) & (1u64 << (bit_idx & 63))) != 0)
     }
 
+    /// Returns a stable pointer to the lock-free `freed_bits` word array for JIT inline clearing.
+    #[inline(always)]
+    #[must_use]
+    pub fn freed_bits_ptr(&self) -> *mut u64 {
+        self.storage.freed_bits.as_ptr() as *mut u64
+    }
+
     /// Returns the fixed byte length of this buffer.
     #[must_use]
     pub const fn len(&self) -> usize {

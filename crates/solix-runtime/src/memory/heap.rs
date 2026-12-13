@@ -313,9 +313,10 @@ impl VirtualHeap {
                 self.buffer
                     .fill_at(abs_start, slab, 0)
                     .expect("reused TLAB slab must fit in the fixed heap buffer");
-                // Clear stale freed_bits across the reused slab so cycle collection does not skip
-                // new objects bump-allocated by JIT at offsets that previously held freed blocks.
-                self.buffer.clear_freed_range(abs_start, slab);
+                // Do NOT clear `freed_bits` across the whole slab: unallocated offsets and
+                // interior offsets of larger blocks must stay marked freed so stale
+                // `purple_buffer` entries cannot misread newly allocated fields as BlockHeaders.
+                // Each allocation clears its own exact `payload_addr` bit when allocated.
             }
         }
         (self.bump_cursor, self.tlab_limit)
@@ -561,6 +562,9 @@ impl VirtualHeap {
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
                 let header_bytes = header.to_bytes();
                 self.buffer.write_at(block_abs_addr, &header_bytes)?;
+                if self.buffer.is_freed(payload_addr) {
+                    self.buffer.clear_freed(payload_addr);
+                }
 
                 let payload_end = block_abs_addr + required_block_size;
                 if (payload_addr as usize) < self.high_water_zeroed {
@@ -1395,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reused_jit_tlab_slab_clears_freed_bits_for_cycle_collection() {
+    fn test_reused_jit_tlab_slab_preserves_freed_bits_until_exact_allocation() {
         let mut heap = VirtualHeap::new(0, 256 * 1024);
         heap.enable_multithreading();
         // Allocate and free many 64-byte blocks so free_list holds a >= 32KB coalesced slab
@@ -1404,6 +1408,7 @@ mod tests {
         for _ in 0..600 {
             addrs.push(heap.allocate(64, BlockTag::Object).expect("alloc"));
         }
+        let freed_probe = addrs[10];
         for addr in addrs {
             heap.deallocate(addr).expect("free");
         }
@@ -1412,13 +1417,20 @@ mod tests {
         let (start, limit) = heap.ensure_tlab_for_jit();
         assert!(limit > start, "TLAB must be refilled from free_list");
 
-        // Every 8-byte-aligned payload slot inside the new TLAB must have its freed bit cleared.
-        for offset in (start..limit).step_by(8) {
-            assert!(
-                !heap.buffer.is_freed(offset as u32),
-                "stale freed bit at reused TLAB offset {offset}"
-            );
-        }
+        // Unallocated offsets inside the reused TLAB must KEEP their freed bits so stale
+        // `purple_buffer` entries cannot misinterpret interior object words as BlockHeaders.
+        assert!(
+            heap.buffer.is_freed(freed_probe),
+            "unallocated offset {freed_probe} in reused TLAB must remain marked freed"
+        );
+
+        // Allocating an object at `start + 8` clears only that exact payload address's bit,
+        // leaving interior offsets (+8, +16) untouched.
+        let new_addr = heap.allocate(24, BlockTag::Object).expect("realloc");
+        assert!(
+            !heap.buffer.is_freed(new_addr),
+            "newly allocated payload address {new_addr} must have freed bit cleared"
+        );
     }
 
     #[test]

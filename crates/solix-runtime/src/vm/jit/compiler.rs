@@ -3734,6 +3734,7 @@ fn translate_function(
                 }
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
+                emit_clear_freed_bit(&mut builder, ctx_ptr, ptr_ty, payload_i32);
                 builder
                     .ins()
                     .jump(merge_blk, &[BlockArg::Value(payload_i32)]);
@@ -3899,6 +3900,7 @@ fn translate_function(
 
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
+                emit_clear_freed_bit(&mut builder, ctx_ptr, ptr_ty, payload_i32);
                 builder
                     .ins()
                     .jump(merge_blk, &[BlockArg::Value(payload_i32)]);
@@ -6976,6 +6978,49 @@ fn try_emit_sync_call_symbol(
 
 fn merge_blk_add_param(builder: &mut FunctionBuilder<'_>, block: Block, ty: types::Type) {
     builder.append_block_param(block, ty);
+}
+
+fn emit_clear_freed_bit(
+    builder: &mut FunctionBuilder<'_>,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    payload_addr: ClifVal,
+) {
+    let freed_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, freed_bits_ptr) as i32;
+    let freed_ptr = builder
+        .ins()
+        .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, freed_ptr_off);
+    let payload_ext = builder.ins().uextend(types::I64, payload_addr);
+    let bit_idx = builder.ins().ushr_imm_u(payload_ext, 3);
+    let word_idx = builder.ins().ushr_imm_u(bit_idx, 6);
+    let word_byte_off = builder.ins().ishl_imm_u(word_idx, 3);
+    let word_ptr = builder.ins().iadd(freed_ptr, word_byte_off);
+    let bit_pos = builder.ins().band_imm_u(bit_idx, 63);
+    let one = builder.ins().iconst(types::I64, 1);
+    let bit_mask = builder.ins().ishl(one, bit_pos);
+    let cur_word = builder
+        .ins()
+        .atomic_load(types::I64, MemFlagsData::trusted(), word_ptr);
+    let is_set = builder.ins().band(cur_word, bit_mask);
+    let need_clear = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set, 0);
+    let clear_blk = builder.create_block();
+    let done_blk = builder.create_block();
+    builder
+        .ins()
+        .brif(need_clear, clear_blk, &[], done_blk, &[]);
+    builder.switch_to_block(clear_blk);
+    builder.seal_block(clear_blk);
+    let inv_mask = builder.ins().bnot(bit_mask);
+    builder.ins().atomic_rmw(
+        types::I64,
+        MemFlagsData::trusted(),
+        AtomicRmwOp::And,
+        word_ptr,
+        inv_mask,
+    );
+    builder.ins().jump(done_blk, &[]);
+    builder.switch_to_block(done_blk);
+    builder.seal_block(done_blk);
 }
 
 fn encode_ref_addr_to_tagged_i64(builder: &mut FunctionBuilder<'_>, addr_i32: ClifVal) -> ClifVal {

@@ -147,6 +147,7 @@ unsafe impl Sync for JitFunctionSlot {}
 #[repr(C)]
 pub struct JitContext {
     pub heap_ptr: *mut u8,
+    pub freed_bits_ptr: *mut u64,
     pub heap_len: usize,
     pub vm_ptr: *mut VirtualMachine,
     pub safepoint_ptr: *const u32,
@@ -170,6 +171,7 @@ impl JitContext {
         let is_multithreaded_ptr = vm.heap.multithreaded_flag_ptr();
         let mut ctx = Self {
             heap_ptr: std::ptr::null_mut(),
+            freed_bits_ptr: std::ptr::null_mut(),
             heap_len: 0,
             vm_ptr: vm as *mut VirtualMachine,
             safepoint_ptr,
@@ -204,6 +206,7 @@ impl JitContext {
     #[inline(always)]
     fn refresh_heap(&mut self, vm: &mut VirtualMachine) {
         self.heap_ptr = vm.heap.buffer.as_mut_ptr();
+        self.freed_bits_ptr = vm.heap.buffer.freed_bits_ptr();
         self.heap_len = vm.heap.buffer.len();
         let static_size = vm.heap.static_size();
         self.static_size = static_size;
@@ -3279,6 +3282,77 @@ mod tests {
         if let Some(Value::Ref(exc_addr)) = vm.pending_jit_exception.take() {
             vm.release_reference(exc_addr).expect("release exc");
         }
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_reused_tlab_stale_purple_does_not_corrupt_ref_field() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut holder_cls = solix_common::bytecode::CompiledClass::new("Holder", 0, None, 24);
+        holder_cls.reference_field_offsets = vec![8];
+        program.classes.push(holder_cls);
+
+        // Function 0: allocate a Holder (24B) in JIT TLAB, allocate a child (16B), store child at +8.
+        let mut alloc_fn = CompiledFunction::new("Main::alloc".to_string(), 0, 0, 2);
+        alloc_fn.reference_registers = vec![0, 1];
+        alloc_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 24),
+            Instruction::format_a(OpCode::AllocObject, 0, 1, 0, 24),
+            Instruction::format_a(OpCode::SetField, 24, 1, 0, 8),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(alloc_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_heap_size(256 * 1024)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+        vm.heap.enable_multithreading();
+
+        // Populate free_list with a >=32KB coalesced slab of 16B blocks (8B payload + 8B header)
+        // so every 16-byte offset (including `obj_addr + 16`) was previously allocated and freed.
+        let mut addrs = Vec::new();
+        for _ in 0..2400 {
+            addrs.push(
+                vm.heap
+                    .allocate(8, crate::memory::BlockTag::Object)
+                    .expect("alloc"),
+            );
+        }
+        for addr in addrs {
+            vm.heap.deallocate(addr).expect("free");
+        }
+        vm.heap.flush_thread_local_state();
+
+        // Ensure JIT TLAB picks up the reused slab, then JIT-allocate a Holder at `obj_addr`.
+        let (start, _) = vm.heap.ensure_tlab_for_jit();
+        assert!(start < 600 * 80);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "alloc must succeed");
+        let obj_addr = match vm.last_return_value {
+            Value::Ref(addr) => addr,
+            other => panic!("expected Ref, got {other:?}"),
+        };
+
+        // Simulate a stale `purple_buffer` entry pointing at `obj_addr + 16` (interior offset
+        // whose `- 4` word is the upper 32 bits `0x7FFF_0000` of the NaN-boxed Ref at `obj_addr + 8`).
+        let stale_interior_addr = obj_addr + 16;
+        vm.purple_buffer.push(stale_interior_addr);
+        vm.collect_cycles().expect("collect_cycles");
+
+        let field_word = vm.heap.read_u64(obj_addr + 8).expect("read ref field");
+        assert_eq!(
+            field_word >> 48,
+            Value::TAG_REF >> 48,
+            "stale purple entry must not corrupt Ref tag 0x7FFF into 0x73FF (got {field_word:#x})"
+        );
+
+        vm.release_reference(obj_addr).expect("release holder");
         vm.verify_clean_memory().expect("clean memory");
     }
 }
