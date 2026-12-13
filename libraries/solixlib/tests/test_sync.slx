@@ -1,5 +1,6 @@
 package solix.tests;
 
+import solix.core.Exception;
 import solix.core.InvalidOperationException;
 import solix.core.Optional;
 import solix.io.Console;
@@ -17,6 +18,7 @@ public class TestSync {
     private static Atomic<int32> barrier_phase_sum = new Atomic<int32>(0);
     private static Atomic<int32> once_count = new Atomic<int32>(0);
     private static Atomic<int32> once_lock_init_count = new Atomic<int32>(0);
+    private static Atomic<int32> pool_error_count = new Atomic<int32>(0);
 
     public static int32 test_channel_bounded_mpmc_and_close() {
         Channel<int32> ch = new Channel<int32>(2);
@@ -156,6 +158,49 @@ public class TestSync {
         return 0;
     }
 
+    public static int32 test_thread_pool_exception_isolation_and_bounded_timeout() {
+        TestSync::pool_error_count.store(0);
+        TestSync::pool_sum.store(0);
+        ThreadPool pool = new ThreadPool(2);
+        pool.set_on_task_error((string msg) => {
+            TestSync::pool_error_count.fetch_add(1);
+        });
+        pool.submit(() => {
+            throw new Exception("boom");
+        });
+        pool.submit(() => {
+            int32 zero = 0;
+            int32 fail = 1 / zero;
+        });
+        pool.submit(() => {
+            TestSync::pool_sum.fetch_add(10);
+        });
+        pool.shutdown();
+        if (!pool.await_termination(2000L) || !pool.is_terminated()) {
+            Console::println("FAIL: ThreadPool failed to terminate after task exceptions");
+            return 1;
+        }
+        if (TestSync::pool_error_count.load() != 2 || TestSync::pool_sum.load() != 10) {
+            Console::println("FAIL: ThreadPool error_count=" + TestSync::pool_error_count.load() + " sum=" + TestSync::pool_sum.load());
+            return 2;
+        }
+
+        ThreadPool slow_pool = new ThreadPool(1);
+        slow_pool.submit(() => {
+            Thread::sleep(120L);
+        });
+        slow_pool.shutdown();
+        if (slow_pool.await_termination(20L)) {
+            Console::println("FAIL: ThreadPool await_termination(20L) should time out");
+            return 3;
+        }
+        if (!slow_pool.await_termination(2000L) || !slow_pool.is_terminated()) {
+            Console::println("FAIL: ThreadPool await_termination(2000L) after timeout failed");
+            return 4;
+        }
+        return 0;
+    }
+
     public static int32 test_semaphore_permits_and_timeout() {
         TestSync::sem_active.store(0);
         TestSync::sem_max_active.store(0);
@@ -286,6 +331,8 @@ public class TestSync {
         if (res != 0) { return 10 + res; }
         res = TestSync::test_thread_pool_submit_and_shutdown();
         if (res != 0) { return 20 + res; }
+        res = TestSync::test_thread_pool_exception_isolation_and_bounded_timeout();
+        if (res != 0) { return 25 + res; }
         res = TestSync::test_semaphore_permits_and_timeout();
         if (res != 0) { return 30 + res; }
         res = TestSync::test_barrier_reusable_phases();

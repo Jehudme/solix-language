@@ -107,7 +107,7 @@ Cycle collection may briefly pause VM workers at safepoints. New workers wait un
 Import `solix.sync.*` for structured concurrency helpers built on top of `Thread`, `Atomic<T>`, `Mutex<T>`, and `ConditionVariable`:
 
 - **`Channel<T>`**: Bounded or unbounded MPMC message queue (`send`, `try_send`, `recv`, `try_recv`, `close`).
-- **`ThreadPool`**: Fixed worker pool (`submit`, `shutdown`, `shutdown_now`, `await_termination`).
+- **`ThreadPool`**: Fixed worker pool (`submit`, `set_on_task_error`, `shutdown`, `shutdown_now`, `await_termination`). Task exceptions are isolated per task and routed to `set_on_task_error` (or `Console::error` by default), worker exit always updates `active_workers` so `await_termination` never hangs, and `await_termination(timeout_ms)` bounds total wait time against a monotonic deadline.
 - **`Semaphore`**, **`Barrier`**, **`Once`**, and **`OnceLock<T>`**: Counting permits, reusable multi-thread barriers, and one-time lazy initialization.
 
 See [Standard Library Synchronization](../spec/solixlib/sync.md) for the full API reference.

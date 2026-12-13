@@ -810,3 +810,164 @@ public class Main {
 "#;
     assert_parity_modes(source, 0, &["dtor_saw:true"]);
 }
+
+#[test]
+fn test_thread_pool_exception_isolation_and_bounded_timeout() {
+    let thread_pool_src = include_str!("../../../libraries/solixlib/src/sync/ThreadPool.slx");
+    let exceptions_stub_src = r#"
+package solix.core;
+public class ArgumentNullException extends Exception {
+    public ArgumentNullException(string param) { this.message = param; }
+}
+public class IllegalArgumentException extends Exception {
+    public IllegalArgumentException(string msg, string param) { this.message = msg; }
+}
+public class InvalidOperationException extends Exception {
+    public InvalidOperationException(string msg) { this.message = msg; }
+}
+"#;
+    let queue_stub_src = r#"
+package solix.collections;
+public class Queue<T> {
+    private T[] items;
+    private int32 head;
+    private int32 tail;
+    public Queue() {
+        this.items = new T[64];
+        this.head = 0;
+        this.tail = 0;
+    }
+    public bool is_empty() { return this.head >= this.tail; }
+    public void enqueue(T item) {
+        this.items[this.tail] = item;
+        this.tail = this.tail + 1;
+    }
+    public T dequeue() {
+        T v = this.items[this.head];
+        this.head = this.head + 1;
+        return v;
+    }
+    public void clear() {
+        this.head = 0;
+        this.tail = 0;
+    }
+}
+"#;
+    let console_stub_src = r#"
+package solix.io;
+public class Console {
+    public static void error(string message) {}
+}
+"#;
+    let instant_stub_src = r#"
+package solix.time;
+public class Instant {
+    private int64 ms;
+    public Instant(int64 ms) { this.ms = ms; }
+    public static Instant now() { return new Instant(Instant::native_millis()); }
+    public int64 elapsed_millis() { return Instant::native_millis() - this.ms; }
+    private static native int64 native_millis();
+}
+"#;
+    let main_src = r#"
+import solix.core.Exception;
+import solix.sync.ThreadPool;
+
+public class Main {
+    public static native void println(string text);
+    public static Atomic<int32> errors = new Atomic<int32>(0);
+    public static Atomic<int32> sum = new Atomic<int32>(0);
+
+    public static int32 main() {
+        ThreadPool pool = new ThreadPool(2);
+        pool.set_on_task_error((string msg) => {
+            Main::errors.fetch_add(1);
+        });
+        pool.submit(() => {
+            throw new Exception("boom");
+        });
+        pool.submit(() => {
+            int32 zero = 0;
+            int32 fail = 1 / zero;
+        });
+        pool.submit(() => {
+            Main::sum.fetch_add(10);
+        });
+        pool.shutdown();
+        bool done1 = pool.await_termination(2000L);
+        Main::println("done1:" + done1);
+        Main::println("term1:" + pool.is_terminated());
+        Main::println("errors:" + Main::errors.load());
+        Main::println("sum:" + Main::sum.load());
+
+        ThreadPool slow = new ThreadPool(1);
+        slow.submit(() => {
+            Thread::sleep(120L);
+        });
+        slow.shutdown();
+        bool timed_out_early = !slow.await_termination(20L);
+        bool done2 = slow.await_termination(2000L);
+        Main::println("timed_out_early:" + timed_out_early);
+        Main::println("done2:" + done2);
+        return 0;
+    }
+}
+"#;
+    for (profile, jit_mode, safe_mode) in [
+        (BuildProfile::Debug, JitMode::Off, false),
+        (BuildProfile::Release, JitMode::Eager, false),
+    ] {
+        let options = CompilationOptions::new()
+            .with_source("core_ex.slx", exceptions_stub_src)
+            .with_source("queue.slx", queue_stub_src)
+            .with_source("thread_pool.slx", thread_pool_src)
+            .with_source("console_stub.slx", console_stub_src)
+            .with_source("instant_stub.slx", instant_stub_src)
+            .with_source("main.slx", main_src)
+            .with_profile(profile);
+        let mut context = CompilationContext::new(options);
+        CompilationPipeline::for_profile(profile)
+            .execute(&mut context)
+            .expect("ThreadPool program should compile");
+        let binary = context
+            .emission_artifacts
+            .take()
+            .expect("emission artifacts")
+            .program;
+        fn native_millis(
+            _vm: &mut VirtualMachine,
+            _args: &[solix_runtime::Value],
+        ) -> Result<solix_runtime::Value, solix_runtime::RuntimeError> {
+            static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let start = EPOCH.get_or_init(std::time::Instant::now);
+            Ok(solix_runtime::Value::I64(start.elapsed().as_millis() as i64))
+        }
+        let runtime_options = RuntimeOptions::new()
+            .with_binary(binary)
+            .with_jit_override(Some(jit_mode))
+            .with_safe_mode(safe_mode)
+            .with_native_function("println", builtin_println)
+            .with_native_function("print", builtin_print)
+            .with_native_function("Instant::native_millis", native_millis)
+            .with_thread_stop_timeout_ms(100)
+            .with_thread_stop_budget(500);
+        let rt_ctx = RuntimeContext::new(runtime_options).expect("runtime context");
+        let mut vm = VirtualMachine::new(rt_ctx);
+        let exit_code = vm.execute();
+        assert_eq!(exit_code, 0, "vm failed: stdout={:?}", vm.stdout);
+        for expected in [
+            "done1:true",
+            "term1:true",
+            "errors:2",
+            "sum:10",
+            "timed_out_early:true",
+            "done2:true",
+        ] {
+            assert!(
+                vm.stdout.iter().any(|line| line.contains(expected)),
+                "missing '{expected}' in stdout {:?} for ({profile:?}, {jit_mode:?})",
+                vm.stdout
+            );
+        }
+    }
+}
