@@ -2791,4 +2791,58 @@ mod tests {
         vm.release_reference(arr_addr).expect("release arr");
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_atomic_bool_normalizes_non_binary_truthy_values() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let store_sym = program
+            .constant_pool
+            .add_string("solix::core::Atomic<bool>::native_store".to_string())
+            .expect("store sym");
+        let cas_sym = program
+            .constant_pool
+            .add_string("solix::core::Atomic<bool>::native_compare_exchange".to_string())
+            .expect("cas sym");
+
+        // r0 = Atomic<bool>, r1 = 256 (truthy, low byte == 0), r2 = 1 (true), r3 = 0 (false)
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 1, 5);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type =
+            solix_common::types::Type::Primitive(solix_common::types::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 256),
+            Instruction::format_call(OpCode::CallSymbol, 4, store_sym, 0, 2),
+            Instruction::format_b(OpCode::LoadBool, 0, 1, 1),
+            Instruction::format_b(OpCode::LoadBool, 0, 2, 0),
+            Instruction::format_call(OpCode::CallSymbol, 4, cas_sym, 0, 3),
+            Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let atomic_addr = vm
+            .heap
+            .allocate(24, BlockTag::Object)
+            .expect("alloc atomic");
+        vm.heap.write_u8(atomic_addr + 16, 0).expect("init false");
+
+        vm.register_stack.resize(5, Value::Null);
+        vm.register_stack[0] = Value::Ref(atomic_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("must compile");
+        assert!(res.is_ok(), "must succeed");
+        assert_eq!(vm.last_return_value, Value::I32(1));
+        assert_eq!(vm.heap.read_u8(atomic_addr + 16).expect("read atomic"), 0);
+
+        vm.register_stack[0] = Value::Null;
+        vm.release_reference(atomic_addr).expect("release atomic");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }

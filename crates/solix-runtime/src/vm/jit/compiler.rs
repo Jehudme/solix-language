@@ -6175,8 +6175,11 @@ fn encode_reg_for_atomic(
 ) -> ClifVal {
     let raw_val = builder.use_var(vars.get(arg_reg, arg_ty));
     match kind {
-        SyncAtomicKind::Int8 | SyncAtomicKind::UInt8 | SyncAtomicKind::Bool => {
-            builder.ins().ireduce(types::I8, raw_val)
+        SyncAtomicKind::Int8 | SyncAtomicKind::UInt8 => builder.ins().ireduce(types::I8, raw_val),
+        SyncAtomicKind::Bool => {
+            // Normalize truthy integers (e.g. 2 or 256) to canonical {0, 1} I8 so
+            // Atomic<bool> compare_exchange(true, ...) matches interpreter semantics.
+            builder.ins().icmp_imm_s(IntCC::NotEqual, raw_val, 0)
         }
         SyncAtomicKind::Int16 | SyncAtomicKind::UInt16 => {
             builder.ins().ireduce(types::I16, raw_val)
