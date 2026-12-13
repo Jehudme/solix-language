@@ -322,20 +322,25 @@ impl VirtualHeap {
     }
 
     /// Registers or clears generation-validated weak tracking for a weak field slot.
+    ///
+    /// Lock ordering: acquires `shared_meta` BEFORE inspecting the target header/`freed_bits` so
+    /// concurrent `deallocate` (`invalidate_weak_on_free_into`) cannot race between the liveness
+    /// check and `WeakTracker` registration.
     #[cold]
     #[inline(never)]
     pub fn record_weak_slot(&mut self, owner_addr: u32, slot_addr: u32, target_addr: u32) {
+        let buffer = self.buffer.clone();
+        let static_size = self.static_size;
+        let mut meta = self.lock_meta();
         if target_addr == 0 {
-            let mut meta = self.lock_meta();
             if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
                 tracker.slot_generations.remove(&slot_addr);
             }
             return;
         }
-        let target_is_live = self
-            .read_header(target_addr)
-            .is_ok_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
-        let mut meta = self.lock_meta();
+        let target_is_live = !buffer.is_freed(target_addr)
+            && Self::read_header_from_buffer(&buffer, static_size, target_addr)
+                .is_some_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
         meta.has_unsplit_or_weak = true;
         let tracker = meta.weak_tracker.get_or_insert_with(|| {
             Box::new(WeakTracker {
@@ -366,9 +371,14 @@ impl VirtualHeap {
 
     /// Returns `true` if `slot_addr` points to a still-live weak target with matching generation.
     /// Returns `false` and clears stale slot tracking if the target was freed or its address reused.
+    ///
+    /// Lock ordering: holds `shared_meta` across both `WeakTracker` lookup and header/`freed_bits`
+    /// verification to prevent TOCTOU races with concurrent deallocation/reallocation.
     #[cold]
     #[inline(never)]
     pub fn validate_weak_slot(&mut self, slot_addr: u32, raw_target_addr: u32) -> bool {
+        let buffer = self.buffer.clone();
+        let static_size = self.static_size;
         let mut meta = self.lock_meta();
         let Some((recorded_target, recorded_gen)) = meta
             .weak_tracker
@@ -388,18 +398,37 @@ impl VirtualHeap {
             .as_deref()
             .and_then(|tracker| tracker.live_targets.get(&raw_target_addr).copied())
             == Some(recorded_gen);
-        drop(meta);
         let is_live = matching_gen
-            && self
-                .read_header(raw_target_addr)
-                .is_ok_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
-        if !is_live {
-            let mut meta = self.lock_meta();
-            if let Some(tracker) = meta.weak_tracker.as_deref_mut() {
-                tracker.slot_generations.remove(&slot_addr);
-            }
+            && !buffer.is_freed(raw_target_addr)
+            && Self::read_header_from_buffer(&buffer, static_size, raw_target_addr)
+                .is_some_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
+        if !is_live && let Some(tracker) = meta.weak_tracker.as_deref_mut() {
+            tracker.slot_generations.remove(&slot_addr);
         }
         is_live
+    }
+
+    fn read_header_from_buffer(
+        buffer: &SharedHeapBuffer,
+        static_size: usize,
+        payload_addr: u32,
+    ) -> Option<BlockHeader> {
+        let addr = payload_addr as usize;
+        if addr < static_size + HEADER_SIZE || addr > buffer.len() {
+            return None;
+        }
+        let size = buffer
+            .atomic_u32_ref(addr - HEADER_SIZE)
+            .ok()?
+            .load(Ordering::Acquire);
+        let tag_and_ref = buffer
+            .atomic_u32_ref(addr - 4)
+            .ok()?
+            .load(Ordering::Acquire);
+        let mut header_bytes = [0u8; HEADER_SIZE];
+        header_bytes[0..4].copy_from_slice(&size.to_le_bytes());
+        header_bytes[4..8].copy_from_slice(&tag_and_ref.to_le_bytes());
+        Some(BlockHeader::from_bytes(header_bytes))
     }
 
     #[cold]
@@ -1465,5 +1494,46 @@ mod tests {
         main_heap
             .verify_clean_memory()
             .expect("producer-consumer heap must coalesce cleanly");
+    }
+
+    #[test]
+    fn test_weak_tracker_concurrent_record_validate_and_free() {
+        let mut main_heap = VirtualHeap::new(0, 1024 * 1024);
+        main_heap.enable_multithreading();
+        let owner = main_heap.allocate(32, BlockTag::Object).expect("owner");
+        let slot_addr = owner + 8;
+
+        let shared_target = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let mut reader_heap = main_heap.clone_for_thread();
+        let reader_target = Arc::clone(&shared_target);
+        let reader_stop = Arc::clone(&stop);
+        let reader = std::thread::spawn(move || {
+            while !reader_stop.load(Ordering::Acquire) {
+                let target = reader_target.load(Ordering::Acquire);
+                if target != 0 {
+                    reader_heap.record_weak_slot(owner, slot_addr, target);
+                    let _ = reader_heap.validate_weak_slot(slot_addr, target);
+                }
+            }
+        });
+
+        for _ in 0..500 {
+            let target = main_heap.allocate(32, BlockTag::Object).expect("target");
+            shared_target.store(target, Ordering::Release);
+            std::thread::yield_now();
+            shared_target.store(0, Ordering::Release);
+            main_heap.deallocate(target).expect("dealloc target");
+            assert!(
+                !main_heap.validate_weak_slot(slot_addr, target),
+                "freed target must never validate as live"
+            );
+        }
+        stop.store(true, Ordering::Release);
+        reader.join().expect("reader join");
+        main_heap.deallocate(owner).expect("dealloc owner");
+        main_heap.flush_thread_local_state();
+        main_heap.verify_clean_memory().expect("clean memory");
     }
 }
