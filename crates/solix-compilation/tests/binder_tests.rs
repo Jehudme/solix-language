@@ -633,3 +633,81 @@ public class MainApp {
         "writer.write('hi') must stay at 1 arg while logger.write('boot') injects default arg (2 args)"
     );
 }
+
+#[test]
+fn test_generic_static_fields_excluded_from_instance_layout_and_overrides_reuse_vtable_slot() {
+    use solix_compilation::{BuildProfile, pipeline::CompilationPipeline};
+
+    let source = r#"
+public class Box<T> {
+    public static int32 count = 10;
+    public T value;
+    public Box(T value) {
+        this.value = value;
+    }
+}
+
+public class Base {
+    public virtual int32 foo() { return 1; }
+}
+
+public class Child<T> extends Base {
+    public T item;
+    public Child(T item) { this.item = item; }
+    public override int32 foo() { return 2; }
+}
+
+public class Main {
+    public static int32 main() {
+        Box<int32> b = new Box<int32>(42);
+        Base poly = new Child<int32>(7);
+        return b.value + poly.foo();
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut context)
+        .expect("generic static field + override should compile");
+    let artifacts = context
+        .binding_artifacts
+        .as_ref()
+        .expect("binding artifacts");
+    let find_layout = |needle: &str| {
+        artifacts
+            .layouts
+            .iter()
+            .find(|(sym_id, _)| {
+                artifacts
+                    .symbol_table
+                    .get_symbol(**sym_id)
+                    .is_some_and(|sym| {
+                        sym.name.contains(needle) || sym.fully_qualified_name.contains(needle)
+                    })
+            })
+            .map(|(_, layout)| layout)
+    };
+    let box_layout = find_layout("Box<").expect("Box<int32> layout");
+    assert!(
+        !box_layout.field_offsets.contains_key("count"),
+        "static field 'count' must not appear in instance field_offsets: {:?}",
+        box_layout.field_offsets
+    );
+    assert_eq!(box_layout.field_offsets.get("value"), Some(&8));
+
+    let base_layout = find_layout("Base").expect("Base layout");
+    let child_layout = find_layout("Child<").expect("Child<int32> layout");
+    assert_eq!(
+        base_layout.method_slots.get("foo()"),
+        child_layout.method_slots.get("foo()"),
+        "override foo() in Child<T> must reuse Base::foo()'s vtable slot"
+    );
+    assert_eq!(
+        base_layout.vtable_methods.len(),
+        child_layout.vtable_methods.len(),
+        "override foo() must not append a duplicate vtable slot"
+    );
+}

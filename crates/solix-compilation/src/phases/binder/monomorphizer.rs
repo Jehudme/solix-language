@@ -470,49 +470,52 @@ impl GenericBlueprintRegistry {
                         &substitutions,
                     );
 
-                    let unwrapped_field_type = field_type.unwrap_alias();
-                    let is_gc_managed_ref = unwrapped_field_type.is_gc_managed_reference_type();
-                    let field_size = match unwrapped_field_type {
-                        Type::Primitive(prim) => prim.byte_size(),
-                        Type::Enum { .. } => 4,
-                        _ => 8,
-                    };
+                    let is_static = field_decl.modifiers.contains(&Modifier::Static);
+                    if !is_static {
+                        let unwrapped_field_type = field_type.unwrap_alias();
+                        let is_gc_managed_ref = unwrapped_field_type.is_gc_managed_reference_type();
+                        let field_size = match unwrapped_field_type {
+                            Type::Primitive(prim) => prim.byte_size(),
+                            Type::Enum { .. } => 4,
+                            _ => 8,
+                        };
 
-                    class_layout
-                        .field_offsets
-                        .insert(field_name.to_string(), current_field_offset);
-                    if field_decl.modifiers.contains(&Modifier::Weak) {
-                        class_layout.weak_field_offsets.push(current_field_offset);
-                    } else if is_gc_managed_ref {
                         class_layout
-                            .reference_field_offsets
-                            .push(current_field_offset);
+                            .field_offsets
+                            .insert(field_name.to_string(), current_field_offset);
+                        if field_decl.modifiers.contains(&Modifier::Weak) {
+                            class_layout.weak_field_offsets.push(current_field_offset);
+                        } else if is_gc_managed_ref {
+                            class_layout
+                                .reference_field_offsets
+                                .push(current_field_offset);
+                        }
+
+                        let field_type_tag: u8 = match unwrapped_field_type {
+                            Type::Primitive(prim) => match prim {
+                                PrimitiveKind::Int8 => 1,
+                                PrimitiveKind::UInt8 | PrimitiveKind::Char => 2,
+                                PrimitiveKind::Int16 => 3,
+                                PrimitiveKind::UInt16 => 4,
+                                PrimitiveKind::Int32 => 5,
+                                PrimitiveKind::UInt32 => 6,
+                                PrimitiveKind::Int64 => 7,
+                                PrimitiveKind::UInt64 => 8,
+                                PrimitiveKind::Float32 => 9,
+                                PrimitiveKind::Float64 => 10,
+                                PrimitiveKind::Bool => 11,
+                                PrimitiveKind::TuplePrimitive => 12,
+                                PrimitiveKind::Void => 0,
+                            },
+                            Type::Enum { .. } => 5,
+                            _ => 12,
+                        };
+                        class_layout
+                            .field_types
+                            .insert(current_field_offset, field_type_tag);
+
+                        current_field_offset += field_size.max(4); // 4-byte or 8-byte alignment
                     }
-
-                    let field_type_tag: u8 = match unwrapped_field_type {
-                        Type::Primitive(prim) => match prim {
-                            PrimitiveKind::Int8 => 1,
-                            PrimitiveKind::UInt8 | PrimitiveKind::Char => 2,
-                            PrimitiveKind::Int16 => 3,
-                            PrimitiveKind::UInt16 => 4,
-                            PrimitiveKind::Int32 => 5,
-                            PrimitiveKind::UInt32 => 6,
-                            PrimitiveKind::Int64 => 7,
-                            PrimitiveKind::UInt64 => 8,
-                            PrimitiveKind::Float32 => 9,
-                            PrimitiveKind::Float64 => 10,
-                            PrimitiveKind::Bool => 11,
-                            PrimitiveKind::TuplePrimitive => 12,
-                            PrimitiveKind::Void => 0,
-                        },
-                        Type::Enum { .. } => 5,
-                        _ => 12,
-                    };
-                    class_layout
-                        .field_types
-                        .insert(current_field_offset, field_type_tag);
-
-                    current_field_offset += field_size.max(4); // 4-byte or 8-byte alignment
 
                     let field_symbol = SymbolEntry {
                         id: SymbolId(0),
@@ -524,7 +527,7 @@ impl GenericBlueprintRegistry {
                         symbol_type: field_type,
                         parent_symbol: Some(class_symbol_id),
                         members: Vec::new(),
-                        is_static: field_decl.modifiers.contains(&Modifier::Static),
+                        is_static,
                         is_const: field_decl.modifiers.contains(&Modifier::Const),
                         slot_index: None,
                         parameter_names: Vec::new(),
@@ -603,22 +606,29 @@ impl GenericBlueprintRegistry {
                     method_decl.resolved_symbol_id = Some(method_id.0);
 
                     if !method_decl.modifiers.contains(&Modifier::Static) {
-                        let slot_idx = class_layout.vtable_methods.len();
-                        class_layout.vtable_methods.push(method_id);
-                        class_layout.method_slots.insert(
-                            format!(
-                                "{method_name}({})",
-                                parameter_types
-                                    .iter()
-                                    .map(ToString::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join(",")
-                            ),
-                            slot_idx,
+                        let sig_key = format!(
+                            "{method_name}({})",
+                            parameter_types
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",")
                         );
-                        class_layout
+                        let arity_key = format!("{method_name}/{}", parameter_types.len());
+                        let slot_idx = if let Some(&existing_slot) = class_layout
                             .method_slots
-                            .insert(format!("{method_name}/{}", parameter_types.len()), slot_idx);
+                            .get(&sig_key)
+                            .or_else(|| class_layout.method_slots.get(&arity_key))
+                        {
+                            class_layout.vtable_methods[existing_slot] = method_id;
+                            existing_slot
+                        } else {
+                            let new_slot = class_layout.vtable_methods.len();
+                            class_layout.vtable_methods.push(method_id);
+                            new_slot
+                        };
+                        class_layout.method_slots.insert(sig_key, slot_idx);
+                        class_layout.method_slots.insert(arity_key, slot_idx);
                         class_layout
                             .method_slots
                             .insert(method_name.to_string(), slot_idx);
@@ -764,14 +774,22 @@ impl GenericBlueprintRegistry {
                     let operator_id = symbol_table.insert_symbol(operator_symbol);
                     child_symbol_ids.push(operator_id);
 
-                    let slot_idx = class_layout.vtable_methods.len();
-                    class_layout.vtable_methods.push(operator_id);
-                    class_layout
+                    let sig_key = format!("{op_name}({param_sig})");
+                    let arity_key = format!("{op_name}/{}", parameter_types.len());
+                    let slot_idx = if let Some(&existing_slot) = class_layout
                         .method_slots
-                        .insert(format!("{op_name}({param_sig})"), slot_idx);
-                    class_layout
-                        .method_slots
-                        .insert(format!("{op_name}/{}", parameter_types.len()), slot_idx);
+                        .get(&sig_key)
+                        .or_else(|| class_layout.method_slots.get(&arity_key))
+                    {
+                        class_layout.vtable_methods[existing_slot] = operator_id;
+                        existing_slot
+                    } else {
+                        let new_slot = class_layout.vtable_methods.len();
+                        class_layout.vtable_methods.push(operator_id);
+                        new_slot
+                    };
+                    class_layout.method_slots.insert(sig_key, slot_idx);
+                    class_layout.method_slots.insert(arity_key, slot_idx);
                     class_layout.method_slots.insert(op_name, slot_idx);
                 }
                 ClassMember::Enum(_) | ClassMember::Class(_) | ClassMember::Interface(_) => {}
