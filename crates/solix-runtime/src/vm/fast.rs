@@ -4690,14 +4690,22 @@ impl VirtualMachine {
                 Value::Ref(addr) => u64::from(addr),
                 _ => return Err(VmTrap::type_mismatch("ref", &val)),
             };
-            self.heap
-                .write_u64(elem_addr, new_raw)
-                .map_err(VmTrap::from_error)?;
-            if !is_move
+            // Retain-before-publish: increment refcount before storing into a potentially shared
+            // array slot so concurrent readers/writers cannot drop new_addr to rc=0 first.
+            let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
                 && new_addr > 0
             {
                 inc_ref_inline(&mut self.heap, new_addr, self.cycle_collector_enabled)?;
+                Some(new_addr)
+            } else {
+                None
+            };
+            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
+                if let Some(new_addr) = retained_new {
+                    let _ = self.release_reference_cold(new_addr);
+                }
+                return Err(VmTrap::from_error(err));
             }
             if old_raw != 0 && old_raw != Value::TAG_NULL {
                 let old_addr = old_raw as u32;
@@ -4740,14 +4748,21 @@ impl VirtualMachine {
         if type_tag == 0 && elem_size == 8 {
             let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
             let new_raw = val.to_raw_u64();
-            self.heap
-                .write_u64(elem_addr, new_raw)
-                .map_err(VmTrap::from_error)?;
-            if !is_move
+            // Retain-before-publish: increment refcount before writing to shared array slot.
+            let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
                 && new_addr > 0
             {
                 inc_ref_inline(&mut self.heap, new_addr, self.cycle_collector_enabled)?;
+                Some(new_addr)
+            } else {
+                None
+            };
+            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
+                if let Some(new_addr) = retained_new {
+                    let _ = self.release_reference_cold(new_addr);
+                }
+                return Err(VmTrap::from_error(err));
             }
             if let Value::Ref(old_addr) = Value::from_raw_u64(old_raw)
                 && old_addr > 0

@@ -3092,4 +3092,59 @@ mod tests {
         assert_eq!(vm.last_return_value, Value::I32(0));
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_set_array_retains_new_ref_before_overwriting_slot() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        // Function 0: main(r0: ArrayRef, r1: invalid_ref) -> r0[0] = r1
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 2, 3);
+        main_fn.reference_registers = vec![0, 1];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_a(OpCode::SetArray, 0, 0, 2, 1),
+            Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let existing = vm.heap.allocate(8, BlockTag::Object).expect("existing");
+        let arr_addr = vm.heap.allocate(16, BlockTag::ArrayRef).expect("alloc arr");
+        vm.heap.write_u32(arr_addr, 1).expect("len");
+        vm.heap
+            .write_u32(arr_addr + 4, (13 << 24) | 8)
+            .expect("meta");
+        vm.heap
+            .write_u64(arr_addr + 8, u64::from(existing))
+            .expect("elem 0");
+        let invalid_addr = JIT_FNPTR_BIT - 16;
+
+        vm.register_stack.resize(3, Value::Null);
+        vm.register_stack[0] = Value::Ref(arr_addr);
+        vm.register_stack[1] = Value::Ref(invalid_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
+        assert!(res.is_err(), "invalid new_addr must trap in inc_ref_inline");
+        assert_eq!(
+            vm.heap.read_u64(arr_addr + 8).expect("elem 0"),
+            u64::from(existing),
+            "array slot must not be overwritten before inc_ref succeeds"
+        );
+        assert_eq!(
+            vm.heap.read_header(existing).expect("header").ref_count,
+            1,
+            "existing element must remain live with rc=1"
+        );
+
+        vm.register_stack[0] = Value::Null;
+        vm.register_stack[1] = Value::Null;
+        vm.release_reference(arr_addr).expect("release arr");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
