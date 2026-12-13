@@ -1600,7 +1600,9 @@ unsafe extern "C" fn rt_get_static_slot(
         ctx.set_trap(VmTrap::invalid_static_offset(slot, total as u32));
         return 0;
     };
-    if reg_type_code >= 4 {
+    if reg_type_code >= 4 || matches!(val, Value::Null) {
+        // Consistent with finish_jit_slow_return and rt_get_array_slow: uninitialized
+        // static primitive/ref slots read as zero/null instead of trapping TypeMismatch.
         return 0;
     }
     match value_to_jit_bits(val, RegType::from_code(reg_type_code)) {
@@ -3059,6 +3061,35 @@ mod tests {
 
         vm.register_stack[0] = Value::Null;
         vm.release_reference(mutex_addr).expect("release mutex");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn jit_get_static_slot_maps_uninitialized_null_to_zero() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        program.static_space_size = 1;
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 2);
+        main_fn.return_type =
+            solix_common::types::Type::Primitive(solix_common::types::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::GetStatic, 0, 0, 0),
+            Instruction::format_a(OpCode::AddI32, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        vm.register_stack.resize(2, Value::Null);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "uninitialized static slot must not trap");
+        assert_eq!(vm.last_return_value, Value::I32(0));
         vm.verify_clean_memory().expect("clean memory");
     }
 }
