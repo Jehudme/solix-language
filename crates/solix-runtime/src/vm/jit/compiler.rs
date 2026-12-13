@@ -4387,10 +4387,13 @@ fn translate_function(
                         let val1 = builder.ins().load(types::I8, MemFlagsData::new(), ptr1, 8);
                         let is_bool = builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 11);
                         let is_u8 = builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 5);
-                        let is_unsigned = builder.ins().bor(is_bool, is_u8);
+                        // Normalize bool[] (tag 11) bytes via val != 0 to match jit_get_array_slow.
+                        let val1_bool = builder.ins().icmp_imm_s(IntCC::NotEqual, val1, 0);
+                        let val1_bool_i32 = builder.ins().uextend(types::I32, val1_bool);
                         let val1_u = builder.ins().uextend(types::I32, val1);
                         let val1_s = builder.ins().sextend(types::I32, val1);
-                        let val1_i32 = builder.ins().select(is_unsigned, val1_u, val1_s);
+                        let non_bool = builder.ins().select(is_u8, val1_u, val1_s);
+                        let val1_i32 = builder.ins().select(is_bool, val1_bool_i32, non_bool);
                         builder.ins().jump(merge_blk, &[BlockArg::Value(val1_i32)]);
                     }
                 }
@@ -4525,7 +4528,11 @@ fn translate_function(
                             builder.switch_to_block(fast_1b_blk);
                             let idx_ext1 = builder.ins().uextend(ptr_ty, idx_i32);
                             let ptr1 = builder.ins().iadd(arr_ptr, idx_ext1);
-                            let byte_val = builder.ins().ireduce(types::I8, val);
+                            let raw_byte = builder.ins().ireduce(types::I8, val);
+                            // Normalize bool[] (tag 11) stores to canonical {0, 1} bytes.
+                            let is_bool = builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 11);
+                            let norm_bool = builder.ins().icmp_imm_s(IntCC::NotEqual, val, 0);
+                            let byte_val = builder.ins().select(is_bool, norm_bool, raw_byte);
                             builder.ins().store(MemFlagsData::new(), byte_val, ptr1, 8);
                             builder.ins().jump(done_blk, &[]);
                         }

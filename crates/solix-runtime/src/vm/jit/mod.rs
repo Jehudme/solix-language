@@ -3147,4 +3147,54 @@ mod tests {
         vm.release_reference(arr_addr).expect("release arr");
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_bool_array_fast_path_normalizes_stores_and_loads() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        // Function 0: main(r0: bool[]) -> r0[0] = 256; return r0[0] + r0[1]
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 1, 5);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type =
+            solix_common::types::Type::Primitive(solix_common::types::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 256),
+            Instruction::format_a(OpCode::SetArray, 0, 0, 1, 2),
+            Instruction::format_a(OpCode::GetArray, 0, 3, 0, 1),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 1),
+            Instruction::format_a(OpCode::GetArray, 0, 4, 0, 1),
+            Instruction::format_a(OpCode::AddI32, 0, 3, 3, 4),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        // Allocate bool[] of length 2: [len=2, elem_sz@+4=1, elem_ty_tag@+7=11 (Bool)]
+        let arr_addr = vm.heap.allocate(16, BlockTag::ArrayRef).expect("alloc arr");
+        vm.heap.write_u32(arr_addr, 2).expect("len");
+        vm.heap
+            .write_u32(arr_addr + 4, (11 << 24) | 1)
+            .expect("meta");
+        vm.heap.write_u8(arr_addr + 8, 0).expect("elem 0");
+        vm.heap.write_u8(arr_addr + 9, 2).expect("elem 1 = non-0/1");
+
+        vm.register_stack.resize(5, Value::Null);
+        vm.register_stack[0] = Value::Ref(arr_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("must compile");
+        assert!(res.is_ok(), "must succeed");
+        assert_eq!(vm.heap.read_u8(arr_addr + 8).expect("elem 0"), 1);
+        assert_eq!(vm.last_return_value, Value::I32(2));
+
+        vm.register_stack[0] = Value::Null;
+        vm.release_reference(arr_addr).expect("release arr");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
