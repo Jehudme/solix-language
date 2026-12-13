@@ -3758,9 +3758,6 @@ fn translate_function(
                 opt_state.set_non_null(inst.dst(), true);
             }
             OpCode::AllocArray => {
-                use crate::memory::{BlockTag, GcColor};
-                use crate::vm::jit::JitContext;
-
                 let raw_len = builder.use_var(vars.get(inst.src1(), RegType::I32));
                 let type_tag = inst.flags();
                 let (elem_size, vtable_id) = if type_tag >= 0x80 {
@@ -3768,142 +3765,6 @@ fn translate_function(
                 } else {
                     ((inst.src2() as usize).max(1), 0u16)
                 };
-
-                let non_neg = builder
-                    .ins()
-                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, raw_len, 0);
-                let len_i64 = builder.ins().uextend(types::I64, raw_len);
-                let elem_bytes = builder.ins().imul_imm_s(len_i64, elem_size as i64);
-                let payload_size = builder.ins().iadd_imm_s(elem_bytes, 8);
-                let aligned_plus = builder.ins().iadd_imm_s(payload_size, 7);
-                let aligned_payload = builder.ins().band_imm_u(aligned_plus, -8);
-                let required_block = builder.ins().iadd_imm_s(aligned_payload, 8);
-
-                let cursor_off = std::mem::offset_of!(JitContext, bump_cursor) as i32;
-                let limit_off = std::mem::offset_of!(JitContext, bump_limit) as i32;
-                let static_off = std::mem::offset_of!(JitContext, static_size) as i32;
-                let heap_off = std::mem::offset_of!(JitContext, heap_ptr) as i32;
-                let count_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
-                let bytes_off = std::mem::offset_of!(JitContext, jit_alloc_bytes) as i32;
-
-                let cursor =
-                    builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::new(), ctx_ptr, cursor_off);
-                let limit = builder
-                    .ins()
-                    .load(types::I64, MemFlagsData::new(), ctx_ptr, limit_off);
-                let new_cursor = builder.ins().iadd(cursor, required_block);
-                let fits_bump =
-                    builder
-                        .ins()
-                        .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
-                let fits_len = builder.ins().icmp_imm_s(
-                    IntCC::UnsignedLessThanOrEqual,
-                    payload_size,
-                    i64::from(u32::MAX),
-                );
-                let can_fast_step1 = builder.ins().band(non_neg, fits_bump);
-                let can_fast = builder.ins().band(can_fast_step1, fits_len);
-
-                let fast_blk = builder.create_block();
-                let slow_blk = builder.create_block();
-                let merge_blk = builder.create_block();
-                builder.append_block_param(merge_blk, types::I32);
-                builder.ins().brif(can_fast, fast_blk, &[], slow_blk, &[]);
-
-                builder.switch_to_block(fast_blk);
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), new_cursor, ctx_ptr, cursor_off);
-                let cur_cnt =
-                    builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::new(), ctx_ptr, count_off);
-                let new_cnt = builder.ins().iadd_imm_s(cur_cnt, 1);
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), new_cnt, ctx_ptr, count_off);
-                let cur_bytes =
-                    builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::new(), ctx_ptr, bytes_off);
-                let new_bytes = builder.ins().iadd(cur_bytes, required_block);
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), new_bytes, ctx_ptr, bytes_off);
-
-                let static_sz =
-                    builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::new(), ctx_ptr, static_off);
-                let block_abs = builder.ins().iadd(static_sz, cursor);
-                let heap_base = builder
-                    .ins()
-                    .load(ptr_ty, MemFlagsData::new(), ctx_ptr, heap_off);
-                let block_ptr = builder.ins().iadd(heap_base, block_abs);
-
-                let payload_size_i32 = builder.ins().ireduce(types::I32, payload_size);
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), payload_size_i32, block_ptr, 0);
-                let tag_and_ref_u32: u32 = ((u32::from(BlockTag::ArrayRef.to_u8()) & 0x0F) << 28)
-                    | ((u32::from(GcColor::Black.to_u8()) & 0x03) << 26)
-                    | 1;
-                let tag_and_ref = builder.ins().iconst(types::I32, i64::from(tag_and_ref_u32));
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), tag_and_ref, block_ptr, 4);
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), raw_len, block_ptr, 8);
-                let meta2_u32: u32 =
-                    (elem_size as u32) | (u32::from(vtable_id) << 8) | (u32::from(type_tag) << 24);
-                let meta2 = builder.ins().iconst(types::I32, i64::from(meta2_u32));
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), meta2, block_ptr, 12);
-
-                let zero_ptr = builder.ins().iadd_imm_s(block_ptr, 16);
-                let zero_end = builder.ins().iadd(block_ptr, required_block);
-                let zero_loop_blk = builder.create_block();
-                builder.append_block_param(zero_loop_blk, ptr_ty);
-                let zero_done_blk = builder.create_block();
-                let needs_zero =
-                    builder
-                        .ins()
-                        .icmp(IntCC::UnsignedLessThan, zero_ptr, zero_end);
-                builder.ins().brif(
-                    needs_zero,
-                    zero_loop_blk,
-                    &[BlockArg::Value(zero_ptr)],
-                    zero_done_blk,
-                    &[],
-                );
-                builder.switch_to_block(zero_loop_blk);
-                let cur_z = builder.block_params(zero_loop_blk)[0];
-                let zero_i64 = builder.ins().iconst(types::I64, 0);
-                builder.ins().store(MemFlagsData::new(), zero_i64, cur_z, 0);
-                let next_z = builder.ins().iadd_imm_s(cur_z, 8);
-                let more_z = builder
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThan, next_z, zero_end);
-                builder.ins().brif(
-                    more_z,
-                    zero_loop_blk,
-                    &[BlockArg::Value(next_z)],
-                    zero_done_blk,
-                    &[],
-                );
-                builder.switch_to_block(zero_done_blk);
-
-                let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
-                let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
-                builder
-                    .ins()
-                    .jump(merge_blk, &[BlockArg::Value(payload_i32)]);
-
-                builder.switch_to_block(slow_blk);
                 let elem_sz_val = builder.ins().iconst(types::I32, elem_size as i64);
                 let type_tag_val = builder.ins().iconst(types::I32, i64::from(type_tag));
                 let vtable_val = builder.ins().iconst(types::I32, i64::from(vtable_id));
@@ -3913,11 +3774,7 @@ fn translate_function(
                 );
                 let slow_addr = builder.inst_results(call)[0];
                 emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
-                builder.ins().jump(merge_blk, &[BlockArg::Value(slow_addr)]);
-
-                builder.switch_to_block(merge_blk);
-                let merged_addr = builder.block_params(merge_blk)[0];
-                vars.def(&mut builder, inst.dst(), RegType::Ref, merged_addr);
+                vars.def(&mut builder, inst.dst(), RegType::Ref, slow_addr);
                 opt_state.invalidate_heap();
                 opt_state.set_non_null(inst.dst(), true);
             }
