@@ -2166,8 +2166,12 @@ fn build_leaf_inline_candidates(
                         if idx + 1 == candidate.instructions.len() {
                             return raw == OpCode::Return as u8;
                         }
-                        if raw == OpCode::Nop as u8 || raw == OpCode::Mov as u8 {
+                        if raw == OpCode::Nop as u8 {
                             return true;
+                        }
+                        if raw == OpCode::Mov as u8 {
+                            // Never clobber caller argument registers when inlining.
+                            return inst.dst() >= candidate.param_count;
                         }
                         if raw == OpCode::LoadI32 as u8
                             || raw == OpCode::LoadI64 as u8
@@ -2176,7 +2180,7 @@ fn build_leaf_inline_candidates(
                             || raw == OpCode::LoadNull as u8
                             || raw == OpCode::LoadConst as u8
                         {
-                            return true;
+                            return inst.dst() >= candidate.param_count;
                         }
                         (raw == OpCode::SetField as u8
                             || raw == OpCode::SetFieldI32 as u8
@@ -5901,6 +5905,7 @@ fn transform_binary_additive_self_recursion(function: &mut CompiledFunction, sel
 
     if sub1.raw_opcode() != OpCode::SubI32Imm as u8
         || sub1.src1() != 0
+        || arg1 == 0
         || step1 <= 0
         || call1.raw_opcode() != OpCode::CallDirect as u8
         || call1.call_target() as usize != self_func_idx

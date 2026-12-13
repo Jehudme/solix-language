@@ -2261,3 +2261,74 @@ fn test_elide_borrowed_local_arc_ops_respects_mov_escapes_and_unrelated_incref()
         "unrelated IncRef r0 must be preserved when r1 has its own IncRef or intervening op"
     );
 }
+
+#[test]
+fn test_leaf_ctor_param_mutation_and_binary_rec_arg1_zero_skipped() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    // 1. Leaf constructor that overwrites param r1 (`LoadI32 r1, 99`) must NOT be leaf-inlined.
+    let mut ctor_fn = CompiledFunction::new("Pair::Pair".to_string(), 0, 2, 3);
+    ctor_fn.instructions = vec![
+        Instruction::format_b(OpCode::LoadI32, 0, 1, 99), // mutates param r1!
+        Instruction::format_a(OpCode::SetFieldI32, 0, 1, 0, 8),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    let mut caller_fn = CompiledFunction::new("Main::caller".to_string(), 0, 0, 4);
+    caller_fn.instructions = vec![
+        Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16),
+        Instruction::format_b(OpCode::LoadI32, 0, 1, 7),
+        Instruction::format_call(OpCode::CallDirect, 2, 0, 0, 2),
+        Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+    ];
+
+    // 2. Binary additive self-recursion where sub1 writes r0 (`arg1 == 0`) must NOT be transformed.
+    let mut fib_bad = CompiledFunction::new("Main::fib_bad".to_string(), 0, 1, 5);
+    fib_bad.instructions = vec![
+        Instruction::format_a(OpCode::JumpIfI32Imm, 4, 0, 0, 2),
+        Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::SubI32Imm, 0, 0, 0, 1), // arg1 == 0 overwrites r0!
+        Instruction::format_call(OpCode::CallDirect, 1, 2, 0, 1),
+        Instruction::format_a(OpCode::SubI32Imm, 0, 2, 0, 2),
+        Instruction::format_call(OpCode::CallDirect, 3, 2, 2, 1),
+        Instruction::format_a(OpCode::AddI32, 0, 4, 1, 3),
+        Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.functions.push(ctor_fn);
+    program.functions.push(caller_fn);
+    program.functions.push(fib_bad);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(16));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    assert!(
+        funcs[1]
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::CallDirect as u8),
+        "leaf constructor mutating param r1 must not be inlined"
+    );
+    assert!(
+        funcs[2]
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::CallDirect as u8),
+        "binary recursion with arg1 == 0 must not be transformed into iterative loop"
+    );
+}
