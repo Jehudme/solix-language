@@ -203,6 +203,63 @@ impl SharedHeapBuffer {
         Ok(())
     }
 
+    /// Reads a single byte at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u8_at(&self, offset: usize) -> Result<u8, RuntimeError> {
+        if offset >= self.length {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset < self.length` verified above.
+        Ok(unsafe { self.as_ptr().add(offset).read() })
+    }
+
+    /// Reads a little-endian `u16` at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u16_le_at(&self, offset: usize) -> Result<u16, RuntimeError> {
+        if offset > self.length || 2 > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset + 2 <= self.length` verified above.
+        Ok(unsafe { std::ptr::read_unaligned(self.as_ptr().add(offset).cast::<u16>()).to_le() })
+    }
+
+    /// Reads a little-endian `u32` at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u32_le_at(&self, offset: usize) -> Result<u32, RuntimeError> {
+        if offset > self.length || 4 > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset + 4 <= self.length` verified above.
+        Ok(unsafe { std::ptr::read_unaligned(self.as_ptr().add(offset).cast::<u32>()).to_le() })
+    }
+
+    /// Reads a little-endian `u64` at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u64_le_at(&self, offset: usize) -> Result<u64, RuntimeError> {
+        if offset > self.length || 8 > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset + 8 <= self.length` verified above.
+        Ok(unsafe { std::ptr::read_unaligned(self.as_ptr().add(offset).cast::<u64>()).to_le() })
+    }
+
+    /// Reads an 8-byte `BlockHeader` at `header_offset` using an `Acquire` load on the
+    /// `tag_and_ref` word and raw-pointer read on `size`, avoiding aliasing `&[u8]` slices.
+    #[inline]
+    pub(crate) fn read_header_atomic(&self, header_offset: usize) -> Result<[u8; 8], RuntimeError> {
+        if header_offset > self.length || 8 > self.length - header_offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        let size = self.read_u32_le_at(header_offset)?;
+        let tag_and_ref = self
+            .atomic_u32_ref(header_offset + 4)?
+            .load(Ordering::Acquire);
+        let mut out = [0u8; 8];
+        out[0..4].copy_from_slice(&size.to_le_bytes());
+        out[4..8].copy_from_slice(&tag_and_ref.to_le_bytes());
+        Ok(out)
+    }
+
     /// Returns a shared `&AtomicU8` view at `abs_offset`.
     ///
     /// # Errors
@@ -324,6 +381,20 @@ impl SharedHeapBuffer {
             if ref_count == MAX_REF_COUNT {
                 return Ok(MAX_REF_COUNT);
             }
+            if ref_count == 0 {
+                return Err(RuntimeError::InvalidOperand {
+                    operation: "atomic_inc_ref",
+                    reason: format!(
+                        "attempted atomic_inc_ref on zero-refcount object at {payload_addr}"
+                    ),
+                });
+            }
+            if ref_count >= MAX_REF_COUNT - 1 {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "ref count < MAX_REF_COUNT".to_string(),
+                    found: format!("ref count overflowed {ref_count}"),
+                });
+            }
             let next_rc = ref_count + 1;
             let updated = (current & !MAX_REF_COUNT) | next_rc;
             match atomic_word.compare_exchange_weak(
@@ -373,9 +444,8 @@ impl SharedHeapBuffer {
 
         // SAFETY: `header_offset..header_offset + 8` is within `0..self.length` and 4-byte aligned.
         let (payload_size, atomic_word) = unsafe {
-            let size_bytes = std::slice::from_raw_parts(self.as_ptr().add(header_offset), 4);
             let decoded_size =
-                u32::from_le_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]]);
+                std::ptr::read_unaligned(self.as_ptr().add(header_offset).cast::<u32>()).to_le();
             let word_ref = &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>());
             (decoded_size, word_ref)
         };
@@ -388,7 +458,12 @@ impl SharedHeapBuffer {
                 return Ok((MAX_REF_COUNT, payload_size, tag, false));
             }
             if ref_count == 0 {
-                return Ok((0, payload_size, tag, false));
+                return Err(RuntimeError::InvalidOperand {
+                    operation: "atomic_dec_ref",
+                    reason: format!(
+                        "attempted atomic_dec_ref on zero-refcount object at {payload_addr}"
+                    ),
+                });
             }
 
             let next_rc = ref_count - 1;
@@ -517,5 +592,26 @@ mod tests {
         assert!(buffer.write_at(7, &[1, 2]).is_err());
         assert!(buffer.fill_at(usize::MAX, 1, 0).is_err());
         assert_eq!(&buffer[..], &[0; 8]);
+    }
+
+    #[test]
+    fn atomic_inc_and_dec_ref_reject_zero_and_overflow() {
+        let mut buffer = SharedHeapBuffer::new_zeroed(32);
+
+        // rc == 0 must error on both inc_ref and dec_ref (prevents double-free / resurrection).
+        let zero_header = BlockHeader::new(8, BlockTag::Object, 0);
+        buffer.write_at(0, &zero_header.to_bytes()).expect("write");
+        assert!(buffer.atomic_inc_ref(8).is_err());
+        assert!(buffer.atomic_dec_ref(8, false).is_err());
+
+        // rc == MAX_REF_COUNT - 1 must return an overflow error instead of latching immortal.
+        let near_max_header = BlockHeader::new(8, BlockTag::Object, MAX_REF_COUNT - 1);
+        buffer
+            .write_at(0, &near_max_header.to_bytes())
+            .expect("write");
+        assert!(matches!(
+            buffer.atomic_inc_ref(8),
+            Err(RuntimeError::TypeMismatch { .. })
+        ));
     }
 }

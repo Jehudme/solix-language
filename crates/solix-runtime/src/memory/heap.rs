@@ -1040,8 +1040,7 @@ impl VirtualHeap {
             return Err(Self::null_reference_error());
         }
         let header_start = addr - HEADER_SIZE;
-        let mut bytes = [0u8; HEADER_SIZE];
-        bytes.copy_from_slice(&self.buffer[header_start..header_start + HEADER_SIZE]);
+        let bytes = self.buffer.read_header_atomic(header_start)?;
         Ok(BlockHeader::from_bytes(bytes))
     }
 
@@ -1081,17 +1080,7 @@ impl VirtualHeap {
                 total_static: (self.static_size / 8) as u32,
             });
         }
-        let bytes = [
-            self.buffer[offset],
-            self.buffer[offset + 1],
-            self.buffer[offset + 2],
-            self.buffer[offset + 3],
-            self.buffer[offset + 4],
-            self.buffer[offset + 5],
-            self.buffer[offset + 6],
-            self.buffer[offset + 7],
-        ];
-        Ok(u64::from_le_bytes(bytes))
+        self.buffer.read_u64_le_at(offset)
     }
 
     /// Writes a 64-bit integer to a static slot.
@@ -1118,11 +1107,7 @@ impl VirtualHeap {
     /// Reads a single byte at virtual byte address `addr`.
     #[inline(always)]
     pub fn read_u8(&self, addr: u32) -> Result<u8, RuntimeError> {
-        let pos = addr as usize;
-        self.buffer
-            .get(pos)
-            .copied()
-            .ok_or_else(Self::null_reference_error)
+        self.buffer.read_u8_at(addr as usize)
     }
 
     /// Writes a single byte at virtual byte address `addr`.
@@ -1135,12 +1120,7 @@ impl VirtualHeap {
     /// Reads a little-endian 16-bit unsigned integer at virtual byte address `addr`.
     #[inline(always)]
     pub fn read_u16(&self, addr: u32) -> Result<u16, RuntimeError> {
-        let pos = addr as usize;
-        if pos + 2 > self.buffer.len() {
-            return Err(Self::null_reference_error());
-        }
-        let bytes = [self.buffer[pos], self.buffer[pos + 1]];
-        Ok(u16::from_le_bytes(bytes))
+        self.buffer.read_u16_le_at(addr as usize)
     }
 
     /// Writes a little-endian 16-bit unsigned integer at virtual byte address `addr`.
@@ -1156,17 +1136,7 @@ impl VirtualHeap {
     /// Reads a little-endian 32-bit unsigned integer at virtual byte address `addr`.
     #[inline(always)]
     pub fn read_u32(&self, addr: u32) -> Result<u32, RuntimeError> {
-        let pos = addr as usize;
-        if pos + 4 > self.buffer.len() {
-            return Err(Self::null_reference_error());
-        }
-        let bytes = [
-            self.buffer[pos],
-            self.buffer[pos + 1],
-            self.buffer[pos + 2],
-            self.buffer[pos + 3],
-        ];
-        Ok(u32::from_le_bytes(bytes))
+        self.buffer.read_u32_le_at(addr as usize)
     }
 
     /// Writes a little-endian 32-bit unsigned integer at virtual byte address `addr`.
@@ -1182,21 +1152,7 @@ impl VirtualHeap {
     /// Reads a little-endian 64-bit unsigned integer at virtual byte address `addr`.
     #[inline(always)]
     pub fn read_u64(&self, addr: u32) -> Result<u64, RuntimeError> {
-        let pos = addr as usize;
-        if pos + 8 > self.buffer.len() {
-            return Err(Self::null_reference_error());
-        }
-        let bytes = [
-            self.buffer[pos],
-            self.buffer[pos + 1],
-            self.buffer[pos + 2],
-            self.buffer[pos + 3],
-            self.buffer[pos + 4],
-            self.buffer[pos + 5],
-            self.buffer[pos + 6],
-            self.buffer[pos + 7],
-        ];
-        Ok(u64::from_le_bytes(bytes))
+        self.buffer.read_u64_le_at(addr as usize)
     }
 
     /// Writes a little-endian 64-bit unsigned integer at virtual byte address `addr`.
