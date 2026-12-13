@@ -21,6 +21,7 @@ pub(crate) enum RegType {
     I64,
     F64,
     Ref,
+    Boxed,
 }
 
 impl RegType {
@@ -31,16 +32,18 @@ impl RegType {
             Self::I64 => 1,
             Self::F64 => 2,
             Self::Ref => 3,
+            Self::Boxed => 4,
         }
     }
 
     #[inline(always)]
     pub(crate) const fn from_code(code: u32) -> Self {
-        match code & 3 {
+        match code & 7 {
             0 => Self::I32,
             1 => Self::I64,
             2 => Self::F64,
-            _ => Self::Ref,
+            3 => Self::Ref,
+            _ => Self::Boxed,
         }
     }
 }
@@ -66,7 +69,7 @@ pub(crate) struct JitCallCacheEntry {
     pub state: JitCompileState,
     pub ptr: *const u8,
     pub param_count: u8,
-    pub param_types: [Option<RegType>; 4],
+    pub param_types: [Option<RegType>; 16],
     pub return_type: Option<RegType>,
     pub returns_bool: bool,
     pub has_loop: bool,
@@ -80,7 +83,7 @@ impl Default for JitCallCacheEntry {
             state: JitCompileState::Pending,
             ptr: std::ptr::null(),
             param_count: 0,
-            param_types: [None; 4],
+            param_types: [None; 16],
             return_type: None,
             returns_bool: false,
             has_loop: false,
@@ -92,8 +95,8 @@ impl Default for JitCallCacheEntry {
 
 impl JitCallCacheEntry {
     fn set_compiled(&mut self, ptr: *const u8, sig: &JitFuncSig) {
-        let mut param_types = [None; 4];
-        let count = sig.param_types.len().min(4);
+        let mut param_types = [None; 16];
+        let count = sig.param_types.len().min(16);
         param_types[..count].copy_from_slice(&sig.param_types[..count]);
         self.state = JitCompileState::Compiled;
         self.ptr = ptr;
@@ -257,6 +260,8 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_div_zero: FuncId,
     pub rt_trap_oob: FuncId,
     pub rt_trap_neg_shift: FuncId,
+    pub rt_trap_type_mismatch: FuncId,
+    pub rt_box_i64: FuncId,
     pub rt_safepoint_poll: FuncId,
 }
 
@@ -350,6 +355,8 @@ impl JitEngine {
         builder.symbol("solix_rt_trap_div_zero", rt_trap_div_zero as *const u8);
         builder.symbol("solix_rt_trap_oob", rt_trap_oob as *const u8);
         builder.symbol("solix_rt_trap_neg_shift", rt_trap_neg_shift as *const u8);
+        builder.symbol("solix_rt_trap_type_mismatch", rt_trap_type_mismatch as *const u8);
+        builder.symbol("solix_rt_box_i64", rt_box_i64 as *const u8);
         builder.symbol("solix_rt_safepoint_poll", rt_safepoint_poll as *const u8);
 
         let mut module = JITModule::new(builder);
@@ -503,7 +510,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 ptr_ty,
                 types::I32,
                 ptr_ty,
-                types::I32,
+                types::I64,
                 types::I32,
             ],
             Some(types::I8),
@@ -517,7 +524,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 ptr_ty,
                 types::I32,
                 ptr_ty,
-                types::I32,
+                types::I64,
                 types::I32,
             ],
             Some(types::I8),
@@ -530,7 +537,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 ptr_ty,
                 types::I32,
                 ptr_ty,
-                types::I32,
+                types::I64,
                 types::I32,
             ],
             Some(types::I8),
@@ -543,7 +550,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 ptr_ty,
                 types::I32,
                 ptr_ty,
-                types::I32,
+                types::I64,
                 types::I32,
             ],
             Some(types::I8),
@@ -556,7 +563,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 ptr_ty,
                 types::I32,
                 ptr_ty,
-                types::I32,
+                types::I64,
                 types::I32,
             ],
             Some(types::I8),
@@ -626,6 +633,12 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_div_zero: declare("solix_rt_trap_div_zero", &[ptr_ty], None)?,
         rt_trap_oob: declare("solix_rt_trap_oob", &[ptr_ty, types::I64, types::I64], None)?,
         rt_trap_neg_shift: declare("solix_rt_trap_neg_shift", &[ptr_ty], None)?,
+        rt_trap_type_mismatch: declare(
+            "solix_rt_trap_type_mismatch",
+            &[ptr_ty, types::I64, types::I32],
+            None,
+        )?,
+        rt_box_i64: declare("solix_rt_box_i64", &[types::I64], Some(types::I64))?,
         rt_safepoint_poll: declare(
             "solix_rt_safepoint_poll",
             &[ptr_ty, types::I8],
@@ -664,6 +677,7 @@ fn value_to_jit_bits(val: Value, reg_ty: RegType) -> Result<u64, VmTrap> {
             Value::Null => Ok(0),
             _ => Err(VmTrap::type_mismatch("ref", &val)),
         },
+        RegType::Boxed => Ok(val.to_raw_u64()),
     }
 }
 
@@ -684,6 +698,7 @@ fn jit_bits_to_value(bits: u64, reg_ty: RegType) -> Value {
                 Value::Ref(addr)
             }
         }
+        RegType::Boxed => Value::from_raw_u64(bits),
     }
 }
 
@@ -718,22 +733,6 @@ pub(crate) fn try_invoke_jit(
     let idx = func_id as usize;
     let fn_count = vm.context.all_functions.len();
     if idx >= fn_count {
-        return None;
-    }
-    if arg_count > 4 {
-        if vm.jit_strict
-            && vm
-                .context
-                .function_meta
-                .get(idx)
-                .is_some_and(|meta| meta.native_fn.is_none())
-        {
-            return Some(Err(jit_strict_trap(
-                vm,
-                func_id,
-                &format!("arg_count {arg_count} exceeds 4-argument JIT ABI limit"),
-            )));
-        }
         return None;
     }
     if vm.jit_call_cache.len() < fn_count {
@@ -776,23 +775,14 @@ pub(crate) fn try_invoke_jit(
                     vm.jit_call_cache[idx].metadata_initialized = true;
                     return None;
                 }
-                if compiled_fn.param_count as usize > 4
-                    || !compiled_fn.exception_handlers.is_empty()
-                {
+                if !compiled_fn.exception_handlers.is_empty() {
                     vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
                     vm.jit_call_cache[idx].metadata_initialized = true;
                     if vm.jit_strict {
-                        let reason = if compiled_fn.param_count as usize > 4 {
-                            format!(
-                                "param_count {} exceeds 4-argument JIT ABI limit",
-                                compiled_fn.param_count
-                            )
-                        } else {
-                            format!(
-                                "function has {} exception handler(s)",
-                                compiled_fn.exception_handlers.len()
-                            )
-                        };
+                        let reason = format!(
+                            "function has {} exception handler(s)",
+                            compiled_fn.exception_handlers.len()
+                        );
                         return Some(Err(jit_strict_trap(vm, func_id, &reason)));
                     }
                     return None;
@@ -907,8 +897,35 @@ pub(crate) fn try_invoke_jit(
         return None;
     }
 
-    let mut raw_args = [0u64; 4];
-    for (arg_idx, &reg_ty_opt) in entry.param_types[..arg_count].iter().enumerate() {
+    let overflow_param_types: Option<Vec<Option<RegType>>> = if arg_count > 16 {
+        vm.jit_engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|eng| eng.slots.get(idx))
+            .and_then(|slot| slot.sig.as_ref())
+            .map(|sig| sig.param_types.clone())
+    } else {
+        None
+    };
+    let param_slice: &[Option<RegType>] = if let Some(ref vec) = overflow_param_types {
+        vec.as_slice()
+    } else {
+        &entry.param_types[..arg_count]
+    };
+    if param_slice.len() != arg_count {
+        return None;
+    }
+
+    let mut inline_args = [0u64; 16];
+    let mut heap_args: Vec<u64> = Vec::new();
+    let raw_args: &mut [u64] = if arg_count <= 16 {
+        &mut inline_args[..arg_count.max(4)]
+    } else {
+        heap_args.resize(arg_count, 0);
+        &mut heap_args[..]
+    };
+    for (arg_idx, &reg_ty_opt) in param_slice.iter().enumerate() {
         let Some(reg_ty) = reg_ty_opt else {
             continue;
         };
@@ -938,18 +955,24 @@ pub(crate) fn try_invoke_jit(
     }
 
     let mut jit_ctx = JitContext::from_vm(vm);
-
-    type JitFn4 = unsafe extern "C" fn(*mut JitContext, u64, u64, u64, u64) -> u64;
-    // SAFETY: `entry.ptr` was finalized by `JITModule` with signature `(ptr, i64, i64, i64, i64) -> i64`.
-    let jit_fn: JitFn4 = unsafe { std::mem::transmute(entry.ptr) };
-    let ret_bits = unsafe {
-        jit_fn(
-            &mut jit_ctx,
-            raw_args[0],
-            raw_args[1],
-            raw_args[2],
-            raw_args[3],
-        )
+    let ret_bits = if arg_count <= 4 {
+        type JitFn4 = unsafe extern "C" fn(*mut JitContext, u64, u64, u64, u64) -> u64;
+        // SAFETY: `entry.ptr` was finalized by `JITModule` with signature `(ptr, i64, i64, i64, i64) -> i64`.
+        let jit_fn: JitFn4 = unsafe { std::mem::transmute(entry.ptr) };
+        unsafe {
+            jit_fn(
+                &mut jit_ctx,
+                raw_args[0],
+                raw_args[1],
+                raw_args[2],
+                raw_args[3],
+            )
+        }
+    } else {
+        type JitFnMany = unsafe extern "C" fn(*mut JitContext, *const u64, u32) -> u64;
+        // SAFETY: `entry.ptr` was finalized by `JITModule` with signature `(ptr, ptr, i32) -> i64`.
+        let jit_fn: JitFnMany = unsafe { std::mem::transmute(entry.ptr) };
+        unsafe { jit_fn(&mut jit_ctx, raw_args.as_ptr(), arg_count as u32) }
     };
     jit_ctx.sync_to_vm(vm);
 
@@ -1216,7 +1239,7 @@ unsafe fn marshal_jit_args(
     vm: &mut VirtualMachine,
     args_ptr: *const u64,
     count: usize,
-    arg_types_mask: u32,
+    arg_types_mask: u64,
     bool_args_mask: u16,
 ) -> usize {
     let arg_start = vm.register_stack.len();
@@ -1225,7 +1248,7 @@ unsafe fn marshal_jit_args(
     for arg_idx in 0..count {
         // SAFETY: `args_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *args_ptr.add(arg_idx) };
-        let reg_ty = RegType::from_code(arg_types_mask >> (arg_idx * 2));
+        let reg_ty = RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32);
         let val = if reg_ty == RegType::I32
             && arg_idx < 16
             && (bool_args_mask & (1u16 << arg_idx)) != 0
@@ -1247,8 +1270,9 @@ unsafe fn finish_jit_slow_return(
     ret_type_code: u32,
 ) -> u8 {
     let ret_type_code = ret_type_code & 0xFFFF;
-    let ret_raw = if ret_type_code < 4 {
-        if matches!(vm.last_return_value, Value::Null) {
+    let ret_raw = if ret_type_code < 5 {
+        if matches!(vm.last_return_value, Value::Null) && ret_type_code != RegType::Boxed.to_code()
+        {
             0
         } else {
             match value_to_jit_bits(vm.last_return_value, RegType::from_code(ret_type_code)) {
@@ -1323,7 +1347,7 @@ unsafe extern "C" fn rt_call_slow(
     args_ptr: *const u64,
     arg_count: u32,
     out_ptr: *mut u64,
-    arg_types_mask: u32,
+    arg_types_mask: u64,
     ret_type_code: u32,
 ) -> u8 {
     let ctx = unsafe { &mut *ctx_ptr };
@@ -1345,7 +1369,7 @@ unsafe extern "C" fn rt_call_symbol_slow(
     args_ptr: *const u64,
     arg_count: u32,
     out_ptr: *mut u64,
-    arg_types_mask: u32,
+    arg_types_mask: u64,
     ret_type_code: u32,
 ) -> u8 {
     let ctx = unsafe { &mut *ctx_ptr };
@@ -1385,7 +1409,7 @@ unsafe extern "C" fn rt_call_virtual_slow(
     args_ptr: *const u64,
     arg_count: u32,
     out_ptr: *mut u64,
-    arg_types_mask: u32,
+    arg_types_mask: u64,
     ret_type_code: u32,
 ) -> u8 {
     let ctx = unsafe { &mut *ctx_ptr };
@@ -1417,7 +1441,7 @@ unsafe extern "C" fn rt_call_interface_slow(
     args_ptr: *const u64,
     arg_count: u32,
     out_ptr: *mut u64,
-    arg_types_mask: u32,
+    arg_types_mask: u64,
     ret_type_code: u32,
 ) -> u8 {
     let ctx = unsafe { &mut *ctx_ptr };
@@ -1455,13 +1479,13 @@ fn sig_matches_caller(
     }
     for (arg_idx, &param_ty_opt) in sig.param_types.iter().enumerate() {
         if let Some(param_ty) = param_ty_opt {
-            let caller_ty = RegType::from_code(expected_arg_mask >> (arg_idx * 2));
+            let caller_ty = RegType::from_code(expected_arg_mask >> (arg_idx * 3));
             if caller_ty != param_ty {
                 return false;
             }
         }
     }
-    if expected_ret_code < 4 {
+    if expected_ret_code < 5 {
         let caller_ret = RegType::from_code(expected_ret_code);
         if let Some(callee_ret) = sig.return_type
             && callee_ret != caller_ret
@@ -1689,6 +1713,38 @@ unsafe extern "C" fn rt_trap_neg_shift(ctx_ptr: *mut JitContext) {
             reason: "negative shift count is invalid".to_string(),
         },
     ));
+}
+
+unsafe extern "C" fn rt_trap_type_mismatch(
+    ctx_ptr: *mut JitContext,
+    raw_bits: u64,
+    expected_code: u32,
+) {
+    if ctx_ptr.is_null() {
+        return;
+    }
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    let val = Value::from_raw_u64(raw_bits);
+    let expected = match RegType::from_code(expected_code) {
+        RegType::I32 => "int32",
+        RegType::I64 => "int64",
+        RegType::F64 => "float64",
+        RegType::Ref => "ref",
+        RegType::Boxed => "any",
+    };
+    ctx.set_trap(VmTrap::type_mismatch(expected, &val));
+}
+
+unsafe extern "C" fn rt_box_i64(val: i64) -> u64 {
+    const I48_MIN: i64 = -(1_i64 << 47);
+    const I48_MAX: i64 = (1_i64 << 47) - 1;
+    if (I48_MIN..=I48_MAX).contains(&val) {
+        Value::TAG_I64 | ((val as u64) & 0x0000_FFFF_FFFF_FFFF)
+    } else {
+        Value::I64(val).to_raw_u64()
+    }
 }
 
 unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -> u64 {
@@ -1993,7 +2049,7 @@ unsafe extern "C" fn rt_call_callable_slow(
     args_ptr: *const u64,
     arg_count: u32,
     out_ptr: *mut u64,
-    arg_types_mask: u32,
+    arg_types_mask: u64,
     ret_type_code: u32,
 ) -> u8 {
     let ctx = unsafe { &mut *ctx_ptr };
@@ -3560,11 +3616,23 @@ mod tests {
         ];
         program.functions.push(ok_fn);
 
-        // Function 1: 5-parameter guest function (currently ineligible for 4-arg JIT ABI).
-        let mut five_param_fn = CompiledFunction::new("Main::five".to_string(), 1, 5, 5);
-        five_param_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
-        five_param_fn.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
-        program.functions.push(five_param_fn);
+        // Function 1: guest function with exception handler (unsupported until Phase 5).
+        let mut ex_fn = CompiledFunction::new("Main::with_try".to_string(), 1, 0, 2);
+        ex_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        ex_fn.exception_handlers.push(solix_common::bytecode::ExceptionHandlerEntry {
+            try_start_pc: 0,
+            try_end_pc: 1,
+            catch_type_symbol: None,
+            catch_reg: 1,
+            handler_pc: 1,
+            finally_pc: None,
+            try_ref_regs: Vec::new(),
+        });
+        ex_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(ex_fn);
 
         // Function 2: native function (always allowed in strict mode).
         let mut native_fn = CompiledFunction::new("Native::ping".to_string(), 2, 0, 1);
@@ -3589,13 +3657,13 @@ mod tests {
 
         // Unsupported non-native guest function traps immediately under jit_strict.
         let strict_res =
-            try_invoke_jit(&mut vm, 1, u16::MAX, 0, 5).expect("strict mode must return Some(Err)");
+            try_invoke_jit(&mut vm, 1, u16::MAX, 0, 0).expect("strict mode must return Some(Err)");
         let Err(err) = strict_res else {
             panic!("strict mode must fail on unsupported guest function");
         };
         let msg = err.into_runtime_error().to_string();
         assert!(
-            msg.contains("JIT strict mode failure") && msg.contains("Main::five"),
+            msg.contains("JIT strict mode failure") && msg.contains("Main::with_try"),
             "unexpected strict error message: {msg}"
         );
 
@@ -3608,7 +3676,7 @@ mod tests {
         )
         .expect("context");
         let mut non_strict_vm = VirtualMachine::new(non_strict_ctx);
-        assert!(try_invoke_jit(&mut non_strict_vm, 1, u16::MAX, 0, 5).is_none());
+        assert!(try_invoke_jit(&mut non_strict_vm, 1, u16::MAX, 0, 0).is_none());
     }
 
     #[test]
@@ -3700,6 +3768,87 @@ mod tests {
             panic!("strict mode execution must succeed: {}", err.into_runtime_error());
         }
         assert_eq!(vm.last_return_value, Value::I32(25));
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_five_parameters_compile_and_execute_strict() {
+        let mut program = BinaryProgram::new();
+
+        // Function 0: sum5(a, b, c, d, e) -> a + b + c + d + e
+        let mut sum5 = CompiledFunction::new("Main::sum5".to_string(), 0, 5, 6);
+        sum5.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        sum5.instructions = vec![
+            Instruction::format_a(OpCode::AddI32, 0, 5, 0, 1),
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 2),
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 3),
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 4),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(sum5);
+
+        // Function 1: caller() -> sum5(10, 20, 30, 40, 50)
+        let mut caller = CompiledFunction::new("Main::caller".to_string(), 1, 0, 6);
+        caller.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        caller.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 10),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 20),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 30),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 40),
+            Instruction::format_b(OpCode::LoadI32, 0, 4, 50),
+            Instruction::format_call(OpCode::CallDirect, 5, 0, 0, 5),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(caller);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        let res = try_invoke_jit(&mut vm, 1, u16::MAX, 0, 0).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+        }
+        assert_eq!(vm.last_return_value, Value::I32(150));
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_boxed_register_handles_conflicting_i32_and_ref_uses() {
+        let mut program = BinaryProgram::new();
+
+        // Simulates monomorphized `calculate_hash(K key)` where `r1` is passed `I32(7)`
+        // at runtime yet inspected with `EqRef(r1, null)` before `AddI32Imm`.
+        let mut fn_box = CompiledFunction::new("Box<int32>::hash".to_string(), 0, 2, 4);
+        fn_box.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        fn_box.instructions = vec![
+            Instruction::format_a(OpCode::LoadNull, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::EqRef, 0, 2, 1, 3),
+            Instruction::format_b(OpCode::JumpIfFalse, 0, 2, 3),
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 1, 100),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(fn_box);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        vm.register_stack[0] = Value::Null;
+        vm.register_stack[1] = Value::I32(7);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+        }
+        assert_eq!(vm.last_return_value, Value::I32(107));
         vm.verify_clean_memory().expect("clean memory");
     }
 }

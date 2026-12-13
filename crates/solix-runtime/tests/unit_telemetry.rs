@@ -254,9 +254,20 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
         .add_string("polymorphic")
         .expect("Constant pool add string should succeed");
 
-    // Helper 0: type-conflicting paths on r0 so JIT type inference rejects it,
+    // Helper 0: function with exception handler (unsupported until Phase 5),
     // while interpreter always takes the `r1 == true` branch and returns I32(21).
     let mut unsupported_helper = CompiledFunction::new("unsupported_helper", 0, 0, 2);
+    unsupported_helper
+        .exception_handlers
+        .push(solix_common::bytecode::ExceptionHandlerEntry {
+            try_start_pc: 0,
+            try_end_pc: 1,
+            catch_type_symbol: None,
+            catch_reg: 0,
+            handler_pc: 1,
+            finally_pc: None,
+            try_ref_regs: Vec::new(),
+        });
     unsupported_helper
         .instructions
         .push(Instruction::format_b(OpCode::LoadBool, 0, 1, 1));

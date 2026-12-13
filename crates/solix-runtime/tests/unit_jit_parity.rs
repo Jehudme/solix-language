@@ -527,8 +527,8 @@ fn test_jit_infers_declared_parameter_type_before_cast() {
 
     assert_eq!(off_val, Value::F64(16_777_216.0));
     assert_eq!(eager_val, off_val);
-    assert_eq!(compiled, 1);
-    assert_eq!(unsupported, 1);
+    assert_eq!(compiled, 2);
+    assert_eq!(unsupported, 0);
 }
 
 #[test]
@@ -608,8 +608,8 @@ fn test_jit_parity_get_static_direct() {
         run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
     assert_eq!(off_val, Value::I32(100));
     assert_eq!(eager_val, off_val);
-    // main_fn uses SetStaticDirect (1 unsupported), reader_fn must compile (not 2)
-    assert_eq!(unsupported, 1);
+    // Both main_fn (SetStaticDirect) and reader_fn (GetStaticDirect) must compile.
+    assert_eq!(unsupported, 0);
 }
 
 #[test]
@@ -657,8 +657,8 @@ fn test_jit_parity_call_more_than_4_args() {
         run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
     assert_eq!(off_val, Value::I32(21));
     assert_eq!(eager_val, off_val);
-    // main_fn must compile; sum6 has >4 params so it's 1 unsupported
-    assert_eq!(unsupported, 1);
+    // Both main_fn and sum6 (>4 params) must compile.
+    assert_eq!(unsupported, 0);
 }
 
 #[test]
@@ -769,8 +769,8 @@ fn test_jit_parity_pack_closure_and_call_callable() {
         run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
     assert_eq!(off_val, Value::I32(42));
     assert_eq!(eager_val, off_val);
-    // main_fn must compile; lambda_fn uses UnpackCaptures (1 unsupported)
-    assert_eq!(unsupported, 1);
+    // main_fn compiles (with Boxed CallCallable dst_ty); lambda_fn runs via closure slow call.
+    assert_eq!(unsupported, 0);
 }
 
 #[test]
