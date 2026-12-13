@@ -3008,4 +3008,57 @@ mod tests {
         );
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_mutex_read_lock_reader_mask_saturation_traps_without_poison_overflow() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let read_lock_sym = program
+            .constant_pool
+            .add_string("solix::sync::Mutex<int32>::native_read_lock".to_string())
+            .expect("read_lock sym");
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 1, 2);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_call(OpCode::CallSymbol, 1, read_lock_sym, 0, 1),
+            Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let mutex_addr = vm.heap.allocate(32, BlockTag::Object).expect("alloc mutex");
+        vm.heap
+            .write_u32(mutex_addr + 8, 0x1FFF_FFFF)
+            .expect("state = READER_MASK");
+        vm.heap.write_u64(mutex_addr + 16, 0).expect("owner = 0");
+
+        vm.register_stack.resize(2, Value::Null);
+        vm.register_stack[0] = Value::Ref(mutex_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("must compile");
+        let err = res
+            .err()
+            .expect("reader overflow must trap")
+            .into_runtime_error();
+        assert!(
+            matches!(err, crate::exceptions::RuntimeError::LockStateError { .. }),
+            "expected LockStateError, got {err:?}"
+        );
+        assert_eq!(
+            vm.heap.read_u32(mutex_addr + 8).expect("state"),
+            0x1FFF_FFFF,
+            "POISON_BIT must not be set by reader count overflow"
+        );
+
+        vm.register_stack[0] = Value::Null;
+        vm.release_reference(mutex_addr).expect("release mutex");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }

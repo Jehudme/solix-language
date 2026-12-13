@@ -6704,12 +6704,13 @@ fn try_emit_sync_call_symbol(
                 let cur = builder
                     .ins()
                     .atomic_load(types::I32, MemFlagsData::trusted(), state_ptr);
-                let mask_val = builder
+                // Fast path is valid only when WRITER_BIT/WAITER_BIT/POISON_BIT are clear
+                // AND reader count is strictly below READER_MASK (0x1FFF_FFFF) so cur + 1
+                // cannot overflow into POISON_BIT.
+                let reader_mask_val = builder.ins().iconst(types::I32, 0x1FFF_FFFF_i64);
+                let uncontended = builder
                     .ins()
-                    .iconst(types::I32, i64::from(0xE000_0000u32 as i32));
-                let masked = builder.ins().band(cur, mask_val);
-                let zero_i32 = builder.ins().iconst(types::I32, 0);
-                let uncontended = builder.ins().icmp(IntCC::Equal, masked, zero_i32);
+                    .icmp(IntCC::UnsignedLessThan, cur, reader_mask_val);
                 builder
                     .ins()
                     .brif(uncontended, try_cas_blk, &[], slow_blk, &[]);
