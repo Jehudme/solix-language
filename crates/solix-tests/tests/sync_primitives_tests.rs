@@ -971,3 +971,52 @@ public class Main {
         }
     }
 }
+
+#[test]
+fn test_stw_cycle_collection_during_inline_thread_run() {
+    let source = r#"
+public class CycleNode {
+    public CycleNode next;
+}
+
+public class Main {
+    public static native void println(string text);
+    public static Atomic<bool> stop_bg = new Atomic<bool>(false);
+
+    public static void bg_collector() {
+        while (!Main::stop_bg.load()) {
+            for (int32 i = 0; i < 600; i = i + 1) {
+                CycleNode a = new CycleNode();
+                CycleNode b = new CycleNode();
+                a.next = b;
+                b.next = a;
+            }
+            Thread::sleep(1L);
+        }
+    }
+
+    public static void inline_task() {
+        for (int32 i = 0; i < 200; i = i + 1) {
+            CycleNode x = new CycleNode();
+            CycleNode y = new CycleNode();
+            x.next = y;
+            y.next = x;
+        }
+    }
+
+    public static int32 main() {
+        Thread bg = new Thread(Main::bg_collector);
+        bg.start();
+        for (int32 k = 0; k < 5; k = k + 1) {
+            Thread inline_t = new Thread(Main::inline_task);
+            inline_t.run();
+        }
+        Main::stop_bg.store(true);
+        bg.join();
+        Main::println("inline_run_stw:ok");
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["inline_run_stw:ok"]);
+}

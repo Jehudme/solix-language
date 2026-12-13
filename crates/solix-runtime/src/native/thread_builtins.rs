@@ -447,7 +447,10 @@ fn native_start(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtim
     // Retain entry closures, arguments, and handler across OS thread lifetime.
     let retained_values = [entry_no_args, entry_with_args, entry_args, uncaught_handler];
     retain_values_if_refs(vm, &retained_values)?;
-    if let Err(error) = vm.thread_manager.mark_thread_starting(&handle) {
+    if let Err(error) = vm
+        .thread_manager
+        .mark_thread_starting_for(Some(&vm.thread_handle), &handle)
+    {
         return Err(match release_retained_values(vm, &retained_values).err() {
             Some(cleanup_error) => RuntimeError::ThreadStateError {
                 reason: format!(
@@ -547,7 +550,8 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
     let uncaught_handler = args.get(4).copied().unwrap_or(Value::Null);
 
     let handle = get_thread_handle(vm, handle_id, "Thread::native_run")?;
-    vm.thread_manager.mark_thread_starting(&handle)?;
+    vm.thread_manager
+        .mark_thread_starting_for(Some(&vm.thread_handle), &handle)?;
 
     let parent_handle = Arc::clone(&vm.thread_handle);
     *handle
@@ -559,6 +563,9 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(current_platform_thread_handle());
 
+    // Mark the parent handle Waiting while `vm.thread_handle` is swapped to the inline child,
+    // so STW cycle collection does not wait 250ms for the temporarily inactive parent handle.
+    parent_handle.enter_blocked_state(ThreadState::Waiting);
     let saved_handle = std::mem::replace(&mut vm.thread_handle, Arc::clone(&handle));
     let saved_budget = vm.abort_budget_remaining;
     let saved_pending_abort = vm.pending_abort;
@@ -570,6 +577,8 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
     let child_pending_abort = vm.pending_abort;
 
     vm.thread_handle = saved_handle;
+    vm.thread_handle
+        .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
     vm.abort_budget_remaining = saved_budget;
     vm.pending_abort = saved_pending_abort;
 

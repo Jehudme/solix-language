@@ -686,10 +686,35 @@ impl ThreadManager {
     /// Returns `ThreadStateError` if already started or `ThreadSpawnFailed` if the active limit
     /// is reached.
     pub fn mark_thread_starting(&self, handle: &VmThreadHandle) -> Result<(), RuntimeError> {
-        let _start_gate = self
-            .stw_start_gate
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.mark_thread_starting_for(None, handle)
+    }
+
+    /// Atomically reserves a slot and transitions `handle` from `New` to `Running`, parking
+    /// `caller` if an STW cycle collection holds `stw_start_gate` so the collector never stalls
+    /// waiting for the caller to reach a safepoint.
+    pub fn mark_thread_starting_for(
+        &self,
+        caller: Option<&VmThreadHandle>,
+        handle: &VmThreadHandle,
+    ) -> Result<(), RuntimeError> {
+        let _start_gate = loop {
+            if let Ok(gate) = self.stw_start_gate.try_read() {
+                if let Some(caller_handle) = caller {
+                    caller_handle.stw_parked.store(false, Ordering::SeqCst);
+                }
+                break gate;
+            }
+            if let Some(caller_handle) = caller {
+                if (caller_handle.safepoint_flags.load(Ordering::SeqCst) & BIT_STW_PAUSE) != 0 {
+                    self.wait_if_stw_paused_for(Some(caller_handle));
+                    continue;
+                }
+                if !caller_handle.stw_parked.swap(true, Ordering::SeqCst) {
+                    self.stw_condvar.notify_all();
+                }
+            }
+            std::thread::yield_now();
+        };
         let _config_guard = handle
             .start_config_lock
             .lock()
@@ -1149,10 +1174,27 @@ impl ThreadManager {
         &self,
         collector_thread_id: u64,
     ) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
-        let start_gate = self
-            .stw_start_gate
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let caller_handle = self.get_thread(collector_thread_id);
+        // Use try_write + park-and-retry so concurrent STW callers never block on
+        // `stw_start_gate` in `Running` state and stall the active STW initiator for 250ms.
+        let start_gate = loop {
+            if let Ok(gate) = self.stw_start_gate.try_write() {
+                if let Some(ref handle) = caller_handle {
+                    handle.stw_parked.store(false, Ordering::SeqCst);
+                }
+                break gate;
+            }
+            if let Some(ref handle) = caller_handle {
+                if (handle.safepoint_flags.load(Ordering::SeqCst) & BIT_STW_PAUSE) != 0 {
+                    self.wait_if_stw_paused_for(Some(handle));
+                    continue;
+                }
+                if !handle.stw_parked.swap(true, Ordering::SeqCst) {
+                    self.stw_condvar.notify_all();
+                }
+            }
+            std::thread::yield_now();
+        };
         {
             let mut stw_guard = self
                 .stw_lock
@@ -1713,5 +1755,61 @@ mod tests {
             cycle_res,
             Err(RuntimeError::ThreadDeadlock { .. })
         ));
+    }
+
+    #[test]
+    fn test_concurrent_stw_and_thread_start_complete_without_250ms_stall() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(true)),
+        ));
+        let mut workers = Vec::new();
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let h = manager.create_thread(format!("stw-contender-{idx}"));
+            manager.mark_thread_starting(&h).expect("start contender");
+            handles.push(h);
+        }
+        let barrier = Arc::new(Barrier::new(4));
+        for handle in handles {
+            let mgr = Arc::clone(&manager);
+            let bar = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                bar.wait();
+                for iter in 0..8 {
+                    let start = Instant::now();
+                    let gate = mgr.begin_stw_pause(handle.thread_id);
+                    assert!(
+                        gate.is_some(),
+                        "STW should succeed without 250ms timeout on iter {iter}"
+                    );
+                    assert!(
+                        start.elapsed() < Duration::from_millis(200),
+                        "STW stalled for {:?}",
+                        start.elapsed()
+                    );
+                    mgr.end_stw_pause();
+                    drop(gate);
+                    mgr.wait_if_stw_paused_for(Some(&handle));
+
+                    let child = mgr.create_thread(format!("child-{}-{iter}", handle.thread_id));
+                    mgr.mark_thread_starting_for(Some(&handle), &child)
+                        .expect("start child");
+                    mgr.mark_thread_finished(&child);
+                    mgr.remove_thread(child.thread_id);
+                    mgr.wait_if_stw_paused_for(Some(&handle));
+                }
+                mgr.mark_thread_finished(&handle);
+            }));
+        }
+        if let Some(main_h) = manager.main_thread_handle() {
+            main_h.enter_blocked_state(ThreadState::Waiting);
+        }
+        for w in workers {
+            w.join().expect("worker join");
+        }
     }
 }
