@@ -2804,51 +2804,20 @@ impl<'ctx> Emitter<'ctx> {
                 span,
             )?;
         }
-        if operand_type.is_floating_point() && matches!(operator, TokenKind::OperatorModulo) {
-            let quotient = self.allocator.alloc_temp()?;
-            let trunc_int = self.allocator.alloc_temp()?;
-            let trunc_float = self.allocator.alloc_temp()?;
-            let product = self.allocator.alloc_temp()?;
-            self.emit_instruction(
-                Instruction::format_a(OpCode::DivF64, 0, quotient, register_left, register_right),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvFToI, 0, trunc_int, quotient, 0),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, trunc_float, trunc_int, 0),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::MulF64, 0, product, trunc_float, register_right),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::SubF64, 0, dst, register_left, product),
-                Some(span),
-            );
-            self.allocator.free_temp(product);
-            self.allocator.free_temp(trunc_float);
-            self.allocator.free_temp(trunc_int);
-            self.allocator.free_temp(quotient);
+        let opcode = if is_null_comparison {
+            match operator {
+                TokenKind::OperatorEqual => OpCode::EqRef,
+                TokenKind::OperatorNotEqual => OpCode::NeqRef,
+                _ => self.select_binary_opcode(operator, &operand_type),
+            }
         } else {
-            let opcode = if is_null_comparison {
-                match operator {
-                    TokenKind::OperatorEqual => OpCode::EqRef,
-                    TokenKind::OperatorNotEqual => OpCode::NeqRef,
-                    _ => self.select_binary_opcode(operator, &operand_type),
-                }
-            } else {
-                self.select_binary_opcode(operator, &operand_type)
-            };
+            self.select_binary_opcode(operator, &operand_type)
+        };
 
-            self.emit_instruction(
-                Instruction::format_a(opcode, 0, dst, register_left, register_right),
-                Some(span),
-            );
-        }
+        self.emit_instruction(
+            Instruction::format_a(opcode, 0, dst, register_left, register_right),
+            Some(span),
+        );
 
         if self.query_type(left.span()).is_reference_type() && !self.is_borrowed_reference(left) {
             self.emit_instruction(

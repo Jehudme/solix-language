@@ -361,3 +361,32 @@ fn test_differential_o0_vs_o3_recursion_closures_inheritance_exceptions() {
     "#;
     assert_o0_equals_o3(source);
 }
+
+#[test]
+fn test_float_modulo_uses_ieee754_fmod_semantics() {
+    let source = r#"
+        public int32 main() {
+            float64 large = 1e20;
+            float64 large_mod = large % 3.0;
+            float64 large_assign = large;
+            large_assign %= 3.0;
+            if (large_mod != large_assign) {
+                return 1;
+            }
+
+            float64 nan_mod = 5.0 % 0.0;
+            if (nan_mod == nan_mod) {
+                return 2;
+            }
+
+            float64 neg_mod = -5.5 % 2.0;
+            float64 neg_assign = -5.5;
+            neg_assign %= 2.0;
+            if (neg_mod != -1.5 || neg_mod != neg_assign) {
+                return 3;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
