@@ -136,6 +136,7 @@ impl<'ctx> Emitter<'ctx> {
                             | Expression::TupleCreation { .. }
                             | Expression::Lambda { .. }
                             | Expression::Block { .. }
+                            | Expression::Ternary { .. }
                             | Expression::Unary { .. }
                             | Expression::Binary { .. }
                     )

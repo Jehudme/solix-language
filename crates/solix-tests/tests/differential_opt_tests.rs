@@ -519,3 +519,60 @@ fn test_early_return_inside_subclass_destructor_runs_superclass_destructor() {
     "#;
     assert_o0_equals_o3(source);
 }
+
+#[test]
+fn test_assignment_and_discarded_ternary_no_arc_leaks() {
+    let source = r#"
+        public class Box {
+            public static int32 dtor_count = 0;
+            public int32 v;
+            public Box(int32 v) {
+                this.v = v;
+            }
+            ~Box() {
+                Box::dtor_count = Box::dtor_count + 1;
+            }
+        }
+
+        public class Holder {
+            public Box box_field;
+            public string text_field;
+            public Holder() {
+                box_field = new Box(1);
+                box_field = new Box(2);
+                text_field = "a";
+                text_field += "b";
+            }
+        }
+
+        public Box id_box(Box b) {
+            return b;
+        }
+
+        public int32 main() {
+            {
+                string s = "hello";
+                s += " world";
+                s += ("!");
+
+                Holder h = new Holder();
+                bool cond = true;
+                Box fallback = new Box(3);
+                cond ? new Box(4) : id_box(fallback);
+                (!cond) ? new Box(5) : id_box(fallback);
+
+                if (s != "hello world!" || h.text_field != "ab" || h.box_field.v != 2) {
+                    return 1;
+                }
+                // Clear string field back to an interned literal so the dynamic "ab" string
+                // is released (verifying text_field += "b" did not leak an extra ref on "ab").
+                h.text_field = "";
+            }
+            if (Box::dtor_count != 4) {
+                return 2;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}

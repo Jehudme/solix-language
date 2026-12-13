@@ -3667,10 +3667,11 @@ impl<'ctx> Emitter<'ctx> {
                         Some(span),
                     );
                     let sym_idx = self.pool.add_string("__builtin_str_concat")?;
+                    let r_res = self.allocator.alloc_temp()?;
                     self.emit_instruction(
                         Instruction::format_call(
                             OpCode::CallSymbol,
-                            local_reg,
+                            r_res,
                             sym_idx,
                             arg_base,
                             window_size as u8,
@@ -3678,6 +3679,23 @@ impl<'ctx> Emitter<'ctx> {
                         Some(span),
                     );
                     self.allocator.free_window(arg_base, window_size);
+                    // Release the previous string in `local_reg` and any owned RHS temp before
+                    // storing the newly allocated concatenated string.
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, local_reg, 0, 0),
+                        Some(span),
+                    );
+                    if !self.is_borrowed_reference(value) {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                            Some(span),
+                        );
+                    }
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::Mov, 0, local_reg, r_res, 0),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_res);
                     self.allocator.free_temp(r_val);
                     if let Some(dst_reg) = dst
                         && dst_reg != local_reg
@@ -3763,58 +3781,19 @@ impl<'ctx> Emitter<'ctx> {
             } else if let Some(r_this) = self.allocator.lookup_local("this")
                 && let Some((offset, field_tag, is_weak)) = self.resolve_this_field_info(&name)
             {
-                let mut r_val = self.emit_expression(value, None)?;
-                let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
-                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
-                {
-                    r_val = self.convert_temp_if_numeric_differs(
-                        r_val,
-                        &value_type,
-                        &target_type,
-                        span,
-                    )?;
-                }
-                let weak_flag = if is_weak {
-                    solix_common::bytecode::instruction::FLAG_WEAK
-                } else {
-                    0
-                };
-                let flags = (field_tag << 1) | weak_flag;
-                if !matches!(operator, TokenKind::OperatorAssign) {
-                    let r_cur = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::GetField, flags, r_cur, r_this, offset),
-                        Some(span),
-                    );
-                    let op = self.select_compound_opcode(operator, &target_type);
-                    let r_calc = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
-                        Some(span),
-                    );
-                    self.allocator.free_temp(r_cur);
-                    self.allocator.free_temp(r_val);
-                    r_val = r_calc;
-                }
-                let set_flags = if is_weak {
-                    solix_common::bytecode::instruction::FLAG_WEAK
-                } else {
-                    0
-                };
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::SetField, set_flags, r_val, r_this, offset),
-                    Some(span),
-                );
-                if let Some(dst_reg) = dst
-                    && dst_reg != r_val
-                {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
-                        Some(span),
-                    );
-                }
-                self.allocator.free_temp(r_val);
+                self.emit_instance_field_assignment(
+                    r_this,
+                    offset,
+                    field_tag,
+                    is_weak,
+                    &target_type,
+                    operator,
+                    value,
+                    dst,
+                    span,
+                    span,
+                )?;
                 return Ok(());
             } else if let Some(slot) = self.resolve_static_slot(&name) {
                 let mut r_val = self.emit_expression(value, None)?;
@@ -3951,82 +3930,23 @@ impl<'ctx> Emitter<'ctx> {
         } = target
         {
             let r_obj = self.emit_expression(object, None)?;
-            let mut r_val = self.emit_expression(value, None)?;
-            let value_type = self.query_type(value.span());
             let target_type = self.query_type(target.span());
-            if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type {
-                r_val =
-                    self.convert_temp_if_numeric_differs(r_val, &value_type, &target_type, span)?;
-            }
             let member_name = self.get_lexeme(*member_span);
             let offset = self.resolve_field_offset(object.span(), member_name);
             let field_tag = self.resolve_field_type_tag(object.span(), member_name);
             let is_weak = self.is_weak_field(object.span(), member_name);
-            let set_flags = if field_tag > 0 {
-                (field_tag << 1)
-                    | (if is_weak {
-                        solix_common::bytecode::instruction::FLAG_WEAK
-                    } else {
-                        0
-                    })
-            } else if is_weak {
-                solix_common::bytecode::instruction::FLAG_WEAK
-            } else {
-                0
-            };
-
-            if !matches!(operator, TokenKind::OperatorAssign) {
-                let r_cur = self.allocator.alloc_temp()?;
-                let weak_flag = if is_weak {
-                    solix_common::bytecode::instruction::FLAG_WEAK
-                } else {
-                    0
-                };
-                self.emit_instruction(
-                    Instruction::format_a(
-                        OpCode::GetField,
-                        (field_tag << 1) | weak_flag,
-                        r_cur,
-                        r_obj,
-                        offset,
-                    ),
-                    Some(*mem_span),
-                );
-                let operand_type = self.query_type(target.span());
-                let op = self.select_compound_opcode(operator, &operand_type);
-                let r_calc = self.allocator.alloc_temp()?;
-                self.emit_instruction(
-                    Instruction::format_a(op, 0, r_calc, r_cur, r_val),
-                    Some(span),
-                );
-                self.allocator.free_temp(r_cur);
-                self.allocator.free_temp(r_val);
-                r_val = r_calc;
-            }
-
-            self.emit_instruction(
-                Instruction::format_a(OpCode::SetField, set_flags, r_val, r_obj, offset),
-                Some(*mem_span),
-            );
-
-            if self.query_type(value.span()).is_reference_type()
-                && !self.is_borrowed_reference(value)
-            {
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
-                    Some(*mem_span),
-                );
-            }
-
-            if let Some(dst_reg) = dst
-                && dst_reg != r_val
-            {
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
-                    Some(span),
-                );
-            }
-            self.allocator.free_temp(r_val);
+            self.emit_instance_field_assignment(
+                r_obj,
+                offset,
+                field_tag,
+                is_weak,
+                &target_type,
+                operator,
+                value,
+                dst,
+                *mem_span,
+                span,
+            )?;
             self.allocator.free_temp(r_obj);
         } else if let Expression::ArrayAccess {
             span: arr_span,
@@ -4182,6 +4102,128 @@ impl<'ctx> Emitter<'ctx> {
             self.allocator.free_temp(r_idx);
             self.allocator.free_temp(r_arr);
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_instance_field_assignment(
+        &mut self,
+        r_obj: u16,
+        offset: u16,
+        field_tag: u8,
+        is_weak: bool,
+        target_type: &Type,
+        operator: TokenKind,
+        value: &Expression,
+        dst: Option<u16>,
+        mem_span: Span,
+        span: Span,
+    ) -> Result<(), EmissionError> {
+        let mut r_val = self.emit_expression(value, None)?;
+        let value_type = self.query_type(value.span());
+        if target_type.is_numeric() && value_type.is_numeric() && &value_type != target_type {
+            r_val = self.convert_temp_if_numeric_differs(r_val, &value_type, target_type, span)?;
+        }
+        let weak_flag = if is_weak {
+            solix_common::bytecode::instruction::FLAG_WEAK
+        } else {
+            0
+        };
+        let set_flags = if field_tag > 0 {
+            (field_tag << 1) | weak_flag
+        } else {
+            weak_flag
+        };
+        let is_string_target = matches!(
+            target_type,
+            Type::Class { symbol_name, .. }
+                if symbol_name == "std::string"
+                    || symbol_name == "std.string"
+                    || symbol_name == "string"
+        );
+        let mut rhs_is_owned =
+            self.query_type(value.span()).is_reference_type() && !self.is_borrowed_reference(value);
+
+        if !matches!(operator, TokenKind::OperatorAssign) {
+            let r_cur = self.allocator.alloc_temp()?;
+            self.emit_instruction(
+                Instruction::format_a(
+                    OpCode::GetField,
+                    (field_tag << 1) | weak_flag,
+                    r_cur,
+                    r_obj,
+                    offset,
+                ),
+                Some(mem_span),
+            );
+            let r_calc = if matches!(operator, TokenKind::OperatorPlusAssign) && is_string_target {
+                let window_size = 2;
+                let arg_base = self.allocator.alloc_window(window_size)?;
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base, r_cur, 0),
+                    Some(span),
+                );
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base + 1, r_val, 0),
+                    Some(span),
+                );
+                let sym_idx = self.pool.add_string("__builtin_str_concat")?;
+                let r_concat = self.allocator.alloc_temp()?;
+                self.emit_instruction(
+                    Instruction::format_call(
+                        OpCode::CallSymbol,
+                        r_concat,
+                        sym_idx,
+                        arg_base,
+                        window_size as u8,
+                    ),
+                    Some(span),
+                );
+                self.allocator.free_window(arg_base, window_size);
+                if rhs_is_owned {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                        Some(span),
+                    );
+                }
+                rhs_is_owned = true;
+                r_concat
+            } else {
+                let op = self.select_compound_opcode(operator, target_type);
+                let r_arith = self.allocator.alloc_temp()?;
+                self.emit_instruction(
+                    Instruction::format_a(op, 0, r_arith, r_cur, r_val),
+                    Some(span),
+                );
+                rhs_is_owned = false;
+                r_arith
+            };
+            self.allocator.free_temp(r_cur);
+            self.allocator.free_temp(r_val);
+            r_val = r_calc;
+        }
+
+        self.emit_instruction(
+            Instruction::format_a(OpCode::SetField, set_flags, r_val, r_obj, offset),
+            Some(mem_span),
+        );
+
+        if target_type.is_reference_type() && rhs_is_owned {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                Some(mem_span),
+            );
+        }
+
+        if let Some(dst_reg) = dst
+            && dst_reg != r_val
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                Some(span),
+            );
+        }
+        self.allocator.free_temp(r_val);
         Ok(())
     }
 
