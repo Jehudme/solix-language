@@ -331,3 +331,79 @@ fn test_disassembler_formatting_and_inspection() {
     assert!(program_disasm.contains(".classes:"));
     assert!(program_disasm.contains(".functions (1 total):"));
 }
+
+#[test]
+fn test_switch_case_and_default_bodies_have_isolated_arc_scopes() {
+    use solix_compilation::{
+        BuildProfile,
+        CompilationContext::{CompilationContext, CompilationOptions},
+        pipeline::CompilationPipeline,
+    };
+
+    let source = r#"
+public class Foo {
+    public int32 v;
+    public Foo(int32 v) { this.v = v; }
+}
+
+public class Main {
+    public static int32 test_int(int32 k) {
+        switch (k) {
+            case 1:
+                Foo a = new Foo(10);
+                return a.v;
+            case 2:
+                break;
+            default:
+                Foo d = new Foo(20);
+                break;
+        }
+        return 0;
+    }
+
+    public static int32 test_str(string s) {
+        switch (s + "!") {
+            case "hi!":
+                return 1;
+            default:
+                return 2;
+        }
+    }
+
+    public static int32 main() {
+        return Main::test_int(2) + Main::test_str("hi");
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut context)
+        .expect("switch with scoped locals and owned ref discriminant should compile");
+    let program = context
+        .emission_artifacts
+        .take()
+        .expect("artifacts")
+        .program;
+    let test_int_fn = program
+        .functions
+        .iter()
+        .find(|f| f.symbol.contains("test_int"))
+        .expect("test_int present");
+    // In test_int, `a` and `d` are scoped to `case 1` and `default`; neither must be DecRef'd
+    // in the outer `return 0;` path (the last two instructions before ReturnValue must not DecRef
+    // an uninitialized case-local).
+    let tail_ops: Vec<OpCode> = test_int_fn
+        .instructions
+        .iter()
+        .rev()
+        .take(3)
+        .filter_map(|i| i.opcode(0).ok())
+        .collect();
+    assert!(
+        !tail_ops.contains(&OpCode::DecRef),
+        "outer switch exit must not DecRef case-scoped locals: {tail_ops:?}"
+    );
+}

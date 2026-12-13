@@ -495,6 +495,8 @@ impl<'ctx> Emitter<'ctx> {
         loop_stack.push(switch_break_context);
 
         let discriminant_type = self.query_type(switch_stmt.discriminant.span());
+        let discriminant_is_owned_ref = discriminant_type.is_reference_type()
+            && !self.is_borrowed_reference(&switch_stmt.discriminant);
 
         for case_clause in &switch_stmt.cases {
             let mut case_failure_jumps = Vec::new();
@@ -813,6 +815,15 @@ impl<'ctx> Emitter<'ctx> {
                         );
                     }
 
+                    let case_type = self.query_type(case_clause.case_value.span());
+                    if case_type.is_reference_type()
+                        && !self.is_borrowed_reference(&case_clause.case_value)
+                    {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, reg_case_value, 0, 0),
+                            Some(case_clause.span),
+                        );
+                    }
                     self.allocator.free_temp(reg_case_value);
 
                     let fail_jump = self.emit_instruction(
@@ -838,9 +849,12 @@ impl<'ctx> Emitter<'ctx> {
                     let offset = body_start_pc - body_jump_pc as i32;
                     self.patch_jump_offset(body_jump_pc, offset);
                 }
+                self.allocator.enter_scope();
                 for stmt in &case_clause.statements {
                     self.emit_statement(stmt, loop_stack)?;
                 }
+                self.emit_block_exit_arc_cleanup();
+                self.allocator.exit_scope();
 
                 let exit_jump = self.emit_instruction(
                     Instruction::format_c(OpCode::Jump, 0, 0, 0),
@@ -863,9 +877,12 @@ impl<'ctx> Emitter<'ctx> {
         }
 
         if let Some(default_stmts) = &switch_stmt.default_case {
+            self.allocator.enter_scope();
             for stmt in default_stmts {
                 self.emit_statement(stmt, loop_stack)?;
             }
+            self.emit_block_exit_arc_cleanup();
+            self.allocator.exit_scope();
         }
 
         let exit_pc = self.function.instructions.len() as i32;
@@ -880,6 +897,12 @@ impl<'ctx> Emitter<'ctx> {
             self.patch_jump_offset(break_pc, offset);
         }
 
+        if discriminant_is_owned_ref {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DecRef, 0, reg_discriminant, 0, 0),
+                Some(switch_stmt.span),
+            );
+        }
         self.allocator.free_temp(reg_discriminant);
         Ok(())
     }
