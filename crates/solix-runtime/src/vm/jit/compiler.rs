@@ -1862,27 +1862,38 @@ fn infer_signature_and_types(
                                 }
                             }
                         } else if call_dst < num_regs {
-                            let dst_ty = infer_next_consumer_type(
-                                &compiled_fn.instructions,
-                                pc,
-                                inst.call_dst(),
-                            )
-                            .or(inst_types[pc].dst_ty)
-                            .or_else(|| {
-                                if opcode == OpCode::CallDirect {
-                                    engine_slots
-                                        .get(inst.call_target() as usize)
-                                        .and_then(|s| s.sig.as_ref())
-                                        .and_then(|sig| sig.return_type)
-                                } else {
-                                    None
-                                }
-                            })
-                            .or(if is_self_call {
-                                return_type
+                            let sync_ret_ty = if opcode == OpCode::CallSymbol {
+                                const_pool
+                                    .and_then(|pool| pool.get(inst.call_target() as usize))
+                                    .and_then(|c| match c {
+                                        solix_common::bytecode::ConstantPoolValue::String(sym) => {
+                                            infer_sync_call_symbol_return_type(sym)
+                                        }
+                                        _ => None,
+                                    })
                             } else {
                                 None
-                            });
+                            };
+                            let dst_ty = sync_ret_ty
+                                .or_else(|| {
+                                    infer_next_consumer_type(
+                                        &compiled_fn.instructions,
+                                        pc,
+                                        inst.call_dst(),
+                                    )
+                                })
+                                .or(inst_types[pc].dst_ty)
+                                .or_else(|| {
+                                    if opcode == OpCode::CallDirect {
+                                        engine_slots
+                                            .get(inst.call_target() as usize)
+                                            .and_then(|s| s.sig.as_ref())
+                                            .and_then(|sig| sig.return_type)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or(if is_self_call { return_type } else { None });
                             if let Some(ty) = dst_ty {
                                 inst_types[pc].dst_ty = Some(ty);
                                 mark_write(
@@ -2140,12 +2151,6 @@ fn infer_next_consumer_type(
             | OpCode::ModI32
             | OpCode::DivU32
             | OpCode::ModU32
-            | OpCode::Band
-            | OpCode::Bor
-            | OpCode::Bxor
-            | OpCode::Shl
-            | OpCode::Shr
-            | OpCode::Lshr
             | OpCode::EqI32
             | OpCode::NeqI32
             | OpCode::LtI32
@@ -2167,12 +2172,24 @@ fn infer_next_consumer_type(
             | OpCode::MulI32Imm
             | OpCode::ModI32Imm
             | OpCode::NegI32
-            | OpCode::Bnot
-            | OpCode::Not
             | OpCode::AllocArray
                 if inst.src1() == reg =>
             {
                 return Some(RegType::I32);
+            }
+            // Bitwise/logical ops (`Band`, `Bor`, `Bxor`, `Shl`, `Shr`, `Lshr`, `Bnot`, `Not`)
+            // are polymorphic over I32 and I64; never force I32 here lest 64-bit values truncate.
+            OpCode::Band
+            | OpCode::Bor
+            | OpCode::Bxor
+            | OpCode::Shl
+            | OpCode::Shr
+            | OpCode::Lshr
+            | OpCode::Bnot
+            | OpCode::Not
+                if inst.src1() == reg || inst.src2() == reg =>
+            {
+                return None;
             }
             OpCode::AddBandI32
                 if inst.src1() == reg || inst.src2() == reg || u16::from(inst.flags()) == reg =>
@@ -2200,7 +2217,7 @@ fn infer_next_consumer_type(
             {
                 return Some(RegType::I64);
             }
-            OpCode::NegI64 if inst.src1() == reg => {
+            OpCode::AddI64Imm | OpCode::NegI64 if inst.src1() == reg => {
                 return Some(RegType::I64);
             }
             OpCode::AddF64
@@ -5954,6 +5971,44 @@ fn parse_sync_symbol<'a>(sym_name: &'a str, class_prefix: &str) -> Option<(&'a s
     let type_arg = after_prefix[1..close_pos].trim();
     let method_part = after_prefix[close_pos + 1..].strip_prefix("::")?;
     Some((type_arg, method_part))
+}
+
+fn infer_sync_call_symbol_return_type(sym_name: &str) -> Option<RegType> {
+    if let Some((type_arg, method_name)) = parse_sync_symbol(sym_name, "Atomic") {
+        if method_name == "native_compare_exchange" {
+            return Some(RegType::I32);
+        }
+        if matches!(
+            method_name,
+            "native_load"
+                | "native_exchange"
+                | "native_fetch_add"
+                | "native_fetch_sub"
+                | "native_fetch_and"
+                | "native_fetch_or"
+                | "native_fetch_xor"
+        ) {
+            return classify_atomic_type_arg(type_arg).map(|kind| match kind {
+                SyncAtomicKind::Int64 | SyncAtomicKind::UInt64 => RegType::I64,
+                SyncAtomicKind::Float32 | SyncAtomicKind::Float64 => RegType::F64,
+                SyncAtomicKind::Ref => RegType::Ref,
+                _ => RegType::I32,
+            });
+        }
+    }
+    if let Some((_, method_name)) = parse_sync_symbol(sym_name, "Mutex")
+        && matches!(
+            method_name,
+            "native_try_read_lock"
+                | "native_try_read_lock_for"
+                | "native_try_write_lock"
+                | "native_try_write_lock_for"
+                | "native_is_poisoned"
+        )
+    {
+        return Some(RegType::I32);
+    }
+    None
 }
 
 fn classify_atomic_type_arg(type_arg: &str) -> Option<SyncAtomicKind> {

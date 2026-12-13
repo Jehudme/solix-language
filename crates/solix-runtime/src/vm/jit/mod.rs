@@ -2573,4 +2573,66 @@ mod tests {
         vm.release_reference(atomic_addr).expect("release atomic");
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_atomic_int64_bitwise_ops_preserve_upper_bits() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let sym_idx = program
+            .constant_pool
+            .add_string("solix::core::Atomic<int64>::native_load".to_string())
+            .expect("sym");
+        let mask_idx = program
+            .constant_pool
+            .add_i64(0x0000_000F_0000_0001_i64)
+            .expect("mask");
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 1, 6);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type =
+            solix_common::types::Type::Primitive(solix_common::types::PrimitiveKind::Int64);
+        main_fn.instructions = vec![
+            // r0 = Atomic<int64> object passed in via register_stack[0] (already allocated below)
+            // r1 = Atomic<int64>::native_load(r0)
+            Instruction::format_call(OpCode::CallSymbol, 1, sym_idx, 0, 1),
+            // r2 = 0x0000_000F_0000_0001_i64
+            Instruction::format_b(OpCode::LoadConst, 0, 2, mask_idx as u32),
+            // r3 = r1 & r2
+            Instruction::format_a(OpCode::Band, 0, 3, 1, 2),
+            // r4 = r3 | r2
+            Instruction::format_a(OpCode::Bor, 0, 4, 3, 2),
+            // r5 = r4 ^ r1
+            Instruction::format_a(OpCode::Bxor, 0, 5, 4, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let atomic_addr = vm
+            .heap
+            .allocate(24, BlockTag::Object)
+            .expect("alloc atomic");
+        let initial_val: i64 = 0x0000_00AA_0000_0003_i64;
+        vm.heap
+            .write_u64(atomic_addr + 16, initial_val as u64)
+            .expect("write atomic value");
+
+        vm.register_stack.resize(6, Value::Null);
+        vm.register_stack[0] = Value::Ref(atomic_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("must compile");
+        assert!(res.is_ok(), "must succeed");
+        let r2 = 0x0000_000F_0000_0001_i64;
+        let expected = ((initial_val & r2) | r2) ^ initial_val;
+        assert_eq!(vm.last_return_value, Value::I64(expected));
+
+        vm.register_stack[0] = Value::Null;
+        vm.release_reference(atomic_addr).expect("release atomic");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
