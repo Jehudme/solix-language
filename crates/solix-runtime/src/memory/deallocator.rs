@@ -180,17 +180,25 @@ impl FreeListManager {
         self.free_by_offset.get(&0) == Some(&self.total_capacity)
     }
 
-    /// Inserts a block into both the offset index and segregated size-class bin.
+    /// Inserts a block into the offset index, and into the segregated size-class bin if allocatable.
     fn insert_free_block(&mut self, offset: usize, size: usize) {
         self.free_by_offset.insert(offset, size);
+        // Sub-minimum fragments (< MIN_SPLIT_FRAGMENT, e.g. 8B TLAB tails) cannot satisfy any
+        // allocation, so keep them out of size_bins[0] while retaining free_by_offset for coalescing.
+        if size < MIN_SPLIT_FRAGMENT {
+            return;
+        }
         let bin_idx = bin_index_for_size(size);
         self.size_bins[bin_idx].push((offset, size));
         self.non_empty_bins |= 1u32 << bin_idx;
     }
 
-    /// Removes a block from both the offset index and segregated size-class bin.
+    /// Removes a block from the offset index and (if >= MIN_SPLIT_FRAGMENT) its size-class bin.
     fn remove_free_block(&mut self, offset: usize, size: usize) {
         self.free_by_offset.remove(&offset);
+        if size < MIN_SPLIT_FRAGMENT {
+            return;
+        }
         let bin_idx = bin_index_for_size(size);
         let bin = &mut self.size_bins[bin_idx];
         if let Some(pos) = bin
@@ -202,5 +210,27 @@ impl FreeListManager {
         if bin.is_empty() {
             self.non_empty_bins &= !(1u32 << bin_idx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sub_minimum_fragment_omitted_from_size_bins_until_coalesced() {
+        let mut mgr = FreeListManager::new(64);
+        assert_eq!(mgr.allocate(64), Some((0, 64)));
+
+        // Retiring an 8B tail places it in free_by_offset for coalescing, NOT in size_bins[0].
+        mgr.deallocate(56, 8);
+        assert_eq!(mgr.free_by_offset.get(&56), Some(&8));
+        assert!(mgr.size_bins[0].is_empty());
+        assert_eq!(mgr.non_empty_bins, 0);
+
+        // Coalescing with an adjacent 16B chunk produces a 24B allocatable block in size_bins[0].
+        mgr.deallocate(40, 16);
+        assert_eq!(mgr.free_by_offset.get(&40), Some(&24));
+        assert_eq!(mgr.size_bins[0], vec![(40, 24)]);
     }
 }
