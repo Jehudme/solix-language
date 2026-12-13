@@ -881,3 +881,56 @@ public class Main {
         .program;
     assert!(!program.functions.is_empty());
 }
+
+#[test]
+fn test_inlined_call_preserves_parameter_type_for_numeric_conversions() {
+    use solix_common::bytecode::OpCode;
+    use solix_compilation::{BuildProfile, pipeline::CompilationPipeline};
+
+    let source = r#"
+public class Main {
+    public static float64 addHalf(float64 x) {
+        return x + 0.5;
+    }
+
+    public static int64 addOne(int64 x) {
+        return x + 1L;
+    }
+
+    public static int32 main(string[] args) {
+        int32 n = args.length + 5;
+        float64 f = Main::addHalf(n);
+        int64 i = Main::addOne(n);
+        if (f > 5.0 && i == 6L) {
+            return 0;
+        }
+        return 1;
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Release);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut context)
+        .expect("release compile should succeed");
+    let program = context
+        .emission_artifacts
+        .take()
+        .expect("artifacts")
+        .program;
+    let main_fn = program
+        .functions
+        .iter()
+        .find(|f| f.symbol.contains("Main::main"))
+        .expect("Main::main present");
+    assert!(
+        main_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::ConvIToF as u8),
+        "inlined addHalf(n) must emit ConvIToF: {:?}",
+        main_fn.instructions
+    );
+}

@@ -2249,19 +2249,14 @@ fn inline_call_into_block(
         let arg_expr = arguments[param_index].clone();
         let param_type = target_info.parameter_types[param_index].clone();
 
-        // Record argument's type for the synthetic renamed_span so Emitter knows its type
+        // Record the declared parameter's semantic type first so implicit numeric conversions
+        // (e.g. `addHalf(5)` -> `float64`) are emitted on the synthetic parameter binding.
         if let Some(artifacts) = context.binding_artifacts.as_mut() {
-            let inferred_param_type =
-                artifacts
-                    .node_types
-                    .get(&arg_expr.span())
-                    .cloned()
-                    .or_else(|| {
-                        target_info
-                            .parameter_semantic_types
-                            .get(param_index)
-                            .and_then(|semantic_type| semantic_type.clone())
-                    });
+            let inferred_param_type = target_info
+                .parameter_semantic_types
+                .get(param_index)
+                .and_then(|semantic_type| semantic_type.clone())
+                .or_else(|| artifacts.node_types.get(&arg_expr.span()).cloned());
             if let Some(evaluated_type) = inferred_param_type {
                 artifacts.node_types.insert(renamed_span, evaluated_type);
             }
