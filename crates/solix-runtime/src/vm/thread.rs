@@ -564,6 +564,8 @@ impl ThreadManager {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
+            // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
+            state.single_wakeups = 0;
             queue.condvar.notify_all();
         }
     }
@@ -600,6 +602,8 @@ impl ThreadManager {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
+            // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
+            state.single_wakeups = 0;
             queue.condvar.notify_all();
         }
     }
@@ -1812,5 +1816,25 @@ mod tests {
         for w in workers {
             w.join().expect("worker join");
         }
+    }
+
+    #[test]
+    fn test_notify_all_clears_single_wakeups_credit() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("queue");
+        {
+            let mut state = queue.state.lock().unwrap();
+            state.single_wakeups = 2;
+        }
+        manager.notify_all_wait_queue(queue_id);
+        {
+            let state = queue.state.lock().unwrap();
+            assert_eq!(state.single_wakeups, 0);
+        }
+        let _registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+        let signaled = manager.wait_on_queue_slice(&queue, epoch, Duration::from_millis(5));
+        assert!(!signaled, "wait after notify_all must time out");
     }
 }
