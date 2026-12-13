@@ -1079,3 +1079,58 @@ public class Main {
         &["writer_timed_out:true", "second_reader_acquired:true"],
     );
 }
+
+#[test]
+fn test_join_timeout_interrupt_sets_delivered_and_budget_for_cleanup() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+    public static Atomic<bool> sleeper_ready = new Atomic<bool>(false);
+    public static Atomic<bool> sleeper_release = new Atomic<bool>(false);
+    public static Atomic<bool> joiner_parked = new Atomic<bool>(false);
+    public static Atomic<int32> cleanup_sum = new Atomic<int32>(0);
+
+    public static void sleeper_worker() {
+        Main::sleeper_ready.store(true);
+        while (!Main::sleeper_release.load()) {
+            Thread::sleep(2L);
+        }
+    }
+
+    public static void joiner_worker() {
+        Thread sleeper = new Thread(Main::sleeper_worker);
+        sleeper.start();
+        while (!Main::sleeper_ready.load()) {
+            Thread::sleep(1L);
+        }
+        Main::joiner_parked.store(true);
+        try {
+            sleeper.join_timeout(5000L);
+        } catch (ThreadInterruptedException ex) {
+            // Run > 300 instructions of cleanup; must NOT throw a second ThreadInterruptedException.
+            int32 acc = 0;
+            for (int32 i = 0; i < 150; i = i + 1) {
+                acc = acc + 1;
+            }
+            Main::cleanup_sum.store(acc);
+        }
+        Main::sleeper_release.store(true);
+        sleeper.join();
+    }
+
+    public static int32 main() {
+        Thread joiner = new Thread(Main::joiner_worker);
+        joiner.start();
+        while (!Main::joiner_parked.load()) {
+            Thread::sleep(1L);
+        }
+        Thread::sleep(15L);
+        joiner.request_stop();
+        joiner.join();
+        Main::println("cleanup_sum:" + Main::cleanup_sum.load());
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["cleanup_sum:150"]);
+}

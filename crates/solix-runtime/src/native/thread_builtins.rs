@@ -598,6 +598,25 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
     Ok(Value::Null)
 }
 
+fn handle_join_interrupt(
+    vm: &mut VirtualMachine,
+    waiter: &Arc<crate::vm::thread::VmThreadHandle>,
+    err: RuntimeError,
+) -> RuntimeError {
+    if matches!(err, RuntimeError::ThreadInterrupted { .. }) {
+        waiter
+            .safepoint_flags
+            .fetch_or(BIT_INTERRUPT_DELIVERED, Ordering::AcqRel);
+        let (_, budget_ticks) = vm.thread_manager.effective_stop_limits(waiter, -1, -1);
+        vm.abort_budget_remaining = if budget_ticks == 0 {
+            u64::MAX
+        } else {
+            budget_ticks
+        };
+    }
+    err
+}
+
 fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let handle_id = read_i64_arg(args, 0, "Thread::native_join")?;
     let target = get_thread_handle(vm, handle_id, "Thread::native_join")?;
@@ -610,20 +629,7 @@ fn native_join(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runtime
     waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
     match join_res {
         Ok(_) => Ok(Value::Null),
-        Err(err) => {
-            if matches!(err, RuntimeError::ThreadInterrupted { .. }) {
-                waiter
-                    .safepoint_flags
-                    .fetch_or(BIT_INTERRUPT_DELIVERED, Ordering::AcqRel);
-                let (_, budget_ticks) = vm.thread_manager.effective_stop_limits(&waiter, -1, -1);
-                vm.abort_budget_remaining = if budget_ticks == 0 {
-                    u64::MAX
-                } else {
-                    budget_ticks
-                };
-            }
-            Err(err)
-        }
+        Err(err) => Err(handle_join_interrupt(vm, &waiter, err)),
     }
 }
 
@@ -640,7 +646,9 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
         .thread_manager
         .join_thread(Some(&waiter), &target, Some(timeout_ms.max(0)));
     waiter.resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
-    join_res.map(Value::Bool)
+    join_res
+        .map(Value::Bool)
+        .map_err(|err| handle_join_interrupt(vm, &waiter, err))
 }
 
 fn native_detach(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
