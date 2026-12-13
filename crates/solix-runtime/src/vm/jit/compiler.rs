@@ -1889,7 +1889,14 @@ fn infer_signature_and_types(
                                         .and_then(|s| s.sig.as_ref())
                                         .and_then(|sig| sig.return_type)
                                 })
-                                .or(if is_self_call { return_type } else { None });
+                                .or(if is_self_call { return_type } else { None })
+                                .or_else(|| {
+                                    infer_next_consumer_type(
+                                        &compiled_fn.instructions,
+                                        pc,
+                                        inst.call_dst(),
+                                    )
+                                });
                             if let Some(ty) = dst_ty {
                                 inst_types[pc].dst_ty = Some(ty);
                                 if return_type.is_none() {
@@ -1935,7 +1942,14 @@ fn infer_signature_and_types(
                                         None
                                     }
                                 })
-                                .or(if is_self_call { return_type } else { None });
+                                .or(if is_self_call { return_type } else { None })
+                                .or_else(|| {
+                                    infer_next_consumer_type(
+                                        &compiled_fn.instructions,
+                                        pc,
+                                        inst.call_dst(),
+                                    )
+                                });
                             if let Some(ty) = dst_ty {
                                 inst_types[pc].dst_ty = Some(ty);
                                 mark_write(
@@ -4291,6 +4305,18 @@ fn translate_function(
                             builder.ins().load(types::F64, MemFlagsData::new(), ptr8, 8)
                         } else if dst_ty == RegType::I64 {
                             builder.ins().load(types::I64, MemFlagsData::new(), ptr8, 8)
+                        } else if dst_ty == RegType::Ref {
+                            let raw = builder.ins().load(types::I64, MemFlagsData::new(), ptr8, 8);
+                            // Preserve Value::FnPtr (upper 16-bit tag 0x7FFB) using JIT_FNPTR_BIT
+                            // so function IDs are not misinterpreted as heap offsets.
+                            let tag = builder.ins().ushr_imm_u(raw, 48);
+                            let is_fn = builder.ins().icmp_imm_s(IntCC::Equal, tag, 0x7FFB);
+                            let raw_32 = builder.ins().ireduce(types::I32, raw);
+                            let fn_bit = builder
+                                .ins()
+                                .iconst(types::I32, i64::from(crate::vm::jit::JIT_FNPTR_BIT));
+                            let fn_32 = builder.ins().bor(raw_32, fn_bit);
+                            builder.ins().select(is_fn, fn_32, raw_32)
                         } else {
                             let raw = builder.ins().load(types::I64, MemFlagsData::new(), ptr8, 8);
                             builder.ins().ireduce(types::I32, raw)

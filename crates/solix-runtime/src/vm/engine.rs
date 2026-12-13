@@ -1247,9 +1247,13 @@ impl VirtualMachine {
                 if elem_size == 8 && (elem_type_tag == 13 || elem_type_tag >= 0x80) {
                     for index in 0..len {
                         let elem_addr = current_addr + 8 + (index as usize * elem_size) as u32;
-                        let child_addr = self.heap.read_u64(elem_addr).unwrap_or(0) as u32;
-                        if child_addr > 0 {
-                            worklist.push(child_addr);
+                        let raw_elem = self.heap.read_u64(elem_addr).unwrap_or(0);
+                        // Skip NaN-boxed Value::FnPtr (0x7FFB) elements; they have no heap refcount.
+                        if (raw_elem >> 48) != 0x7FFB {
+                            let child_addr = raw_elem as u32;
+                            if child_addr > 0 {
+                                worklist.push(child_addr);
+                            }
                         }
                     }
                 }
