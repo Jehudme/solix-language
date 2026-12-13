@@ -229,8 +229,9 @@ impl CompilationPhase for AstInlinerPhase {
                                 if is_overloaded {
                                     continue;
                                 }
-                                if !method.modifiers.contains(&Modifier::Static) && is_generic_class
-                                {
+                                // Skip all methods (including static) of generic classes since
+                                // static methods can reference class type parameters `T`.
+                                if is_generic_class {
                                     continue;
                                 }
                                 try_register_inlinable_method(
@@ -2844,10 +2845,35 @@ fn rename_statement(
                 );
             }
             for catch_clause in &mut try_stmt.catch_clauses {
+                // Shadow the catch variable out of `renamed_identifiers` while renaming the
+                // catch body so references to it bind to the caught exception, not an outer param.
+                let catch_var_name = {
+                    let source_index = catch_clause.variable_name.id as usize;
+                    if source_index < sources.len() {
+                        Some(
+                            sources[source_index][catch_clause.variable_name.start as usize
+                                ..catch_clause.variable_name.end as usize]
+                                .to_string(),
+                        )
+                    } else {
+                        None
+                    }
+                };
+                let mut shadowed_map;
+                let active_map = if let Some(name) = catch_var_name
+                    .as_deref()
+                    .filter(|name| renamed_identifiers.contains_key(*name))
+                {
+                    shadowed_map = renamed_identifiers.clone();
+                    shadowed_map.remove(name);
+                    &shadowed_map
+                } else {
+                    renamed_identifiers
+                };
                 for catch_statement in &mut catch_clause.block.statements {
                     rename_statement(
                         catch_statement,
-                        renamed_identifiers,
+                        active_map,
                         sources,
                         node_types.as_deref_mut(),
                     );

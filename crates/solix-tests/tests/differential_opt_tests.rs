@@ -576,3 +576,42 @@ fn test_assignment_and_discarded_ternary_no_arc_leaks() {
     "#;
     assert_o0_equals_o3(source);
 }
+
+#[test]
+fn test_inliner_shadows_catch_var_and_skips_generic_static_methods() {
+    let source = r#"
+        public class GenericBox<T> {
+            public T val;
+            public GenericBox(T v) {
+                this.val = v;
+            }
+            public static GenericBox<T> wrap(T v) {
+                return new GenericBox<T>(v);
+            }
+        }
+
+        public int32 risky_with_param(int32 e) {
+            try {
+                if (e == 0) {
+                    throw new Exception("boom");
+                }
+                return e;
+            } catch (Exception e) {
+                if (e.message == "boom") {
+                    return 42;
+                }
+                return -1;
+            }
+        }
+
+        public int32 main() {
+            int32 res = risky_with_param(0);
+            GenericBox<int32> boxed = GenericBox::wrap(res);
+            if (boxed.val != 42) {
+                return 1;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
