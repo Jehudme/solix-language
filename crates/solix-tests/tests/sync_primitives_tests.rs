@@ -1134,3 +1134,43 @@ public class Main {
 "#;
     assert_parity_modes(source, 0, &["cleanup_sum:150"]);
 }
+
+#[test]
+fn test_mutex_fast_handoff_no_false_positive_deadlock() {
+    let source = r#"
+public class Main {
+    public static native void println(string text);
+    public static Mutex<int32> mtx = new Mutex<int32>(0);
+    public static Atomic<bool> stop_flag = new Atomic<bool>(false);
+
+    public static void handoff_worker() {
+        while (!Main::stop_flag.load()) {
+            WriteLock<int32> g = Main::mtx.write_lock();
+            g.set(g.get() + 1);
+            g.unlock();
+        }
+    }
+
+    public static int32 main() {
+        Thread w1 = new Thread(Main::handoff_worker);
+        Thread w2 = new Thread(Main::handoff_worker);
+        w1.start();
+        w2.start();
+        for (int32 i = 0; i < 400; i = i + 1) {
+            WriteLock<int32> g = Main::mtx.write_lock();
+            g.set(g.get() + 1);
+            g.unlock();
+        }
+        Main::stop_flag.store(true);
+        w1.join();
+        w2.join();
+        WriteLock<int32> final_g = Main::mtx.write_lock();
+        bool positive = final_g.get() >= 400;
+        final_g.unlock();
+        Main::println("handoff_ok:" + positive);
+        return 0;
+    }
+}
+"#;
+    assert_parity_modes(source, 0, &["handoff_ok:true"]);
+}

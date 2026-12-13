@@ -812,9 +812,8 @@ fn acquire_write_lock_impl(
                 reason: "Cannot acquire WriteLock on a poisoned Mutex".to_string(),
             });
         }
-        let mut observed_owner: u64 = 0;
         if (current & WRITER_BIT) != 0 {
-            observed_owner = vm
+            let observed_owner = vm
                 .heap
                 .buffer
                 .atomic_u64_ref(owner_offset)?
@@ -912,7 +911,17 @@ fn acquire_write_lock_impl(
         if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
             continue;
         }
-        wait_edge_guard.set_owner(observed_owner)?;
+        // Re-verify writer ownership after setting WAITER_BIT so a fast lock handoff
+        // cannot record a stale owner_tid in the deadlock wait-for graph.
+        let current_owner = if (refreshed & WRITER_BIT) != 0 {
+            vm.heap
+                .buffer
+                .atomic_u64_ref(owner_offset)?
+                .load(Ordering::Acquire)
+        } else {
+            0
+        };
+        wait_edge_guard.set_owner(current_owner)?;
         let slice = match deadline {
             Some(limit) => limit
                 .saturating_duration_since(Instant::now())
