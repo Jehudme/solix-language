@@ -7,7 +7,7 @@
 
 Every class instance in Solix is allocated on the managed heap and tracked by a strong reference count. When a local variable goes out of scope, is reassigned, or is popped during stack unwinding, the virtual machine decrements its reference count immediately. Once an object's strong count reaches zero, its destructor (`~ClassName()`) executes deterministically before the backing memory is reclaimed.
 
-Because destructors are invoked automatically by the runtime rather than called directly by user code, Solix forbids access modifiers, `static`, and parameters on `~ClassName()`. If you want the exact byte layout of object headers and reference-count transitions, read the [ARC Memory Model](../spec/runtime/memory/arc.md) and the [Destructor Specification](../spec/language/statements/declarations/destructor.md).
+Because destructors are invoked automatically by the runtime rather than called directly by user code, Solix forbids access modifiers, `static`, and parameters on `~ClassName()`. In an inheritance hierarchy, subclass destructors automatically chain to their superclass destructor even on an early `return;` inside `~Derived()`. If you want the exact byte layout of object headers and reference-count transitions, read the [ARC Memory Model](../spec/runtime/memory/arc.md) and the [Destructor Specification](../spec/language/statements/declarations/destructor.md).
 
 ## 2. Breaking Reference Cycles with `weak`
 

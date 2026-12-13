@@ -486,3 +486,36 @@ fn test_break_and_continue_inside_inlined_finally_target_enclosing_loop() {
     "#;
     assert_o0_equals_o3(source);
 }
+
+#[test]
+fn test_early_return_inside_subclass_destructor_runs_superclass_destructor() {
+    let source = r#"
+        public class Base {
+            public static int32 base_dtor_count = 0;
+            ~Base() {
+                Base::base_dtor_count = Base::base_dtor_count + 1;
+            }
+        }
+
+        public class Derived extends Base {
+            public static int32 derived_dtor_count = 0;
+            ~Derived() {
+                Derived::derived_dtor_count = Derived::derived_dtor_count + 1;
+                if (true) {
+                    return;
+                }
+            }
+        }
+
+        public int32 main() {
+            {
+                Derived d = new Derived();
+            }
+            if (Derived::derived_dtor_count != 1 || Base::base_dtor_count != 1) {
+                return 1;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}

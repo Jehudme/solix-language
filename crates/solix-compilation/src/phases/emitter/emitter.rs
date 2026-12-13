@@ -44,6 +44,8 @@ pub struct Emitter<'ctx> {
     pub synthesized_functions: Option<&'ctx mut Vec<CompiledFunction>>,
     /// Active finally block statements for inlining during early returns, breaks, or continues.
     pub finally_stack: Vec<crate::phases::parser::statements::control_flow::BlockStatement>,
+    /// Superclass destructor function ID when emitting a subclass destructor (`~Derived()`).
+    pub active_super_destructor: Option<u32>,
     /// Optional symbol of the enclosing class currently being emitted.
     pub enclosing_class: Option<String>,
     /// Optional effective package prefix for the active source file (e.g. `"pong"` or `"pong::physics"`).
@@ -84,6 +86,7 @@ impl<'ctx> Emitter<'ctx> {
             enum_variants: None,
             synthesized_functions: None,
             finally_stack: Vec::new(),
+            active_super_destructor: None,
             enclosing_class: None,
             package_prefix: None,
             external_mangler: None,
@@ -150,6 +153,25 @@ impl<'ctx> Emitter<'ctx> {
         while let Some(saved_block) = popped_blocks.pop() {
             self.finally_stack.push(saved_block);
         }
+        Ok(())
+    }
+
+    /// Emits a `CallDirect` to the superclass destructor passing `this` (`r0`), ensuring
+    /// inherited cleanup runs on both fallthrough and early `return;` inside `~Derived()`.
+    pub fn emit_super_destructor_call(
+        &mut self,
+        super_func_id: u32,
+        span: Option<Span>,
+    ) -> Result<(), EmissionError> {
+        let arg_base = self.allocator.alloc_window(1)?;
+        self.emit_instruction(Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0), span);
+        let dummy = self.allocator.alloc_temp()?;
+        self.emit_instruction(
+            Instruction::format_call(OpCode::CallDirect, dummy, super_func_id as u16, arg_base, 1),
+            span,
+        );
+        self.allocator.free_temp(dummy);
+        self.allocator.free_window(arg_base, 1);
         Ok(())
     }
 

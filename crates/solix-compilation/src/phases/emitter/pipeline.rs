@@ -3535,38 +3535,27 @@ fn compile_destructor(
         );
         emitter.populate_reassigned_locals_from_block(&dtor.body);
 
-        let mut loop_stack = Vec::<LoopContext>::new();
-        emitter.emit_block_statement(&dtor.body, &mut loop_stack)?;
-
         let simple_cls = extract_simple_class_name(cls_name);
-        if let Some(layout) = class_layouts
+        let super_func_id = class_layouts
             .get(cls_name)
             .or_else(|| class_layouts.get(&simple_cls))
-            && let Some(base_vtable_id) = layout.base_vtable_id
-            && let Some(base_cls) = class_layouts
-                .values()
-                .find(|layout| layout.vtable_id == base_vtable_id)
-            && let Some(super_func_id) =
+            .and_then(|layout| layout.base_vtable_id)
+            .and_then(|base_vtable_id| {
+                class_layouts
+                    .values()
+                    .find(|layout| layout.vtable_id == base_vtable_id)
+            })
+            .and_then(|base_cls| {
                 resolve_destructor_id_by_name(class_layouts, base_cls, function_ids)
-        {
-            let arg_base = emitter.allocator.alloc_window(1)?;
-            emitter.emit_instruction(
-                Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
-                Some(dtor.span),
-            );
-            let dummy = emitter.allocator.alloc_temp()?;
-            emitter.emit_instruction(
-                Instruction::format_call(
-                    OpCode::CallDirect,
-                    dummy,
-                    super_func_id as u16,
-                    arg_base,
-                    1,
-                ),
-                Some(dtor.span),
-            );
-            emitter.allocator.free_temp(dummy);
-            emitter.allocator.free_window(arg_base, 1);
+            });
+        emitter.active_super_destructor = super_func_id;
+
+        let mut loop_stack = Vec::<LoopContext>::new();
+        emitter.emit_block_statement(&dtor.body, &mut loop_stack)?;
+        emitter.active_super_destructor = None;
+
+        if let Some(super_func_id) = super_func_id {
+            emitter.emit_super_destructor_call(super_func_id, Some(dtor.span))?;
         }
 
         let has_return = emitter

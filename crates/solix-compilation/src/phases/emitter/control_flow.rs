@@ -991,6 +991,9 @@ impl<'ctx> Emitter<'ctx> {
             self.allocator.free_temp(evaluated_return_register);
         } else {
             self.emit_active_finally_blocks_up_to(0, loop_stack)?;
+            if let Some(super_func_id) = self.active_super_destructor {
+                self.emit_super_destructor_call(super_func_id, Some(return_stmt.span))?;
+            }
             self.emit_return_arc_cleanup(None);
             self.emit_instruction(
                 Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
