@@ -872,3 +872,85 @@ fn jit_float32_array_set_and_get_parity() {
     assert_eq!(off_val, Value::F64(1.5));
     assert_eq!(eager_val, off_val);
 }
+
+#[test]
+fn jit_set_field_ref_preserves_interpreter_caller_pc() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+
+    let mut binary = BinaryProgram::new();
+
+    // func 0 (JIT-compiled): takes `this` (r0), overwrites field@8 with null, returns.
+    let mut clear_field = CompiledFunction::new("clear_field", 1, 0, 2);
+    clear_field.reference_registers.push(0);
+    clear_field
+        .instructions
+        .push(Instruction::format_a(OpCode::LoadNull, 0, 1, 0, 0));
+    clear_field.instructions.push(Instruction::format_a(
+        OpCode::SetField,
+        12 << 1,
+        1,
+        0,
+        8,
+    ));
+    clear_field
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+    // func 1 (interpreter caller: uses Try/Catch or >4 params? No, use Try handler so it stays in interpreter):
+    // Allocates parent (r0) and child (r1), stores child in parent@8, calls clear_field(parent),
+    // then increments r2 (if caller pc were reset to 0, this would loop/re-allocate forever or return wrong value).
+    let mut caller = CompiledFunction::new("main", 0, 0, 4);
+    caller.reference_registers.push(0);
+    caller.reference_registers.push(1);
+    caller
+        .exception_handlers
+        .push(solix_common::bytecode::ExceptionHandlerEntry {
+            try_start_pc: 0,
+            try_end_pc: 0,
+            catch_type_symbol: None,
+            catch_reg: 3,
+            handler_pc: 0,
+            finally_pc: None,
+            try_ref_regs: vec![],
+        });
+    caller
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 2, 10));
+    caller
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16));
+    caller
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 1, 2, 8));
+    caller.instructions.push(Instruction::format_a(
+        OpCode::SetField,
+        12 << 1,
+        1,
+        0,
+        8,
+    ));
+    caller
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0));
+    caller
+        .instructions
+        .push(Instruction::format_call(OpCode::CallDirect, 3, 0, 0, 1));
+    caller
+        .instructions
+        .push(Instruction::format_a(OpCode::AddI32Imm, 0, 2, 2, 5));
+    caller
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+    caller
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0));
+
+    binary.functions.push(clear_field);
+    binary.functions.push(caller);
+    binary.entry_point_id = Some(1);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(binary.clone(), JitMode::Off).expect("Off");
+    let (eager_val, _) = run_with_jit_mode_telemetry(binary, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::I32(15));
+    assert_eq!(eager_val, off_val);
+}

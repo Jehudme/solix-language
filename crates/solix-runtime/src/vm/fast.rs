@@ -2657,7 +2657,7 @@ impl VirtualMachine {
         offset: usize,
         raw_flags: u8,
         val: Value,
-        pc: usize,
+        pc: Option<usize>,
     ) -> Result<bool, VmTrap> {
         let field_addr = obj_addr + offset as u32;
         let is_weak = (raw_flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0;
@@ -2720,8 +2720,10 @@ impl VirtualMachine {
                     && !is_weak
                     && old_child > 0
                 {
-                    let caller_frame = self.current_frame_mut_fast()?;
-                    caller_frame.pc = pc as u32;
+                    if let Some(caller_pc) = pc {
+                        let caller_frame = self.current_frame_mut_fast()?;
+                        caller_frame.pc = caller_pc as u32;
+                    }
                     self.release_reference_cold(old_child)?;
                     return Ok(true);
                 }
@@ -4508,7 +4510,7 @@ impl VirtualMachine {
         } else {
             12 << 1
         };
-        self.execute_set_field_slow(obj_addr, offset, raw_flags, new_val, 0)?;
+        self.execute_set_field_slow(obj_addr, offset, raw_flags, new_val, None)?;
         Ok(())
     }
 
@@ -6453,7 +6455,11 @@ impl VirtualMachine {
                                             }
                                         }
                                         if self.execute_set_field_slow(
-                                            obj_addr, offset, raw_flags, new_val, pc,
+                                            obj_addr,
+                                            offset,
+                                            raw_flags,
+                                            new_val,
+                                            Some(pc),
                                         )? {
                                             reload_frame!();
                                         }
@@ -6467,7 +6473,11 @@ impl VirtualMachine {
                                         }
                                     }
                                     if self.execute_set_field_slow(
-                                        obj_addr, offset, raw_flags, new_val, pc,
+                                        obj_addr,
+                                        offset,
+                                        raw_flags,
+                                        new_val,
+                                        Some(pc),
                                     )? {
                                         reload_frame!();
                                     }
@@ -6480,9 +6490,13 @@ impl VirtualMachine {
                                     *reg_base.add(val_idx) = Value::Null;
                                 }
                             }
-                            if self
-                                .execute_set_field_slow(obj_addr, offset, raw_flags, new_val, pc)?
-                            {
+                            if self.execute_set_field_slow(
+                                obj_addr,
+                                offset,
+                                raw_flags,
+                                new_val,
+                                Some(pc),
+                            )? {
                                 reload_frame!();
                             }
                         }
