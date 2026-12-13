@@ -277,3 +277,36 @@ public class Main {
         lambda_fn.instructions
     );
 }
+
+#[test]
+fn test_closure_captures_for_loop_expression_initializer_variables() {
+    use solix_compilation::{
+        BuildProfile,
+        CompilationContext::{CompilationContext, CompilationOptions},
+        pipeline::CompilationPipeline,
+    };
+
+    let source = r#"
+public class Main {
+    public static int32 main() {
+        int32 start = 5;
+        int32 i = 0;
+        int32(*)() f = () => {
+            int32 sum = 0;
+            for (i = start; i < 10; i = i + 1) {
+                sum = sum + i;
+            }
+            return sum;
+        };
+        return f();
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut context)
+        .expect("closure with for-loop expression initializer must compile cleanly");
+}

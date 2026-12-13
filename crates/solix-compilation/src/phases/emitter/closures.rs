@@ -479,26 +479,48 @@ fn collect_identifiers_stmt(
         }
         Statement::For(for_stmt) => {
             let mut for_scope = local_scope.clone();
-            if let Some(Statement::VariableDeclaration(var_decl)) = for_stmt.initializer.as_deref()
-            {
-                if let Some(ie) = &var_decl.initializer {
+            match for_stmt.initializer.as_deref() {
+                Some(Statement::VariableDeclaration(var_decl)) => {
+                    if let Some(ie) = &var_decl.initializer {
+                        collect_identifiers_expr(
+                            ie,
+                            &mut for_scope,
+                            outer_allocator,
+                            sources,
+                            captured,
+                            visited,
+                        );
+                    }
+                    if let Some(srcs) = sources {
+                        let id = var_decl.name_span.id as usize;
+                        if id < srcs.len() {
+                            let name = &srcs[id][var_decl.name_span.start as usize
+                                ..var_decl.name_span.end as usize];
+                            for_scope.insert(name.to_string());
+                        }
+                    }
+                }
+                Some(Statement::Expression(expr_stmt)) => {
                     collect_identifiers_expr(
-                        ie,
-                        &for_scope,
+                        &expr_stmt.expression,
+                        &mut for_scope,
                         outer_allocator,
                         sources,
                         captured,
                         visited,
                     );
                 }
-                if let Some(srcs) = sources {
-                    let id = var_decl.name_span.id as usize;
-                    if id < srcs.len() {
-                        let name = &srcs[id]
-                            [var_decl.name_span.start as usize..var_decl.name_span.end as usize];
-                        for_scope.insert(name.to_string());
-                    }
+                Some(other) => {
+                    collect_identifiers_stmt(
+                        other,
+                        &mut for_scope,
+                        outer_allocator,
+                        sources,
+                        captured,
+                        visited,
+                    );
                 }
+                None => {}
             }
             if let Some(cond) = &for_stmt.condition {
                 collect_identifiers_expr(
