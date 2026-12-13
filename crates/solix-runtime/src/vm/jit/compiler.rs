@@ -4037,6 +4037,9 @@ fn translate_function(
                     if is_move && val_ty == RegType::Ref {
                         let null_val = builder.ins().iconst(types::I32, 0);
                         vars.def(&mut builder, inst.dst(), RegType::Ref, null_val);
+                        // Moving the reference clears the source register to null, so any
+                        // cached non-null fact for that register is no longer valid.
+                        opt_state.clear_non_null(inst.dst());
                     }
                     let off_val = builder.ins().iconst(types::I32, i64::from(inst.src2()));
                     let move_val = builder
@@ -4382,6 +4385,9 @@ fn translate_function(
                     if is_move {
                         let null_val = builder.ins().iconst(types::I32, 0);
                         vars.def(&mut builder, inst.src2(), RegType::Ref, null_val);
+                        // Moving the reference clears the source register to null, so any
+                        // cached non-null fact for that register is no longer valid.
+                        opt_state.clear_non_null(inst.src2());
                     }
                     let move_val = builder
                         .ins()

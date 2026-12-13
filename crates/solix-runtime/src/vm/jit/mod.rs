@@ -2681,4 +2681,58 @@ mod tests {
         vm.release_reference(closure_addr).expect("release closure");
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_set_field_move_clears_non_null_opt_state_for_subsequent_deref() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        use solix_common::bytecode::instruction::FLAG_MOVE;
+
+        let mut program = BinaryProgram::new();
+        // Function takes (r0: obj, r1: child_ref).
+        // 1. GetField r2 = r1[0] (marks r1 non-null in BlockOptState)
+        // 2. SetField (FLAG_MOVE) r0[0] = r1 (moves r1 -> sets r1 to null)
+        // 3. GetField r3 = r1[0] (must NOT elide null check; must trap NullReferenceAccess)
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 2, 4);
+        main_fn.reference_registers = vec![0, 1];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::GetField, 10 << 1, 2, 1, 0),
+            Instruction::format_a(OpCode::SetField, (12 << 1) | FLAG_MOVE, 1, 0, 8),
+            Instruction::format_a(OpCode::GetField, 10 << 1, 3, 1, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let obj_addr = vm.heap.allocate(16, BlockTag::Object).expect("alloc obj");
+        let child_addr = vm.heap.allocate(8, BlockTag::Object).expect("alloc child");
+        vm.heap.write_u32(child_addr, 77).expect("write child i32");
+
+        vm.register_stack.resize(4, Value::Null);
+        vm.register_stack[0] = Value::Ref(obj_addr);
+        vm.register_stack[1] = Value::Ref(child_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
+        let err = res
+            .err()
+            .expect("expected NullReferenceAccess trap")
+            .into_runtime_error();
+        assert!(
+            matches!(
+                err,
+                crate::exceptions::RuntimeError::NullReferenceAccess { .. }
+            ),
+            "expected NullReferenceAccess trap after FLAG_MOVE, got {err:?}"
+        );
+
+        vm.register_stack[0] = Value::Null;
+        vm.register_stack[1] = Value::Null;
+        vm.release_reference(child_addr).expect("release child");
+        vm.release_reference(obj_addr).expect("release obj");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
