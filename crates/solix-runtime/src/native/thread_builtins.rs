@@ -315,14 +315,23 @@ fn handle_worker_failure(
         formatted_message: formatted.clone(),
     });
 
-    if !matches!(error, RuntimeError::ThreadAborted { .. }) && !exc_obj.is_null() {
+    if !matches!(
+        error,
+        RuntimeError::ThreadAborted { .. } | RuntimeError::ThreadInterrupted { .. }
+    ) {
         let per_thread_handler = *handle
             .uncaught_handler
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let active_handler = per_thread_handler.unwrap_or(uncaught_handler);
-        if !active_handler.is_null() {
+        if !active_handler.is_null() && !exc_obj.is_null() {
             let _ = invoke_guest_callable(worker_vm, active_handler, &[exc_obj]);
+        } else {
+            eprintln!(
+                "Exception in thread \"{}\" (id={}): {formatted}",
+                handle.get_name(),
+                handle.thread_id
+            );
         }
     }
 }
