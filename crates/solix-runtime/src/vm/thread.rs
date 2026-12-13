@@ -334,9 +334,12 @@ impl VmThreadHandle {
     }
 
     /// Marks this handle as terminated and wakes all joiners.
-    pub fn mark_terminated(&self) {
-        self.state
-            .store(ThreadState::Terminated as u8, Ordering::Release);
+    pub fn mark_terminated(&self) -> ThreadState {
+        // Atomically transition to Terminated so concurrent callers cannot double-decrement
+        // active_count / non_daemon_count.
+        let prev = self
+            .state
+            .swap(ThreadState::Terminated as u8, Ordering::AcqRel);
         let mut guard = self
             .park_mutex
             .lock()
@@ -344,6 +347,7 @@ impl VmThreadHandle {
         guard.finished = true;
         guard.wake_nonce = guard.wake_nonce.wrapping_add(1);
         self.park_condvar.notify_all();
+        ThreadState::from_u8(prev)
     }
 }
 
@@ -775,8 +779,7 @@ impl ThreadManager {
 
     /// Marks a thread as terminated and decrements active/non-daemon counts.
     pub fn mark_thread_finished(&self, handle: &VmThreadHandle) {
-        let prev_state = handle.get_state();
-        handle.mark_terminated();
+        let prev_state = handle.mark_terminated();
         if prev_state != ThreadState::New && prev_state != ThreadState::Terminated {
             self.active_count.fetch_sub(1, Ordering::AcqRel);
             if !handle.is_daemon.load(Ordering::Acquire) {
@@ -1836,5 +1839,21 @@ mod tests {
         let epoch = manager.current_broadcast_epoch(&queue);
         let signaled = manager.wait_on_queue_slice(&queue, epoch, Duration::from_millis(5));
         assert!(!signaled, "wait after notify_all must time out");
+    }
+
+    #[test]
+    fn test_mark_thread_finished_is_idempotent() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let handle = manager.create_thread("dup-finish".to_string());
+        manager
+            .mark_thread_starting_for(None, &handle)
+            .expect("start");
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 2);
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 2);
+
+        manager.mark_thread_finished(&handle);
+        manager.mark_thread_finished(&handle);
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
     }
 }
