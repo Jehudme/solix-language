@@ -6627,9 +6627,10 @@ fn try_emit_sync_call_symbol(
                 let tid = builder
                     .ins()
                     .load(types::I64, MemFlagsData::trusted(), ctx_ptr, tid_off);
+                // Atomic store matches sync_builtins.rs owner_tid Release/Acquire protocol.
                 builder
                     .ins()
-                    .store(MemFlagsData::trusted(), tid, owner_ptr, 0);
+                    .atomic_store(MemFlagsData::trusted(), tid, owner_ptr);
                 builder.ins().jump(done_blk, &[]);
 
                 builder.switch_to_block(slow_blk);
@@ -6756,9 +6757,10 @@ fn try_emit_sync_call_symbol(
 
                 builder.switch_to_block(check_owner_blk);
                 builder.seal_block(check_owner_blk);
-                let owner = builder
-                    .ins()
-                    .load(types::I64, MemFlagsData::trusted(), owner_ptr, 0);
+                let owner =
+                    builder
+                        .ins()
+                        .atomic_load(types::I64, MemFlagsData::trusted(), owner_ptr);
                 let tid = builder
                     .ins()
                     .load(types::I64, MemFlagsData::trusted(), ctx_ptr, tid_off);
@@ -6772,7 +6774,7 @@ fn try_emit_sync_call_symbol(
                 let zero_i64 = builder.ins().iconst(types::I64, 0);
                 builder
                     .ins()
-                    .store(MemFlagsData::trusted(), zero_i64, owner_ptr, 0);
+                    .atomic_store(MemFlagsData::trusted(), zero_i64, owner_ptr);
                 let writer_bit = builder
                     .ins()
                     .iconst(types::I32, i64::from(0x8000_0000u32 as i32));
@@ -6792,7 +6794,7 @@ fn try_emit_sync_call_symbol(
                 builder.seal_block(restore_owner_blk);
                 builder
                     .ins()
-                    .store(MemFlagsData::trusted(), tid, owner_ptr, 0);
+                    .atomic_store(MemFlagsData::trusted(), tid, owner_ptr);
                 builder.ins().jump(slow_blk, &[]);
 
                 builder.switch_to_block(slow_blk);

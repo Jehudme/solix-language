@@ -2845,4 +2845,55 @@ mod tests {
         vm.release_reference(atomic_addr).expect("release atomic");
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_mutex_owner_atomic_ops_compile_and_preserve_mutual_exclusion() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let lock_sym = program
+            .constant_pool
+            .add_string("solix::sync::Mutex<int32>::native_write_lock".to_string())
+            .expect("lock sym");
+        let unlock_sym = program
+            .constant_pool
+            .add_string("solix::sync::Mutex<int32>::native_write_unlock".to_string())
+            .expect("unlock sym");
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 1, 3);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type =
+            solix_common::types::Type::Primitive(solix_common::types::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_call(OpCode::CallSymbol, 2, lock_sym, 0, 1),
+            Instruction::format_b(OpCode::LoadBool, 0, 1, 0),
+            Instruction::format_call(OpCode::CallSymbol, 2, unlock_sym, 0, 2),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let mutex_addr = vm.heap.allocate(32, BlockTag::Object).expect("alloc mutex");
+        vm.heap.write_u32(mutex_addr + 8, 0).expect("state = 0");
+        vm.heap.write_u64(mutex_addr + 16, 0).expect("owner = 0");
+
+        vm.register_stack.resize(3, Value::Null);
+        vm.register_stack[0] = Value::Ref(mutex_addr);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("must compile");
+        assert!(res.is_ok(), "must succeed");
+        assert_eq!(vm.last_return_value, Value::I32(1));
+        assert_eq!(vm.heap.read_u32(mutex_addr + 8).expect("state"), 0);
+        assert_eq!(vm.heap.read_u64(mutex_addr + 16).expect("owner"), 0);
+
+        vm.register_stack[0] = Value::Null;
+        vm.release_reference(mutex_addr).expect("release mutex");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
