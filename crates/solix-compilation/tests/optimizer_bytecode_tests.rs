@@ -2209,3 +2209,55 @@ fn test_arc_elision_respects_call_virtual_direct_external_jumps_and_try_throws()
         });
     assert_eq!(apply_arc_elision(&mut func_try), 0);
 }
+
+#[test]
+fn test_elide_borrowed_local_arc_ops_respects_mov_escapes_and_unrelated_incref() {
+    use solix_common::bytecode::CompiledFunction;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::elide_borrowed_local_arc_ops;
+
+    // 1. `Mov r3, r1` escapes candidate `r1` so `IncRef r1` / `DecRef r1` must NOT be elided.
+    let mut mov_escape_fn = CompiledFunction::new("mov_escape".to_string(), 0, 0, 5);
+    mov_escape_fn.reference_registers = vec![0, 1, 3];
+    mov_escape_fn.instructions = vec![
+        Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16), // r0 = owner
+        Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),          // r1 = alias of r0
+        Instruction::format_a(OpCode::IncRef, 0, 1, 0, 0),
+        Instruction::format_a(OpCode::Mov, 0, 3, 1, 0), // r3 = r1 (escapes!)
+        Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+    ];
+
+    // 2. `IncRef r0` separated by `LoadI32` (or paired with `IncRef r1` after `Mov r1, r0`)
+    // must NOT be Nop'd when eliding `r1`.
+    let mut unrelated_incref_fn = CompiledFunction::new("unrelated_incref".to_string(), 0, 0, 4);
+    unrelated_incref_fn.reference_registers = vec![0, 1];
+    unrelated_incref_fn.instructions = vec![
+        Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16), // r0 = owner
+        Instruction::format_a(OpCode::IncRef, 0, 0, 0, 0),       // unrelated IncRef r0
+        Instruction::format_b(OpCode::LoadI32, 0, 2, 1),         // intervening op
+        Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),          // r1 = r0
+        Instruction::format_a(OpCode::IncRef, 0, 1, 0, 0),       // r1's own IncRef
+        Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+
+    elide_borrowed_local_arc_ops(&mut mov_escape_fn);
+    elide_borrowed_local_arc_ops(&mut unrelated_incref_fn);
+
+    assert!(
+        mov_escape_fn
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::IncRef as u8 && i.dst() == 1),
+        "Mov r3, r1 must prevent eliding IncRef r1"
+    );
+    assert!(
+        unrelated_incref_fn
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::IncRef as u8 && i.dst() == 0),
+        "unrelated IncRef r0 must be preserved when r1 has its own IncRef or intervening op"
+    );
+}

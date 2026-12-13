@@ -718,7 +718,7 @@ fn elide_redundant_arc_ops(function: &mut CompiledFunction) {
 
 /// Elides ARC operations on non-escaping borrowed local alias registers whose owning source allocations
 /// or immutable non-escaping local arrays remain live until the function epilogue cleanup block after all uses of the alias.
-fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
+pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
     if !function.exception_handlers.is_empty() || function.instructions.len() < 4 {
         return;
     }
@@ -895,6 +895,7 @@ fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
                 || raw == OpCode::PackClosure as u8
                     && candidate_reg >= inst.arg_base()
                     && candidate_reg < inst.arg_base() + inst.arg_count() as u16
+                || raw == OpCode::Mov as u8 && inst.src1() == candidate_reg
                 || raw == OpCode::AllocTuple as u8
                     && candidate_reg >= inst.src1()
                     && candidate_reg < inst.src1() + inst.src2()
@@ -937,7 +938,24 @@ fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
     }
 
     if !borrowed_aliases.is_empty() {
-        // Elide IncRef/DecRef on borrowed aliases and matched IncRef(owner) preceding Mov(alias, owner).
+        // Record `Mov alias, owner` sites that already have `IncRef alias` immediately
+        // afterwards so we never elide an unrelated preceding `IncRef owner`.
+        let mut mov_has_own_alias_incref = vec![false; inst_count];
+        for pc_idx in 0..inst_count {
+            let inst = function.instructions[pc_idx];
+            if inst.raw_opcode() == OpCode::Mov as u8
+                && borrowed_aliases.contains(&inst.dst())
+                && stable_owners.contains_key(&inst.src1())
+                && let Some(next_inst) = function.instructions.get(pc_idx + 1)
+                && next_inst.raw_opcode() == OpCode::IncRef as u8
+                && next_inst.dst() == inst.dst()
+            {
+                mov_has_own_alias_incref[pc_idx] = true;
+            }
+        }
+
+        // Elide IncRef/DecRef on borrowed aliases and matched IncRef(owner) immediately
+        // preceding Mov(alias, owner) (when alias did not have its own IncRef).
         for pc_idx in 0..inst_count {
             let inst = function.instructions[pc_idx];
             let raw = inst.raw_opcode();
@@ -950,22 +968,26 @@ fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
             if raw == OpCode::Mov as u8
                 && borrowed_aliases.contains(&inst.dst())
                 && stable_owners.contains_key(&inst.src1())
+                && !mov_has_own_alias_incref[pc_idx]
             {
                 let owner_reg = inst.src1();
-                // Look back up to 2 instructions in same basic block for `IncRef owner_reg`.
-                let lookback_start = pc_idx.saturating_sub(2);
-                for back_pc in (lookback_start..pc_idx).rev() {
+                // Only elide an `IncRef owner_reg` immediately paired with this `Mov`
+                // (ignoring only already-elided `Nop`s in the same basic block).
+                for back_pc in (0..pc_idx).rev() {
                     if critical_targets.contains(&(back_pc + 1)) {
                         break;
                     }
                     let back_inst = function.instructions[back_pc];
+                    if back_inst.raw_opcode() == OpCode::Nop as u8 {
+                        continue;
+                    }
                     if back_inst.raw_opcode() == OpCode::IncRef as u8
                         && back_inst.dst() == owner_reg
                     {
                         function.instructions[back_pc] =
                             Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
-                        break;
                     }
+                    break;
                 }
             }
         }
