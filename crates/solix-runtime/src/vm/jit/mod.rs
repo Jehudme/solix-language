@@ -262,6 +262,14 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_neg_shift: FuncId,
     pub rt_trap_type_mismatch: FuncId,
     pub rt_box_i64: FuncId,
+    pub rt_get_tuple: FuncId,
+    pub rt_tuple_instanceof: FuncId,
+    pub rt_instanceof: FuncId,
+    pub rt_unpack_captures: FuncId,
+    pub rt_get_field_slow: FuncId,
+    pub rt_set_field_slow: FuncId,
+    pub rt_exit: FuncId,
+    pub rt_match_jit_exception_handler: FuncId,
     pub rt_safepoint_poll: FuncId,
 }
 
@@ -357,6 +365,17 @@ impl JitEngine {
         builder.symbol("solix_rt_trap_neg_shift", rt_trap_neg_shift as *const u8);
         builder.symbol("solix_rt_trap_type_mismatch", rt_trap_type_mismatch as *const u8);
         builder.symbol("solix_rt_box_i64", rt_box_i64 as *const u8);
+        builder.symbol("solix_rt_get_tuple", rt_get_tuple as *const u8);
+        builder.symbol("solix_rt_tuple_instanceof", rt_tuple_instanceof as *const u8);
+        builder.symbol("solix_rt_instanceof", rt_instanceof as *const u8);
+        builder.symbol("solix_rt_unpack_captures", rt_unpack_captures as *const u8);
+        builder.symbol("solix_rt_get_field_slow", rt_get_field_slow as *const u8);
+        builder.symbol("solix_rt_set_field_slow", rt_set_field_slow as *const u8);
+        builder.symbol("solix_rt_exit", rt_exit as *const u8);
+        builder.symbol(
+            "solix_rt_match_jit_exception_handler",
+            rt_match_jit_exception_handler as *const u8,
+        );
         builder.symbol("solix_rt_safepoint_poll", rt_safepoint_poll as *const u8);
 
         let mut module = JITModule::new(builder);
@@ -639,6 +658,42 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             None,
         )?,
         rt_box_i64: declare("solix_rt_box_i64", &[types::I64], Some(types::I64))?,
+        rt_get_tuple: declare(
+            "solix_rt_get_tuple",
+            &[ptr_ty, types::I32, types::I32, types::I32],
+            Some(types::I64),
+        )?,
+        rt_tuple_instanceof: declare(
+            "solix_rt_tuple_instanceof",
+            &[ptr_ty, types::I32, types::I32, types::I8],
+            Some(types::I8),
+        )?,
+        rt_instanceof: declare(
+            "solix_rt_instanceof",
+            &[ptr_ty, types::I64, types::I32, types::I8, types::I32],
+            Some(types::I8),
+        )?,
+        rt_unpack_captures: declare(
+            "solix_rt_unpack_captures",
+            &[ptr_ty, ptr_ty, types::I32, types::I64],
+            Some(types::I8),
+        )?,
+        rt_get_field_slow: declare(
+            "solix_rt_get_field_slow",
+            &[ptr_ty, types::I32, types::I32, types::I8, types::I32],
+            Some(types::I64),
+        )?,
+        rt_set_field_slow: declare(
+            "solix_rt_set_field_slow",
+            &[ptr_ty, types::I32, types::I32, types::I8, types::I64, types::I32],
+            Some(types::I8),
+        )?,
+        rt_exit: declare("solix_rt_exit", &[ptr_ty, types::I32], None)?,
+        rt_match_jit_exception_handler: declare(
+            "solix_rt_match_jit_exception_handler",
+            &[ptr_ty, types::I32, types::I32, ptr_ty],
+            Some(types::I32),
+        )?,
         rt_safepoint_poll: declare(
             "solix_rt_safepoint_poll",
             &[ptr_ty, types::I8],
@@ -775,15 +830,11 @@ pub(crate) fn try_invoke_jit(
                     vm.jit_call_cache[idx].metadata_initialized = true;
                     return None;
                 }
-                if !compiled_fn.exception_handlers.is_empty() {
+                if compiled_fn.instructions.is_empty() {
                     vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
                     vm.jit_call_cache[idx].metadata_initialized = true;
                     if vm.jit_strict {
-                        let reason = format!(
-                            "function has {} exception handler(s)",
-                            compiled_fn.exception_handlers.len()
-                        );
-                        return Some(Err(jit_strict_trap(vm, func_id, &reason)));
+                        return Some(Err(jit_strict_trap(vm, func_id, "empty function body")));
                     }
                     return None;
                 }
@@ -1745,6 +1796,286 @@ unsafe extern "C" fn rt_box_i64(val: i64) -> u64 {
     } else {
         Value::I64(val).to_raw_u64()
     }
+}
+
+unsafe extern "C" fn rt_get_tuple(
+    ctx_ptr: *mut JitContext,
+    tuple_addr: u32,
+    elem_idx: u32,
+    expected_ty_code: u32,
+) -> u64 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let tuple_val = if tuple_addr == 0 {
+        Value::Null
+    } else {
+        Value::Ref(tuple_addr)
+    };
+    match vm.execute_get_tuple(tuple_val, elem_idx as usize) {
+        Ok(val) => {
+            if matches!(val, Value::Null) && expected_ty_code != RegType::Boxed.to_code() {
+                0
+            } else {
+                match value_to_jit_bits(val, RegType::from_code(expected_ty_code)) {
+                    Ok(bits) => bits,
+                    Err(trap) => {
+                        ctx.set_trap(trap);
+                        0
+                    }
+                }
+            }
+        }
+        Err(trap) => {
+            ctx.set_trap(trap);
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn rt_tuple_instanceof(
+    ctx_ptr: *mut JitContext,
+    tuple_addr: u32,
+    index_i32: i32,
+    flags: u8,
+) -> u8 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let tuple_val = if tuple_addr == 0 {
+        Value::Null
+    } else {
+        Value::Ref(tuple_addr)
+    };
+    match vm.execute_tuple_instanceof(tuple_val, Value::I32(index_i32), flags) {
+        Ok(matched) => u8::from(matched),
+        Err(trap) => {
+            ctx.set_trap(trap);
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn rt_instanceof(
+    ctx_ptr: *mut JitContext,
+    raw_val: u64,
+    val_ty_code: u32,
+    flags: u8,
+    target_vtable_id: u32,
+) -> u8 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let obj_val = jit_bits_to_value(raw_val, RegType::from_code(val_ty_code));
+    if flags == 13 {
+        let is_str = if let Value::Ref(addr) = obj_val
+            && addr > 0
+        {
+            vm.heap
+                .read_header(addr)
+                .is_ok_and(|header| header.tag == crate::memory::BlockTag::String)
+        } else {
+            false
+        };
+        return u8::from(is_str);
+    }
+    match vm.execute_instanceof(obj_val, target_vtable_id) {
+        Ok(matched) => u8::from(matched),
+        Err(trap) => {
+            ctx.set_trap(trap);
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn rt_unpack_captures(
+    ctx_ptr: *mut JitContext,
+    out_ptr: *mut u64,
+    cap_count: u32,
+    cap_types_mask: u64,
+) -> u8 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let Some(closure_addr) = vm
+        .call_frames
+        .last()
+        .and_then(|f| f.active_closure)
+        .map(std::num::NonZeroU32::get)
+    else {
+        ctx.set_trap(VmTrap::null_reference());
+        return 1;
+    };
+    for idx in 0..cap_count as usize {
+        let cell_addr = closure_addr + 8 + (idx * 16) as u32;
+        let tag_raw = vm.heap.read_u64(cell_addr).unwrap_or(0);
+        let payload_raw = vm.heap.read_u64(cell_addr + 8).unwrap_or(0);
+        let cap_val = Value::from_tagged_parts(tag_raw, payload_raw);
+        let reg_ty = RegType::from_code((cap_types_mask >> (idx * 3)) as u32);
+        let bits = match value_to_jit_bits(cap_val, reg_ty) {
+            Ok(bits) => bits,
+            Err(trap) => {
+                ctx.set_trap(trap);
+                return 1;
+            }
+        };
+        // SAFETY: `out_ptr` points to a stack buffer of at least `cap_count` `u64` slots.
+        unsafe { *out_ptr.add(idx) = bits };
+    }
+    0
+}
+
+unsafe extern "C" fn rt_get_field_slow(
+    ctx_ptr: *mut JitContext,
+    obj_addr: u32,
+    offset: u32,
+    raw_flags: u8,
+    expected_ty_code: u32,
+) -> u64 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    match vm.execute_get_field_slow(obj_addr, offset as usize, raw_flags) {
+        Ok(val) => {
+            if matches!(val, Value::Null) && expected_ty_code != RegType::Boxed.to_code() {
+                0
+            } else {
+                match value_to_jit_bits(val, RegType::from_code(expected_ty_code)) {
+                    Ok(bits) => bits,
+                    Err(trap) => {
+                        ctx.set_trap(trap);
+                        0
+                    }
+                }
+            }
+        }
+        Err(trap) => {
+            ctx.set_trap(trap);
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn rt_set_field_slow(
+    ctx_ptr: *mut JitContext,
+    obj_addr: u32,
+    offset: u32,
+    raw_flags: u8,
+    raw_val: u64,
+    val_ty_code: u32,
+) -> u8 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    let val = jit_bits_to_value(raw_val, RegType::from_code(val_ty_code));
+    match vm.execute_set_field_slow(obj_addr, offset as usize, raw_flags, val, None) {
+        Ok(should_collect) => {
+            if should_collect && let Err(trap) = vm.collect_cycles() {
+                ctx.set_trap(trap.into());
+                return 1;
+            }
+            ctx.refresh_heap(vm);
+            0
+        }
+        Err(trap) => {
+            ctx.set_trap(trap);
+            1
+        }
+    }
+}
+
+unsafe extern "C" fn rt_exit(ctx_ptr: *mut JitContext, code: i32) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    vm.exit_code = Some(code);
+    vm.halted = true;
+    if vm.heap.is_multithreaded() {
+        use std::sync::atomic::Ordering;
+        if vm
+            .thread_manager
+            .has_shared_exit_code
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            vm.thread_manager
+                .shared_exit_code
+                .store(code, Ordering::Release);
+        }
+        vm.thread_manager.request_shutdown_all(-1, -1);
+    }
+}
+
+unsafe extern "C" fn rt_match_jit_exception_handler(
+    ctx_ptr: *mut JitContext,
+    func_id: u32,
+    active_pc: u32,
+    out_exc_addr_ptr: *mut u32,
+) -> i32 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    if ctx.has_trap == 0 {
+        return -1;
+    }
+    let Some(trap) = ctx.pending_trap.take() else {
+        return -1;
+    };
+    if trap.is_thread_aborted() {
+        vm.pending_abort = true;
+        ctx.pending_trap = Some(trap);
+        return -1;
+    }
+    let mut is_uncatchable_abort = vm.pending_abort;
+    let exc_val = if let Some(pending_exc) = vm.pending_jit_exception.take() {
+        if !is_uncatchable_abort
+            && let Value::Ref(object_address) = pending_exc
+            && object_address > 0
+            && let Ok(object_vtable_id) = vm.heap.read_u32(object_address)
+            && let Some((abort_vtable_id, _)) = vm
+                .context
+                .resolve_vtable_info("solix::core::ThreadAbortError")
+                .or_else(|| vm.context.resolve_vtable_info("ThreadAbortError"))
+            && vm.is_instance_of(object_vtable_id, abort_vtable_id)
+        {
+            is_uncatchable_abort = true;
+            vm.pending_abort = true;
+        }
+        pending_exc
+    } else if let Some((class_name, message)) = vm.classify_catchable_trap(&trap)
+        && let Some((exc_vtable_id, exc_instance_size)) = vm.resolve_exception_class(class_name)
+    {
+        match vm.allocate_exception_object(exc_vtable_id, exc_instance_size, &message) {
+            Ok(addr) => Value::Ref(addr),
+            Err(alloc_trap) => {
+                ctx.pending_trap = Some(alloc_trap);
+                return -1;
+            }
+        }
+    } else {
+        ctx.pending_trap = Some(trap);
+        return -1;
+    };
+
+    if let Some(handler_idx) =
+        vm.find_matching_exception_handler(func_id, active_pc, exc_val, is_uncatchable_abort)
+    {
+        let exc_addr = match exc_val {
+            Value::Ref(addr) => addr,
+            _ => 0,
+        };
+        if !out_exc_addr_ptr.is_null() {
+            // SAFETY: `out_exc_addr_ptr` points to a valid 4-byte stack slot in JIT caller.
+            unsafe { *out_exc_addr_ptr = exc_addr };
+        }
+        ctx.has_trap = 0;
+        ctx.pending_trap = None;
+        ctx.refresh_heap(vm);
+        return handler_idx as i32;
+    }
+
+    if let Value::Ref(addr) = exc_val
+        && addr > 0
+    {
+        vm.pending_jit_exception = Some(Value::Ref(addr));
+    }
+    ctx.pending_trap = Some(trap);
+    -1
 }
 
 unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -> u64 {
@@ -3616,20 +3947,11 @@ mod tests {
         ];
         program.functions.push(ok_fn);
 
-        // Function 1: guest function with exception handler (unsupported until Phase 5).
-        let mut ex_fn = CompiledFunction::new("Main::with_try".to_string(), 1, 0, 2);
+        // Function 1: guest function with >16 closure captures (rejected by JIT).
+        let mut ex_fn = CompiledFunction::new("Main::unsupported".to_string(), 1, 0, 20);
         ex_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
-        ex_fn.exception_handlers.push(solix_common::bytecode::ExceptionHandlerEntry {
-            try_start_pc: 0,
-            try_end_pc: 1,
-            catch_type_symbol: None,
-            catch_reg: 1,
-            handler_pc: 1,
-            finally_pc: None,
-            try_ref_regs: Vec::new(),
-        });
         ex_fn.instructions = vec![
-            Instruction::format_b(OpCode::LoadI32, 0, 0, 1),
+            Instruction::format_call(OpCode::PackClosure, 0, 0, 0, 17),
             Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
         ];
         program.functions.push(ex_fn);
@@ -3663,7 +3985,7 @@ mod tests {
         };
         let msg = err.into_runtime_error().to_string();
         assert!(
-            msg.contains("JIT strict mode failure") && msg.contains("Main::with_try"),
+            msg.contains("JIT strict mode failure") && msg.contains("Main::unsupported"),
             "unexpected strict error message: {msg}"
         );
 
@@ -3849,6 +4171,56 @@ mod tests {
             panic!("strict mode execution must succeed: {}", err.into_runtime_error());
         }
         assert_eq!(vm.last_return_value, Value::I32(107));
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_phase5_try_catch_and_switch_strict() {
+        let mut program = BinaryProgram::new();
+        program.classes.push(solix_common::bytecode::CompiledClass::new(
+            "Exception", 0, None, 16,
+        ));
+
+        // Function 0: allocates Exception, throws inside try [1..3), catches in r1 at pc 3,
+        // dec_refs r1, switches to pc 6, returns 77.
+        let mut fn_try = CompiledFunction::new("Main::try_catch".to_string(), 0, 0, 3);
+        fn_try.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        fn_try.reference_registers = vec![0, 1];
+        fn_try
+            .exception_handlers
+            .push(solix_common::bytecode::ExceptionHandlerEntry {
+                try_start_pc: 0,
+                try_end_pc: 3,
+                catch_type_symbol: None,
+                catch_reg: 1,
+                handler_pc: 3,
+                finally_pc: None,
+                try_ref_regs: Vec::new(),
+            });
+        fn_try.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16), // pc 0
+            Instruction::format_a(OpCode::Throw, 0, 0, 0, 0),        // pc 1 (moves r0)
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),     // pc 2 (unreachable)
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),   // pc 3 (handler_pc)
+            Instruction::format_b(OpCode::Switch, 0, 0, 2),      // pc 4 -> pc 6
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 1),     // pc 5 (skipped)
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 77),    // pc 6
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0), // pc 7
+        ];
+        program.functions.push(fn_try);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+        }
+        assert_eq!(vm.last_return_value, Value::I32(77));
         vm.verify_clean_memory().expect("clean memory");
     }
 }

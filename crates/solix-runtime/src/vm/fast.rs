@@ -15,6 +15,11 @@ use solix_common::bytecode::{ConstantPoolValue, Instruction, OpCode};
 pub(crate) struct VmTrap(Box<RuntimeError>);
 
 impl VmTrap {
+    #[inline(always)]
+    pub(crate) fn is_thread_aborted(&self) -> bool {
+        matches!(&*self.0, RuntimeError::ThreadAborted { .. })
+    }
+
     #[cold]
     #[inline(never)]
     pub(crate) fn from_error(error: RuntimeError) -> Self {
@@ -2568,7 +2573,7 @@ impl VirtualMachine {
 
     #[cold]
     #[inline(never)]
-    fn execute_get_field_slow(
+    pub(crate) fn execute_get_field_slow(
         &mut self,
         obj_addr: u32,
         offset: usize,
@@ -2651,7 +2656,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_set_field_slow(
+    pub(crate) fn execute_set_field_slow(
         &mut self,
         obj_addr: u32,
         offset: usize,
@@ -3198,7 +3203,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_get_tuple(&self, tuple_val: Value, slot_idx: usize) -> Result<Value, VmTrap> {
+    pub(crate) fn execute_get_tuple(&self, tuple_val: Value, slot_idx: usize) -> Result<Value, VmTrap> {
         let tuple_addr = tuple_val.as_ref().map_err(VmTrap::from_error)?;
         if tuple_addr == 0 {
             return Err(VmTrap::null_reference());
@@ -3220,7 +3225,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_tuple_instanceof(
+    pub(crate) fn execute_tuple_instanceof(
         &self,
         tuple_val: Value,
         index_val: Value,
@@ -3337,7 +3342,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_instanceof(&self, obj_val: Value, target_vtable_id: u32) -> Result<bool, VmTrap> {
+    pub(crate) fn execute_instanceof(&self, obj_val: Value, target_vtable_id: u32) -> Result<bool, VmTrap> {
         let obj_addr = match obj_val.as_ref() {
             Ok(addr) if addr > 0 => addr,
             _ => return Ok(false),
@@ -3576,27 +3581,19 @@ impl VirtualMachine {
         false
     }
 
-    #[cold]
-    #[inline(never)]
-    fn try_catch_trap(
-        &mut self,
-        trap: VmTrap,
-        pc: usize,
-        target_depth: usize,
-    ) -> Result<(), VmTrap> {
-        if let Some(frame) = self.call_frames.last_mut() {
-            frame.pc = pc as u32;
-        }
-        let (class_name, message) = match &*trap.0 {
-            RuntimeError::DivideByZero => ("ArithmeticException", "division by zero".to_string()),
-            RuntimeError::IndexOutOfBounds { index, length } => (
+    pub(crate) fn classify_catchable_trap(&self, trap: &VmTrap) -> Option<(&'static str, String)> {
+        match &*trap.0 {
+            RuntimeError::DivideByZero => {
+                Some(("ArithmeticException", "division by zero".to_string()))
+            }
+            RuntimeError::IndexOutOfBounds { index, length } => Some((
                 "IndexOutOfBoundsException",
                 format!("index {index} out of bounds for length {length}"),
-            ),
-            RuntimeError::NullReferenceAccess => (
+            )),
+            RuntimeError::NullReferenceAccess => Some((
                 "NullPointerException",
                 "null reference dereference".to_string(),
-            ),
+            )),
             RuntimeError::InvalidCast { from, to }
                 if !matches!(
                     to.as_str(),
@@ -3615,38 +3612,39 @@ impl VirtualMachine {
                         | "string"
                 ) && !to.starts_with("type tag #") =>
             {
-                (
+                Some((
                     "InvalidCastException",
                     format!("cannot cast instance of '{from}' to '{to}'"),
-                )
+                ))
             }
             RuntimeError::ArrayStoreMismatch {
                 assigned_class,
                 array_element_class,
-            } => (
+            } => Some((
                 "ArrayStoreException",
                 format!(
                     "array store mismatch: class {assigned_class} incompatible with element class {array_element_class}"
                 ),
-            ),
+            )),
             RuntimeError::ThreadInterrupted { reason, .. } => {
-                ("ThreadInterruptedException", reason.clone())
+                Some(("ThreadInterruptedException", reason.clone()))
             }
             RuntimeError::ThreadStateError { reason }
             | RuntimeError::ThreadDeadlock { reason }
             | RuntimeError::ThreadSpawnFailed { reason } => {
-                ("ThreadStateException", reason.clone())
+                Some(("ThreadStateException", reason.clone()))
             }
-            RuntimeError::LockPoisoned { reason } => ("LockPoisonedException", reason.clone()),
-            RuntimeError::LockStateError { reason } => ("LockStateException", reason.clone()),
-            RuntimeError::ThreadAborted { .. } => {
-                self.pending_abort = true;
-                self.unwind_all_frames_for_abort(target_depth);
-                return Err(trap);
+            RuntimeError::LockPoisoned { reason } => {
+                Some(("LockPoisonedException", reason.clone()))
             }
-            _ => return Err(trap),
-        };
+            RuntimeError::LockStateError { reason } => {
+                Some(("LockStateException", reason.clone()))
+            }
+            _ => None,
+        }
+    }
 
+    pub(crate) fn resolve_exception_class(&self, class_name: &str) -> Option<(u32, usize)> {
         let find_class = |name: &str| {
             self.context
                 .all_classes
@@ -3658,19 +3656,17 @@ impl VirtualMachine {
                 })
                 .map(|cls| (cls.vtable_id, cls.instance_size))
         };
-        let Some((exc_vtable_id, exc_instance_size)) = find_class(class_name)
+        find_class(class_name)
             .or_else(|| find_class("RuntimeException"))
             .or_else(|| find_class("Exception"))
-        else {
-            self.unwind_all_frames_for_abort(target_depth);
-            return Err(trap);
-        };
+    }
 
-        if !self.has_matching_exception_handler(exc_vtable_id, target_depth) {
-            self.unwind_all_frames_for_abort(target_depth);
-            return Err(trap);
-        }
-
+    pub(crate) fn allocate_exception_object(
+        &mut self,
+        exc_vtable_id: u32,
+        exc_instance_size: usize,
+        message: &str,
+    ) -> Result<u32, VmTrap> {
         let exc_addr = alloc_object_trap(
             &mut self.heap,
             exc_instance_size,
@@ -3693,6 +3689,146 @@ impl VirtualMachine {
                 .heap
                 .write_u64(exc_addr + 8, Value::Ref(str_addr).to_raw_u64());
         }
+        Ok(exc_addr)
+    }
+
+    pub(crate) fn find_matching_exception_handler(
+        &self,
+        func_id: u32,
+        cur_pc: u32,
+        exc_val: Value,
+        is_uncatchable_abort: bool,
+    ) -> Option<usize> {
+        if is_uncatchable_abort {
+            return None;
+        }
+        let func = self.context.get_function(func_id)?;
+        let mut matched_idx: Option<usize> = None;
+        let mut matched_span_len: u32 = u32::MAX;
+        let mut matched_is_typed = false;
+
+        for (idx, handler) in func.exception_handlers.iter().enumerate() {
+            if cur_pc < handler.try_start_pc || cur_pc >= handler.try_end_pc {
+                continue;
+            }
+            let span_len = handler.try_end_pc.saturating_sub(handler.try_start_pc);
+            let (is_match, is_typed) = match &handler.catch_type_symbol {
+                None => (true, false),
+                Some(type_symbol) => {
+                    let typed_match = if let Value::Ref(object_address) = exc_val
+                        && object_address > 0
+                    {
+                        let object_header = self.heap.read_header(object_address).ok();
+                        if let Some(header) = object_header
+                            && header.tag == BlockTag::String
+                        {
+                            if let Ok(string_content) = self.heap.read_string(object_address) {
+                                const NATIVE_EXCEPTION_PREFIXES: &[(&str, &str)] = &[
+                                    ("AssertionError:", "AssertionError"),
+                                    ("JsonException:", "JsonException"),
+                                    ("NetworkException:", "NetworkException"),
+                                    ("CompressionException:", "CompressionException"),
+                                    ("IOException:", "IOException"),
+                                    ("FormatException:", "FormatException"),
+                                ];
+                                if let Some((_, exc_name)) = NATIVE_EXCEPTION_PREFIXES
+                                    .iter()
+                                    .find(|(prefix, _)| string_content.starts_with(prefix))
+                                {
+                                    type_symbol == *exc_name
+                                        || type_symbol == "Exception"
+                                        || type_symbol == "RuntimeException"
+                                        || type_symbol.ends_with(&format!(".{exc_name}"))
+                                        || type_symbol.ends_with(&format!("::{exc_name}"))
+                                        || type_symbol.ends_with(".Exception")
+                                        || type_symbol.ends_with("::Exception")
+                                        || type_symbol.ends_with(".RuntimeException")
+                                        || type_symbol.ends_with("::RuntimeException")
+                                } else {
+                                    type_symbol == "String"
+                                        || type_symbol == "string"
+                                        || type_symbol.ends_with(".String")
+                                        || type_symbol.ends_with("::String")
+                                }
+                            } else {
+                                false
+                            }
+                        } else if let Ok(object_vtable_id) = self.heap.read_u32(object_address) {
+                            if let Some((target_vtable_id, _)) =
+                                self.context.resolve_vtable_info(type_symbol)
+                            {
+                                self.is_instance_of(object_vtable_id, target_vtable_id)
+                            } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
+                                .is_none()
+                                && let Some(target_class) =
+                                    self.context.all_classes.iter().find(|candidate| {
+                                        candidate.symbol == *type_symbol
+                                            || candidate.symbol.ends_with(&format!(".{type_symbol}"))
+                                            || candidate
+                                                .symbol
+                                                .ends_with(&format!("::{type_symbol}"))
+                                    })
+                            {
+                                self.is_instance_of(object_vtable_id, target_class.vtable_id)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    (typed_match, true)
+                }
+            };
+            if is_match {
+                let is_better = matched_idx.is_none()
+                    || span_len < matched_span_len
+                    || (span_len == matched_span_len && is_typed && !matched_is_typed);
+                if is_better {
+                    matched_idx = Some(idx);
+                    matched_span_len = span_len;
+                    matched_is_typed = is_typed;
+                }
+            }
+        }
+        matched_idx
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_catch_trap(
+        &mut self,
+        trap: VmTrap,
+        pc: usize,
+        target_depth: usize,
+    ) -> Result<(), VmTrap> {
+        if let Some(frame) = self.call_frames.last_mut() {
+            frame.pc = pc as u32;
+        }
+        if matches!(&*trap.0, RuntimeError::ThreadAborted { .. }) {
+            self.pending_abort = true;
+            self.unwind_all_frames_for_abort(target_depth);
+            return Err(trap);
+        }
+        let Some((class_name, message)) = self.classify_catchable_trap(&trap) else {
+            return Err(trap);
+        };
+
+        let Some((exc_vtable_id, exc_instance_size)) = self.resolve_exception_class(class_name)
+        else {
+            self.unwind_all_frames_for_abort(target_depth);
+            return Err(trap);
+        };
+
+        if !self.has_matching_exception_handler(exc_vtable_id, target_depth) {
+            self.unwind_all_frames_for_abort(target_depth);
+            return Err(trap);
+        }
+
+        let exc_addr =
+            self.allocate_exception_object(exc_vtable_id, exc_instance_size, &message)?;
         self.execute_throw_with_ownership(Value::Ref(exc_addr), None, target_depth, true)
     }
 

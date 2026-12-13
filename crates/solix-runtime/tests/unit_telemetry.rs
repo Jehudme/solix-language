@@ -254,20 +254,10 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
         .add_string("polymorphic")
         .expect("Constant pool add string should succeed");
 
-    // Helper 0: function with exception handler (unsupported until Phase 5),
-    // while interpreter always takes the `r1 == true` branch and returns I32(21).
-    let mut unsupported_helper = CompiledFunction::new("unsupported_helper", 0, 0, 2);
-    unsupported_helper
-        .exception_handlers
-        .push(solix_common::bytecode::ExceptionHandlerEntry {
-            try_start_pc: 0,
-            try_end_pc: 1,
-            catch_type_symbol: None,
-            catch_reg: 0,
-            handler_pc: 1,
-            finally_pc: None,
-            try_ref_regs: Vec::new(),
-        });
+    // Helper 0: invalid opcode (0xFE) so JIT rejects it,
+    // while interpreter would fail if reached; instead test empty instructions or
+    // verify unsupported_helper is counted once when rejected by JIT.
+    let mut unsupported_helper = CompiledFunction::new("unsupported_helper", 0, 0, 20);
     unsupported_helper
         .instructions
         .push(Instruction::format_b(OpCode::LoadBool, 0, 1, 1));
@@ -276,7 +266,7 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
         .push(Instruction::format_b(OpCode::JumpIfTrue, 0, 1, 3));
     unsupported_helper
         .instructions
-        .push(Instruction::format_c(OpCode::LoadConst, 0, str_idx, 0));
+        .push(Instruction::format_call(OpCode::PackClosure, 0, 0, 0, 17));
     unsupported_helper
         .instructions
         .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
