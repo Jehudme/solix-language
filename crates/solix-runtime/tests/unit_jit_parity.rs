@@ -954,3 +954,73 @@ fn jit_set_field_ref_preserves_interpreter_caller_pc() {
     assert_eq!(off_val, Value::I32(15));
     assert_eq!(eager_val, off_val);
 }
+
+#[test]
+fn jit_dec_ref_clears_dead_ref_before_unwind() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+
+    let mut program = BinaryProgram::new();
+    program
+        .classes
+        .push(CompiledClass::new("TestErr", 1, None, 8));
+
+    let mut throw_after_dec = CompiledFunction::new("throw_after_dec", 0, 0, 2);
+    throw_after_dec.reference_registers.push(0);
+    throw_after_dec.reference_registers.push(1);
+    throw_after_dec
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 1, 1, 8));
+    throw_after_dec
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16));
+    throw_after_dec
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+    throw_after_dec
+        .instructions
+        .push(Instruction::format_a(OpCode::Throw, 0, 1, 0, 0));
+    throw_after_dec
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+    let mut main_fn = CompiledFunction::new("main", 0, 0, 3);
+    main_fn.reference_registers.push(2);
+    main_fn
+        .exception_handlers
+        .push(solix_common::bytecode::ExceptionHandlerEntry {
+            try_start_pc: 0,
+            try_end_pc: 2,
+            catch_type_symbol: Some("TestErr".to_string()),
+            catch_reg: 2,
+            handler_pc: 3,
+            finally_pc: None,
+            try_ref_regs: vec![],
+        });
+    main_fn
+        .instructions
+        .push(Instruction::format_call(OpCode::CallDirect, 0, 1, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 1));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 2, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 0, 99));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+
+    program.functions.push(main_fn);
+    program.functions.push(throw_after_dec);
+    program.entry_point_id = Some(0);
+
+    let (off_val, _) = run_with_jit_mode_telemetry(program.clone(), JitMode::Off).expect("Off");
+    let (eager_val, _) = run_with_jit_mode_telemetry(program, JitMode::Eager).expect("Eager");
+    assert_eq!(off_val, Value::I32(99));
+    assert_eq!(eager_val, off_val);
+}

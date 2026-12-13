@@ -4886,6 +4886,9 @@ fn translate_function(
                 builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(done_blk);
+                if !is_reg_used_after(&compiled_fn.instructions, pc, inst.dst()) {
+                    vars.clear_ref_if_present(&mut builder, inst.dst());
+                }
                 opt_state.invalidate_heap();
             }
             OpCode::CallDirect | OpCode::TailCallDirect => {
