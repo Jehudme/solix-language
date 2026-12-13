@@ -1293,6 +1293,9 @@ impl<'ctx> Emitter<'ctx> {
                 statements,
                 result,
             } => {
+                // Allocate the destination register in the enclosing scope BEFORE `enter_scope()`
+                // so `exit_scope()` cannot free/recycle the returned register while it is still live.
+                let out_reg = self.resolve_dst(target_reg)?;
                 self.allocator.enter_scope();
                 let mut inner_loop_stack = Vec::new();
                 for stmt in statements {
@@ -1325,27 +1328,20 @@ impl<'ctx> Emitter<'ctx> {
                         );
                     }
                     self.emit_block_exit_arc_cleanup_except(Some(val_reg));
-                    if let Some(target) = target_reg {
-                        if target != val_reg {
-                            self.emit_instruction(
-                                Instruction::format_a(OpCode::Mov, 0, target, val_reg, 0),
-                                Some(*span),
-                            );
-                            target
-                        } else {
-                            val_reg
-                        }
-                    } else {
-                        val_reg
+                    if out_reg != val_reg {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, out_reg, val_reg, 0),
+                            Some(*span),
+                        );
                     }
+                    out_reg
                 } else {
                     self.emit_block_exit_arc_cleanup();
-                    let val_reg = self.resolve_dst(target_reg)?;
                     self.emit_instruction(
-                        Instruction::format_a(OpCode::LoadNull, 0, val_reg, 0, 0),
+                        Instruction::format_a(OpCode::LoadNull, 0, out_reg, 0, 0),
                         Some(*span),
                     );
-                    val_reg
+                    out_reg
                 };
                 self.allocator.exit_scope();
                 Ok(dst)
