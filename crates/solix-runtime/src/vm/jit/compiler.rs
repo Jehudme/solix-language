@@ -1927,32 +1927,11 @@ fn infer_signature_and_types(
                                         pc,
                                         inst.call_dst(),
                                     )
-                                })
-                                .or_else(|| {
-                                    if compiled_fn
-                                        .instructions
-                                        .get(pc + 1)
-                                        .and_then(|next| OpCode::from_raw_u8(next.raw_opcode()))
-                                        == Some(OpCode::ReturnValue)
-                                    {
-                                        reg_type_from_declared_type(&compiled_fn.return_type)
-                                    } else {
-                                        None
-                                    }
                                 });
                             if let Some(ty) = dst_ty {
                                 inst_types[pc].dst_ty = Some(ty);
                                 if return_type.is_none() {
                                     return_type = Some(ty);
-                                }
-                                if !mark_write(
-                                    inst.call_dst(),
-                                    ty,
-                                    &mut used_masks,
-                                    &mut current_ty,
-                                    &mut written_param,
-                                ) {
-                                    return None;
                                 }
                             }
                         } else if call_dst < num_regs {
