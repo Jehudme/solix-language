@@ -4166,7 +4166,7 @@ fn translate_function(
 
                         builder.switch_to_block(bounds_ok_blk);
                         let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
-                        let not_f32 = builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 8);
+                        let not_f32 = builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
                         let is_4b_int = builder.ins().band(is_4b, not_f32);
                         let check_1b_blk = builder.create_block();
                         builder
@@ -4310,7 +4310,7 @@ fn translate_function(
                             builder.switch_to_block(bounds_ok_blk);
                             let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
                             let not_f32 =
-                                builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 8);
+                                builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
                             let is_4b_int = builder.ins().band(is_4b, not_f32);
                             let check_1b_blk = builder.create_block();
                             builder

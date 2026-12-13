@@ -4565,7 +4565,7 @@ impl VirtualMachine {
             (2, _) => Ok(Value::I32(i32::from(
                 self.heap.read_u16(elem_addr).map_err(VmTrap::from_error)? as i16,
             ))),
-            (4, 8) => Ok(Value::F64(f64::from(f32::from_bits(
+            (4, 9) => Ok(Value::F64(f64::from(f32::from_bits(
                 self.heap.read_u32(elem_addr).map_err(VmTrap::from_error)?,
             )))),
             (4, _) => Ok(Value::I32(
@@ -4777,7 +4777,7 @@ impl VirtualMachine {
                 .heap
                 .write_u16(elem_addr, read_i32_fast(&val)? as u16)
                 .map_err(VmTrap::from_error),
-            (4, 8) => self
+            (4, 9) => self
                 .heap
                 .write_u32(elem_addr, (read_f64_fast(&val)? as f32).to_bits())
                 .map_err(VmTrap::from_error),
