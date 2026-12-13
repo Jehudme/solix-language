@@ -94,6 +94,38 @@ impl SharedHeapBuffer {
         }
     }
 
+    /// Clears all freed bits for 8-byte-aligned addresses in `[start, start + len)` when a
+    /// coalesced free-list slab is reclaimed as a fresh TLAB bump region.
+    pub fn clear_freed_range(&self, start: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let end = start.saturating_add(len).min(self.length);
+        if start >= end {
+            return;
+        }
+        let first_bit = start >> 3;
+        let last_bit = end.saturating_add(7) >> 3;
+        let first_word = first_bit >> 6;
+        let last_word = last_bit.saturating_sub(1) >> 6;
+        for word_idx in first_word..=last_word {
+            let Some(word) = self.storage.freed_bits.get(word_idx) else {
+                break;
+            };
+            let word_bit_start = word_idx << 6;
+            let lo = first_bit.saturating_sub(word_bit_start).min(64);
+            let hi = last_bit.saturating_sub(word_bit_start).min(64);
+            let mask = if hi >= 64 {
+                u64::MAX << lo
+            } else {
+                ((1u64 << hi) - 1) & (u64::MAX << lo)
+            };
+            if mask != 0 {
+                word.fetch_and(!mask, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Returns `true` if `payload_addr` was freed and has not been reallocated at that address.
     #[inline(always)]
     #[must_use]

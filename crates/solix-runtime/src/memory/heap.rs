@@ -309,6 +309,9 @@ impl VirtualHeap {
                 self.buffer
                     .fill_at(abs_start, slab, 0)
                     .expect("reused TLAB slab must fit in the fixed heap buffer");
+                // Clear stale freed_bits across the reused slab so cycle collection does not skip
+                // new objects bump-allocated by JIT at offsets that previously held freed blocks.
+                self.buffer.clear_freed_range(abs_start, slab);
             }
         }
         (self.bump_cursor, self.tlab_limit)
@@ -1354,5 +1357,32 @@ mod tests {
         main_heap
             .verify_clean_memory()
             .expect("parallel TLAB allocations must coalesce cleanly");
+    }
+
+    #[test]
+    fn test_reused_jit_tlab_slab_clears_freed_bits_for_cycle_collection() {
+        let mut heap = VirtualHeap::new(0, 256 * 1024);
+        heap.enable_multithreading();
+        // Allocate and free many 64-byte blocks so free_list holds a >= 32KB coalesced slab
+        // with freed_bits set across its offsets.
+        let mut addrs = Vec::new();
+        for _ in 0..600 {
+            addrs.push(heap.allocate(64, BlockTag::Object).expect("alloc"));
+        }
+        for addr in addrs {
+            heap.deallocate(addr).expect("free");
+        }
+        heap.flush_thread_local_state();
+
+        let (start, limit) = heap.ensure_tlab_for_jit();
+        assert!(limit > start, "TLAB must be refilled from free_list");
+
+        // Every 8-byte-aligned payload slot inside the new TLAB must have its freed bit cleared.
+        for offset in (start..limit).step_by(8) {
+            assert!(
+                !heap.buffer.is_freed(offset as u32),
+                "stale freed bit at reused TLAB offset {offset}"
+            );
+        }
     }
 }
