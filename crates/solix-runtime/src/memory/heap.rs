@@ -114,6 +114,8 @@ pub struct VirtualHeap {
     high_water_zeroed: usize,
     /// Thread-local O(1) intrusive quick-lists for size classes 8B..256B in 8-byte increments.
     pub quick_lists: [u32; 32],
+    /// Number of blocks currently cached in each `quick_lists` bin (capped at `MAX_QUICK_LIST_PER_BIN`).
+    quick_list_counts: [u16; 32],
     /// Local delta counters flushed to `shared_meta` on TLAB refill, telemetry, or drop.
     local_alloc_count: u64,
     local_dealloc_count: u64,
@@ -155,6 +157,7 @@ impl VirtualHeap {
             tlab_epoch: 0,
             high_water_zeroed: total_size,
             quick_lists: [0u32; 32],
+            quick_list_counts: [0u16; 32],
             local_alloc_count: 0,
             local_dealloc_count: 0,
             local_live_delta: 0,
@@ -179,6 +182,7 @@ impl VirtualHeap {
             tlab_epoch: 0,
             high_water_zeroed: self.high_water_zeroed,
             quick_lists: [0u32; 32],
+            quick_list_counts: [0u16; 32],
             local_alloc_count: 0,
             local_dealloc_count: 0,
             local_live_delta: 0,
@@ -436,6 +440,7 @@ impl VirtualHeap {
             self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
             self.high_water_zeroed = total_size;
             self.quick_lists = [0u32; 32];
+            self.quick_list_counts = [0u16; 32];
             self.local_alloc_count = 0;
             self.local_dealloc_count = 0;
             self.local_live_delta = 0;
@@ -500,6 +505,8 @@ impl VirtualHeap {
                 // O(1) Quick-list pop
                 let next_cached = self.read_u32(cached_payload)?;
                 self.quick_lists[class_index] = next_cached;
+                self.quick_list_counts[class_index] =
+                    self.quick_list_counts[class_index].saturating_sub(1);
                 self.buffer.clear_freed(cached_payload);
 
                 let block_abs_addr = cached_payload as usize - HEADER_SIZE;
@@ -741,11 +748,8 @@ impl VirtualHeap {
         self.local_bytes_delta -= total_block_size as isize;
 
         if total_block_size <= 256 {
-            // O(1) Quick-list push
             let class_index = (total_block_size / 8) - 1;
-            let current_head = self.quick_lists[class_index];
-            self.write_u32(payload_addr, current_head)?;
-            self.quick_lists[class_index] = payload_addr;
+            self.push_quick_list(class_index, payload_addr)?;
         } else {
             let shared = Arc::clone(&self.shared_meta);
             let mut meta = shared
@@ -802,9 +806,7 @@ impl VirtualHeap {
 
         if total_block_size <= 256 {
             let class_index = (total_block_size / 8) - 1;
-            let current_head = self.quick_lists[class_index];
-            self.write_u32(payload_addr, current_head)?;
-            self.quick_lists[class_index] = payload_addr;
+            self.push_quick_list(class_index, payload_addr)?;
         } else {
             let mut meta = self.lock_meta();
             meta.free_list.deallocate(block_offset, total_block_size);
@@ -866,11 +868,8 @@ impl VirtualHeap {
         self.local_bytes_delta -= total_block_size as isize;
 
         if total_block_size <= 256 {
-            // O(1) Quick-list push
             let class_index = (total_block_size / 8) - 1;
-            let current_head = self.quick_lists[class_index];
-            self.write_u32(payload_addr, current_head)?;
-            self.quick_lists[class_index] = payload_addr;
+            self.push_quick_list(class_index, payload_addr)?;
         } else {
             let shared = Arc::clone(&self.shared_meta);
             let mut meta = shared
@@ -880,6 +879,56 @@ impl VirtualHeap {
             self.flush_local_deltas_into(&mut meta);
         }
 
+        Ok(())
+    }
+
+    /// Pushes `payload_addr` onto thread-local quick-list bin `class_index`, flushing half of
+    /// the bin back to `meta.free_list` if it exceeds `MAX_QUICK_LIST_PER_BIN` so consumer-only
+    /// threads cannot hoard freed blocks and starve producers into `OutOfMemory`.
+    fn push_quick_list(
+        &mut self,
+        class_index: usize,
+        payload_addr: u32,
+    ) -> Result<(), RuntimeError> {
+        const MAX_QUICK_LIST_PER_BIN: u16 = 64;
+        const FLUSH_BATCH: u16 = MAX_QUICK_LIST_PER_BIN / 2;
+
+        let current_head = self.quick_lists[class_index];
+        self.write_u32(payload_addr, current_head)?;
+        self.quick_lists[class_index] = payload_addr;
+        self.quick_list_counts[class_index] = self.quick_list_counts[class_index].saturating_add(1);
+
+        if self.quick_list_counts[class_index] > MAX_QUICK_LIST_PER_BIN {
+            let block_size = (class_index + 1) * 8;
+            let mut drained = [0u32; FLUSH_BATCH as usize];
+            let mut drained_len = 0usize;
+            for slot in &mut drained {
+                let head = self.quick_lists[class_index];
+                if head == 0 {
+                    break;
+                }
+                let next = self.read_u32(head).unwrap_or(0);
+                self.quick_lists[class_index] = next;
+                self.quick_list_counts[class_index] =
+                    self.quick_list_counts[class_index].saturating_sub(1);
+                *slot = head;
+                drained_len += 1;
+            }
+            if drained_len > 0 {
+                let shared = Arc::clone(&self.shared_meta);
+                let mut meta = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for &freed_payload in &drained[..drained_len] {
+                    let block_abs_addr = freed_payload as usize - HEADER_SIZE;
+                    if block_abs_addr >= self.static_size {
+                        let block_offset = block_abs_addr - self.static_size;
+                        meta.free_list.deallocate(block_offset, block_size);
+                    }
+                }
+                self.flush_local_deltas_into(&mut meta);
+            }
+        }
         Ok(())
     }
 
@@ -896,6 +945,7 @@ impl VirtualHeap {
         for class_index in 0..32 {
             let mut current_payload = self.quick_lists[class_index];
             self.quick_lists[class_index] = 0;
+            self.quick_list_counts[class_index] = 0;
             let block_size = (class_index + 1) * 8;
 
             while current_payload != 0 {
@@ -1384,5 +1434,36 @@ mod tests {
                 "stale freed bit at reused TLAB offset {offset}"
             );
         }
+    }
+
+    #[test]
+    fn test_producer_consumer_quick_list_cap_prevents_oom() {
+        // Small 2MB heap: producer allocates 50,000 x 64-byte objects and sends them to a
+        // consumer-only thread that frees them without allocating. Without the quick-list cap,
+        // the consumer would hoard all freed blocks and starve the producer into OutOfMemory.
+        let mut main_heap = VirtualHeap::new(0, 2 * 1024 * 1024);
+        main_heap.enable_multithreading();
+        let mut consumer_heap = main_heap.clone_for_thread();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<u32>(256);
+
+        let consumer = std::thread::spawn(move || {
+            while let Ok(addr) = rx.recv() {
+                consumer_heap.deallocate(addr).expect("consumer deallocate");
+            }
+            consumer_heap.flush_thread_local_state();
+        });
+
+        for _ in 0..50_000 {
+            let addr = main_heap
+                .allocate(64, BlockTag::Object)
+                .expect("producer must not hit OutOfMemory");
+            tx.send(addr).expect("send to consumer");
+        }
+        drop(tx);
+        consumer.join().expect("consumer join");
+        main_heap.flush_thread_local_state();
+        main_heap
+            .verify_clean_memory()
+            .expect("producer-consumer heap must coalesce cleanly");
     }
 }

@@ -337,6 +337,7 @@ Stop-the-world (STW) cycle collection coordinates with running, blocked, and det
 
 - **Dekker-safe blocked transitions:** Blocking transitions (`Thread::join`, `Thread::join_timeout`, `Thread::sleep`, and `Mutex`/`ConditionVariable` waits) enter `Waiting` or `Sleeping` via `VmThreadHandle::enter_blocked_state` and return to `Running` via `VmThreadHandle::resume_from_blocked` using `SeqCst` atomic ordering on `state` and `safepoint_flags` (matching `SeqCst` in `begin_stw_pause`), ensuring no waking thread can bypass an active `BIT_STW_PAUSE` without parking.
 - **Detached running threads:** Dropping a detached `Thread` handle (`Thread::native_destructor_cleanup`) while the worker is still executing sets `handle_dropped = true` and leaves the `VmThreadHandle` registered in `ThreadManager` until `VirtualMachine::finalize_worker_thread` observes termination and cleans up the entry.
+- **Bounded thread-local quick-lists:** Each per-thread `VirtualHeap::quick_lists` bin (8B..256B) is capped at `MAX_QUICK_LIST_PER_BIN = 64` entries; exceeding the cap flushes half the bin back to the shared `FreeListManager` so consumer-only threads cannot hoard freed blocks and starve producers into `OutOfMemory`.
 
 ---
 
