@@ -344,10 +344,10 @@ jobs:
       - plan
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout pre-release branch
+      - name: Checkout integration branch for release benchmark
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.prepare-release.outputs.release_branch }}
+          ref: dev
           fetch-depth: 0
           persist-credentials: false
 
