@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Allocation metadata record maintained for heap integrity and leak auditing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,8 +110,6 @@ pub struct VirtualHeap {
     tlab_limit: usize,
     /// Monotonic epoch incremented whenever this thread's TLAB slab changes.
     tlab_epoch: u64,
-    /// High-water byte address in `buffer` guaranteed zero-initialized.
-    high_water_zeroed: usize,
     /// Thread-local O(1) intrusive quick-lists for size classes 8B..256B in 8-byte increments.
     pub quick_lists: [u32; 32],
     /// Number of blocks currently cached in each `quick_lists` bin (capped at `MAX_QUICK_LIST_PER_BIN`).
@@ -124,6 +122,8 @@ pub struct VirtualHeap {
     local_peak_delta: isize,
     /// Shared allocator metadata across all threads sharing this heap.
     shared_meta: Arc<Mutex<SharedAllocatorState>>,
+    /// Lock-free count of active unsplit blocks + weak-tracker enablement (`0` => no `shared_meta` lock on free).
+    weak_or_unsplit_count: Arc<AtomicUsize>,
     /// Monotonic latch set to `true` before spawning the first worker OS thread.
     is_multithreaded: Arc<AtomicBool>,
 }
@@ -155,7 +155,6 @@ impl VirtualHeap {
             bump_cursor: 0,
             tlab_limit: initial_tlab,
             tlab_epoch: 0,
-            high_water_zeroed: total_size,
             quick_lists: [0u32; 32],
             quick_list_counts: [0u16; 32],
             local_alloc_count: 0,
@@ -164,6 +163,7 @@ impl VirtualHeap {
             local_bytes_delta: 0,
             local_peak_delta: 0,
             shared_meta: Arc::new(Mutex::new(shared_state)),
+            weak_or_unsplit_count: Arc::new(AtomicUsize::new(0)),
             is_multithreaded: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -180,7 +180,6 @@ impl VirtualHeap {
             bump_cursor: 0,
             tlab_limit: 0,
             tlab_epoch: 0,
-            high_water_zeroed: self.high_water_zeroed,
             quick_lists: [0u32; 32],
             quick_list_counts: [0u16; 32],
             local_alloc_count: 0,
@@ -189,6 +188,7 @@ impl VirtualHeap {
             local_bytes_delta: 0,
             local_peak_delta: 0,
             shared_meta: Arc::clone(&self.shared_meta),
+            weak_or_unsplit_count: Arc::clone(&self.weak_or_unsplit_count),
             is_multithreaded: Arc::clone(&self.is_multithreaded),
         }
     }
@@ -342,7 +342,10 @@ impl VirtualHeap {
         let target_is_live = !buffer.is_freed(target_addr)
             && Self::read_header_from_buffer(&buffer, static_size, target_addr)
                 .is_some_and(|header| header.tag != BlockTag::Raw && header.ref_count > 0);
-        meta.has_unsplit_or_weak = true;
+        if !meta.has_unsplit_or_weak {
+            meta.has_unsplit_or_weak = true;
+            self.weak_or_unsplit_count.fetch_add(1, Ordering::Release);
+        }
         let tracker = meta.weak_tracker.get_or_insert_with(|| {
             Box::new(WeakTracker {
                 next_generation: 1,
@@ -468,7 +471,6 @@ impl VirtualHeap {
             self.bump_cursor = 0;
             self.tlab_limit = initial_tlab;
             self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
-            self.high_water_zeroed = total_size;
             self.quick_lists = [0u32; 32];
             self.quick_list_counts = [0u16; 32];
             self.local_alloc_count = 0;
@@ -476,6 +478,7 @@ impl VirtualHeap {
             self.local_live_delta = 0;
             self.local_bytes_delta = 0;
             self.local_peak_delta = 0;
+            self.weak_or_unsplit_count.store(0, Ordering::Release);
             let mut meta = self.lock_meta();
             *meta = SharedAllocatorState::new(self.dynamic_capacity);
             meta.global_bump_cursor = initial_tlab;
@@ -566,15 +569,6 @@ impl VirtualHeap {
                     self.buffer.clear_freed(payload_addr);
                 }
 
-                let payload_end = block_abs_addr + required_block_size;
-                if (payload_addr as usize) < self.high_water_zeroed {
-                    self.buffer.fill_at(
-                        payload_addr as usize,
-                        payload_end - payload_addr as usize,
-                        0,
-                    )?;
-                }
-
                 (payload_addr, required_block_size)
             } else {
                 self.allocate_slow(required_block_size, payload_size, tag)?
@@ -620,14 +614,6 @@ impl VirtualHeap {
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             let header = BlockHeader::new(payload_size as u32, tag, 1);
             self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
-            let payload_end = block_abs_addr + required_block_size;
-            if (payload_addr as usize) < self.high_water_zeroed {
-                self.buffer.fill_at(
-                    payload_addr as usize,
-                    payload_end - payload_addr as usize,
-                    0,
-                )?;
-            }
             return Ok((payload_addr, required_block_size));
         }
 
@@ -640,15 +626,31 @@ impl VirtualHeap {
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             let header = BlockHeader::new(payload_size as u32, tag, 1);
             self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
-            let payload_end = block_abs_addr + required_block_size;
-            if (payload_addr as usize) < self.high_water_zeroed {
-                self.buffer.fill_at(
-                    payload_addr as usize,
-                    payload_end - payload_addr as usize,
-                    0,
-                )?;
-            }
             return Ok((payload_addr, required_block_size));
+        }
+
+        // Global bump cursor is exhausted: try carving a reusable TLAB slab from `meta.free_list`
+        // so thread-local bump allocation stays active without flushing quick_lists.
+        if required_block_size <= TLAB_SLAB_BYTES {
+            let carved_slab = meta
+                .free_list
+                .allocate_bounded(TLAB_SLAB_BYTES, 2)
+                .or_else(|| meta.free_list.allocate_bounded(required_block_size.max(8 * 1024), 2))
+                .or_else(|| meta.free_list.allocate_bounded(required_block_size, 2));
+            if let Some((slab_start, slab_size)) = carved_slab {
+                drop(meta);
+                self.buffer.fill_at(self.static_size + slab_start, slab_size, 0)?;
+                self.bump_cursor = slab_start + required_block_size;
+                self.tlab_limit = slab_start + slab_size;
+                self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
+
+                let block_abs_addr = self.static_size + slab_start;
+                let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
+                let header = BlockHeader::new(payload_size as u32, tag, 1);
+                self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
+                self.buffer.clear_freed(payload_addr);
+                return Ok((payload_addr, required_block_size));
+            }
         }
 
         drop(meta);
@@ -714,9 +716,13 @@ impl VirtualHeap {
         let payload_abs_addr = (block_abs_addr + HEADER_SIZE) as u32;
 
         if allocated_block_size != required_block_size {
-            meta.unsplit_block_sizes
-                .insert(payload_abs_addr, allocated_block_size);
-            meta.has_unsplit_or_weak = true;
+            if meta
+                .unsplit_block_sizes
+                .insert(payload_abs_addr, allocated_block_size)
+                .is_none()
+            {
+                self.weak_or_unsplit_count.fetch_add(1, Ordering::Release);
+            }
         }
         drop(meta);
 
@@ -756,15 +762,16 @@ impl VirtualHeap {
         let block_abs_addr = addr - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
 
-        let total_block_size = {
+        let total_block_size = if self.weak_or_unsplit_count.load(Ordering::Acquire) == 0 {
+            default_block_size
+        } else {
             let mut meta = self.lock_meta();
-            if meta.has_unsplit_or_weak {
-                if meta.weak_tracker.is_some() {
-                    Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
-                }
-                meta.unsplit_block_sizes
-                    .remove(&payload_addr)
-                    .unwrap_or(default_block_size)
+            if meta.weak_tracker.is_some() {
+                Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
+            }
+            if let Some(unsplit_sz) = meta.unsplit_block_sizes.remove(&payload_addr) {
+                self.weak_or_unsplit_count.fetch_sub(1, Ordering::Release);
+                unsplit_sz
             } else {
                 default_block_size
             }
@@ -818,15 +825,16 @@ impl VirtualHeap {
         let block_abs_addr = addr - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
 
-        let total_block_size = {
+        let total_block_size = if self.weak_or_unsplit_count.load(Ordering::Acquire) == 0 {
+            default_block_size
+        } else {
             let mut meta = self.lock_meta();
-            if meta.has_unsplit_or_weak {
-                if meta.weak_tracker.is_some() {
-                    Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
-                }
-                meta.unsplit_block_sizes
-                    .remove(&payload_addr)
-                    .unwrap_or(default_block_size)
+            if meta.weak_tracker.is_some() {
+                Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
+            }
+            if let Some(unsplit_sz) = meta.unsplit_block_sizes.remove(&payload_addr) {
+                self.weak_or_unsplit_count.fetch_sub(1, Ordering::Release);
+                unsplit_sz
             } else {
                 default_block_size
             }
@@ -876,15 +884,16 @@ impl VirtualHeap {
         let block_abs_addr = addr_usize - HEADER_SIZE;
         let block_offset = block_abs_addr - self.static_size;
 
-        let total_block_size = {
+        let total_block_size = if self.weak_or_unsplit_count.load(Ordering::Acquire) == 0 {
+            default_block_size
+        } else {
             let mut meta = self.lock_meta();
-            if meta.has_unsplit_or_weak {
-                if meta.weak_tracker.is_some() {
-                    Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
-                }
-                meta.unsplit_block_sizes
-                    .remove(&payload_addr)
-                    .unwrap_or(default_block_size)
+            if meta.weak_tracker.is_some() {
+                Self::invalidate_weak_on_free_into(&mut meta, payload_addr);
+            }
+            if let Some(unsplit_sz) = meta.unsplit_block_sizes.remove(&payload_addr) {
+                self.weak_or_unsplit_count.fetch_sub(1, Ordering::Release);
+                unsplit_sz
             } else {
                 default_block_size
             }
@@ -1502,6 +1511,65 @@ mod tests {
         reader.join().expect("reader join");
         main_heap.deallocate(owner).expect("dealloc owner");
         main_heap.flush_thread_local_state();
+        main_heap.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_tlab_refills_from_freelist_after_bump_exhaustion() {
+        // 128 KB heap, allocate+free >512 KB of 1 KB blocks so global_bump_cursor exhausts and TLAB
+        // must refill from free_list.
+        let mut heap = VirtualHeap::new(0, 128 * 1024);
+        let mut batch = Vec::new();
+        for _ in 0..80 {
+            batch.push(heap.allocate(1024, BlockTag::ObjectPod).expect("alloc 1KB"));
+        }
+        for addr in batch.drain(..) {
+            heap.deallocate(addr).expect("free 1KB");
+        }
+        // Allocate enough 1 KB blocks to force allocate_slow to carve a TLAB from free_list.
+        let mut saw_refilled_tlab = false;
+        for _ in 0..400 {
+            let addr = heap.allocate(1024, BlockTag::ObjectPod).expect("realloc 1KB");
+            if heap.tlab_limit > heap.bump_cursor {
+                saw_refilled_tlab = true;
+            }
+            heap.deallocate(addr).expect("free realloc");
+        }
+        assert!(saw_refilled_tlab, "TLAB must refill from free_list after bump exhaustion");
+    }
+
+    #[test]
+    fn test_reused_memory_is_zeroed() {
+        let mut heap = VirtualHeap::new(0, 128 * 1024);
+        let addr = heap.allocate(32, BlockTag::ObjectPod).expect("alloc");
+        heap.write_u64(addr, 0xDEAD_BEEF_CAFE_BABEu64).expect("write");
+        heap.deallocate(addr).expect("dealloc");
+        let addr2 = heap.allocate(32, BlockTag::ObjectPod).expect("realloc");
+        assert_eq!(heap.read_u64(addr2).expect("read"), 0);
+        heap.deallocate(addr2).expect("dealloc2");
+    }
+
+    #[test]
+    fn test_deallocate_small_objects_lock_free_under_contention() {
+        let mut main_heap = VirtualHeap::new(0, 2 * 1024 * 1024);
+        main_heap.enable_multithreading();
+        assert_eq!(main_heap.weak_or_unsplit_count.load(Ordering::Acquire), 0);
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let mut h = main_heap.clone_for_thread();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..2000 {
+                    let a = h.allocate(64, BlockTag::ObjectPod).expect("alloc");
+                    h.deallocate(a).expect("dealloc");
+                }
+                h.flush_thread_local_state();
+            }));
+        }
+        for j in handles {
+            j.join().expect("join");
+        }
+        assert_eq!(main_heap.weak_or_unsplit_count.load(Ordering::Acquire), 0);
         main_heap.verify_clean_memory().expect("clean memory");
     }
 }

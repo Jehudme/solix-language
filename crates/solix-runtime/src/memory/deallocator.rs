@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Minimum remaining fragment size justifying a block split (header + 1 word).
 pub const MIN_SPLIT_FRAGMENT: usize = 16;
@@ -32,8 +32,8 @@ const fn bin_index_for_size(size: usize) -> usize {
 pub struct FreeListManager {
     /// Maps chunk offset -> chunk byte size for address-ordered adjacent coalescing.
     pub free_by_offset: BTreeMap<usize, usize>,
-    /// Segregated `(offset, size)` buckets indexed by power-of-two size class.
-    size_bins: [Vec<(usize, usize)>; NUM_SIZE_BINS],
+    /// Segregated `(size, offset)` buckets indexed by power-of-two size class for O(log N) best-fit & removal.
+    size_bins: [BTreeSet<(usize, usize)>; NUM_SIZE_BINS],
     /// Bitmask indicating which `size_bins` entries are non-empty for O(1) lookup.
     non_empty_bins: u32,
     /// Total capacity of the dynamic heap area managed.
@@ -56,7 +56,7 @@ impl FreeListManager {
     pub fn new_empty(capacity: usize) -> Self {
         Self {
             free_by_offset: BTreeMap::new(),
-            size_bins: std::array::from_fn(|_| Vec::new()),
+            size_bins: std::array::from_fn(|_| BTreeSet::new()),
             non_empty_bins: 0,
             total_capacity: capacity,
         }
@@ -99,21 +99,13 @@ impl FreeListManager {
             return None;
         }
 
-        // 1. Check the exact size-class bin first for a fitting block (best-fit within bin).
+        // 1. Check the exact size-class bin first for an O(log N) best-fit block.
         let mut chosen: Option<(usize, usize)> = None;
-        if (self.non_empty_bins & (1u32 << start_bin)) != 0 {
-            let mut best_fit: Option<(usize, usize)> = None;
-            for &(cand_offset, cand_size) in &self.size_bins[start_bin] {
-                if cand_size >= required_size
-                    && best_fit.is_none_or(|(_, best_sz)| cand_size < best_sz)
-                {
-                    best_fit = Some((cand_offset, cand_size));
-                    if cand_size == required_size {
-                        break;
-                    }
-                }
-            }
-            chosen = best_fit;
+        if (self.non_empty_bins & (1u32 << start_bin)) != 0
+            && let Some(&(cand_size, cand_offset)) =
+                self.size_bins[start_bin].range((required_size, 0)..).next()
+        {
+            chosen = Some((cand_offset, cand_size));
         }
 
         // 2. Otherwise jump directly to the smallest non-empty larger size class up to `max_bin`.
@@ -126,7 +118,9 @@ impl FreeListManager {
             let higher_mask = self.non_empty_bins & (!0u32 << (start_bin + 1)) & max_mask;
             if higher_mask != 0 {
                 let target_bin = higher_mask.trailing_zeros() as usize;
-                chosen = self.size_bins[target_bin].last().copied();
+                if let Some(&(cand_size, cand_offset)) = self.size_bins[target_bin].iter().next() {
+                    chosen = Some((cand_offset, cand_size));
+                }
             }
         }
 
@@ -189,7 +183,7 @@ impl FreeListManager {
             return;
         }
         let bin_idx = bin_index_for_size(size);
-        self.size_bins[bin_idx].push((offset, size));
+        self.size_bins[bin_idx].insert((size, offset));
         self.non_empty_bins |= 1u32 << bin_idx;
     }
 
@@ -201,12 +195,7 @@ impl FreeListManager {
         }
         let bin_idx = bin_index_for_size(size);
         let bin = &mut self.size_bins[bin_idx];
-        if let Some(pos) = bin
-            .iter()
-            .position(|&(entry_offset, _)| entry_offset == offset)
-        {
-            bin.swap_remove(pos);
-        }
+        bin.remove(&(size, offset));
         if bin.is_empty() {
             self.non_empty_bins &= !(1u32 << bin_idx);
         }
@@ -231,6 +220,24 @@ mod tests {
         // Coalescing with an adjacent 16B chunk produces a 24B allocatable block in size_bins[0].
         mgr.deallocate(40, 16);
         assert_eq!(mgr.free_by_offset.get(&40), Some(&24));
-        assert_eq!(mgr.size_bins[0], vec![(40, 24)]);
+        assert_eq!(mgr.size_bins[0], BTreeSet::from([(24, 40)]));
+    }
+
+    #[test]
+    fn test_freelist_coalescing_and_large_bin_performance() {
+        let mut mgr = FreeListManager::new(1024 * 1024);
+        let mut blocks = Vec::with_capacity(4096);
+        for _ in 0..4096 {
+            blocks.push(mgr.allocate(64).expect("alloc 64B"));
+        }
+        // Free alternating blocks to fragment into 2048 distinct bins, then coalesce all.
+        for &(off, sz) in blocks.iter().step_by(2) {
+            mgr.deallocate(off, sz);
+        }
+        assert_eq!(mgr.free_block_count(), 2049);
+        for &(off, sz) in blocks.iter().skip(1).step_by(2) {
+            mgr.deallocate(off, sz);
+        }
+        assert!(mgr.is_fully_coalesced());
     }
 }

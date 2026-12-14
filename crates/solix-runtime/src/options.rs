@@ -142,7 +142,7 @@ impl Default for RuntimeOptions {
             jit_mode: None,
             jit_strict: false,
             jit_strict_override: None,
-            track_metrics: true,
+            track_metrics: false,
             sandboxed: false,
             cycle_collector: true,
             cycle_threshold: 1024,
