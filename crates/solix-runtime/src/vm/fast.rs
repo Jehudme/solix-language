@@ -2379,11 +2379,11 @@ impl VirtualMachine {
                 updated_word.to_le(),
             );
         }
-        self.purple_buffer.push(addr);
-        self.arc_cycle_collector_candidates += 1;
-        if self.purple_buffer.len() >= self.cycle_threshold {
-            self.collect_cycles()?;
+        if self.purple_seen.insert(addr) {
+            self.purple_buffer.push(addr);
+            self.arc_cycle_collector_candidates += 1;
         }
+        self.maybe_collect_cycles()?;
         Ok(())
     }
 
