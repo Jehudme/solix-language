@@ -5,9 +5,7 @@
     "lua": "lua",
     "luac": "luac",
     "luajit": "luajit",
-    "gcc": "gcc",
-    "javac": "javac",
-    "java": "java"
+    "gcc": "gcc"
   },
   "defaults": {
     "warmup": 3,

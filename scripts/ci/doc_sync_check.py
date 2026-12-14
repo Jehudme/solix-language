@@ -91,13 +91,6 @@ TRIGGER_MATRIX = [
         ],
     },
     {
-        "name": "Standard Library",
-        "pattern": r"^libraries/solixlib/src/",
-        "required_docs": [
-            "docs/spec/solixlib/",
-        ],
-    },
-    {
         "name": "Project Manifest & Scaffolding",
         "pattern": r"^(crates/solix-toolchain/assets/scripts/(solix_scaffold|solix_build)\.py|crates/solix-toolchain/src/commands/new\.rs|crates/solix-common/src/project\.rs)$",
         "required_docs": [
@@ -112,15 +105,6 @@ TRIGGER_MATRIX = [
         "required_docs": [
             "docs/spec/compilation/diagnostics/",
             "docs/spec/runtime/errors/",
-            "docs/spec/solixlib/errors/",
-        ],
-    },
-    {
-        "name": "VS Code Extension & Grammars",
-        "pattern": r"^editors/vscode/(src/|syntaxes/|package\.json|README\.md)",
-        "required_docs": [
-            "docs/spec/toolchain/services/vscode/",
-            "editors/vscode/README.md",
         ],
     },
     {
@@ -305,6 +289,8 @@ def _read_git_blob(revision: str, file_path: str) -> str | None:
             ["git", "show", f"{revision}:{file_path}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
         )
         return result.stdout
@@ -319,7 +305,14 @@ def _read_git_file_diff(base_revision: str, file_path: str) -> str:
         ["git", "diff", base_revision, "--", file_path],
     ):
         try:
-            result = subprocess.run(diff_args, capture_output=True, text=True, check=True)
+            result = subprocess.run(
+                diff_args,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=True,
+            )
             if result.stdout.strip():
                 return result.stdout
         except subprocess.CalledProcessError:
@@ -339,7 +332,7 @@ def filter_non_dependency_files(
         old_content = _read_git_blob(base_revision, file_path)
         current_file = repo_root / file_path
         new_content = (
-            current_file.read_text(encoding="utf-8")
+            current_file.read_text(encoding="utf-8", errors="replace")
             if current_file.is_file()
             else None
         )

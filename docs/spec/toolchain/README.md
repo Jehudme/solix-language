@@ -5,8 +5,8 @@
 | **Tier** | Category Overview |
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-toolchain/`](../../../crates/solix-toolchain/), [`crates/solix-lsp/`](../../../crates/solix-lsp/), [`crates/solix-dap/`](../../../crates/solix-dap/), [`editors/vscode/`](../../../editors/vscode/) |
-| **Last Verified** | `2026-12-03` |
+| **Source Scope** | [`crates/solix-toolchain/`](../../../crates/solix-toolchain/), [`crates/solix-lsp/`](../../../crates/solix-lsp/), [`crates/solix-dap/`](../../../crates/solix-dap/) |
+| **Last Verified** | `2026-12-14` |
 
 ## Summary
 
@@ -17,7 +17,7 @@ Structurally, the toolchain specifications are partitioned into five cohesive su
 > [!NOTE]
 > For the end-to-end architectural monograph describing how these five subsystems interact across build, run, and IDE workflows, consult the [Toolchain Architecture](../../architecture/toolchain.md). When a command delegates into semantic analysis, bytecode emission, or VM execution, its specification links directly into the [Compilation Specifications](../compilation/README.md) and [Runtime Specifications](../runtime/README.md).
 
-Day-to-day developer workflows are specified across the remaining three groups: the [CLI Commands](commands/README.md) index documents all 19 `solix` subcommands and their flags, the [Developer Tools](tools/README.md) group covers code formatting (`fmt`), API documentation (`doc`), and the offline HTML portal (`wiki`), and the [Editor Services](services/README.md) group specifies the Language Server (`lsp`), Debug Adapter (`dap`), and Visual Studio Code extension.
+Day-to-day developer workflows are specified across the remaining three groups: the [CLI Commands](commands/README.md) index documents all 19 `solix` subcommands and their flags, the [Developer Tools](tools/README.md) group covers code formatting (`fmt`), API documentation (`doc`), and the offline HTML portal (`wiki`), and the [Editor Services](services/README.md) group specifies the Language Server (`lsp`) and Debug Adapter (`dap`).
 
 ## Toolchain Subsystems
 

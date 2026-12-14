@@ -31,8 +31,6 @@ jobs:
     outputs:
       has_codeql_changes: ${{ steps.collect.outputs.has_codeql_changes }}
       has_crates: ${{ steps.detect.outputs.has_crates }}
-      has_libraries: ${{ steps.detect.outputs.has_libraries }}
-      has_vscode: ${{ steps.detect.outputs.has_vscode }}
       has_docs: ${{ steps.detect.outputs.has_docs }}
       benchmarks_needed: ${{ steps.detect.outputs.benchmarks_needed }}
       docs_only: ${{ steps.detect.outputs.docs_only }}
@@ -88,15 +86,6 @@ jobs:
         run: |
           python3 scripts/ci/detect_changed_subsystems.py \
             --files-json "$RUNNER_TEMP/risk-audit/changed_files.json"
-
-      - name: Upload risk audit artifact for discussion sync
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: pr-risk-audit
-          path: ${{ runner.temp }}/risk-audit/
-          if-no-files-found: ignore
-          retention-days: 1
 
       - name: Publish sticky sensitive-path notice and label for same-repo PRs
         if: github.event.pull_request.head.repo.fork == false
@@ -278,12 +267,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Rust, Cargo cache, Python, and Node.js
+      - name: Set up Rust, Cargo cache, and Python
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-components: rustfmt, clippy
           rust-cache-shared-key: ci-linux
-          enable-node: "true"
 
       - name: Enforce rustfmt formatting
         run: cargo fmt --all -- --check
@@ -315,23 +303,10 @@ jobs:
           python3 scripts/ci/verify_docs.py
           python3 scripts/ci/verify_doc_links.py
           python3 scripts/ci/verify_error_code_tests.py
-          python3 scripts/ci/verify_stdlib_test_coverage.py
           python3 scripts/docs/build_docs_site.py
 
       - name: Run Python governance, wiki & security unit tests
         run: python3 -m unittest discover -s scripts/tests -v
-
-      - name: Validate, compile, and run static VS Code extension checks
-        working-directory: editors/vscode
-        run: |
-          node -e "JSON.parse(require('fs').readFileSync('package.json', 'utf8'))"
-          npm ci
-          npm run compile
-          npm run test:unit
-          npm run test:contract
-          npm run test:grammar
-          npm run package
-          test -f build/solix-language.vsix
 
       - name: Upload staged offline wiki docs for downstream jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -372,14 +347,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Rust, Cargo cache, Python, Node.js, and bundled package cache
+      - name: Set up Rust, Cargo cache, and Python
         id: setup
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-cache-prefix-key: ci-test-${{ matrix.os }}
-          enable-node: "true"
-          restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled
 
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
@@ -402,6 +374,14 @@ jobs:
       - name: Build solix toolchain binary
         run: cargo build --bin solix
 
+      - name: Upload compiled solix binary artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: solix-bin-${{ matrix.os }}
+          path: target/debug/solix*
+          if-no-files-found: ignore
+          retention-days: 1
+
       - name: Install cross runner
         if: runner.os == 'Linux'
         run: |
@@ -409,15 +389,6 @@ jobs:
           if ! command -v cross >/dev/null 2>&1; then
             curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
           fi
-
-      - name: Build and stage default first-party libraries
-        if: runner.os == 'Linux' && steps.setup.outputs.bundled-libs-cache-hit != 'true'
-        run: python3 scripts/release/build_default_libraries.py --target host
-
-      - name: Run library integration tests with auto-recompilation recovery
-        if: runner.os == 'Linux'
-        shell: bash
-        run: python3 scripts/ci/run_library_tests_with_recovery.py --solix-binary ./target/debug/solix
 
       - name: Run workspace tests (including embedded solix wiki and Zip-Slip checks)
         shell: bash
@@ -431,7 +402,6 @@ jobs:
           fi
           export SOLIX_BIN
           cargo test --workspace --all-targets
-          cargo test --manifest-path libraries/solixlib/natives/solixlib_native/Cargo.toml
 
       - name: Run C/C++ FFI SDK CTest suite (ffi/c)
         shell: bash
@@ -473,30 +443,7 @@ jobs:
           export SOLIX_BIN
           python3 scripts/bench/solix_bench.py verify
 
-      - name: List installed packages and verify example application compilation
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          CURRENT_OS: ${{ runner.os }}
-        run: |
-          if [ "$CURRENT_OS" = "Windows" ]; then
-            SOLIX_EXE="./target/debug/solix.exe"
-          else
-            SOLIX_EXE="./target/debug/solix"
-          fi
-          "$SOLIX_EXE" list
-          for example in pong invader breakout; do
-            "$SOLIX_EXE" build "examples/$example" --profile debug
-            "$SOLIX_EXE" build "examples/$example" --profile release --target host
-            "$SOLIX_EXE" build "examples/$example" --profile test
-          done
-          "$SOLIX_EXE" run examples/breakout/build/test/breakout.slxp
-          "$SOLIX_EXE" build examples/ffi_dual_backend --profile debug
-          "$SOLIX_EXE" build examples/ffi_dual_backend --profile cmake_backend
-          "$SOLIX_EXE" build examples/ffi_dual_backend --profile rust_backend
-          "$SOLIX_EXE" build examples/ffi_dual_backend --profile release --target host
-
-      - name: Run FFI C/C++/Rust matrix and dual-backend example suite
+      - name: Run FFI C/C++/Rust matrix suite
         shell: bash
         env:
           CURRENT_OS: ${{ runner.os }}
@@ -528,22 +475,6 @@ jobs:
             python3 scripts/tests/test_cli_lifecycle_matrix.py --solix-binary "$SOLIX_EXE" --pure-solix-only
           fi
 
-      - name: Run headless VS Code LSP & DAP JSON-RPC harness
-        working-directory: editors/vscode
-        shell: bash
-        run: |
-          npm ci
-          npm run compile
-          npm test
-
-      - name: Run headless VS Code Extension Host E2E suite
-        if: runner.os == 'Linux'
-        working-directory: editors/vscode
-        shell: bash
-        env:
-          SOLIX_BIN: ${{ github.workspace }}/target/debug/solix
-        run: xvfb-run -a npm run test:e2e
-
   coverage:
     name: Workspace Code Coverage Gate
     needs:
@@ -571,14 +502,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Rust with llvm-tools, Cargo cache, Python, and bundled package cache
+      - name: Set up Rust with llvm-tools, Cargo cache, and Python
         id: setup
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-components: llvm-tools-preview
           rust-cache-prefix-key: ci-llvm-cov-linux
-          restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled
 
       - name: Cache prebuilt cargo-llvm-cov binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -613,15 +542,8 @@ jobs:
             curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
           fi
 
-      - name: Build binary and stage bundled packages for coverage suite
-        env:
-          BUNDLED_CACHE_HIT: ${{ steps.setup.outputs.bundled-libs-cache-hit }}
-        run: |
-          cargo build --bin solix
-          if [ "$BUNDLED_CACHE_HIT" != "true" ]; then
-            python3 scripts/release/build_default_libraries.py --target host --solix-binary target/debug/solix
-            cargo build --bin solix
-          fi
+      - name: Build binary for coverage suite
+        run: cargo build --bin solix
 
       - name: Run cargo-llvm-cov coverage gate (>= 55% workspace lines)
         env:
@@ -645,23 +567,6 @@ jobs:
             --json-output "$RUNNER_TEMP/pr-coverage/coverage.json" \
             --changed-files "$CHANGED_FILES" \
             --step-summary
-
-      - name: Stage coverage PR number
-        if: github.event_name == 'pull_request'
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/pr-coverage"
-          printf '%s\n' "$PR_NUMBER" > "$RUNNER_TEMP/pr-coverage/pr_number.txt"
-
-      - name: Upload coverage report artifact for discussion sync
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: pr-coverage-report
-          path: ${{ runner.temp }}/pr-coverage/
-          if-no-files-found: ignore
-          retention-days: 1
 
       - name: Post or update sticky PR coverage comment
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false
@@ -729,13 +634,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Set up Rust, Cargo cache, Python, and bundled package cache
+      - name: Set up Rust, Cargo cache, and Python
         id: setup
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-cache-prefix-key: pr-bench
-          restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled
 
       - name: Resolve current origin/dev commit SHA
         id: dev-sha
@@ -769,15 +672,8 @@ jobs:
             curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
           fi
 
-      - name: Build release Solix binary and stage bundled libraries
-        env:
-          BUNDLED_CACHE_HIT: ${{ steps.setup.outputs.bundled-libs-cache-hit }}
-        run: |
-          cargo build --release --bin solix
-          if [ "$BUNDLED_CACHE_HIT" != "true" ]; then
-            python3 scripts/release/build_default_libraries.py --profiles release --target host --solix-binary target/release/solix
-            cargo build --release --bin solix
-          fi
+      - name: Build release Solix binary
+        run: cargo build --release --bin solix
 
       - name: Benchmark PR head vs current dev branch on same host
         env:
@@ -832,21 +728,6 @@ jobs:
             printf '\n> [!WARNING]\n> **CI Benchmark Hardware Variance Notice:** Benchmark measurements executed on shared virtualized GitHub Actions runners are subject to CPU throttling, noisy neighbors, and hyperthread contention. They provide directional guidance rather than absolute bare-metal performance metrics.\n\n' >> "$RUNNER_TEMP/pr-bench/report.md"
             cat "$RUNNER_TEMP/pr-bench/report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
-
-      - name: Stage benchmark PR number
-        if: always()
-        run: |
-          mkdir -p "$RUNNER_TEMP/pr-bench"
-          printf '%s\n' "${{ github.event.pull_request.number }}" > "$RUNNER_TEMP/pr-bench/pr_number.txt"
-
-      - name: Upload benchmark report artifact for discussion sync
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: pr-benchmark-report
-          path: ${{ runner.temp }}/pr-bench/
-          if-no-files-found: ignore
-          retention-days: 1
 
       - name: Post or update sticky PR benchmark comment
         if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false

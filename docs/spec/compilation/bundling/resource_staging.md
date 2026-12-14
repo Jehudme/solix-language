@@ -5,7 +5,7 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-common/src/project.rs`](../../../../crates/solix-common/src/project.rs), [`crates/solix-toolchain/src/commands/build.rs`](../../../../crates/solix-toolchain/src/commands/build.rs), [`libraries/solixlib/src/io/Resource.slx`](../../../../libraries/solixlib/src/io/Resource.slx), [`libraries/solixlib/natives/solixlib_native/src/fs_path.rs`](../../../../libraries/solixlib/natives/solixlib_native/src/fs_path.rs) |
+| **Source Scope** | [`crates/solix-common/src/project.rs`](../../../../crates/solix-common/src/project.rs), [`crates/solix-toolchain/src/commands/build.rs`](../../../../crates/solix-toolchain/src/commands/build.rs) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary
@@ -15,7 +15,7 @@ The Packaged Resources subsystem governs how static project assets (textures, sh
 During Phase 2 of `solix build`, `copy_project_tree_filtered` copies `project_root/resources/` into `build/<profile>/stage/resources/`, preserving directory hierarchy while stripping hidden dot-prefixed files and folders. When the `.slxp` container is packed and later unpacked by `SlxpPackage::extract_and_load`, every archive member path passes through `validate_archive_relative_path` to prevent Zip-Slip directory traversal before any bytes are written to disk.
 
 > [!NOTE]
-> For the complete `solix.io.Resource` class API signatures and exception behavior, see the [Solixlib Resource API](../../solixlib/io/resource.md). For how `resources/` is stored alongside `binaries.slxb` and `bin/` inside the ZIP archive, see [`.slxp` Package Container Format](slxp_container.md).
+> For how `resources/` is stored alongside `binaries.slxb` and `bin/` inside the ZIP archive, see [`.slxp` Package Container Format](slxp_container.md).
 
 At runtime, Solix programs access packaged assets either through `solix.io.Resource` methods or by passing `"res://<relative_path>"` strings to filesystem native helpers in `solixlib_native`. The native path resolver checks the `SOLIX_RESOURCE_ROOT` environment variable (pointing to the extracted archive's `resources/` directory during packaged execution) and falls back to `<current_working_directory>/resources` during local unbundled execution, giving identical behavior in both development and distributed `.slxp` runs.
 
@@ -51,7 +51,6 @@ In pure Solix code, `libraries/solixlib/src/io/Resource.slx` exposes `Resource::
 - [Project Builder (`solix build` Phase 0–6 Orchestrator)](project_builder.md) — Executes Phase 2 `copy_project_tree_filtered` to populate `stage/resources/`.
 - [`.slxp` Package Container Format](slxp_container.md) — Packs `resources/` into the `.slxp` ZIP container and invokes `validate_archive_relative_path` during `extract_and_load`.
 - [Manifest Schema](../project_config/manifest_schema.md) — Defines the project structure and profile metadata bundled alongside `resources/`.
-- [Solixlib Resource API](../../solixlib/io/resource.md) — Documents the public `solix.io.Resource` methods and `FileNotFoundException` / `E0330` runtime contracts.
 
 ### Used By / Referenced From
 - [Bundling Index](README.md) — Lists this specification as the normative resource staging and `res://` URI contract.

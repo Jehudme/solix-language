@@ -16,6 +16,3 @@ mod expressions;
 
 #[path = "compilation/integration/mod.rs"]
 mod integration;
-
-#[path = "compilation/pipeline/mod.rs"]
-mod pipeline;

@@ -26,9 +26,7 @@ for _subdir in ("ci", "docs", "release", "bench"):
 
 import assemble_dev_release_notes  # noqa: E402
 import build_docs_site  # noqa: E402
-import bump_solix_projects  # noqa: E402
 import doc_sync_check  # noqa: E402
-import merge_bundled_packages  # noqa: E402
 import pr_risk_audit  # noqa: E402
 import prepare_release_train  # noqa: E402
 import re  # noqa: E402
@@ -173,13 +171,6 @@ class CoverageSummaryRendererTests(unittest.TestCase):
         self.assertIn("IMPROVED", markdown)
         self.assertIn("+5.00%", markdown)
 
-    def test_bump_solix_projects_discovers_packages(self) -> None:
-        discovered_projects = bump_solix_projects.discover_solix_projects(REPO_ROOT)
-        project_names = [project.project_name for project in discovered_projects]
-        self.assertIn("solix", project_names)
-        self.assertIn("raylib", project_names)
-        self.assertIn("breakout", project_names)
-
     def test_assemble_dev_release_notes_renders_comprehensive_sections(self) -> None:
         notes_content = assemble_dev_release_notes.assemble_dev_release_notes(
             repository_name="Jehudme/solix-language",
@@ -320,130 +311,6 @@ class SecurityAndPackagingRegressionTests(unittest.TestCase):
                     os.environ.pop("SOLIX_PKG_DIR", None)
                 else:
                     os.environ["SOLIX_PKG_DIR"] = old_pkg_dir
-
-    def test_merge_bundled_packages_combines_triples_and_recomputes_checksums(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            temporary_root = Path(temporary_directory)
-            linux_dir = temporary_root / "bundled-packages-x86_64-unknown-linux-gnu" / "demo-release@1.0.0"
-            mac_dir = temporary_root / "bundled-packages-aarch64-apple-darwin" / "demo-release@1.0.0"
-            linux_dir.mkdir(parents=True)
-            mac_dir.mkdir(parents=True)
-            output_directory = temporary_root / "universal"
-
-            base_manifest = "[configuration]\nname = \"demo\"\nversion = \"1.0.0\"\n"
-            with zipfile.ZipFile(linux_dir / "demo.slxarc", "w") as zip_handle:
-                zip_handle.writestr("manifest.toml", base_manifest)
-                zip_handle.writestr("bin/x86_64-unknown-linux-gnu/libdemo.so", b"linux-bytes")
-            with zipfile.ZipFile(mac_dir / "demo.slxarc", "w") as zip_handle:
-                zip_handle.writestr("manifest.toml", base_manifest)
-                zip_handle.writestr("bin/aarch64-apple-darwin/libdemo.dylib", b"mac-bytes")
-
-            merge_process = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPTS_DIR / "release" / "merge_bundled_packages.py"),
-                    "--input-dirs",
-                    str(linux_dir.parent),
-                    str(mac_dir.parent),
-                    "--output-dir",
-                    str(output_directory),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(merge_process.returncode, 0, merge_process.stderr)
-            merged_archive = output_directory / "demo-release@1.0.0" / "demo.slxarc"
-            self.assertTrue(merged_archive.is_file())
-            with zipfile.ZipFile(merged_archive, "r") as zip_handle:
-                names = set(zip_handle.namelist())
-                self.assertIn("bin/x86_64-unknown-linux-gnu/libdemo.so", names)
-                self.assertIn("bin/aarch64-apple-darwin/libdemo.dylib", names)
-                merged_manifest = zip_handle.read("manifest.toml").decode("utf-8")
-                self.assertIn("[native_library_checksums]", merged_manifest)
-                self.assertIn(
-                    merge_bundled_packages.compute_sha256_bytes(b"linux-bytes"),
-                    merged_manifest,
-                )
-
-            debug_dir = temporary_root / "bundled-packages-x86_64-unknown-linux-gnu" / "demo-debug@1.0.0"
-            debug_dir.mkdir(parents=True)
-            with zipfile.ZipFile(debug_dir / "demo.slxarc", "w") as zip_handle:
-                zip_handle.writestr("manifest.toml", base_manifest)
-            out_release_only = temporary_root / "universal_release_only"
-            release_process = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPTS_DIR / "release" / "merge_bundled_packages.py"),
-                    "--input-dirs",
-                    str(linux_dir.parent),
-                    str(mac_dir.parent),
-                    "--output-dir",
-                    str(out_release_only),
-                    "--profiles",
-                    "release",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(release_process.returncode, 0, release_process.stderr)
-            self.assertFalse((out_release_only / "demo-debug@1.0.0").exists())
-            self.assertTrue((out_release_only / "demo-release@1.0.0").exists())
-
-    def test_merge_bundled_packages_supports_manifest_yaml(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            temporary_root = Path(temporary_directory)
-            linux_dir = temporary_root / "bundled-packages-x86_64-unknown-linux-gnu" / "yamldemo-release@2.1.0"
-            mac_dir = temporary_root / "bundled-packages-aarch64-apple-darwin" / "yamldemo-release@2.1.0"
-            linux_dir.mkdir(parents=True)
-            mac_dir.mkdir(parents=True)
-            output_directory = temporary_root / "universal_yaml"
-
-            base_manifest = (
-                "configuration:\n"
-                "  name: yamldemo\n"
-                "  version: \"2.1.0\"\n"
-                "profiles:\n"
-                "  release:\n"
-                "    static: true\n"
-            )
-            with zipfile.ZipFile(linux_dir / "yamldemo.slxarc", "w") as zip_handle:
-                zip_handle.writestr("manifest.yaml", base_manifest)
-                zip_handle.writestr("bin/x86_64-unknown-linux-gnu/libyamldemo.so", b"yaml-linux")
-            with zipfile.ZipFile(mac_dir / "yamldemo.slxarc", "w") as zip_handle:
-                zip_handle.writestr("manifest.yaml", base_manifest)
-                zip_handle.writestr("bin/aarch64-apple-darwin/libyamldemo.dylib", b"yaml-mac")
-
-            merge_process = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPTS_DIR / "release" / "merge_bundled_packages.py"),
-                    "--input-dirs",
-                    str(linux_dir.parent),
-                    str(mac_dir.parent),
-                    "--output-dir",
-                    str(output_directory),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(merge_process.returncode, 0, merge_process.stderr)
-            merged_archive = output_directory / "yamldemo-release@2.1.0" / "yamldemo.slxarc"
-            self.assertTrue(merged_archive.is_file())
-            with zipfile.ZipFile(merged_archive, "r") as zip_handle:
-                names = set(zip_handle.namelist())
-                self.assertIn("manifest.yaml", names)
-                self.assertIn("bin/x86_64-unknown-linux-gnu/libyamldemo.so", names)
-                self.assertIn("bin/aarch64-apple-darwin/libyamldemo.dylib", names)
-                merged_manifest = zip_handle.read("manifest.yaml").decode("utf-8")
-                self.assertIn("native_library_checksums:", merged_manifest)
-                self.assertIn("supported_platforms:", merged_manifest)
-                self.assertIn(
-                    merge_bundled_packages.compute_sha256_bytes(b"yaml-linux"),
-                    merged_manifest,
-                )
 
     def test_issue_templates_and_workflows_parse_as_valid_yaml(self) -> None:
         template_dir = REPO_ROOT / ".github" / "ISSUE_TEMPLATE"
@@ -628,40 +495,6 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             self.assertIn("#define SOLIX_FFI_VERSION_MINOR 5", updated_header)
             self.assertIn('#define SOLIX_FFI_VERSION "1.5.0"', updated_header)
 
-    def test_vscode_extension_version_synchronized_during_release(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            repo_root_temp = Path(temporary_directory)
-            vscode_temp_dir = repo_root_temp / "editors" / "vscode"
-            vscode_temp_dir.mkdir(parents=True, exist_ok=True)
-            package_json_temp = vscode_temp_dir / "package.json"
-            package_lock_temp = vscode_temp_dir / "package-lock.json"
-
-            package_json_temp.write_text(
-                json.dumps({"name": "solix", "version": "1.3.1"}, indent=4) + "\n",
-                encoding="utf-8",
-            )
-            package_lock_temp.write_text(
-                json.dumps(
-                    {
-                        "name": "solix",
-                        "version": "1.3.1",
-                        "packages": {"": {"name": "solix", "version": "1.3.1"}},
-                    },
-                    indent=4,
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            prepare_release_train.update_vscode_extension_version(repo_root_temp, "2.0.1")
-
-            updated_package_data = json.loads(package_json_temp.read_text(encoding="utf-8"))
-            self.assertEqual(updated_package_data["version"], "2.0.1")
-
-            updated_lock_data = json.loads(package_lock_temp.read_text(encoding="utf-8"))
-            self.assertEqual(updated_lock_data["version"], "2.0.1")
-            self.assertEqual(updated_lock_data["packages"][""]["version"], "2.0.1")
-
     def test_doc_sync_ignores_lsp_cargo_toml_and_scripts_are_emoji_free(self) -> None:
         self.assertEqual(doc_sync_check.check_trigger_matrix(["crates/solix-lsp/Cargo.toml"]), [])
         lsp_src_violations = doc_sync_check.check_trigger_matrix(["crates/solix-lsp/src/server.rs"])
@@ -717,7 +550,6 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
         dependabot_cfg = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         self.assertIn("cranelift:", dependabot_cfg)
         self.assertIn("codeql-action:", dependabot_cfg)
-        self.assertIn("vscode-lsp-client:", dependabot_cfg)
 
         automerge_cfg = (
             REPO_ROOT / ".github" / "workflows" / "dependabot-auto-merge.yml"
@@ -733,8 +565,6 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             "ci/verify_doc_links.py",
             "ci/pr_risk_audit.py",
             "release/prepare_release_train.py",
-            "release/build_default_libraries.py",
-            "release/merge_bundled_packages.py",
             "docs/build_docs_site.py",
             "docs/sync_github_wiki.py",
             "bench/solix_bench.py",
@@ -853,15 +683,11 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             self.assertTrue(any("solix_vm_get_field" in msg for msg in term_errs))
             self.assertTrue(any("Solix v2.0" in msg for msg in term_errs))
 
-        # New Trigger Matrix rules detect unsynced diagnostic/extension changes
+        # New Trigger Matrix rules detect unsynced diagnostic changes
         diag_violations = doc_sync_check.check_trigger_matrix(
             ["crates/solix-compilation/src/diagnostics/binding.rs"]
         )
         self.assertTrue(any("Diagnostics & Error Codes" in msg for msg in diag_violations))
-        vscode_violations = doc_sync_check.check_trigger_matrix(
-            ["editors/vscode/src/extension.ts"]
-        )
-        self.assertTrue(any("VS Code Extension" in msg for msg in vscode_violations))
 
     def test_verify_docs_calibrated_structure_rules(self) -> None:
         """Tests GL-0010/GL-0005 calibrated leaf summaries, optional Used By, and 90-line monograph floor."""
@@ -1054,7 +880,6 @@ class SolixBenchCliTests(unittest.TestCase):
                                 "solix_fast": {"median_ms": 100.0, "rss_kb": 10000},
                                 "python3": {"median_ms": 400.0, "rss_kb": 20000},
                                 "lua": {"median_ms": 120.0, "rss_kb": 4000},
-                                "java": {"median_ms": 80.0, "rss_kb": 35000},
                             }
                         },
                     }
@@ -1089,10 +914,9 @@ class SolixBenchCliTests(unittest.TestCase):
             self.assertIn("### Multi-Baseline Benchmark Comparison", rendered_md)
             self.assertIn("### Cross-Language Comparison", rendered_md)
             self.assertIn(
-                "| Workload | Solix VM (ms) | Python 3 (ms) | Lua (ms) | LuaJIT (ms) | C -O3 (ms) | Java (ms) |",
+                "| Workload | Solix VM (ms) | Python 3 (ms) | Lua (ms) | LuaJIT (ms) | C -O3 (ms) |",
                 rendered_md,
             )
-            self.assertIn("80.00", rendered_md)
             self.assertNotIn("vs Python", rendered_md)
 
             parsed_json = json.loads(json_out.read_text(encoding="utf-8"))
@@ -1166,30 +990,6 @@ class SolixBenchCliTests(unittest.TestCase):
             self.assertIn("compile_ms", solix_stats)
             self.assertIn("cold_start_ms", solix_stats)
             self.assertGreater(solix_stats["compile_ms"], 0.0)
-
-    def test_solix_bench_java_engine_resolution_and_compilation(self) -> None:
-        """Tests that solix_bench resolves javac/java and compiles Java workloads."""
-        benchmark_runner = solix_bench.BenchmarkRunner(REPO_ROOT)
-        resolved_javac = benchmark_runner.resolve_engine("javac")
-        resolved_java = benchmark_runner.resolve_engine("java")
-        if not resolved_javac or not resolved_java:
-            self.skipTest("javac or java not available on host system")
-
-        fibonacci_workload_dir = REPO_ROOT / "benchmarks" / "workloads" / "01_fib_recursive"
-        java_files = list(fibonacci_workload_dir.glob("*.java"))
-        self.assertTrue(java_files, "Expected Fib.java to exist in 01_fib_recursive")
-
-        compiled_target = benchmark_runner.compile_java_workload(java_files[0])
-        self.assertIsNotNone(compiled_target)
-        output_directory, main_class_name = compiled_target
-        self.assertEqual(main_class_name, "Fib")
-        self.assertTrue((output_directory / "Fib.class").is_file())
-
-        exit_code, standard_output, _, _ = benchmark_runner.execute_command(
-            [resolved_java, "-cp", str(output_directory), main_class_name]
-        )
-        self.assertEqual(exit_code, 0)
-        self.assertIn("RESULT: 2178309", standard_output)
 
     def test_solix_bench_lua_engine_resolution_and_luac_compilation(self) -> None:
         """Tests that solix_bench resolves luac and precompiles Lua workloads to .luac."""
@@ -1295,47 +1095,29 @@ class SolixBenchCliTests(unittest.TestCase):
         setup_action_text = (
             REPO_ROOT / ".github" / "actions" / "solix-setup" / "action.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn("bundled-libs-key-prefix", setup_action_text)
+        self.assertIn("rust-cache-prefix-key", setup_action_text)
 
         dev_release_text = (REPO_ROOT / ".github" / "workflows" / "dev-release.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("solix-bundled-dev-all", dev_release_text)
         self.assertIn("key: solix-ci-llvm-cov-0.9.1", dev_release_text)
 
-    def test_pr_discussion_sync_workflow_handles_artifacts_and_comments(self) -> None:
+    def test_ci_workflow_updates_sticky_pr_comments_directly(self) -> None:
         ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("name: pr-risk-audit", ci_text)
-        self.assertIn("name: pr-benchmark-report", ci_text)
-        self.assertIn("name: pr-coverage-report", ci_text)
+        self.assertIn("<!-- solix-pr-risk-audit -->", ci_text)
+        self.assertIn("<!-- solix-pr-benchmark -->", ci_text)
+        self.assertIn("<!-- solix-pr-coverage -->", ci_text)
+        self.assertFalse((REPO_ROOT / ".github" / "workflows" / "pr-discussion-sync.yml").exists())
 
-        sync_workflow_path = REPO_ROOT / ".github" / "workflows" / "pr-discussion-sync.yml"
-        self.assertTrue(sync_workflow_path.is_file())
-        sync_text = sync_workflow_path.read_text(encoding="utf-8")
-        self.assertIn("workflow_run:", sync_text)
-        self.assertIn("Solix Continuous Integration", sync_text)
-        self.assertIn("gh run download", sync_text)
-        self.assertIn("<!-- solix-pr-risk-audit -->", sync_text)
-        self.assertIn("<!-- solix-pr-benchmark -->", sync_text)
-        self.assertIn("<!-- solix-pr-coverage -->", sync_text)
-
-    def test_release_workflow_uses_single_runner_universal_docker_builds(self) -> None:
+    def test_release_workflow_stages_draft_release_before_promoting_master(self) -> None:
         release_text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("Build Universal Bundled Libraries (Docker Containerized)", release_text)
-        self.assertNotIn("merge-universal-bundled-packages:", release_text)
-        self.assertNotIn("merge_bundled_packages.py", release_text)
-        self.assertNotIn("runner: macos-latest", release_text)
-        self.assertIn("name: bundled-packages-universal", release_text)
-        for required_triple in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-pc-windows-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-        ):
-            self.assertIn(required_triple, release_text)
+        self.assertIn("stage-draft-release:", release_text)
+        self.assertIn("promote-and-publish:", release_text)
+        self.assertIn("release/${TAG_NAME}", release_text)
+        self.assertNotIn("build-bundled-libs:", release_text)
+        self.assertNotIn("build-vscode-extension:", release_text)
 
         for crate_manifest in (
             "crates/solix-common/Cargo.toml",
@@ -1365,28 +1147,6 @@ class SolixBenchCliTests(unittest.TestCase):
                 sys.path.remove(str(SCRIPTS_DIR / "release"))
 
         self.assertIn("Verified release version parity:", release_text)
-
-        for cross_toml_rel in (
-            "libraries/raylib/natives/raylib/Cross.toml",
-            "libraries/solixlib/natives/solixlib_native/Cross.toml",
-        ):
-            cross_text = (REPO_ROOT / cross_toml_rel).read_text(encoding="utf-8")
-            self.assertIn('image = "solix/apple-darwin-cross:15.5-ubuntu"', cross_text)
-            self.assertNotIn("ghcr.io/cross-rs/x86_64-apple-darwin:edge", cross_text)
-            self.assertNotIn("ghcr.io/cross-rs/aarch64-apple-darwin:edge", cross_text)
-
-        sys.path.insert(0, str(SCRIPTS_DIR / "release"))
-        try:
-            import build_default_libraries  # noqa: E402
-
-            self.assertTrue(build_default_libraries.is_cross_target_triple("linux,windows"))
-            self.assertTrue(build_default_libraries.is_cross_target_triple("macos"))
-            self.assertTrue(build_default_libraries.is_cross_target_triple("all"))
-            self.assertFalse(build_default_libraries.is_cross_target_triple("host"))
-            self.assertFalse(build_default_libraries.is_cross_target_triple(None))
-        finally:
-            if str(SCRIPTS_DIR / "release") in sys.path:
-                sys.path.remove(str(SCRIPTS_DIR / "release"))
 
 
 if __name__ == "__main__":

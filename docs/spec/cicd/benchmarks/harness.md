@@ -12,7 +12,7 @@
 
 [`scripts/bench/solix_bench.py`](../../../../scripts/bench/solix_bench.py) is the standalone Python 3 benchmark harness and telemetry CLI for the Solix toolchain. It orchestrates correctness verification (`verify`), timed multi-engine benchmarking (`run`), and regression analysis (`compare`) across Linux, macOS, and Windows without requiring third-party Python packages beyond the standard library (using `psutil` opportunistically if installed). Every timed invocation executes in an isolated child process so heap state, JIT caches, and OS page tables start cleanly on each sample.
 
-To separate compilation overhead from VM execution throughput, the harness precompiles Solix workloads into `.slxb` bytecode via `solix compile --profile release` before timing `solix run`, unless `--no-precompile` is explicitly passed. Comparative native and bytecode engines—C (`gcc -O3 -lm`), Lua 5.4 (`luac` bytecode), and Java (`javac` classfiles)—are similarly compiled once into a temporary build cache (`solix_bench_build`) before timed runs begin, while CPython 3 and LuaJIT execute directly from source. For exact workload definitions and checksum invariants, see [Benchmark Workloads & Scenarios](workloads.md).
+To separate compilation overhead from VM execution throughput, the harness precompiles Solix workloads into `.slxb` bytecode via `solix compile --profile release` before timing `solix run`, unless `--no-precompile` is explicitly passed. Comparative native and bytecode engines—C (`gcc -O3 -lm`) and Lua 5.4 (`luac` bytecode)—are similarly compiled once into a temporary build cache (`solix_bench_build`) before timed runs begin, while CPython 3 and LuaJIT execute directly from source. For exact workload definitions and checksum invariants, see [Benchmark Workloads & Scenarios](workloads.md).
 
 Because virtualized CI runners introduce scheduling jitter and noisy-neighbor contention, `BenchmarkRunner` supports Linux CPU core pinning via `taskset -c 0` (`--pin-cpu`), performs an unmeasured cold-start pass plus configurable warmup iterations before sampling, and summarizes timings using median wall-clock latency alongside minimum, maximum, standard deviation, and peak resident set size (RSS). Downstream baseline math and Markdown report schemas are specified in [Cross-Language & PR Baseline Reporting](comparison.md).
 
@@ -25,7 +25,7 @@ Engine commands and default iteration counts (`warmup: 3`, `iterations: 11`) are
 
 Before timing Solix execution, `compile_solix_workload` invokes `[solix_bin, "compile", *slx_files, "-o", out_binary, "--profile", "release"]` into `solix_bench_build/<workload>_release.slxb` under the system temporary directory. It runs one unmeasured warmup compile plus three timed passes, recording the rounded median as `compile_ms` and caching the `.slxb` artifact for subsequent `solix_fast` and `solix_safe` runs.
 
-Comparative compilation helpers operate analogously: `compile_c_workload` invokes `gcc -O3 <file.c> -o <bin> -lm`, `compile_lua_workload` precompiles `.lua` sources via `luac -o`, and `compile_java_workload` compiles `.java` sources into class directories via `javac -d`.
+Comparative compilation helpers operate analogously: `compile_c_workload` invokes `gcc -O3 <file.c> -o <bin> -lm`, and `compile_lua_workload` precompiles `.lua` sources via `luac -o`.
 
 ## Process Isolation, Timing & Memory Telemetry
 
@@ -122,13 +122,13 @@ Compares two baselines (`--current` vs `--previous`) or two or more positional/`
 
 ## Correctness Verification Gate
 
-`run_workload_verification` executes each workload on Solix (precompiled via `compile_solix_workload` when possible) and on every available comparative engine (`python3`, `lua` via `luac`, `luajit`, `c` via `gcc -O3`, and `java` via `javac`/`java`). It parses stdout with `extract_result_checksum`, scanning for a line beginning with `RESULT:` and comparing the trailing payload.
+`run_workload_verification` executes each workload on Solix (precompiled via `compile_solix_workload` when possible) and on every available comparative engine (`python3`, `lua` via `luac`, `luajit`, and `c` via `gcc -O3`). It parses stdout with `extract_result_checksum`, scanning for a line beginning with `RESULT:` and comparing the trailing payload.
 
 > [!IMPORTANT]
 > The `test-matrix` job in [CI Workflow](../workflows/ci.md) executes `python3 scripts/bench/solix_bench.py verify` against the debug `solix` binary on both Linux and Windows. Any workload whose Solix output is missing or differs from any comparative engine immediately fails CI.
 
 > [!WARNING]
-> Because `solix_bench.py` caches compiled `.slxb`, C, Lua, and Java artifacts in the shared temporary directory `solix_bench_build` keyed by workload name and profile, switching `--solix-bin` within the same Python process does not happen across CLI invocations, but stale artifacts from manual runs may persist in `/tmp/solix_bench_build` if not cleared.
+> Because `solix_bench.py` caches compiled `.slxb`, C, and Lua artifacts in the shared temporary directory `solix_bench_build` keyed by workload name and profile, switching `--solix-bin` within the same Python process does not happen across CLI invocations, but stale artifacts from manual runs may persist in `/tmp/solix_bench_build` if not cleared.
 
 ---
 

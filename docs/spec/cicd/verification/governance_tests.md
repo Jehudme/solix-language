@@ -40,7 +40,7 @@ python3 -m unittest scripts/tests/test_governance_and_docs.py -v
 
 `PrRiskAuditTests` validates the non-blocking risk classification contract implemented by `pr_risk_audit.py`. It confirms that clean feature file paths produce zero risk alerts and exit with status `0`, that all four risk tiers (`CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` / `INFO` equivalents defined in `pr_risk_audit`) classify sensitive paths accurately, and that CLI invocations always exit `0` even when protected `CODEOWNERS` paths are modified, including writing formatted reports when `--step-summary` is enabled.
 
-`CoverageSummaryRendererTests` exercises `render_coverage_summary.py` against sample `cargo-llvm-cov` text output, verifying per-subsystem aggregation, Markdown table rendering, and pull request delta computation when `--pr-mode` and `--changed-files` are supplied. Adjacent release-note tests verify that `bump_solix_projects` discovers Solix packages accurately and that `assemble_dev_release_notes` renders structured rolling pre-release sections cleanly.
+`CoverageSummaryRendererTests` exercises `render_coverage_summary.py` against sample `cargo-llvm-cov` text output, verifying per-subsystem aggregation, Markdown table rendering, and pull request delta computation when `--pr-mode` and `--changed-files` are supplied. Adjacent release-note tests verify that `assemble_dev_release_notes` renders structured rolling pre-release sections cleanly.
 
 ## Documentation Portal, Parity Gates, and Security Packaging
 
@@ -55,7 +55,7 @@ Documentation parity and hygiene assertions validate the live repository against
 
 `ReleaseTrainVersionCalculationTests` tests conventional-commit version bumping and label overrides in `prepare_release_train.py`, verifying `Cargo.toml` and `CHANGELOG.md` updates as well as VS Code extension `package.json` version synchronization.
 
-`SolixBenchCliTests` validates `solix_bench.py` across multi-baseline comparison, cross-language Markdown rendering (including the column glossary), telemetry and scaling flags, Java and Lua/luac engine resolution, and independent child-process memory measurement. Finally, dedicated workflow contract tests inspect `.github/workflows/ci.yml`, `.github/workflows/pr-discussion-sync.yml`, and `.github/workflows/release.yml` to guarantee that `ci.yml` removes stale `sensitive` labels and runs PR benchmarks, `pr-discussion-sync.yml` handles artifacts and sticky comments, and `release.yml` executes universal Docker builds on a single runner.
+`SolixBenchCliTests` validates `solix_bench.py` across multi-baseline comparison, cross-language Markdown rendering (including the column glossary), telemetry and scaling flags, Lua/luac engine resolution, and independent child-process memory measurement. Finally, dedicated workflow contract tests inspect `.github/workflows/ci.yml` and `.github/workflows/release.yml` to guarantee that `ci.yml` removes stale `sensitive` labels, runs PR benchmarks, and updates sticky comments directly without a separate `pr-discussion-sync.yml` workflow, and that `release.yml` stages a `release/vX.Y.Z` branch and Draft GitHub Release before promoting `master` or publishing crates.
 
 ## References
 

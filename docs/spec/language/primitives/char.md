@@ -34,7 +34,7 @@ In [`tokens.rs`](../../../../crates/solix-common/src/tokens.rs), `char` is a res
 In `parse_char_literal()` inside [`parser.rs`](../../../../crates/solix-compilation/src/phases/parser/parser.rs), the parser inspects the slice between the outer single quotes. If the inner slice is empty (`''`), it records `E0152` (`EmptyCharacterLiteral`) and recovers with `'\0'`. If the first character is `\`, `decode_escape_sequence()` validates `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\0`, exactly two hexadecimal digits after `\x`, or `1` to `6` hexadecimal digits enclosed in braces after `\u` producing a valid Unicode scalar value (`char::from_u32`); malformed escapes record `E0151` (`InvalidEscapeSequence`). Finally, if any remaining characters follow the decoded single character before the closing `'`, the parser records `E0153` (`MultiCharacterLiteral`) while returning the first decoded character for error recovery.
 
 > [!TIP]
-> Indexing a `string` value (`text[index]`) produces a `char` directly, and `solix::core::String` provides interoperability constructors `new String(char[] characters)` and `char_at(int32 index)` documented in [Solixlib String](../../solixlib/core/string.md).
+> Indexing a `string` value (`text[index]`) produces a `char` directly.
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
@@ -122,7 +122,6 @@ Each defect above is diagnosed statically before execution: the parser records `
 - [Lexical Grammar](../lexical.md) — Specifies single-quoted `char` literal scanning and escape syntax.
 - [String Primitive](string.md) — Details string indexing (`text[index]`) returning `char` and string concatenation with `char`.
 - [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Documents `E0151`, `E0152`, and `E0153` character literal diagnostics.
-- [Solixlib String](../../solixlib/core/string.md) — Documents `String(char[])`, `char_at`, and UTF-8 conversion APIs.
 - [Runtime Value Model](../../runtime/execution/value_model.md) — Explains `Value::I32` immediate representation for scalar code points.
 
 ### Used By / Referenced From

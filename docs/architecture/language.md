@@ -343,7 +343,6 @@ Within the [Runtime VM Architecture](runtime.md), the binary loader validates de
 - [Expressions Index](../spec/language/expressions/README.md) — Details all `21` surface expression forms, operator precedence tiers, `::` versus `.` resolution, and lambda closures.
 - [Compilation Architecture](compilation.md) — Describes the multi-pass compiler pipeline, generic monomorphization, ARC lowering, `.slxb` binary layout, and `.slxp` packaging.
 - [Runtime VM Architecture](runtime.md) — Specifies bytecode verification, 64-bit register dispatch, Cranelift JIT execution, deterministic ARC heap collection, unwinding, and native FFI bridges.
-- [Solixlib Architecture](solixlib.md) — Covers the standard library packages (`solix.core`, `solix.collections`, `solix.io`) authored in Solix atop `native` bindings.
 - [Toolchain Architecture](toolchain.md) — Details the CLI subcommands (`check`, `compile`, `build`, `run`, `fmt`), LSP server, and DAP debugger consuming front-end compiler artifacts.
 - [Hello World Tutorial](../guide/03_hello_world.md) — Introduces Solix `package` headers, `import` directives, `Main` entrypoints, and CLI execution step by step.
 - [Variables & Types Tutorial](../guide/04_variables_and_types.md) — Demonstrates primitive scalars, homogeneous arrays, tuples, `const` immutability, and explicit `cast` conversions.
@@ -358,7 +357,6 @@ Within the [Runtime VM Architecture](runtime.md), the binary loader validates de
 - [Architectures Index](README.md) — Aggregates all six domain architecture monographs into a unified systems overview.
 - [Compilation Architecture](compilation.md) — Builds its lexing, recursive-descent parsing, semantic binding, and lowering stages directly atop this language specification.
 - [Runtime VM Architecture](runtime.md) — Executes the language semantics (`weak`, `~ClassName()`, `throw`, virtual dispatch, closures) emitted from these front-end contracts.
-- [Solixlib Architecture](solixlib.md) — Authors standard library APIs using the generics, interfaces, exceptions, and `native` declarations defined here.
 - [Specifications Hub](../spec/README.md) — Maps the `docs/spec/language/` specification hierarchy back to this domain architecture monograph.
 - [Language Specifications Index](../spec/language/README.md) — Roots its six child language specification trees directly in this architecture document.
 - [Source Mapping Input Specification](../spec/compilation/inputs/source_mapping.md) — Maps `.slx` compilation units formatted by these grammar rules into indexed compiler input buffers.

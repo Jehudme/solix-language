@@ -16,7 +16,6 @@ Solix is a statically typed, object-oriented programming language paired with an
 | **Compiler** | Declarative `manifest.yaml` profiles (`release`/`debug`/`test`), SemVer solver, 7-phase pipeline, Cargo/CMake native bridges, `.slxb` & `.slxp` containers | [Compilation Architecture](docs/architecture/compilation.md) |
 | **Register VM & JIT** | Fixed 8-byte instruction words, pre-execution bytecode verifier, Cranelift JIT (`x86_64`/`aarch64`), deterministic ARC (`~ClassName()` + `weak`) & bounded cycle collection | [Runtime Architecture](docs/architecture/runtime.md) |
 | **Unified Toolchain** | Single `solix` binary for scaffolding, dependency management, packaging, testing, formatting, offline docs (`solix wiki`), LSP 3.17, DAP & VS Code | [Toolchain Architecture](docs/architecture/toolchain.md) |
-| **Standard Library** | Bundled `solixlib` (`core`, `collections`, `io`, `json`, `compress`, `crypto`, `math`, `net`, `system`, `time`) with Rust native bindings | [Solixlib Architecture](docs/architecture/solixlib.md) |
 
 ---
 

@@ -36,7 +36,7 @@ public class Main {
 Every Solix file begins with a `package` declaration matching its namespace, followed by any `import` statements. Program execution starts in `Main::main()`, which returns an `int32` exit code (`0` indicates success). Notice that `Console::println(...)` uses `::` rather than `.` because `println` is a static method on `Console`, whereas `.` is reserved for instance members.
 
 > [!NOTE]
-> For a complete overview of package declarations, imports, and `Console` I/O helpers, see [Language Architecture](../architecture/language.md) and the [Solixlib Console Spec](../spec/solixlib/io/console.md).
+> For a complete overview of package declarations and imports, see [Language Architecture](../architecture/language.md).
 
 ## Step 3: Check & Build
 
@@ -64,4 +64,4 @@ Hello from Solix!
 
 ## Next & Further Reading
 - Next Tutorial: [Variables & Types](04_variables_and_types.md)
-- Deep Reference: [CLI Overview](02_cli_overview.md) · [Language Architecture](../architecture/language.md) · [Solixlib Console Spec](../spec/solixlib/io/console.md)
+- Deep Reference: [CLI Overview](02_cli_overview.md) · [Language Architecture](../architecture/language.md)

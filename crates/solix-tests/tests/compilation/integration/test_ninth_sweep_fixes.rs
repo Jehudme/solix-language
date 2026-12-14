@@ -181,40 +181,6 @@ fn test_runtime_tuple_out_of_bounds_slot_traps_cleanly() {
 // ============================================================================
 
 #[test]
-fn test_filestream_and_memorystream_sources_contain_bounds_checks() {
-    let filestream_source = include_str!("../../../../../libraries/solixlib/src/io/FileStream.slx");
-    assert!(
-        filestream_source.contains(
-            "if (offset < 0 || count < 0 || offset > buffer.length || count > buffer.length - offset)"
-        ),
-        "FileStream must validate that offset and count are within buffer bounds"
-    );
-    assert!(
-        filestream_source.contains("throw new ArgumentOutOfRangeException"),
-        "FileStream must throw ArgumentOutOfRangeException on invalid bounds"
-    );
-
-    let memorystream_source =
-        include_str!("../../../../../libraries/solixlib/src/io/MemoryStream.slx");
-    assert!(
-        memorystream_source.contains("if (target_offset < 0 || bytes_to_read < 0 || target_offset > destination_buffer.length || bytes_to_read > destination_buffer.length - target_offset)"),
-        "MemoryStream.read must validate that offset and count are within buffer bounds"
-    );
-    assert!(
-        memorystream_source
-            .contains("if (new_calculated_position < 0L || new_calculated_position > 2147483647L)"),
-        "MemoryStream.seek must guard against positions exceeding i32::MAX"
-    );
-
-    let console_io_native_source =
-        include_str!("../../../../../libraries/solixlib/natives/solixlib_native/src/console_io.rs");
-    assert!(
-        console_io_native_source.contains("if raw_offset < 0 || raw_count <= 0"),
-        "filestream_native_read/write must guard against negative offset and count before allocation"
-    );
-}
-
-#[test]
 fn test_memory_stream_bounds_simulation() {
     let source_code = r#"
         class StreamValidator {
@@ -245,34 +211,6 @@ fn test_memory_stream_bounds_simulation() {
 // ============================================================================
 // Issue #227: Duration Divide, Negative Sub-Second to_string, and TreeMap Nulls
 // ============================================================================
-
-#[test]
-fn test_duration_and_treemap_sources_contain_safety_guards() {
-    let duration_source = include_str!("../../../../../libraries/solixlib/src/time/Duration.slx");
-    assert!(
-        duration_source.contains("if (divisor_factor == 0L)"),
-        "Duration::divide must check for divisor_factor == 0L"
-    );
-    assert!(
-        duration_source
-            .contains("throw new ArithmeticException(\"Division by zero in Duration::divide\")"),
-        "Duration::divide must throw ArithmeticException on zero divisor"
-    );
-    assert!(
-        duration_source.contains("if (this.nanoseconds < 0L && total_sec == 0L)"),
-        "Duration::to_string must prepend negative sign for negative sub-second values"
-    );
-
-    let treemap_source =
-        include_str!("../../../../../libraries/solixlib/src/collections/TreeMap.slx");
-    let collections_source =
-        include_str!("../../../../../libraries/solixlib/src/collections/Collections.slx");
-    assert!(
-        treemap_source.contains("Collections::compare_values<K>(first_key, second_key)")
-            && collections_source.contains("if (first_item == null)"),
-        "TreeMap::compare_keys must check for null keys before comparison"
-    );
-}
 
 #[test]
 fn test_duration_negative_formatting_logic() {

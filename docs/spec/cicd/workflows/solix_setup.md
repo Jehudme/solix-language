@@ -48,9 +48,7 @@ The composite action exposes ten optional string inputs and one output (`bundled
 
 ## Failure Modes & Operational Boundaries
 
-Because `rust-cache` and `actions/cache` evaluate `if:` conditions on string equality (`== 'true'` or `!= ''`), callers must pass string-encoded booleans (`"true"` / `"false"`) for `enable-rust`, `enable-rust-cache`, `enable-python`, `enable-node`, and `restore-bundled-libs`. Passing an invalid `rust-components` or `rust-targets` value fails the `dtolnay/rust-toolchain` step immediately.
-
-When `restore-bundled-libs` misses the cache (`bundled-libs-cache-hit != 'true'`), `solix-setup` does not build the libraries itself; downstream steps in [CI](ci.md), [Dev Release](dev_release.md), and [Production Release](production_release.md) inspect `steps.setup.outputs.bundled-libs-cache-hit` and invoke [Library Builder](../publishing/library_builder.md) (`scripts/release/build_default_libraries.py`) before recompiling `solix`.
+Because `rust-cache` and `actions/cache` evaluate `if:` conditions on string equality (`== 'true'` or `!= ''`), callers must pass string-encoded booleans (`"true"` / `"false"`) for `enable-rust`, `enable-rust-cache`, `enable-python`, and `enable-node`. Passing an invalid `rust-components` or `rust-targets` value fails the `dtolnay/rust-toolchain` step immediately.
 
 ---
 
@@ -58,10 +56,9 @@ When `restore-bundled-libs` misses the cache (`bundled-libs-cache-hit != 'true'`
 
 ### Uses / Redirects To
 - [Workflows Index](README.md) — Parent category index documenting how workflows share `solix-setup`.
-- [Library Builder](../publishing/library_builder.md) — Invoked by callers on `bundled-libs-cache-hit != 'true'` to populate `crates/solix-toolchain/assets/packages`.
 
 ### Used By / Referenced From
 - [Workflows Index](README.md) — Lists `solix-setup` as the shared composite action.
 - [Continuous Integration Workflow (`ci.yml`)](ci.md) — Uses `solix-setup` across `pr-risk-audit`, `lint-and-docs`, `test-matrix`, `coverage`, and `pr-benchmark`.
 - [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md) — Uses `solix-setup` with `llvm-tools-preview`, `ci-linux` shared cache, and `solix-bundled-dev-all`.
-- [Production Release Workflow (`release.yml`)](production_release.md) — Uses `solix-setup` across `prepare-release`, `build-vscode-extension`, `build-bundled-libs`, `benchmark-release`, `build-local-artifacts`, and `sync-wiki`.
+- [Production Release Workflow (`release.yml`)](production_release.md) — Uses `solix-setup` in `prepare-release` and `sync-wiki`.

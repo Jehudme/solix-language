@@ -639,25 +639,9 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
             InstallSubcommand::Binaries(binaries_args) => execute_install_binaries(binaries_args),
         };
     }
-    if args.vscode {
-        return execute_install_vscode(args.force);
-    }
-
-    if args.bundled {
-        let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-        let installed_count =
-            crate::assets::install_bundled_packages(&store_directory, args.force)?;
-        println!(
-            "Installed {installed_count} bundled default package(s) into '{}'",
-            store_directory.display()
-        );
-        return Ok(());
-    }
 
     let input_path = args.path.as_ref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Missing package path to install. Use 'solix install <path>' or 'solix install --bundled'"
-        )
+        anyhow::anyhow!("Missing package path to install. Use 'solix install <path>'")
     })?;
 
     let resolved_path = solix_common::canonicalize_host_path(input_path).with_context(|| {
@@ -1108,10 +1092,6 @@ fn format_human_size(size_in_bytes: u64) -> String {
 /// Returns an error if reading store directory entries fails.
 pub fn execute_list(args: ListArgs) -> Result<()> {
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-    if let Err(bootstrap_error) = crate::assets::ensure_bundled_packages_installed(&store_directory)
-    {
-        eprintln!("Warning: Failed to auto-bootstrap bundled packages: {bootstrap_error}");
-    }
     let registry = PackageRegistry::load_or_sync(&store_directory)?;
 
     let mut filtered_packages: Vec<PackageRecord> = registry.packages;
@@ -1287,126 +1267,3 @@ pub fn execute_list(args: ListArgs) -> Result<()> {
 
     Ok(())
 }
-
-/// Discovers supported editor CLIs (`code`, `codium`, `cursor`) and installs the Solix extension.
-///
-/// # Errors
-/// Returns an error if the bundled `.vsix` cannot be located or installation fails.
-/// Discovers supported editor CLIs (`code`, `codium`, `cursor`) and installs the Solix extension.
-///
-/// # Errors
-/// Returns an error if the bundled `.vsix` cannot be located or installation fails.
-pub fn execute_install_vscode(force_overwrite: bool) -> Result<()> {
-    let extension_path = crate::assets::resolve_bundled_vscode_extension_path().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Could not locate bundled Solix VS Code extension (.vsix) on disk or embedded in this binary.\n\
-             Please ensure 'assets/vscode/solix-language.vsix' exists or set SOLIX_VSCODE_VSIX_PATH."
-        )
-    })?;
-
-    println!(
-        "Found Solix VS Code extension at '{}'",
-        extension_path.display()
-    );
-
-    let editor_binaries = ["code", "codium", "cursor"];
-    let mut installed_count: usize = 0;
-    let mut discovered_editors: Vec<PathBuf> = Vec::new();
-
-    for editor_name in editor_binaries {
-        if let Some(editor_path) = find_executable_in_path(editor_name) {
-            discovered_editors.push(editor_path);
-        }
-    }
-
-    if discovered_editors.is_empty() {
-        println!(
-            "\nNo supported editor command-line tool ('code', 'codium', 'cursor') found in PATH.\n\
-             \nTo install manually into Visual Studio Code / VSCodium / Cursor:\n\
-             1. Open your editor.\n\
-             2. Press Ctrl+Shift+P (or Cmd+Shift+P on macOS).\n\
-             3. Select 'Extensions: Install from VSIX...'\n\
-             4. Choose the extension file:\n\
-                {}\n",
-            extension_path.display()
-        );
-        return Ok(());
-    }
-
-    for editor_executable in &discovered_editors {
-        let editor_display = editor_executable
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("editor");
-
-        println!("Installing extension using '{editor_display}'...");
-        let mut install_command = crate::process::create_process_command(editor_executable);
-        install_command
-            .arg("--install-extension")
-            .arg(&extension_path);
-        if force_overwrite {
-            install_command.arg("--force");
-        }
-        let installation_output = install_command.output();
-
-        match installation_output {
-            Ok(output) if output.status.success() => {
-                let stdout_text = String::from_utf8_lossy(&output.stdout);
-                let stderr_text = String::from_utf8_lossy(&output.stderr);
-                if !stdout_text.is_empty() {
-                    print!("{stdout_text}");
-                }
-                if !stderr_text.is_empty() {
-                    eprint!("{stderr_text}");
-                }
-
-                let combined_output = format!("{stdout_text}\n{stderr_text}");
-                let is_downgrade_rejected = !force_overwrite
-                    && (combined_output.contains("Use '--force' option to downgrade")
-                        || (combined_output.contains("is already installed")
-                            && !combined_output.contains("successfully installed")));
-
-                if is_downgrade_rejected {
-                    eprintln!(
-                        "Notice: '{editor_display}' skipped installation because an existing newer extension is already present.\n\
-                         Pass '--force' to overwrite or downgrade: solix install --vscode --force"
-                    );
-                } else {
-                    println!("Successfully installed Solix extension into '{editor_display}'!");
-                    installed_count += 1;
-                }
-            }
-            Ok(output) => {
-                let stdout_text = String::from_utf8_lossy(&output.stdout);
-                let stderr_text = String::from_utf8_lossy(&output.stderr);
-                if !stdout_text.is_empty() {
-                    print!("{stdout_text}");
-                }
-                if !stderr_text.is_empty() {
-                    eprint!("{stderr_text}");
-                }
-                eprintln!(
-                    "Warning: '{editor_display} --install-extension' exited with code {:?}",
-                    output.status.code()
-                );
-            }
-            Err(error_details) => {
-                eprintln!("Warning: Failed to execute '{editor_display}': {error_details}");
-            }
-        }
-    }
-
-    if installed_count > 0 {
-        println!(
-            "\nExtension installation complete. Restart your editor or run 'Developer: Reload Window' to activate."
-        );
-    } else {
-        println!(
-            "\nNo extensions were updated. Use '--force' if you wish to overwrite existing installations."
-        );
-    }
-
-    Ok(())
-}
-
-use crate::process::find_executable_in_path;

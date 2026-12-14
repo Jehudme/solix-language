@@ -122,7 +122,6 @@ public class Main {
 - [Try Statement](try.md) — Establishes guarded PC intervals intercepted when `throw` unwinds.
 - [Catch Clause](catch.md) — Matches thrown exception instances by class hierarchy (`is_instance_of`).
 - [Finally Clause](finally.md) — Executes cleanup blocks along unwinding paths via `finally_pc` and pending rethrow.
-- [Solixlib Exceptions](../../../solixlib/core/exceptions.md) — Documents `solix.core.Exception` and the standard exception hierarchy.
 - [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md) — Explains `ExceptionHandlerEntry` generation consumed during `OpCode::Throw`.
 - [Runtime Unwinding](../../../runtime/memory/unwinding.md) — Specifies `execute_throw`, reference ownership transfer, and frame cleanup.
 - [Runtime Traps](../../../runtime/errors/runtime_traps.md) — Documents `R0014` (`UserException`) and `R0005` (`NullReferenceAccess`).

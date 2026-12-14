@@ -54,5 +54,4 @@ When `verify_checksums` is enabled (the default on `ClientModuleSolver::new`), e
 
 ### Used By / Referenced From
 - [Package Store Index](README.md) — Lists this specification as the primary contract for `~/.solix/packages/` and `~/.solix/bin/`.
-- [First-Run Bundled Standard Library Bootstrap](bundled_bootstrap.md) — Installs embedded `solixlib` archives into the store directory resolved by `resolve_package_store_dir`.
 - [Commands Index](../commands/README.md) — CLI package management commands (`install`, `uninstall`, `export`, `list`, `clean`) operate on the directories defined here.

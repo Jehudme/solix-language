@@ -83,4 +83,3 @@ solix_export! {
 ### Used By / Referenced From
 - [FFI Index](README.md) — Parent FFI group indexing the Rust SDK.
 - [Native Rust Guide](../../../guide/11_native_rust.md) — Developer tutorial for building Rust `cdylib` plugins with `solix-ffi`.
-- [Solixlib Native Companion](../../solixlib/packaging/native_companion.md) — Standard library native crate built against the Solix FFI conventions.

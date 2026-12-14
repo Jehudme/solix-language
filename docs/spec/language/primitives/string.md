@@ -17,7 +17,7 @@ This hybrid representation lets Solix treat `string` uniformly with reference ty
 > [!IMPORTANT]
 > Unlike `class` instances, arrays, tuples, and closures, `string` returns `false` from `Type::is_gc_managed_reference_type()` in [`crates/solix-common/src/types.rs`](../../../../crates/solix-common/src/types.rs). Because `BlockTag::String` buffers contain raw UTF-8 bytes with zero outgoing object pointers, they never enter `ClassLayout::reference_field_offsets`, cannot form reference cycles, and require no cycle-collector scanning.
 
-At the language level, `string` provides built-in `.length` byte-length inspection, bounds-checked read-only subscripting (`text[index]`) returning [`char`](char.md), value-based equality (`==` and `!=`), `switch` case matching over string literals, `+` concatenation against arbitrary operands via `__builtin_str_concat`, and seamless interoperability with the full object-oriented [`solix::core::String`](../../solixlib/core/string.md) class in the standard library.
+At the language level, `string` provides built-in `.length` byte-length inspection, bounds-checked read-only subscripting (`text[index]`) returning [`char`](char.md), value-based equality (`==` and `!=`), `switch` case matching over string literals, and `+` concatenation against arbitrary operands via `__builtin_str_concat`.
 
 ## Syntax and Lexical Grammar
 
@@ -34,7 +34,7 @@ Unlike the 14 primitive type keywords in [`tokens.rs`](../../../../crates/solix-
 During parsing, `parse_string_literal()` in [`parser.rs`](../../../../crates/solix-compilation/src/phases/parser/parser.rs) walks the quoted slice and calls `decode_escape_sequence()` for every `\`. Valid escapes are `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\0`, `\xHH` (two hex digits), and `\u{...}` (`1` to `6` hex digits forming a valid Unicode scalar value). Any invalid or truncated escape records `E0151` (`InvalidEscapeSequence`) and substitutes `'\0'` so parsing can continue. As a type annotation, `string` composes freely into `string[]`, `string[][]`, `(string, int32)`, and `string(*)(int32)`.
 
 > [!NOTE]
-> Use primitive `string` for lightweight immutable text values, `+` concatenation, `.length` queries, and `switch` branching; import [`solix::core::String`](../../solixlib/core/string.md) when you need rich methods such as `trim()`, `substring()`, `split()`, `contains()`, or `IStringable`/`IComparable` interface conformance.
+> Primitive `string` provides lightweight immutable text values, `+` concatenation, `.length` queries, and `switch` branching.
 
 ## Contextual Rules, Modifiers, and Type Semantics
 
@@ -55,7 +55,7 @@ In [`emitter.rs`](../../../../crates/solix-compilation/src/phases/emitter/emitte
 Dynamic strings produced at runtime—such as `left + right` lowered to `CallSymbol` of `__builtin_str_concat` in [`builtins.rs`](../../../../crates/solix-runtime/src/native/builtins.rs) or FFI strings created by `solix_vm_alloc_string`—are allocated on `VirtualHeap` as mutable-free `BlockTag::String` blocks with normal ARC reference counts (`ref_count >= 1`). String equality (`==`, `!=`) lowers to `OpCode::EqString` and `OpCode::NeqString` in [`fast.rs`](../../../../crates/solix-runtime/src/vm/fast.rs), which fast-path pointer identity (`addr_left == addr_right`) and `null` checks before comparing heap UTF-8 byte slices (`compare_heap_strings`). Calling `.length` emits `OpCode::ArrayLength`, reading `header.size` in O(1) time (or trapping with `R0005` `NullReferenceAccess` if `null`), and `text[index]` emits `OpCode::GetArray`, dispatching to `execute_get_array_special` on `BlockTag::String` to return the indexed byte as `Value::I32` or trap with `R0004` `IndexOutOfBounds` when `index < 0 || index >= header.size`.
 
 > [!WARNING]
-> Because `text.length` and `text[index]` operate on the `BlockTag::String` payload header size and byte array, they measure and index raw UTF-8 bytes rather than multi-byte Unicode code points; use [`solix::core::String`](../../solixlib/core/string.md) helpers when full text manipulation is needed.
+> Because `text.length` and `text[index]` operate on the `BlockTag::String` payload header size and byte array, they measure and index raw UTF-8 bytes rather than multi-byte Unicode code points.
 
 ## Verified Examples and Anti-Patterns
 
@@ -123,7 +123,6 @@ In addition to the diagnostics shown above (`E0151`, `E0248`, `E0203`, `E0317`),
 - [Static Type System](../types.md) — Explains `std.string` normalization and reference assignability.
 - [Lexical Grammar](../lexical.md) — Defines string literal token boundaries and escape sequences.
 - [Char Primitive](char.md) — Specifies the `char` element type returned by `string[index]`.
-- [Solixlib String](../../solixlib/core/string.md) — Documents the `solix::core::String` standard library class and methods.
 - [Constant Pool](../../compilation/pipeline/emitter/constant_pool.md) — Details string literal interning in compiled `.slxb` modules.
 - [Runtime Value Model](../../runtime/execution/value_model.md) — Describes `Value::Ref` pointers to immortal and dynamic `BlockTag::String` blocks.
 - [Runtime Builtins](../../runtime/execution/builtins.md) — Covers `__builtin_str_concat` and `print`/`println` string formatting.
@@ -134,4 +133,3 @@ In addition to the diagnostics shown above (`E0151`, `E0248`, `E0203`, `E0317`),
 - [Literal Expression](../expressions/literal.md) — Covers `LiteralValue::String` parsing and constant pool lowering.
 - [Array & String Indexing](../expressions/array_access.md) — Documents `text[index]` bounds-checked byte indexing.
 - [Assertion Statement](../statements/control_flow/assertion.md) — Requires `string` or `solix::core::String` for diagnostic messages (`E0317`).
-- [Solixlib String](../../solixlib/core/string.md) — Wraps a `public string data;` backing reference.

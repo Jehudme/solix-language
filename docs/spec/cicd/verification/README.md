@@ -17,7 +17,7 @@ Execution across a pull request follows a staged gating pipeline designed to bal
 > [!NOTE]
 > For the overarching workflow orchestration that invokes these gates—including job concurrency, `strict_required_status_checks_policy` handling, and artifact retention—consult the [CI Workflow](../workflows/ci.md) and the [CICD Architecture](../../../architecture/cicd.md).
 
-When code subsystems are dirty, downstream execution gates verify runtime, toolchain, and library correctness before merge. Native interop is exercised end-to-end by the [Native FFI End-to-End Test Runner](ffi_runner.md), standard library packages are validated by the [Standard Library Test Runner](library_test_runner.md), project scaffolding and CLI workflows are driven by the [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md), and crate-level test coverage is aggregated into sticky PR reports by the [Code Coverage Floor & Summary](coverage_gate.md). Automated dependency maintenance operates under the [Dependabot Update & Grouping Policy](dependabot_config.md), whose pull requests are explicitly accommodated by dependency-bump exemptions in the doc-sync gate and processed by the [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md) workflow.
+When code subsystems are dirty, downstream execution gates verify runtime and toolchain correctness before merge. Native interop is exercised end-to-end by the [Native FFI End-to-End Test Runner](ffi_runner.md), project scaffolding and CLI workflows are driven by the [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md), and crate-level test coverage is aggregated into sticky PR reports by the [Code Coverage Floor & Summary](coverage_gate.md). Automated dependency maintenance operates under the [Dependabot Update & Grouping Policy](dependabot_config.md), whose pull requests are explicitly accommodated by dependency-bump exemptions in the doc-sync gate and processed by the [Dependabot Auto-Merge](../workflows/dependabot_auto_merge.md) workflow.
 
 > [!IMPORTANT]
 > Any modification to scripts under `scripts/ci/` or `scripts/docs/` triggers the `Governance & Offline Docs Scripts` rule in the `GL-0013` Trigger Matrix enforced by [doc_sync_gate.md](doc_sync_gate.md), requiring synchronized updates to this directory or its companion governance guidelines.
@@ -35,10 +35,12 @@ The table below indexes all eleven leaf specifications in the verification categ
 | [Relative Link Integrity Auditor](doc_link_audit.md) | [`verify_doc_links.py`](../../../../scripts/ci/verify_doc_links.py) | Scans all Markdown files under `docs/` outside fenced code blocks to guarantee zero dangling local links. |
 | [Code Coverage Floor & Summary](coverage_gate.md) | [`render_coverage_summary.py`](../../../../scripts/ci/render_coverage_summary.py) | Formats `cargo-llvm-cov` per-crate metrics into sticky PR comments and enforces coverage floors. |
 | [Native FFI End-to-End Test Runner](ffi_runner.md) | [`run_ffi_suite.py`](../../../../scripts/tests/run_ffi_suite.py) | Compiles and executes C (`solix_ffi.h`), C++, and Rust (`solix-ffi`) FFI test targets and examples. |
-| [Standard Library Test Runner](library_test_runner.md) | [`run_library_tests_with_recovery.py`](../../../../scripts/ci/run_library_tests_with_recovery.py) | Runs `solix test` across `libraries/` with automatic recovery from stale bytecode caches. |
 | [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md) | [`test_cli_lifecycle_matrix.py`](../../../../scripts/tests/test_cli_lifecycle_matrix.py) | Drives end-to-end `solix` CLI project creation, dependency resolution, compilation, and execution. |
 | [Governance & Docs Unit Tests](governance_tests.md) | [`test_governance_and_docs.py`](../../../../scripts/tests/test_governance_and_docs.py) | Python `unittest` suite validating `verify_docs`, `doc_sync_check` exemptions, and release/doc scripts. |
-| [Dependabot Update & Grouping Policy](dependabot_config.md) | [`.github/dependabot.yml`](../../../../.github/dependabot.yml) | Configures weekly Cargo, GitHub Actions, and npm (`editors/vscode`) dependency PRs targeting `dev`. |
+| [Dependabot Update & Grouping Policy](dependabot_config.md) | [`.github/dependabot.yml`](../../../../.github/dependabot.yml) | Configures weekly Cargo and GitHub Actions dependency PRs targeting `dev`. |
+
+### Rust Crate Test Split
+Single-crate unit and diagnostic suites live directly inside their owning crates (`crates/solix-compilation/tests/` and `crates/solix-runtime/tests/`), whereas `crates/solix-tests/tests/` is reserved exclusively for cross-crate compile-to-run E2E, concurrency, and `.slxp` consumer integration suites.
 
 ---
 
@@ -52,7 +54,6 @@ The table below indexes all eleven leaf specifications in the verification categ
 - [Relative Link Integrity Auditor](doc_link_audit.md) — Specifies standalone Markdown link resolution checks across `docs/`.
 - [Code Coverage Floor & Summary](coverage_gate.md) — Specifies `cargo-llvm-cov` metric rendering and coverage floor enforcement.
 - [Native FFI End-to-End Test Runner](ffi_runner.md) — Specifies C, C++, and Rust FFI compilation and execution checks.
-- [Standard Library Test Runner](library_test_runner.md) — Specifies `solix test` execution and stale-cache recovery across `libraries/`.
 - [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md) — Specifies end-to-end CLI project lifecycle and scaffolding tests.
 - [Governance & Docs Unit Tests](governance_tests.md) — Specifies Python `unittest` coverage for CI governance and documentation scripts.
 - [Dependabot Update & Grouping Policy](dependabot_config.md) — Specifies weekly dependency update ecosystems, cooldowns, grouping rules, and labels.

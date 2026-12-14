@@ -74,6 +74,5 @@ In addition to core analysis and navigation, `solix-lsp` exposes editor producti
 - [Formatter Tool](../../tools/formatter.md) — Documents the canonical formatting engine shared with `solix fmt`.
 
 ### Used By / Referenced From
-- [Services Index](../README.md) — Parent editor intelligence services index grouping LSP, DAP, and VS Code specifications.
+- [Services Index](../README.md) — Parent editor intelligence services index grouping LSP and DAP specifications.
 - [LSP Command](../../commands/lsp.md) — Documents the `solix lsp` CLI entrypoint that runs `run_stdio_server`.
-- [VS Code Extension](../vscode/extension.md) — Documents the primary LSP client that spawns and communicates with `solix-lsp`.

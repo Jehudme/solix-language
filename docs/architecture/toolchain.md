@@ -5,18 +5,18 @@
 | **Tier** | Architecture |
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-toolchain/`](../../crates/solix-toolchain/), [`crates/solix-lsp/`](../../crates/solix-lsp/), [`crates/solix-dap/`](../../crates/solix-dap/), [`editors/vscode/`](../../editors/vscode/), [`crates/solix-common/src/`](../../crates/solix-common/src/) |
-| **Last Verified** | `2026-12-03` |
+| **Source Scope** | [`crates/solix-toolchain/`](../../crates/solix-toolchain/), [`crates/solix-lsp/`](../../crates/solix-lsp/), [`crates/solix-dap/`](../../crates/solix-dap/), [`crates/solix-common/src/`](../../crates/solix-common/src/) |
+| **Last Verified** | `2026-12-14` |
 
 ## Summary
 
-The Toolchain Architecture unifies Solix developer workflows behind a single standalone `solix` executable backed by local package storage, cross-platform native build orchestration, source formatting and documentation tools, and interactive editor services. By consolidating CLI command routing ([`crates/solix-toolchain/`](../../crates/solix-toolchain/)), Language Server Protocol 3.17 analysis ([`crates/solix-lsp/`](../../crates/solix-lsp/)), Debug Adapter Protocol execution ([`crates/solix-dap/`](../../crates/solix-dap/)), and the official Visual Studio Code extension ([`editors/vscode/`](../../editors/vscode/)) over shared core abstractions in [`crates/solix-common/src/`](../../crates/solix-common/src/), every tool interprets `manifest.yaml` profiles, dependency graphs, diagnostic codes, container archives, and formatting rules identically.
+The Toolchain Architecture unifies Solix developer workflows behind a single standalone `solix` executable backed by local package storage, cross-platform native build orchestration, source formatting and documentation tools, and interactive editor protocol services. By consolidating CLI command routing ([`crates/solix-toolchain/`](../../crates/solix-toolchain/)), Language Server Protocol 3.17 analysis ([`crates/solix-lsp/`](../../crates/solix-lsp/)), and Debug Adapter Protocol execution ([`crates/solix-dap/`](../../crates/solix-dap/)) over shared core abstractions in [`crates/solix-common/src/`](../../crates/solix-common/src/), every tool interprets `manifest.yaml` profiles, dependency graphs, diagnostic codes, container archives, and formatting rules identically.
 
 A foundational architectural invariant across all three Rust toolchain crates — `solix-toolchain`, `solix-lsp`, and `solix-dap` — is strict fault isolation combined with compile-time memory safety. Every crate in the toolchain domain enforces `#![forbid(unsafe_code)]`, confining unsafe native FFI marshaling, Cranelift JIT trampolines, and low-level register VM fast paths strictly within the [Runtime VM Architecture](runtime.md). Conversely, lexing, resilient parsing, multi-pass type binding, optimization, register bytecode emission, and `.slxb`/`.slxp` packaging live inside the pure compiler domain ([Compilation Architecture](compilation.md)). Consequently, CLI compilation commands, background LSP analyzers, and interactive DAP debuggers invoke the exact same [`CompilationPipeline`](../../crates/solix-compilation/src/pipeline.rs) entrypoints without duplicating type-system logic or creating divergence between terminal builds and editor diagnostics.
 
-To balance zero-configuration onboarding with verifiable dependency integrity, the toolchain embeds pre-built universal `solixlib` (`solix` `2.3.0`) and `raylib` (`6.2.0`) archives, a pre-compiled offline HTML documentation portal, scaffold scripts, and the packaged VS Code `.vsix` extension directly inside the `solix` executable via `build.rs`. On first invocation, lazy bootstrap materializes these embedded assets into `$SOLIX_HOME` (defaulting to `~/.solix/`) through Zip-Slip-sanitized extraction routines and atomic version stamps. Subsequent invocations bypass redundant unpacking, while extracted `.slxb` containers and native shared libraries sit behind binary `.slxp_meta_*.bin` sidecars and `meta.json` digest caches anchored to dependency-free FIPS 180-4 SHA-256 verification.
+To balance zero-configuration onboarding with verifiable dependency integrity, the toolchain embeds a pre-compiled offline HTML documentation portal and scaffold scripts directly inside the `solix` executable via `build.rs`. On first invocation, lazy bootstrap materializes these embedded assets into `$SOLIX_HOME` (defaulting to `~/.solix/`) through Zip-Slip-sanitized extraction routines and atomic version stamps. Subsequent invocations bypass redundant unpacking, while extracted `.slxb` containers and native shared libraries sit behind binary `.slxp_meta_*.bin` sidecars and `meta.json` digest caches anchored to dependency-free FIPS 180-4 SHA-256 verification.
 
-Across domain boundaries, the Toolchain Architecture operates as the host driver and developer experience layer translating user intent into deterministic compiler and VM executions. It invokes semantic verification and bundling passes defined in [Compilation Architecture](compilation.md), configures [`RuntimeOptions`](../../crates/solix-runtime/src/options.rs) and [`VirtualMachine`](../../crates/solix-runtime/src/vm/engine.rs) debug hooks governed by [Runtime VM Architecture](runtime.md), transparently provisions standard library archives detailed in [Solixlib Architecture](solixlib.md), and supplies release-tested CLI installers, `.vsix` bundles, and static `solix wiki` portals integrated into [CICD Architecture](cicd.md).
+Across domain boundaries, the Toolchain Architecture operates as the host driver and developer experience layer translating user intent into deterministic compiler and VM executions. It invokes semantic verification and bundling passes defined in [Compilation Architecture](compilation.md), configures [`RuntimeOptions`](../../crates/solix-runtime/src/options.rs) and [`VirtualMachine`](../../crates/solix-runtime/src/vm/engine.rs) debug hooks governed by [Runtime VM Architecture](runtime.md), and supplies release-tested CLI installers and static `solix wiki` portals integrated into [CICD Architecture](cicd.md).
 
 > [!IMPORTANT]
 > Compiler and VM correctness never depend on CLI presentation or editor state: `solix-toolchain`, `solix-lsp`, and `solix-dap` uphold `#![forbid(unsafe_code)]`, isolate host OS quirks (`PATHEXT`, `COMSPEC`, `file://` URIs, pipe framing) behind focused modules, and delegate every semantic rule to shared `solix-common`, `solix-compilation`, and `solix-runtime` contracts.
@@ -54,11 +54,11 @@ Before [`run`](../../crates/solix-toolchain/src/lib.rs) executes any parsed subc
 
 ### Compile-Time Asset Embedding and Lazy Materialization
 
-Single-binary self-containment is compiled into the executable by [`crates/solix-toolchain/build.rs`](../../crates/solix-toolchain/build.rs) and unpacked lazily at runtime through [`assets.rs`](../../crates/solix-toolchain/src/assets.rs). During the Cargo build phase, `build.rs` validates [`bundled_manifest.json`](../../crates/solix-toolchain/assets/packages/bundled_manifest.json) (`schema_version: 1`, recording exact cryptographic SHA-256 digests and byte lengths for `raylib` `6.2.0` and `solix` `2.3.0`) and archives `assets/packages/` into `embedded_packages.pack`. When release pipelines set `SOLIX_STRIP_FOREIGN_BUNDLED_LIBS`, `build.rs` prunes non-target dynamic libraries from bundled archives so platform-specific installers stay compact without touching libraries required by the active target triple.
+Single-binary self-containment is compiled into the executable by [`crates/solix-toolchain/build.rs`](../../crates/solix-toolchain/build.rs) and unpacked lazily at runtime through [`assets.rs`](../../crates/solix-toolchain/src/assets.rs).
 
-Alongside standard library archives, `build.rs` packs compiled documentation trees under `assets/docs/` into `embedded_wiki.pack`, embeds the extension bundle as `EMBEDDED_VSCODE_VSIX`, and exposes `EMBEDDED_BUNDLED_MANIFEST` plus scaffold and build helper script blobs (`EMBEDDED_SOLIX_BUILD_SCRIPT`, `EMBEDDED_SOLIX_SCAFFOLD_SCRIPT`, `EMBEDDED_INIT_PROJECT_SCRIPT`, and `EMBEDDED_SOLIX_TOOLBOX_SCRIPT`). Embedding these payloads directly inside read-only `.rodata` eliminates brittle relative asset lookups when developers move the `solix` binary to arbitrary system paths.
+Alongside compiled documentation trees packed under `assets/docs/` into `embedded_wiki.pack`, `build.rs` embeds the extension bundle as `EMBEDDED_VSCODE_VSIX`, and exposes scaffold and build helper script blobs (`EMBEDDED_SOLIX_BUILD_SCRIPT`, `EMBEDDED_SOLIX_SCAFFOLD_SCRIPT`, `EMBEDDED_INIT_PROJECT_SCRIPT`, and `EMBEDDED_SOLIX_TOOLBOX_SCRIPT`). Embedding these payloads directly inside read-only `.rodata` eliminates brittle relative asset lookups when developers move the `solix` binary to arbitrary system paths.
 
-At runtime, asset resolution honors developer overrides ahead of embedded binaries ([Embedded Assets Spec](../spec/toolchain/cli/embedded_assets.md)). Unless `SOLIX_FORCE_EMBEDDED_ASSETS` forces embedded extraction, `resolve_bundled_packages_dir`, `resolve_wiki_index_path`, and `resolve_bundled_vscode_extension_path` inspect `SOLIX_BUNDLED_PACKAGES_DIR`, `SOLIX_WIKI_DIR`, and `SOLIX_VSCODE_VSIX_PATH` alongside adjacent workspace or installation folders before materializing payloads into `$SOLIX_HOME/cache/`. Extraction sanitizes every relative path with `assets::materialize_relative_file`, guards concurrent bootstrap calls using an atomic `IS_BOOTSTRAPPING` boolean, and persists a version-stamped `.bundled_bootstrapped_v<version>` marker file unless forced via `SOLIX_FORCE_AUTO_BOOTSTRAP` ([Bundled Bootstrap Spec](../spec/toolchain/store/bundled_bootstrap.md)).
+At runtime, asset resolution honors developer overrides ahead of embedded binaries ([Embedded Assets Spec](../spec/toolchain/cli/embedded_assets.md)). Unless `SOLIX_FORCE_EMBEDDED_ASSETS` forces embedded extraction, `resolve_wiki_index_path` and `resolve_bundled_vscode_extension_path` inspect `SOLIX_WIKI_DIR` and `SOLIX_VSCODE_VSIX_PATH` alongside adjacent workspace or installation folders before materializing payloads into `$SOLIX_HOME/cache/`. Extraction sanitizes every relative path with `assets::materialize_relative_file`.
 
 > [!NOTE]
 > Setting `SOLIX_FORCE_EMBEDDED_ASSETS=1` overrides local repository asset paths on developer machines, allowing contributors to test standalone release behavior directly from an uncompressed `cargo run` checkout without moving compiled binaries.
@@ -262,13 +262,12 @@ Cross-file navigation and safe refactoring unify [`navigation.rs`](../../crates/
 
 ---
 
-## Debug Adapter Protocol (`solix-dap`) and VS Code Integration (`editors/vscode/`)
+## Debug Adapter Protocol (`solix-dap`)
 
 ```mermaid
 flowchart LR
-    VS["editors/vscode Extension"] -->|"LanguageClient (stdio)"| LSP["solix lsp Server"]
-    VS -->|"DebugAdapterDescriptorFactory"| DAP["solix dap Server (server.rs)"]
-    VS -->|"Tasks & VirtualContentProvider"| CLI["solix build / test / info"]
+    IDE["IDE / DAP Client"] -->|"LanguageClient (stdio)"| LSP["solix lsp Server"]
+    IDE -->|"DAP (stdio / TCP)"| DAP["solix dap Server (server.rs)"]
     DAP -->|"Compile debug_symbols=true, JitMode::Off"| Img["Target Container (.slx / .slxb / .slxp)"]
     Img --> Hook["DapController (VmDebugHook)"]
     Hook -->|"before_instruction & Exception Callbacks"| VM["Runtime VirtualMachine"]
@@ -285,38 +284,6 @@ Upon pausing, `Command::StackTrace` and `Command::Scopes` materialize runtime st
 
 Watch and Debug Console queries execute inside [`evaluate_expression_in_frame`](../../crates/solix-dap/src/evaluator.rs), a recursive descent evaluator scanning depth-zero operators (`strip_enclosing_parentheses`, `find_operator_at_zero_depth`, `find_matching_open_bracket`) across logical (`||`, `&&`), equality (`==`, `!=`), relational (`<=`, `>=`, `<`, `>`), additive (`+`, `-`), multiplicative (`*`, `/`, `%`), unary, field, and array-index chains against paused scopes. Because `DapController` evaluates conditions and watch expressions strictly against immutable paused VM memory frames without mutating program instruction counters, interactive debugging introduces zero speculative side effects, complemented cleanly by `modules` and live `disassemble` responses ([Expression Evaluator Spec](../spec/toolchain/services/dap/evaluator.md)).
 
-### Official VS Code Extension Architecture (`editors/vscode/`)
-
-The official extension in [`editors/vscode/`](../../editors/vscode/) (`version: 3.4.0`, engine `vscode ^1.146.0` in [`package.json`](../../editors/vscode/package.json)) ties CLI tasks, LSP analysis, TextMate syntax grammars, and DAP debugging directly into Visual Studio Code. Synchronous editor syntax rendering loads immediately without waiting on compiler warmup via [`solix.tmLanguage.json`](../../editors/vscode/syntaxes/solix.tmLanguage.json) (`source.solix`), organizing lexical patterns cleanly across 15 TextMate repository groups (`comments`, `strings`, `numbers`, `destructors`, `scope-resolution`, `keywords-declaration`, `modifiers`, `keywords-control`, `keywords-operator`, `constants-language`, `types-primitive`, `types-custom`, `function-call`, `operators`, and `punctuation`). Disassembly listings opened as `.slxdasm` files or virtual views apply [`solix-disasm.tmLanguage.json`](../../editors/vscode/syntaxes/solix-disasm.tmLanguage.json) (`source.solix-disasm`), while [`language-configuration.json`](../../editors/vscode/language-configuration.json) bracket/comment pairs and code snippets furnish auto-closing and block indentation ([Grammars Spec](../spec/toolchain/services/vscode/grammars.md)).
-
-On extension startup, [`extension.ts`](../../editors/vscode/src/extension.ts) locates the host `solix` CLI binary, validates protocol compatibility via `parseToolchainVersionOutput` and `checkToolchainCompatibility`, spawns `solix lsp` over `vscode-languageclient`, and monitors `manifest.yaml` edits across multi-root workspaces ([Extension Entrypoint Spec](../spec/toolchain/services/vscode/extension.md)). Workspace discovery helpers inside [`manifest.ts`](../../editors/vscode/src/manifest.ts) climb enclosing directories (`findProjectRoot`, `resolveManifestFile`) to parse custom build profiles (`parseManifestProfiles`), resolve active `.slxp`/`.slxb` container paths (`resolveArtifactPath`), and collect `.slx` source trees (`collectSolixSourcesRecursive`) cleanly across multi-root workspaces ([Manifest Discovery Spec](../spec/toolchain/services/vscode/manifest_discovery.md)).
-
-```mermaid
-sequenceDiagram
-    participant User as VS Code User
-    participant Cmd as commands.ts & VirtualContentProvider
-    participant Cli as solix info / run / build
-    participant Dbg as debug.ts -> solix dap
-    User->>Cmd: Click CodeLens (Run / Debug) or Command Palette
-    alt Run or Build Task
-        Cmd->>Cli: Execute profile-aware shell command (detectTerminalShellKind)
-        Cli-->>User: Terminal output and exit status
-    else Debug Main or Test
-        Cmd->>Dbg: Resolve SolixDebugConfigurationProvider
-        Dbg->>Dbg: SolixDebugAdapterDescriptorFactory launches solix dap
-        Dbg-->>User: Live stepping, Scopes, and SolixInlineValuesProvider
-    else Virtual Disassembly or API View
-        Cmd->>Cli: Invoke solix info (--disasm / --api)
-        Cli-->>Cmd: Readonly disassembly or API stream
-        Cmd-->>User: Open solix-disasm or solix-api virtual tab
-    end
-```
-
-Consuming these manifest utilities, [`SolixTaskProvider`](../../editors/vscode/src/tasks.ts) synthesizes build and test tasks while [`commands.ts`](../../editors/vscode/src/commands.ts) exposes ten user and CodeLens commands (`solix.runMain`, `solix.debugMain`, `solix.runTest`, `solix.debugTest`, `solix.buildProject`, `solix.syncPackages`, `solix.showDisassembly`, `solix.showSynthesizedApi`, `solix.selectProfile`, and `solix.restartServer`). Command builders normalize command chaining across PowerShell and POSIX terminals (`detectTerminalShellKind`, `formatShellChainedCommands`) and back read-only virtual `solix-disasm:` and `solix-api:` document views via `VirtualContentProvider` calling `solix info`. Completing interactive IDE execution, [`debug.ts`](../../editors/vscode/src/debug.ts) integrates `SolixDebugAdapterDescriptorFactory` (launching `solix dap`), `SolixDebugConfigurationProvider` (auto-resolving launch artifacts and profiles), and `SolixInlineValuesProvider` ([Commands Spec](../spec/toolchain/services/vscode/commands.md), [Debug Client Spec](../spec/toolchain/services/vscode/debug_client.md), [Tasks Spec](../spec/toolchain/services/vscode/tasks.md)).
-
-> [!TIP]
-> Developers and end users can install the exact toolchain-matched VS Code extension offline at any time via `solix install --vscode`, extracting `EMBEDDED_VSCODE_VSIX` directly into the detected `code`, `codium`, or `code-insiders` installation without separate marketplace downloads ([`solix install` Spec](../spec/toolchain/commands/install.md)).
-
 ---
 
 ## References
@@ -331,7 +298,6 @@ Consuming these manifest utilities, [`SolixTaskProvider`](../../editors/vscode/s
 - [Language Architecture](language.md) — Surface grammar, static vs instance access (`::` vs `.`), generics, and deterministic RAII semantics displayed by hover, completions, inlay hints, and formatting.
 - [Compilation Architecture](compilation.md) — Shared [`CompilationPipeline`](../../crates/solix-compilation/src/pipeline.rs), dependency solver, and `.slxb`/`.slxp` bundling invoked cleanly by CLI and LSP paths.
 - [Runtime VM Architecture](runtime.md) — 64-bit register VM, Cranelift JIT modes, deterministic ARC heap, and [`VmDebugHook`](../../crates/solix-runtime/src/vm/debug.rs) driven directly by `run`, `test`, and `dap`.
-- [Solixlib Architecture](solixlib.md) — Bundled standard library packages embedded inside `solix` release binaries and auto-bootstrapped into `~/.solix/packages/`.
 - [CICD Architecture](cicd.md) — Automated CI verification gates and release train workflows publishing CLI installers, `.vsix` artifacts, and offline `solix wiki` bundles.
 - [Installation Guide](../guide/01_installation.md) — End-user release installer instructions, `--bundled --force` verification, and `--vscode` extension installation.
 - [CLI Overview Guide](../guide/02_cli_overview.md) — Practical starter showcase covering everyday `solix` project and store workflows.
@@ -345,5 +311,4 @@ Consuming these manifest utilities, [`SolixTaskProvider`](../../editors/vscode/s
 - [CLI Overview Guide](../guide/02_cli_overview.md) — Introductory CLI workflow guide redirecting readers here for end-to-end architectural internals.
 - [Compilation Architecture](compilation.md) — Companion compiler architecture referencing CLI callers driving checking, compilation, and bundling.
 - [Runtime VM Architecture](runtime.md) — Companion VM architecture documenting runtime consumers invoked by `solix run`, `solix test`, and `solix dap`.
-- [Solixlib Architecture](solixlib.md) — Companion standard library architecture referencing automated first-run store bootstrap.
 - [CICD Architecture](cicd.md) — Companion automation architecture referencing offline wiki site builds and VS Code extension artifacts.

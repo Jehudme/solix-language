@@ -119,7 +119,6 @@ public class Main {
 - [Finally Clause](finally.md) — Executes deterministically after `catch` completion or when `catch` throws.
 - [Throw Statement](throw.md) — Raises the typed exception object matched by `catch`.
 - [Const Modifier](../../modifiers/const.md) — Explains immutability semantics enforced on `catch` bindings (`E0210`).
-- [Solixlib Exceptions](../../../solixlib/core/exceptions.md) — Documents `solix.core.Exception` and its standard subclasses.
 - [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md) — Details `ExceptionHandlerEntry` generation and `try_ref_regs` exclusion.
 - [Runtime Unwinding](../../../runtime/memory/unwinding.md) — Explains `is_instance_of` handler matching and `catch_reg` binding.
 

@@ -30,23 +30,6 @@ inputs:
     description: Set up Python 3.12
     required: false
     default: "true"
-  enable-node:
-    description: Set up Node.js 22 with npm cache for editors/vscode
-    required: false
-    default: "false"
-  restore-bundled-libs:
-    description: Restore cached bundled packages into crates/solix-toolchain/assets/packages
-    required: false
-    default: "false"
-  bundled-libs-key-prefix:
-    description: Cache key prefix for bundled first-party packages
-    required: false
-    default: "solix-bundled"
-
-outputs:
-  bundled-libs-cache-hit:
-    description: Whether bundled package cache hit
-    value: ${{ steps.bundled-libs-cache.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -80,19 +63,3 @@ runs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
       with:
         python-version: "3.12"
-
-    - name: Set up Node.js
-      if: inputs.enable-node == 'true'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-      with:
-        node-version: "22"
-        cache: "npm"
-        cache-dependency-path: editors/vscode/package-lock.json
-
-    - name: Restore cached bundled first-party libraries
-      id: bundled-libs-cache
-      if: inputs.restore-bundled-libs == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: crates/solix-toolchain/assets/packages
-        key: ${{ inputs.bundled-libs-key-prefix }}-${{ runner.os }}-${{ hashFiles('libraries/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}

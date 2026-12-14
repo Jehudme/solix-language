@@ -165,31 +165,6 @@ class Main {
 // ============================================================================
 
 #[test]
-fn test_bitset_source_contains_safe_word_count_calculation() {
-    let bitset_source =
-        include_str!("../../../../../libraries/solixlib/src/collections/BitSet.slx");
-    assert!(
-        bitset_source
-            .contains("(initial_bit_count / 64) + ((initial_bit_count % 64 != 0) ? 1 : 0)"),
-        "BitSet must calculate word count without (initial_bit_count + 63) signed 32-bit overflow"
-    );
-}
-
-#[test]
-fn test_hashmap_source_contains_safe_threshold_calculation() {
-    let hashmap_source =
-        include_str!("../../../../../libraries/solixlib/src/collections/HashMap.slx");
-    assert!(
-        hashmap_source.contains("(initial_capacity / 4) * 3"),
-        "HashMap constructor must calculate resize_threshold without initial_capacity * 3 overflow"
-    );
-    assert!(
-        hashmap_source.contains("(new_capacity / 4) * 3"),
-        "HashMap resize must calculate resize_threshold without new_capacity * 3 overflow"
-    );
-}
-
-#[test]
 fn test_hashmap_safe_threshold_execution() {
     let source_code = r#"
 class HashCalculator {
@@ -219,19 +194,6 @@ class Main {
 // ============================================================================
 // Issue #221: Stdlib Math Clamp Bounds & GCD Overflow Safety
 // ============================================================================
-
-#[test]
-fn test_math_source_contains_clamp_and_gcd_guards() {
-    let math_source = include_str!("../../../../../libraries/solixlib/src/math/Math.slx");
-    assert!(
-        math_source.contains("if (min_val > max_val)"),
-        "Math.clamp must validate min_val <= max_val and throw ArgumentOutOfRangeException"
-    );
-    assert!(
-        math_source.contains("-9223372036854775808L"),
-        "Math.gcd must guard against 64-bit minimum negation overflow (-9223372036854775808L)"
-    );
-}
 
 #[test]
 fn test_math_clamp_valid_ranges_execution() {

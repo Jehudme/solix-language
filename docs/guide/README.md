@@ -13,7 +13,7 @@ To keep each lesson concise and approachable, these guides intentionally avoid d
 | :--- | :--- | :--- | :--- |
 | 01 | [Installation](01_installation.md) | Install via installers or Cargo & verify with `solix --version` | [CLI Dispatcher](../spec/toolchain/cli/dispatcher.md) |
 | 02 | [CLI Overview](02_cli_overview.md) | Everyday `solix` commands & starter flags | [Toolchain Architecture](../architecture/toolchain.md) |
-| 03 | [Hello World Project](03_hello_world.md) | Step-by-step first Solix app | [Solixlib Console](../spec/solixlib/io/console.md) |
+| 03 | [Hello World Project](03_hello_world.md) | Step-by-step first Solix app | [New Command](../spec/toolchain/commands/new.md) |
 | 04 | [Variables & Types](04_variables_and_types.md) | `const`, primitives, strings, tuples & arrays | [Language Types](../spec/language/types.md) |
 | 05 | [Control Flow](05_control_flow.md) | `if`/`else`, `switch`, `for`, `while`, `do..while` | [Control Flow Spec](../spec/language/statements/control_flow/README.md) |
 | 06 | [Classes & OOP](06_classes_and_oop.md) | Classes, inheritance, interfaces, enums & `::` vs `.` | [Declarations Spec](../spec/language/statements/declarations/README.md) |
