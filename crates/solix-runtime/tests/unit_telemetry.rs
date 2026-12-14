@@ -305,7 +305,10 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
         .with_jit_mode(JitMode::Off);
     let off_ctx = RuntimeContext::new(off_options).expect("Runtime context should succeed");
     let mut off_vm = VirtualMachine::new(off_ctx);
-    assert_eq!(off_vm.run().expect("Off VM run should succeed"), Value::I32(42));
+    assert_eq!(
+        off_vm.run().expect("Off VM run should succeed"),
+        Value::I32(42)
+    );
     let off_telemetry = off_vm.telemetry();
     assert_eq!(off_telemetry.jit_compiled_functions, 0);
     assert_eq!(off_telemetry.jit_unsupported_functions, 0);
@@ -324,8 +327,7 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
             .with_binary(program)
             .with_jit_mode(JitMode::Eager)
             .with_jit_strict(false);
-        let eager_ctx =
-            RuntimeContext::new(eager_options).expect("Runtime context should succeed");
+        let eager_ctx = RuntimeContext::new(eager_options).expect("Runtime context should succeed");
         let mut eager_vm = VirtualMachine::new(eager_ctx);
         assert_eq!(
             eager_vm.run().expect("Eager VM run should succeed"),
@@ -401,7 +403,9 @@ fn test_verify_clean_memory_reports_type_aware_leak_summary() {
     use solix_runtime::exceptions::RuntimeError;
 
     let mut program = BinaryProgram::new();
-    program.classes.push(CompiledClass::new("Widget", 0, None, 16));
+    program
+        .classes
+        .push(CompiledClass::new("Widget", 0, None, 16));
     let helper_fn = CompiledFunction::new("Widget::callback", 0, 0, 1);
     let main_fn = CompiledFunction::new("Main::main", 0, 0, 1);
     program.functions.push(helper_fn);
@@ -472,7 +476,10 @@ fn test_telemetry_jit_report_and_extended_metrics() {
     assert_eq!(vm.get_metric_by_id(61), telemetry.jit_slow_calls);
     assert_eq!(vm.get_metric_by_id(62), telemetry.jit_slow_allocs);
     assert_eq!(vm.get_metric_by_id(63), telemetry.threads_spawned);
-    assert_eq!(vm.get_metric_by_id(64), telemetry.peak_active_threads as u64);
+    assert_eq!(
+        vm.get_metric_by_id(64),
+        telemetry.peak_active_threads as u64
+    );
 
     let report = vm.format_jit_report(10);
     assert!(report.contains("Solix JIT & Hotspot Report"), "{report}");

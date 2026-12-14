@@ -676,10 +676,7 @@ struct ActiveSyncQueueGuard {
 }
 
 impl ActiveSyncQueueGuard {
-    fn register(
-        vm: &VirtualMachine,
-        queue: &Arc<crate::vm::thread::VmSyncWaitQueue>,
-    ) -> Self {
+    fn register(vm: &VirtualMachine, queue: &Arc<crate::vm::thread::VmSyncWaitQueue>) -> Self {
         *vm.thread_handle
             .active_sync_queue
             .lock()
@@ -886,96 +883,96 @@ fn acquire_write_lock_impl(
     loop {
         let state_atomic = vm.heap.buffer.atomic_u32_ref(state_offset)?;
         let current = state_atomic.load(Ordering::Acquire);
-            if (current & POISON_BIT) != 0 {
-                return Err(RuntimeError::LockPoisoned {
-                    reason: "Cannot acquire WriteLock on a poisoned Mutex".to_string(),
+        if (current & POISON_BIT) != 0 {
+            return Err(RuntimeError::LockPoisoned {
+                reason: "Cannot acquire WriteLock on a poisoned Mutex".to_string(),
+            });
+        }
+        if (current & WRITER_BIT) != 0 {
+            let observed_owner = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(owner_offset)?
+                .load(Ordering::Acquire);
+            if observed_owner == self_tid {
+                return Err(RuntimeError::LockStateError {
+                    reason: format!(
+                        "Thread {self_tid} attempted recursive WriteLock acquisition on non-reentrant Mutex"
+                    ),
                 });
             }
-            if (current & WRITER_BIT) != 0 {
-                let observed_owner = vm
-                    .heap
-                    .buffer
-                    .atomic_u64_ref(owner_offset)?
-                    .load(Ordering::Acquire);
-                if observed_owner == self_tid {
-                    return Err(RuntimeError::LockStateError {
-                        reason: format!(
-                            "Thread {self_tid} attempted recursive WriteLock acquisition on non-reentrant Mutex"
-                        ),
-                    });
-                }
-            }
+        }
 
-            if (current & (WRITER_BIT | READER_MASK)) == 0 {
-                wait_edge_guard.clear();
-                let desired = (current & WAITER_BIT) | WRITER_BIT;
-                if state_atomic
-                    .compare_exchange_weak(current, desired, Ordering::Acquire, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    vm.heap
-                        .buffer
-                        .atomic_u64_ref(owner_offset)?
-                        .store(self_tid, Ordering::Release);
-                    return Ok(true);
-                }
-                continue;
-            }
-
-            if let Some(limit) = deadline
-                && Instant::now() >= limit
+        if (current & (WRITER_BIT | READER_MASK)) == 0 {
+            wait_edge_guard.clear();
+            let desired = (current & WAITER_BIT) | WRITER_BIT;
+            if state_atomic
+                .compare_exchange_weak(current, desired, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
             {
-                return Ok(false);
-            }
-
-            let queue_id = get_or_create_mutex_queue(vm, mutex_addr)?;
-            let manager = vm.thread_manager.clone();
-            let Some(queue) = manager.get_wait_queue(queue_id) else {
-                poll_sync_safepoint(vm, "Mutex::write_lock")?;
-                continue;
-            };
-            if _writer_waiter_guard.is_none() {
-                queue.waiting_writers.fetch_add(1, Ordering::AcqRel);
-                _writer_waiter_guard = Some(WriterWaiterGuard {
-                    queue: Arc::clone(&queue),
-                    heap_buffer: vm.heap.buffer.clone(),
-                    state_offset,
-                    manager: Arc::clone(&manager),
-                    queue_id,
-                });
-            }
-            let epoch = manager.current_broadcast_epoch(&queue);
-            let _ = state_atomic.compare_exchange(
-                current,
-                current | WAITER_BIT,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            );
-            let refreshed = state_atomic.load(Ordering::Acquire);
-            if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
-                continue;
-            }
-            // Re-verify writer ownership after setting WAITER_BIT so a fast lock handoff
-            // cannot record a stale owner_tid in the deadlock wait-for graph.
-            let current_owner = if (refreshed & WRITER_BIT) != 0 {
                 vm.heap
                     .buffer
                     .atomic_u64_ref(owner_offset)?
-                    .load(Ordering::Acquire)
-            } else {
-                0
-            };
-            wait_edge_guard.set_owner(current_owner)?;
-            let slice = match deadline {
-                Some(limit) => limit
-                    .saturating_duration_since(Instant::now())
-                    .min(WAIT_SLICE),
-                None => WAIT_SLICE,
-            };
-            set_thread_waiting_state(vm, true);
-            let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
-            let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
-            drop(_active_queue_guard);
+                    .store(self_tid, Ordering::Release);
+                return Ok(true);
+            }
+            continue;
+        }
+
+        if let Some(limit) = deadline
+            && Instant::now() >= limit
+        {
+            return Ok(false);
+        }
+
+        let queue_id = get_or_create_mutex_queue(vm, mutex_addr)?;
+        let manager = vm.thread_manager.clone();
+        let Some(queue) = manager.get_wait_queue(queue_id) else {
+            poll_sync_safepoint(vm, "Mutex::write_lock")?;
+            continue;
+        };
+        if _writer_waiter_guard.is_none() {
+            queue.waiting_writers.fetch_add(1, Ordering::AcqRel);
+            _writer_waiter_guard = Some(WriterWaiterGuard {
+                queue: Arc::clone(&queue),
+                heap_buffer: vm.heap.buffer.clone(),
+                state_offset,
+                manager: Arc::clone(&manager),
+                queue_id,
+            });
+        }
+        let epoch = manager.current_broadcast_epoch(&queue);
+        let _ = state_atomic.compare_exchange(
+            current,
+            current | WAITER_BIT,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        let refreshed = state_atomic.load(Ordering::Acquire);
+        if (refreshed & (WRITER_BIT | READER_MASK | POISON_BIT)) == 0 {
+            continue;
+        }
+        // Re-verify writer ownership after setting WAITER_BIT so a fast lock handoff
+        // cannot record a stale owner_tid in the deadlock wait-for graph.
+        let current_owner = if (refreshed & WRITER_BIT) != 0 {
+            vm.heap
+                .buffer
+                .atomic_u64_ref(owner_offset)?
+                .load(Ordering::Acquire)
+        } else {
+            0
+        };
+        wait_edge_guard.set_owner(current_owner)?;
+        let slice = match deadline {
+            Some(limit) => limit
+                .saturating_duration_since(Instant::now())
+                .min(WAIT_SLICE),
+            None => WAIT_SLICE,
+        };
+        set_thread_waiting_state(vm, true);
+        let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
+        let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::write_lock")?;
     }

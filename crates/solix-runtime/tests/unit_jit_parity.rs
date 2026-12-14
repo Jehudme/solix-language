@@ -843,7 +843,9 @@ fn test_jit_parity_tail_call_unknown_return_and_reused_ref_reg_bool_call() {
 
 #[test]
 fn jit_float32_array_set_and_get_parity() {
-    use solix_common::bytecode::{BinaryProgram, CompiledFunction, ConstantPoolValue, Instruction, OpCode};
+    use solix_common::bytecode::{
+        BinaryProgram, CompiledFunction, ConstantPoolValue, Instruction, OpCode,
+    };
 
     let mut binary = BinaryProgram::new();
     let idx_val = binary.constant_pool.values.len();
@@ -855,14 +857,30 @@ fn jit_float32_array_set_and_get_parity() {
     // Alloc float32[] (type_tag = 9, elem_size = 4), store 1.5 at [0], load back, DecRef, return
     let mut main_fn = CompiledFunction::new("main", 0, 0, 5);
     main_fn.reference_registers.push(0);
-    main_fn.instructions.push(Instruction::format_b(OpCode::LoadI32, 0, 1, 4));
-    main_fn.instructions.push(Instruction::format_a(OpCode::AllocArray, 9, 0, 1, 4));
-    main_fn.instructions.push(Instruction::format_b(OpCode::LoadI32, 0, 2, 0));
-    main_fn.instructions.push(Instruction::format_b(OpCode::LoadF64, 0, 3, idx_val as u32));
-    main_fn.instructions.push(Instruction::format_a(OpCode::SetArray, 0, 0, 2, 3));
-    main_fn.instructions.push(Instruction::format_a(OpCode::GetArray, 0, 4, 0, 2));
-    main_fn.instructions.push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
-    main_fn.instructions.push(Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 4));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocArray, 9, 0, 1, 4));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 2, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadF64, 0, 3, idx_val as u32));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::SetArray, 0, 0, 2, 3));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::GetArray, 0, 4, 0, 2));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0));
+    main_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0));
 
     binary.functions.push(main_fn);
     binary.entry_point_id = Some(0);
@@ -885,13 +903,9 @@ fn jit_set_field_ref_preserves_interpreter_caller_pc() {
     clear_field
         .instructions
         .push(Instruction::format_a(OpCode::LoadNull, 0, 1, 0, 0));
-    clear_field.instructions.push(Instruction::format_a(
-        OpCode::SetField,
-        12 << 1,
-        1,
-        0,
-        8,
-    ));
+    clear_field
+        .instructions
+        .push(Instruction::format_a(OpCode::SetField, 12 << 1, 1, 0, 8));
     clear_field
         .instructions
         .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
@@ -922,13 +936,9 @@ fn jit_set_field_ref_preserves_interpreter_caller_pc() {
     caller
         .instructions
         .push(Instruction::format_a(OpCode::AllocObject, 0, 1, 2, 8));
-    caller.instructions.push(Instruction::format_a(
-        OpCode::SetField,
-        12 << 1,
-        1,
-        0,
-        8,
-    ));
+    caller
+        .instructions
+        .push(Instruction::format_a(OpCode::SetField, 12 << 1, 1, 0, 8));
     caller
         .instructions
         .push(Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0));

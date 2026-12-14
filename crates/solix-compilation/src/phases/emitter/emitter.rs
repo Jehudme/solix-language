@@ -1949,11 +1949,10 @@ impl<'ctx> Emitter<'ctx> {
                             None
                         };
 
-                        let extern_instance_sym =
-                            if direct_func_id.is_none()
-                                && virtual_direct_func_id.is_none()
-                                && !is_interface
-                            {
+                        let extern_instance_sym = if direct_func_id.is_none()
+                            && virtual_direct_func_id.is_none()
+                            && !is_interface
+                        {
                             if let Type::Class {
                                 symbol_name,
                                 type_arguments,

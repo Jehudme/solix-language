@@ -858,7 +858,9 @@ impl GenericBlueprintRegistry {
                             let resolved_cls_sym = keys_for_slot
                                 .iter()
                                 .find_map(|k| class_layout.method_slots.get(*k).copied())
-                                .and_then(|cls_slot| class_layout.vtable_methods.get(cls_slot).copied())
+                                .and_then(|cls_slot| {
+                                    class_layout.vtable_methods.get(cls_slot).copied()
+                                })
                                 .unwrap_or(SymbolId(0));
                             ordered.push(resolved_cls_sym);
                         }

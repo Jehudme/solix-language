@@ -3841,12 +3841,14 @@ fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(),
                             loop_end_pc,
                         ))
                     && (raw == OpCode::ArrayLength as u8
-                        || !function.instructions[header_pc..=loop_end_pc].iter().any(|i| {
-                            let r = i.raw_opcode();
-                            r == OpCode::SetStatic as u8
-                                || r == OpCode::SetStaticDirect as u8
-                                || r == OpCode::SetStaticGlobal as u8
-                        })));
+                        || !function.instructions[header_pc..=loop_end_pc]
+                            .iter()
+                            .any(|i| {
+                                let r = i.raw_opcode();
+                                r == OpCode::SetStatic as u8
+                                    || r == OpCode::SetStaticDirect as u8
+                                    || r == OpCode::SetStaticGlobal as u8
+                            })));
 
             let is_hoistable_arith = allow_arith_here
                 && !saw_branch_in_body

@@ -465,7 +465,10 @@ mod tests {
         let r0 = alloc.alloc_local("s").expect("alloc s");
         alloc.exit_scope();
         let r1 = alloc.alloc_temp().expect("alloc temp inside try");
-        assert_ne!(r0, r1, "register freed inside try must not be recycled while try is active");
+        assert_ne!(
+            r0, r1,
+            "register freed inside try must not be recycled while try is active"
+        );
         alloc.free_temp(r1);
         alloc.end_try_scope();
         let r2 = alloc.alloc_temp().expect("alloc temp after try");
@@ -477,7 +480,9 @@ mod tests {
         let mut alloc = RegisterAllocator::new(0);
         alloc.enter_scope();
         let r_int = alloc.alloc_local_typed("i", RegClass::Int).expect("int");
-        let r_flt = alloc.alloc_local_typed("f", RegClass::Float).expect("float");
+        let r_flt = alloc
+            .alloc_local_typed("f", RegClass::Float)
+            .expect("float");
         let r_ref = alloc.alloc_local_typed("o", RegClass::Ref).expect("ref");
         alloc.exit_scope();
 

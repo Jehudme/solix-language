@@ -93,7 +93,9 @@ impl JitSharedTable {
         use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
         Self {
             ptrs: (0..fn_count).map(|_| AtomicUsize::new(0)).collect(),
-            states: (0..fn_count).map(|_| AtomicU8::new(Self::STATE_PENDING)).collect(),
+            states: (0..fn_count)
+                .map(|_| AtomicU8::new(Self::STATE_PENDING))
+                .collect(),
             call_counts: (0..fn_count).map(|_| AtomicU32::new(0)).collect(),
             sigs: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
             budget_window_start_ns: AtomicU64::new(0),
@@ -403,10 +405,16 @@ impl JitEngine {
         );
         builder.symbol("solix_rt_set_static", rt_set_static as *const u8);
         builder.symbol("solix_rt_set_static_slot", rt_set_static_slot as *const u8);
-        builder.symbol("solix_rt_set_static_global", rt_set_static_global as *const u8);
+        builder.symbol(
+            "solix_rt_set_static_global",
+            rt_set_static_global as *const u8,
+        );
         builder.symbol("solix_rt_load_const", rt_load_const as *const u8);
         builder.symbol("solix_rt_call_slow", rt_call_slow as *const u8);
-        builder.symbol("solix_rt_call_native_fast", rt_call_native_fast as *const u8);
+        builder.symbol(
+            "solix_rt_call_native_fast",
+            rt_call_native_fast as *const u8,
+        );
         builder.symbol(
             "solix_rt_call_symbol_slow",
             rt_call_symbol_slow as *const u8,
@@ -441,10 +449,16 @@ impl JitEngine {
         builder.symbol("solix_rt_trap_div_zero", rt_trap_div_zero as *const u8);
         builder.symbol("solix_rt_trap_oob", rt_trap_oob as *const u8);
         builder.symbol("solix_rt_trap_neg_shift", rt_trap_neg_shift as *const u8);
-        builder.symbol("solix_rt_trap_type_mismatch", rt_trap_type_mismatch as *const u8);
+        builder.symbol(
+            "solix_rt_trap_type_mismatch",
+            rt_trap_type_mismatch as *const u8,
+        );
         builder.symbol("solix_rt_box_i64", rt_box_i64 as *const u8);
         builder.symbol("solix_rt_get_tuple", rt_get_tuple as *const u8);
-        builder.symbol("solix_rt_tuple_instanceof", rt_tuple_instanceof as *const u8);
+        builder.symbol(
+            "solix_rt_tuple_instanceof",
+            rt_tuple_instanceof as *const u8,
+        );
         builder.symbol("solix_rt_instanceof", rt_instanceof as *const u8);
         builder.symbol("solix_rt_unpack_captures", rt_unpack_captures as *const u8);
         builder.symbol("solix_rt_get_field_slow", rt_get_field_slow as *const u8);
@@ -519,13 +533,11 @@ impl JitEngine {
     }
 
     /// Marks `slots[idx]` as `Unsupported` and records a human-readable reason for strict JIT diagnostics.
-    pub(crate) fn mark_unsupported_with_reason(
-        &mut self,
-        idx: usize,
-        reason: impl Into<String>,
-    ) {
+    pub(crate) fn mark_unsupported_with_reason(&mut self, idx: usize, reason: impl Into<String>) {
         self.mark_unsupported(idx);
-        self.unsupported_reasons.entry(idx).or_insert_with(|| reason.into());
+        self.unsupported_reasons
+            .entry(idx)
+            .or_insert_with(|| reason.into());
     }
 
     /// Returns `(compiled_count, compile_time_ns, unsupported_count)`.
@@ -632,7 +644,14 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_set_static_global: declare(
             "solix_rt_set_static_global",
-            &[ptr_ty, types::I32, types::I32, types::I64, types::I32, types::I8],
+            &[
+                ptr_ty,
+                types::I32,
+                types::I32,
+                types::I64,
+                types::I32,
+                types::I8,
+            ],
             None,
         )?,
         rt_load_const: declare(
@@ -817,7 +836,14 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_set_field_slow: declare(
             "solix_rt_set_field_slow",
-            &[ptr_ty, types::I32, types::I32, types::I8, types::I64, types::I32],
+            &[
+                ptr_ty,
+                types::I32,
+                types::I32,
+                types::I8,
+                types::I64,
+                types::I32,
+            ],
             Some(types::I8),
         )?,
         rt_exit: declare("solix_rt_exit", &[ptr_ty, types::I32], None)?,
@@ -828,7 +854,14 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_cast_check: declare(
             "solix_rt_cast_check",
-            &[ptr_ty, types::I64, types::I32, types::I8, types::I32, types::I32],
+            &[
+                ptr_ty,
+                types::I64,
+                types::I32,
+                types::I8,
+                types::I32,
+                types::I32,
+            ],
             Some(types::I64),
         )?,
         rt_match_jit_exception_handler: declare(
@@ -917,7 +950,10 @@ fn jit_strict_trap(vm: &VirtualMachine, func_id: u32, reason: &str) -> VmTrap {
 }
 
 #[inline]
-fn tiered_call_threshold(compiled_fn: &solix_common::bytecode::CompiledFunction, has_loop: bool) -> u32 {
+fn tiered_call_threshold(
+    compiled_fn: &solix_common::bytecode::CompiledFunction,
+    has_loop: bool,
+) -> u32 {
     let insts = compiled_fn.instructions.len();
     if has_loop {
         if insts <= 256 { 2 } else { 10 }
@@ -1112,91 +1148,91 @@ pub(crate) fn try_invoke_jit(
                     return None;
                 }
 
-            let should_compile = {
-                let mut engine_guard = vm
-                    .jit_engine
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if engine_guard.is_none() {
-                    let Some(engine) = JitEngine::try_new(vm) else {
-                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
-                        if vm.jit_strict {
-                            return Some(Err(jit_strict_trap(
-                                vm,
-                                func_id,
-                                "JitEngine::try_new failed",
-                            )));
-                        }
-                        return None;
-                    };
-                    *engine_guard = Some(Box::new(engine));
-                }
-                let engine = engine_guard.as_mut()?;
-                let Some(slot) = engine.slots.get_mut(idx) else {
-                    vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
-                    if vm.jit_strict {
-                        return Some(Err(jit_strict_trap(vm, func_id, "missing JIT slot")));
-                    }
-                    return None;
-                };
-                match slot.state {
-                    JitCompileState::Unsupported => {
-                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
-                        if vm.jit_strict {
-                            let reason = engine
-                                .unsupported_reasons
-                                .get(&idx)
-                                .cloned()
-                                .unwrap_or_else(|| "marked unsupported".to_string());
-                            return Some(Err(jit_strict_trap(vm, func_id, &reason)));
-                        }
-                        return None;
-                    }
-                    JitCompileState::Compiled => {
-                        if let Some(sig) = slot.sig.as_ref()
-                            && !slot.ptr.is_null()
-                        {
-                            entry.set_compiled(slot.ptr, sig);
-                            vm.jit_call_cache[idx] = entry;
-                            false
-                        } else {
+                let should_compile = {
+                    let mut engine_guard = vm
+                        .jit_engine
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if engine_guard.is_none() {
+                        let Some(engine) = JitEngine::try_new(vm) else {
                             vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
                             if vm.jit_strict {
                                 return Some(Err(jit_strict_trap(
                                     vm,
                                     func_id,
-                                    "compiled slot missing pointer or signature",
+                                    "JitEngine::try_new failed",
                                 )));
+                            }
+                            return None;
+                        };
+                        *engine_guard = Some(Box::new(engine));
+                    }
+                    let engine = engine_guard.as_mut()?;
+                    let Some(slot) = engine.slots.get_mut(idx) else {
+                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        if vm.jit_strict {
+                            return Some(Err(jit_strict_trap(vm, func_id, "missing JIT slot")));
+                        }
+                        return None;
+                    };
+                    match slot.state {
+                        JitCompileState::Unsupported => {
+                            vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                            if vm.jit_strict {
+                                let reason = engine
+                                    .unsupported_reasons
+                                    .get(&idx)
+                                    .cloned()
+                                    .unwrap_or_else(|| "marked unsupported".to_string());
+                                return Some(Err(jit_strict_trap(vm, func_id, &reason)));
+                            }
+                            return None;
+                        }
+                        JitCompileState::Compiled => {
+                            if let Some(sig) = slot.sig.as_ref()
+                                && !slot.ptr.is_null()
+                            {
+                                entry.set_compiled(slot.ptr, sig);
+                                vm.jit_call_cache[idx] = entry;
+                                false
+                            } else {
+                                vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                                if vm.jit_strict {
+                                    return Some(Err(jit_strict_trap(
+                                        vm,
+                                        func_id,
+                                        "compiled slot missing pointer or signature",
+                                    )));
+                                }
+                                return None;
+                            }
+                        }
+                        JitCompileState::Pending => true,
+                    }
+                };
+
+                if should_compile {
+                    match compiler::ensure_compiled(vm, func_id) {
+                        Some((ptr, sig)) => {
+                            entry.set_compiled(ptr, &sig);
+                            vm.jit_call_cache[idx] = entry;
+                        }
+                        None => {
+                            vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                            if vm.jit_strict {
+                                let reason = vm
+                                    .jit_engine
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .as_ref()
+                                    .and_then(|eng| eng.unsupported_reasons.get(&idx).cloned())
+                                    .unwrap_or_else(|| "compilation failed".to_string());
+                                return Some(Err(jit_strict_trap(vm, func_id, &reason)));
                             }
                             return None;
                         }
                     }
-                    JitCompileState::Pending => true,
                 }
-            };
-
-            if should_compile {
-                match compiler::ensure_compiled(vm, func_id) {
-                    Some((ptr, sig)) => {
-                        entry.set_compiled(ptr, &sig);
-                        vm.jit_call_cache[idx] = entry;
-                    }
-                    None => {
-                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
-                        if vm.jit_strict {
-                            let reason = vm
-                                .jit_engine
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .as_ref()
-                                .and_then(|eng| eng.unsupported_reasons.get(&idx).cloned())
-                                .unwrap_or_else(|| "compilation failed".to_string());
-                            return Some(Err(jit_strict_trap(vm, func_id, &reason)));
-                        }
-                        return None;
-                    }
-                }
-            }
             }
         }
     }
@@ -1632,8 +1668,7 @@ unsafe fn invoke_native_callback_from_jit(
         let mut stack_args = [Value::Null; 16];
         for arg_idx in 0..count {
             let raw_word = unsafe { *args_ptr.add(arg_idx) };
-            stack_args[arg_idx] =
-                decode_jit_arg(raw_word, arg_idx, arg_types_mask, bool_args_mask);
+            stack_args[arg_idx] = decode_jit_arg(raw_word, arg_idx, arg_types_mask, bool_args_mask);
         }
         native_callback.invoke(vm, &stack_args[..count])
     } else {
@@ -2452,8 +2487,7 @@ unsafe extern "C" fn rt_cast_check(
     };
     match vm.execute_cast_check(val, tag, target_vtable_id) {
         Ok(converted) => {
-            if matches!(converted, Value::Null)
-                && expected_dst_ty_code != RegType::Boxed.to_code()
+            if matches!(converted, Value::Null) && expected_dst_ty_code != RegType::Boxed.to_code()
             {
                 0
             } else {
@@ -4489,10 +4523,15 @@ mod tests {
 
         let mut program = BinaryProgram::new();
         program.static_space_size = 1;
-        program.classes.push(solix_common::bytecode::CompiledClass::new(
-            "ExtObj", 0, None, 16,
-        ));
-        program.constant_pool.add_string("Main::callee").expect("const"); // 0
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "ExtObj", 0, None, 16,
+            ));
+        program
+            .constant_pool
+            .add_string("Main::callee")
+            .expect("const"); // 0
         program.constant_pool.add_string("ExtObj").expect("const"); // 1
 
         // Function 0: sets static slot 0 to 99, reads it back via GetStatic, allocates ExtObj via
@@ -4531,7 +4570,10 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
         if let Err(err) = res {
-            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+            panic!(
+                "strict mode execution must succeed: {}",
+                err.into_runtime_error()
+            );
         }
         assert_eq!(vm.last_return_value, Value::I32(100));
         vm.verify_clean_memory().expect("clean memory");
@@ -4543,9 +4585,9 @@ mod tests {
         program.static_space_size = 1;
 
         let mut fn_main = CompiledFunction::new("Box<int32>::get(int32)".to_string(), 0, 2, 3);
-        fn_main.parameter_types = vec![
-            solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32),
-        ];
+        fn_main.parameter_types = vec![solix_common::Type::Primitive(
+            solix_common::PrimitiveKind::Int32,
+        )];
         fn_main.reference_registers = vec![0, 1];
         fn_main.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
         fn_main.instructions = vec![
@@ -4569,7 +4611,10 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
         if let Err(err) = res {
-            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+            panic!(
+                "strict mode execution must succeed: {}",
+                err.into_runtime_error()
+            );
         }
         assert_eq!(vm.last_return_value, Value::I32(25));
         vm.verify_clean_memory().expect("clean memory");
@@ -4614,7 +4659,10 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 1, u16::MAX, 0, 0).expect("must compile");
         if let Err(err) = res {
-            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+            panic!(
+                "strict mode execution must succeed: {}",
+                err.into_runtime_error()
+            );
         }
         assert_eq!(vm.last_return_value, Value::I32(150));
         vm.verify_clean_memory().expect("clean memory");
@@ -4650,7 +4698,10 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
         if let Err(err) = res {
-            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+            panic!(
+                "strict mode execution must succeed: {}",
+                err.into_runtime_error()
+            );
         }
         assert_eq!(vm.last_return_value, Value::I32(107));
         vm.verify_clean_memory().expect("clean memory");
@@ -4659,9 +4710,14 @@ mod tests {
     #[test]
     fn test_jit_phase5_try_catch_and_switch_strict() {
         let mut program = BinaryProgram::new();
-        program.classes.push(solix_common::bytecode::CompiledClass::new(
-            "Exception", 0, None, 16,
-        ));
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "Exception",
+                0,
+                None,
+                16,
+            ));
 
         // Function 0: allocates Exception, throws inside try [1..3), catches in r1 at pc 3,
         // dec_refs r1, switches to pc 6, returns 77.
@@ -4682,12 +4738,12 @@ mod tests {
         fn_try.instructions = vec![
             Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16), // pc 0
             Instruction::format_a(OpCode::Throw, 0, 0, 0, 0),        // pc 1 (moves r0)
-            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),     // pc 2 (unreachable)
-            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),   // pc 3 (handler_pc)
-            Instruction::format_b(OpCode::Switch, 0, 0, 2),      // pc 4 -> pc 6
-            Instruction::format_b(OpCode::LoadI32, 0, 2, 1),     // pc 5 (skipped)
-            Instruction::format_b(OpCode::LoadI32, 0, 2, 77),    // pc 6
-            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0), // pc 7
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),         // pc 2 (unreachable)
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),       // pc 3 (handler_pc)
+            Instruction::format_b(OpCode::Switch, 0, 0, 2),          // pc 4 -> pc 6
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 1),         // pc 5 (skipped)
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 77),        // pc 6
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),  // pc 7
         ];
         program.functions.push(fn_try);
 
@@ -4700,7 +4756,10 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
         if let Err(err) = res {
-            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+            panic!(
+                "strict mode execution must succeed: {}",
+                err.into_runtime_error()
+            );
         }
         assert_eq!(vm.last_return_value, Value::I32(77));
         vm.verify_clean_memory().expect("clean memory");
@@ -4755,7 +4814,10 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
         if let Err(err) = res {
-            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+            panic!(
+                "strict mode execution must succeed: {}",
+                err.into_runtime_error()
+            );
         }
         assert_eq!(vm.last_return_value, Value::I32(106));
 
@@ -4820,7 +4882,11 @@ mod tests {
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.jit_mode = Some(JitMode::Eager);
-        assert!(try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("jit ok").is_ok());
+        assert!(
+            try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0)
+                .expect("jit ok")
+                .is_ok()
+        );
         assert_eq!(vm.last_return_value, Value::I32(7));
 
         // Second worker with empty local jit_call_cache must dispatch via lock-free jit_shared
@@ -4851,7 +4917,8 @@ mod tests {
         let mut prog1 = BinaryProgram::new();
         prog1.functions.push(big_fn.clone());
         let mut tiered_vm = VirtualMachine::new(
-            crate::RuntimeContext::new(crate::RuntimeOptions::new().with_binary(prog1)).expect("ctx"),
+            crate::RuntimeContext::new(crate::RuntimeOptions::new().with_binary(prog1))
+                .expect("ctx"),
         );
         tiered_vm.jit_mode = Some(JitMode::Tiered);
         tiered_vm.jit_strict = false;
@@ -4866,7 +4933,8 @@ mod tests {
         let mut prog2 = BinaryProgram::new();
         prog2.functions.push(big_fn);
         let mut strict_vm = VirtualMachine::new(
-            crate::RuntimeContext::new(crate::RuntimeOptions::new().with_binary(prog2)).expect("ctx"),
+            crate::RuntimeContext::new(crate::RuntimeOptions::new().with_binary(prog2))
+                .expect("ctx"),
         );
         strict_vm.jit_mode = Some(JitMode::Tiered);
         strict_vm.jit_strict = true;
@@ -4904,12 +4972,19 @@ mod tests {
         let mut vm = VirtualMachine::new(ctx);
         vm.enable_multithreading();
 
-        let pod_addr = vm.heap.allocate(16, BlockTag::ObjectPod).expect("alloc pod");
+        let pod_addr = vm
+            .heap
+            .allocate(16, BlockTag::ObjectPod)
+            .expect("alloc pod");
         vm.heap.buffer.atomic_inc_ref(pod_addr).expect("rc=2");
         vm.register_stack.resize(1, Value::Null);
         vm.register_stack[0] = Value::Ref(pod_addr);
 
-        assert!(try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("jit ok").is_ok());
+        assert!(
+            try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1)
+                .expect("jit ok")
+                .is_ok()
+        );
         assert_eq!(vm.heap.read_header(pod_addr).expect("hdr").ref_count, 2);
 
         vm.release_reference(pod_addr).expect("rel 1");

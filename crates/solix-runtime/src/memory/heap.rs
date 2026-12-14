@@ -635,11 +635,15 @@ impl VirtualHeap {
             let carved_slab = meta
                 .free_list
                 .allocate_bounded(TLAB_SLAB_BYTES, 2)
-                .or_else(|| meta.free_list.allocate_bounded(required_block_size.max(8 * 1024), 2))
+                .or_else(|| {
+                    meta.free_list
+                        .allocate_bounded(required_block_size.max(8 * 1024), 2)
+                })
                 .or_else(|| meta.free_list.allocate_bounded(required_block_size, 2));
             if let Some((slab_start, slab_size)) = carved_slab {
                 drop(meta);
-                self.buffer.fill_at(self.static_size + slab_start, slab_size, 0)?;
+                self.buffer
+                    .fill_at(self.static_size + slab_start, slab_size, 0)?;
                 self.bump_cursor = slab_start + required_block_size;
                 self.tlab_limit = slab_start + slab_size;
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
@@ -1585,20 +1589,26 @@ mod tests {
         // Allocate enough 1 KB blocks to force allocate_slow to carve a TLAB from free_list.
         let mut saw_refilled_tlab = false;
         for _ in 0..400 {
-            let addr = heap.allocate(1024, BlockTag::ObjectPod).expect("realloc 1KB");
+            let addr = heap
+                .allocate(1024, BlockTag::ObjectPod)
+                .expect("realloc 1KB");
             if heap.tlab_limit > heap.bump_cursor {
                 saw_refilled_tlab = true;
             }
             heap.deallocate(addr).expect("free realloc");
         }
-        assert!(saw_refilled_tlab, "TLAB must refill from free_list after bump exhaustion");
+        assert!(
+            saw_refilled_tlab,
+            "TLAB must refill from free_list after bump exhaustion"
+        );
     }
 
     #[test]
     fn test_reused_memory_is_zeroed() {
         let mut heap = VirtualHeap::new(0, 128 * 1024);
         let addr = heap.allocate(32, BlockTag::ObjectPod).expect("alloc");
-        heap.write_u64(addr, 0xDEAD_BEEF_CAFE_BABEu64).expect("write");
+        heap.write_u64(addr, 0xDEAD_BEEF_CAFE_BABEu64)
+            .expect("write");
         heap.deallocate(addr).expect("dealloc");
         let addr2 = heap.allocate(32, BlockTag::ObjectPod).expect("realloc");
         assert_eq!(heap.read_u64(addr2).expect("read"), 0);

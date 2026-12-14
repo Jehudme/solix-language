@@ -3634,12 +3634,8 @@ fn compile_operator(
         || (!op.modifiers.contains(&Modifier::Private)
             && !op.modifiers.contains(&Modifier::Internal)
             && !op.modifiers.contains(&Modifier::Protected));
-    func.return_type = resolve_compiled_signature_type(
-        symbol,
-        op.return_type.span(),
-        &op.return_type,
-        env,
-    );
+    func.return_type =
+        resolve_compiled_signature_type(symbol, op.return_type.span(), &op.return_type, env);
     for parameter_decl in &op.parameters {
         func.parameter_types.push(resolve_compiled_signature_type(
             symbol,

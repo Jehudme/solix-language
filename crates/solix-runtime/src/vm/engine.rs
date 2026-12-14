@@ -198,7 +198,8 @@ pub struct VirtualMachine {
     /// Shared VM thread registry and cancellation coordinator.
     pub thread_manager: Arc<ThreadManager>,
     /// Per-VM cache mapping `(binary_id, const_idx)` to resolved `NativeCallback` for `CallExtern`.
-    pub(crate) extern_call_cache: std::collections::HashMap<(usize, usize), crate::native::NativeCallback>,
+    pub(crate) extern_call_cache:
+        std::collections::HashMap<(usize, usize), crate::native::NativeCallback>,
     /// Control block for the VM thread currently executing on this `VirtualMachine` instance.
     pub thread_handle: Arc<VmThreadHandle>,
     /// Hot local safepoint polling countdown (polls atomics only when reaching 0).
@@ -2333,10 +2334,7 @@ impl VirtualMachine {
                     let _ = writeln!(out, "\nUnsupported Functions ({}):", unsupported.len());
                     for (fid, name, _, _, insts, reason) in unsupported.iter().take(top_n) {
                         let reason_str = reason.as_deref().unwrap_or("unspecified");
-                        let _ = writeln!(
-                            out,
-                            "  - #{fid} {name} ({insts} insts): {reason_str}"
-                        );
+                        let _ = writeln!(out, "  - #{fid} {name} ({insts} insts): {reason_str}");
                     }
                 }
                 entries.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| b.4.cmp(&a.4)));
@@ -2822,7 +2820,10 @@ mod tests {
         let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
         let mut vm = VirtualMachine::new(context);
         vm.enable_multithreading();
-        let obj = vm.heap.allocate(16, BlockTag::ObjectPod).expect("alloc obj");
+        let obj = vm
+            .heap
+            .allocate(16, BlockTag::ObjectPod)
+            .expect("alloc obj");
         let prev = vm
             .heap
             .buffer

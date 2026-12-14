@@ -538,7 +538,9 @@ impl ThreadManager {
     /// Total number of worker threads created by this VM (excluding main thread 1).
     #[must_use]
     pub fn threads_spawned(&self) -> u64 {
-        self.next_thread_id.load(Ordering::Relaxed).saturating_sub(2)
+        self.next_thread_id
+            .load(Ordering::Relaxed)
+            .saturating_sub(2)
     }
 
     /// Peak concurrent active threads observed during this VM's lifetime.
@@ -775,11 +777,11 @@ impl ThreadManager {
             });
         }
         let limit = self.max_threads.load(Ordering::Relaxed);
-        match self.active_count.try_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |current_active| (current_active < limit).then_some(current_active + 1),
-        ) {
+        match self
+            .active_count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current_active| {
+                (current_active < limit).then_some(current_active + 1)
+            }) {
             Ok(prev_active) => {
                 self.peak_active_threads
                     .fetch_max(prev_active + 1, Ordering::Relaxed);
@@ -1728,7 +1730,10 @@ mod tests {
 
         let start = Instant::now();
         let gate = manager.begin_stw_pause(1);
-        assert!(gate.is_some(), "pure extern without in_vm_callback must be treated as parked");
+        assert!(
+            gate.is_some(),
+            "pure extern without in_vm_callback must be treated as parked"
+        );
         assert!(start.elapsed() < Duration::from_millis(50));
         drop(gate);
         manager.end_stw_pause();

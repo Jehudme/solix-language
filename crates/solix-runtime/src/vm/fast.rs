@@ -2283,8 +2283,9 @@ impl VirtualMachine {
         self.record_native_call();
         if arg_count <= 16 {
             let mut stack_args = [Value::Null; 16];
-            stack_args[..arg_count]
-                .copy_from_slice(&self.register_stack[caller_arg_start..caller_arg_start + arg_count]);
+            stack_args[..arg_count].copy_from_slice(
+                &self.register_stack[caller_arg_start..caller_arg_start + arg_count],
+            );
             native_callback
                 .invoke(self, &stack_args[..arg_count])
                 .map_err(VmTrap::from_error)
@@ -2867,8 +2868,7 @@ impl VirtualMachine {
             && let Value::Ref(child_addr) = val
             && child_addr > 0
         {
-            crate::memory::arc::inc_ref(&mut self.heap, child_addr)
-                .map_err(VmTrap::from_error)?;
+            crate::memory::arc::inc_ref(&mut self.heap, child_addr).map_err(VmTrap::from_error)?;
         }
 
         let old_child = if is_boxed_element && elem_size == 8 {
@@ -2880,7 +2880,8 @@ impl VirtualMachine {
                     .map_err(VmTrap::from_error)?
             } else {
                 let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
-                let prev = unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
+                let prev =
+                    unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
                 unsafe { std::ptr::write_unaligned(elem_ptr.cast::<u64>(), new_word.to_le()) };
                 prev
             };
@@ -2898,7 +2899,8 @@ impl VirtualMachine {
                     .map_err(VmTrap::from_error)?
             } else {
                 let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
-                let prev = unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
+                let prev =
+                    unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
                 unsafe { std::ptr::write_unaligned(elem_ptr.cast::<u64>(), new_word.to_le()) };
                 prev
             };
@@ -3309,7 +3311,11 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    pub(crate) fn execute_get_tuple(&self, tuple_val: Value, slot_idx: usize) -> Result<Value, VmTrap> {
+    pub(crate) fn execute_get_tuple(
+        &self,
+        tuple_val: Value,
+        slot_idx: usize,
+    ) -> Result<Value, VmTrap> {
         let tuple_addr = tuple_val.as_ref().map_err(VmTrap::from_error)?;
         if tuple_addr == 0 {
             return Err(VmTrap::null_reference());
@@ -3448,7 +3454,11 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    pub(crate) fn execute_instanceof(&self, obj_val: Value, target_vtable_id: u32) -> Result<bool, VmTrap> {
+    pub(crate) fn execute_instanceof(
+        &self,
+        obj_val: Value,
+        target_vtable_id: u32,
+    ) -> Result<bool, VmTrap> {
         let obj_addr = match obj_val.as_ref() {
             Ok(addr) if addr > 0 => addr,
             _ => return Ok(false),
@@ -3743,9 +3753,7 @@ impl VirtualMachine {
             RuntimeError::LockPoisoned { reason } => {
                 Some(("LockPoisonedException", reason.clone()))
             }
-            RuntimeError::LockStateError { reason } => {
-                Some(("LockStateException", reason.clone()))
-            }
+            RuntimeError::LockStateError { reason } => Some(("LockStateException", reason.clone())),
             _ => None,
         }
     }
@@ -3869,7 +3877,9 @@ impl VirtualMachine {
                                 && let Some(target_class) =
                                     self.context.all_classes.iter().find(|candidate| {
                                         candidate.symbol == *type_symbol
-                                            || candidate.symbol.ends_with(&format!(".{type_symbol}"))
+                                            || candidate
+                                                .symbol
+                                                .ends_with(&format!(".{type_symbol}"))
                                             || candidate
                                                 .symbol
                                                 .ends_with(&format!("::{type_symbol}"))
@@ -6658,15 +6668,11 @@ impl VirtualMachine {
                                     write_heap_u64_fast(&mut self.heap.buffer, field_addr, bits);
                                 }
                                 12 => {
-                                    if !self.heap.is_multithreaded()
-                                        && {
-                                            let old_raw = read_heap_u64_or_zero(
-                                                &self.heap.buffer,
-                                                field_addr,
-                                            );
-                                            old_raw == 0 || old_raw == Value::TAG_NULL
-                                        }
-                                    {
+                                    if !self.heap.is_multithreaded() && {
+                                        let old_raw =
+                                            read_heap_u64_or_zero(&self.heap.buffer, field_addr);
+                                        old_raw == 0 || old_raw == Value::TAG_NULL
+                                    } {
                                         let new_val = *val_ref;
                                         if is_move {
                                             unsafe {
