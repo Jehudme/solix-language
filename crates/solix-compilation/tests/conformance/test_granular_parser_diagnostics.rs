@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use solix_tests::common::assert_compile_error;
+use crate::common::assert_compile_error;
 
 // =============================================================================
 // 1. Lexer Diagnostic Error Codes (E0011 - E0015)

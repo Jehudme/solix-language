@@ -5,7 +5,7 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-common/src/diagnostics/emission.rs`](../../../../crates/solix-common/src/diagnostics/emission.rs), [`crates/solix-tests/tests/compilation/pipeline/test_pipeline_customization.rs`](../../../../crates/solix-tests/tests/compilation/pipeline/test_pipeline_customization.rs) |
+| **Source Scope** | [`crates/solix-common/src/diagnostics/emission.rs`](../../../../crates/solix-common/src/diagnostics/emission.rs), [`crates/solix-compilation/tests/conformance/test_pipeline_customization.rs`](../../../../crates/solix-compilation/tests/conformance/test_pipeline_customization.rs) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary

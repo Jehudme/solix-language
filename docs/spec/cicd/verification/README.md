@@ -37,7 +37,10 @@ The table below indexes all eleven leaf specifications in the verification categ
 | [Native FFI End-to-End Test Runner](ffi_runner.md) | [`run_ffi_suite.py`](../../../../scripts/tests/run_ffi_suite.py) | Compiles and executes C (`solix_ffi.h`), C++, and Rust (`solix-ffi`) FFI test targets and examples. |
 | [CLI Lifecycle Test Matrix](cli_lifecycle_runner.md) | [`test_cli_lifecycle_matrix.py`](../../../../scripts/tests/test_cli_lifecycle_matrix.py) | Drives end-to-end `solix` CLI project creation, dependency resolution, compilation, and execution. |
 | [Governance & Docs Unit Tests](governance_tests.md) | [`test_governance_and_docs.py`](../../../../scripts/tests/test_governance_and_docs.py) | Python `unittest` suite validating `verify_docs`, `doc_sync_check` exemptions, and release/doc scripts. |
-| [Dependabot Update & Grouping Policy](dependabot_config.md) | [`.github/dependabot.yml`](../../../../.github/dependabot.yml) | Configures weekly Cargo, GitHub Actions, and npm (`editors/vscode`) dependency PRs targeting `dev`. |
+| [Dependabot Update & Grouping Policy](dependabot_config.md) | [`.github/dependabot.yml`](../../../../.github/dependabot.yml) | Configures weekly Cargo and GitHub Actions dependency PRs targeting `dev`. |
+
+### Rust Crate Test Split
+Single-crate unit and diagnostic suites live directly inside their owning crates (`crates/solix-compilation/tests/` and `crates/solix-runtime/tests/`), whereas `crates/solix-tests/tests/` is reserved exclusively for cross-crate compile-to-run E2E, concurrency, and `.slxp` consumer integration suites.
 
 ---
 

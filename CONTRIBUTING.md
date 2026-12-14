@@ -24,6 +24,10 @@ Thank you for contributing to the **Solix Programming Language**! We welcome bug
    ```
 4. **Link Issues & Sensitive Files:** Reference tracked issues (`Closes #<issue-number>`) in [`.github/pull_request_template.md`](.github/pull_request_template.md). Changes to [`.github/CODEOWNERS`](.github/CODEOWNERS)-protected paths are welcome and automatically flag maintainer (`@Jehudme`) review.
 
+### Test Suite Organization
+- **Single-crate unit & conformance tests:** Pure compiler tests live under `crates/solix-compilation/tests/` (`cargo test -p solix-compilation`) and pure VM/heap runtime tests live under `crates/solix-runtime/tests/` (`cargo test -p solix-runtime`).
+- **Cross-crate E2E suites:** Tests that compile `.slx` sources and execute them end-to-end on the VM (plus multi-package `.slxp` consumer, concurrency, and fuzzing suites) live under `crates/solix-tests/tests/` (`cargo test -p solix-tests`).
+
 ---
 
 ## Engineering Guidelines

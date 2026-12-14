@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use solix_tests::common::assert_compile_error;
+use crate::common::assert_compile_error;
 
 // =============================================================================
 // 1. Constructor Modifier Legality Tests (Allowed: public, protected, private, internal, inline)

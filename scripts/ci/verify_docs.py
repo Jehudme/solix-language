@@ -355,10 +355,9 @@ def extract_codebase_error_codes(repo_root: Path) -> tuple[dict[str, list[str]],
     custom_test = (
         repo_root
         / "crates"
-        / "solix-tests"
+        / "solix-compilation"
         / "tests"
-        / "compilation"
-        / "pipeline"
+        / "conformance"
         / "test_pipeline_customization.rs"
     )
     if custom_test.is_file() and '"E9001"' in custom_test.read_text(encoding="utf-8"):

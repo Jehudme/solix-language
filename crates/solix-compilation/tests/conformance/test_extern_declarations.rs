@@ -2,10 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+use crate::common::{assert_compile_error, compile_source};
 use solix_common::bytecode::extract_api_manifest;
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
 use solix_compilation::manifest_to_source;
-use solix_tests::common::{assert_compile_error, compile_source};
 
 #[test]
 fn test_case_56_1_extern_function_prototype_compilation() {
