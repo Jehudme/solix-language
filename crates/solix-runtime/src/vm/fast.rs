@@ -4381,19 +4381,17 @@ impl VirtualMachine {
             grow_register_stack(&mut self.register_stack, required_regs);
         }
 
-        if needs_arg_copy {
-            // SAFETY: caller_arg_start..caller_arg_start + arg_count lies within caller frame,
-            // reg_base == caller_frame_end >= caller_arg_start + arg_count (non-overlapping),
-            // and reg_base + arg_count <= required_regs <= self.register_stack.len().
+        if needs_arg_copy && reg_base != caller_arg_start {
+            // SAFETY: both `caller_arg_start..caller_arg_start + arg_count` and
+            // `reg_base..reg_base + arg_count` are within `self.register_stack`. Using
+            // `ptr::copy` handles any overlap when JIT marshaling placed arguments near
+            // `reg_base == 0` with an empty interpreter `call_frames` stack.
             unsafe {
                 let stack_ptr = self.register_stack.as_mut_ptr();
                 if arg_count == 1 {
                     *stack_ptr.add(reg_base) = *stack_ptr.add(caller_arg_start);
-                } else if arg_count == 2 {
-                    *stack_ptr.add(reg_base) = *stack_ptr.add(caller_arg_start);
-                    *stack_ptr.add(reg_base + 1) = *stack_ptr.add(caller_arg_start + 1);
                 } else {
-                    std::ptr::copy_nonoverlapping(
+                    std::ptr::copy(
                         stack_ptr.add(caller_arg_start),
                         stack_ptr.add(reg_base),
                         arg_count,

@@ -252,12 +252,14 @@ fn finalize_pending_definitions(engine: &mut crate::vm::jit::JitEngine) {
     }
 }
 
+const MAX_JIT_CALL_ARGS: usize = 21;
+
 #[derive(Clone, Copy, Default)]
 struct InstTypeInfo {
     dst_ty: Option<RegType>,
     src_ty: Option<RegType>,
     src2_ty: Option<RegType>,
-    call_args: [Option<RegType>; 16],
+    call_args: [Option<RegType>; MAX_JIT_CALL_ARGS],
     bool_args: u16,
 }
 
@@ -265,6 +267,7 @@ struct InferredFunctionTypes {
     used_masks: Vec<u8>,
     inst_types: Vec<InstTypeInfo>,
     func_sig: JitFuncSig,
+    reachable_inst: Vec<bool>,
 }
 
 struct VarTable {
@@ -307,6 +310,17 @@ impl VarTable {
                 self.rt_trap_type_mismatch,
                 self.unwind_blk,
             );
+        }
+        if reg_ty == RegType::Boxed {
+            for candidate in [RegType::I32, RegType::I64, RegType::F64, RegType::Ref] {
+                if let Some(var) = self.get_opt(reg, candidate) {
+                    let val = builder.use_var(var);
+                    return emit_box_value(builder, val, candidate, false, self.rt_box_i64);
+                }
+            }
+            return builder
+                .ins()
+                .iconst(types::I64, crate::Value::TAG_NULL as i64);
         }
         builder.use_var(self.get(reg, reg_ty))
     }
@@ -637,6 +651,9 @@ fn infer_signature_and_types_inner(
         None
     };
     if let Some(parameter_offset) = parameter_offset {
+        if parameter_offset == 1 && param_count > 0 {
+            param_types[0] = Some(RegType::Ref);
+        }
         for (index, declared_type) in compiled_fn.parameter_types.iter().enumerate() {
             let register = index + parameter_offset;
             if let Some(reg_type) = reg_type_from_declared_type(declared_type)
@@ -2298,7 +2315,7 @@ fn infer_signature_and_types_inner(
                         }
                         let arg_base = inst.arg_base() as usize;
                         let arg_count = inst.arg_count() as usize;
-                        if arg_count > 16
+                        if arg_count > MAX_JIT_CALL_ARGS
                             || arg_base + arg_count > num_regs
                             || (is_method_call && arg_count == 0)
                         {
@@ -2320,6 +2337,7 @@ fn infer_signature_and_types_inner(
                             if let Some(ty) = inferred {
                                 inst_types[pc].call_args[arg_idx] = Some(ty);
                                 if ty == RegType::I32
+                                    && arg_idx < 16
                                     && is_bool_reg
                                         .get(arg_base + arg_idx)
                                         .copied()
@@ -2991,6 +3009,7 @@ fn infer_signature_and_types_inner(
             return_type,
             returns_bool: returns_bool && return_type == Some(RegType::I32),
         },
+        reachable_inst,
     })
 }
 
@@ -5070,7 +5089,7 @@ fn translate_function(
                     obj,
                     rt_trap_null_ref,
                 );
-                let val_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
+                let val_ty = inst_ty.src_ty.unwrap_or(RegType::Boxed);
                 let val = vars.use_val(&mut builder, inst.dst(), val_ty);
                 if is_weak || !matches!(field_tag, 1..=12) || (field_tag == 12 && val_ty != RegType::Ref) {
                     if is_move && val_ty == RegType::Ref {
@@ -5472,7 +5491,7 @@ fn translate_function(
                 let arr = vars.use_val(&mut builder, inst.dst(), RegType::Ref);
                 opt_state.ensure_non_null(&mut builder, ctx_ptr, inst.dst(), arr, rt_trap_null_ref);
                 let idx_i32 = vars.use_val(&mut builder, inst.src1(), RegType::I32);
-                let val_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
+                let val_ty = inst_ty.src_ty.unwrap_or(RegType::Boxed);
                 let val = vars.use_val(&mut builder, inst.src2(), val_ty);
 
                 if matches!(val_ty, RegType::Ref | RegType::Boxed) || inst_ty.bool_args != 0 {
@@ -5891,7 +5910,12 @@ fn translate_function(
                 builder.ins().jump(unwind_blk, &[]);
 
                 builder.switch_to_block(done_blk);
-                if !is_reg_used_after(&compiled_fn.instructions, pc, inst.dst()) {
+                if !is_reg_used_after_reachable(
+                    &compiled_fn.instructions,
+                    &types_info.reachable_inst,
+                    pc,
+                    inst.dst(),
+                ) {
                     vars.clear_ref_if_present(&mut builder, inst.dst());
                 }
                 opt_state.invalidate_heap();
@@ -5915,9 +5939,10 @@ fn translate_function(
                             .and_then(|slot| slot.clif_id)
                             == Some(self_clif_id)
                         && arg_count == types_info.func_sig.param_types.len()
-                        && arg_count <= 16
+                        && arg_count <= MAX_JIT_CALL_ARGS
                     {
-                        let mut next_params: [Option<(u16, RegType, ClifVal)>; 16] = [None; 16];
+                        let mut next_params: [Option<(u16, RegType, ClifVal)>; MAX_JIT_CALL_ARGS] =
+                            [None; MAX_JIT_CALL_ARGS];
                         let mut all_match = true;
                         for (arg_idx, &param_ty_opt) in
                             types_info.func_sig.param_types.iter().enumerate()
@@ -5925,7 +5950,7 @@ fn translate_function(
                             let Some(param_ty) = param_ty_opt else {
                                 continue;
                             };
-                            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
+                            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::Boxed);
                             if reg_ty != param_ty {
                                 all_match = false;
                                 break;
@@ -6269,7 +6294,7 @@ fn translate_function(
                     }
                     _ => unreachable!(),
                 };
-                let src_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
+                let src_ty = inst_ty.src_ty.unwrap_or(RegType::Boxed);
                 let src_val = vars.use_val(&mut builder, inst.dst(), src_ty);
                 let raw_val = encode_raw_word(&mut builder, src_val, src_ty);
                 let ty_val = builder.ins().iconst(types::I32, i64::from(src_ty.to_code()));
@@ -6309,7 +6334,7 @@ fn translate_function(
                 for (cap_idx, cap_ty_opt) in
                     inst_ty.call_args.iter().enumerate().take(cap_count.min(16))
                 {
-                    let reg_ty = cap_ty_opt.unwrap_or(RegType::I32);
+                    let reg_ty = cap_ty_opt.unwrap_or(RegType::Boxed);
                     let reg_val = vars.use_val(&mut builder, (cap_base + cap_idx) as u16, reg_ty);
                     cap_types_mask |= u64::from(reg_ty.to_code()) << (cap_idx * 3);
                     let raw_val = encode_raw_word(&mut builder, reg_val, reg_ty);
@@ -6503,7 +6528,7 @@ fn translate_function(
                 block_terminated = true;
             }
             OpCode::ReturnValue => {
-                let reg_ty = inst_ty.src_ty.unwrap_or(RegType::I32);
+                let reg_ty = inst_ty.src_ty.unwrap_or(RegType::Boxed);
                 let reg_val = vars.use_val(&mut builder, inst.dst(), reg_ty);
                 let ret_raw = if types_info.func_sig.return_type == Some(RegType::Boxed)
                     && reg_ty != RegType::Boxed
@@ -6815,9 +6840,30 @@ fn is_reg_used_after(
     call_pc: usize,
     reg: u16,
 ) -> bool {
+    is_reg_used_after_impl(instructions, None, call_pc, reg)
+}
+
+fn is_reg_used_after_reachable(
+    instructions: &[solix_common::bytecode::Instruction],
+    reachable_inst: &[bool],
+    call_pc: usize,
+    reg: u16,
+) -> bool {
+    is_reg_used_after_impl(instructions, Some(reachable_inst), call_pc, reg)
+}
+
+fn is_reg_used_after_impl(
+    instructions: &[solix_common::bytecode::Instruction],
+    reachable_inst: Option<&[bool]>,
+    call_pc: usize,
+    reg: u16,
+) -> bool {
     let mut saw_branch = false;
     for (offset, inst) in instructions.iter().skip(call_pc + 1).enumerate() {
         let cur_pc = call_pc + 1 + offset;
+        if reachable_inst.is_some_and(|r| !r.get(cur_pc).copied().unwrap_or(true)) {
+            continue;
+        }
         let Some(opcode) = OpCode::from_raw_u8(inst.raw_opcode()) else {
             return true;
         };
@@ -7077,7 +7123,7 @@ fn emit_virtual_or_interface_call(
     call_args[0] = ctx_ptr;
     let mut arg_types_mask: u32 = 0;
     for (arg_idx, arg_ty_opt) in inst_ty.call_args.iter().enumerate().take(arg_count.min(4)) {
-        let reg_ty = arg_ty_opt.unwrap_or(RegType::I32);
+        let reg_ty = arg_ty_opt.unwrap_or(RegType::Boxed);
         arg_types_mask |= reg_ty.to_code() << (arg_idx * 3);
         let reg_val = vars.use_val(builder, (arg_base + arg_idx) as u16, reg_ty);
         call_args[1 + arg_idx] = encode_raw_word(builder, reg_val, reg_ty);
@@ -7197,7 +7243,7 @@ fn emit_direct_jit_call(
         let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
         call_args[0] = ctx_ptr;
         for arg_idx in 0..arg_count {
-            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
+            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::Boxed);
             let reg_val = vars.use_val(builder, (arg_base + arg_idx) as u16, reg_ty);
             call_args[1 + arg_idx] = encode_raw_word(builder, reg_val, reg_ty);
         }
@@ -7210,7 +7256,7 @@ fn emit_direct_jit_call(
             3,
         ));
         for arg_idx in 0..arg_count {
-            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
+            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::Boxed);
             let reg_val = vars.use_val(builder, (arg_base + arg_idx) as u16, reg_ty);
             let raw_val = encode_raw_word(builder, reg_val, reg_ty);
             builder
@@ -7252,8 +7298,13 @@ fn emit_slow_call_dispatch(
         3,
     ));
     let mut arg_types_mask: u64 = 0;
-    for (arg_idx, arg_ty_opt) in inst_ty.call_args.iter().enumerate().take(arg_count.min(16)) {
-        let reg_ty = arg_ty_opt.unwrap_or(RegType::I32);
+    for (arg_idx, arg_ty_opt) in inst_ty
+        .call_args
+        .iter()
+        .enumerate()
+        .take(arg_count.min(MAX_JIT_CALL_ARGS))
+    {
+        let reg_ty = arg_ty_opt.unwrap_or(RegType::Boxed);
         let reg_val = vars.use_val(builder, (arg_base + arg_idx) as u16, reg_ty);
         arg_types_mask |= u64::from(reg_ty.to_code()) << (arg_idx * 3);
         let raw_val = encode_raw_word(builder, reg_val, reg_ty);
@@ -8435,6 +8486,7 @@ mod tests {
                 return_type: None,
                 returns_bool: false,
             },
+            reachable_inst: Vec::new(),
         };
 
         let pack_inst = [Instruction::format_call(OpCode::PackClosure, 0, 1, 0, 0)];

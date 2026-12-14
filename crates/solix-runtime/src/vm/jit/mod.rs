@@ -4308,4 +4308,100 @@ mod tests {
         assert_eq!(vm.last_return_value, Value::I32(77));
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn test_jit_instance_this_mov_before_i32_overwrite_and_nineteen_arg_call_strict() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+
+        // Function 0: instance method (param_count=2, parameter_types=[Int32]) where r0 (`this`)
+        // is moved to r3, passed to CallDirect, and r3 is later overwritten with an I32.
+        let mut entry = CompiledFunction::new("Chunks::markDirty".to_string(), 0, 2, 24);
+        entry.parameter_types = vec![Type::Primitive(PrimitiveKind::Int32)];
+        entry.return_type = Type::Primitive(PrimitiveKind::Int32);
+        let mut insts = vec![
+            Instruction::format_a(OpCode::Mov, 0, 3, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 4, 1),
+        ];
+        for r in 5u16..22u16 {
+            insts.push(Instruction::format_b(OpCode::LoadI32, 0, r, u32::from(r)));
+        }
+        insts.push(Instruction::format_call(OpCode::CallDirect, 2, 1, 3, 19));
+        insts.push(Instruction::format_b(OpCode::LoadI32, 0, 3, 7));
+        insts.push(Instruction::format_a(OpCode::AddI32, 0, 2, 2, 3));
+        insts.push(Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0));
+        entry.instructions = insts;
+        program.functions.push(entry);
+
+        // Function 1: 19-parameter helper returning 99.
+        let mut helper = CompiledFunction::new("Chunks::emit19".to_string(), 1, 19, 20);
+        helper.return_type = Type::Primitive(PrimitiveKind::Int32);
+        helper.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 19, 99),
+            Instruction::format_a(OpCode::ReturnValue, 0, 19, 0, 0),
+        ];
+        program.functions.push(helper);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        let obj_addr = vm.heap.allocate(16, BlockTag::Object).expect("alloc obj");
+        vm.register_stack.resize(2, Value::Null);
+        vm.register_stack[0] = Value::Ref(obj_addr);
+        vm.register_stack[1] = Value::I32(1);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict mode execution must succeed: {}", err.into_runtime_error());
+        }
+        assert_eq!(vm.last_return_value, Value::I32(106));
+
+        vm.register_stack.clear();
+        vm.release_reference(obj_addr).expect("release obj");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_decref_clears_slot_despite_dead_decref_after_return_value() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        let mut func = CompiledFunction::new("Main::dead_decref_unwind".to_string(), 0, 0, 4);
+        func.reference_registers = vec![0, 2];
+        func.return_type = Type::Primitive(PrimitiveKind::Int32);
+        func.instructions = vec![
+            Instruction::format_c(OpCode::AllocObject, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_b(OpCode::LoadNull, 0, 2, 0),
+            Instruction::format_a(OpCode::GetFieldI32, 0, 3, 2, 8),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+            // Dead DecRef after ReturnValue must not keep r0 alive across unwind_blk.
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+        ];
+        program.functions.push(func);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        let err = res.expect_err("null field access must trap");
+        let msg = err.into_runtime_error().to_string();
+        assert!(
+            !msg.contains("zero-refcount"),
+            "unwind must not double-decref r0: {msg}"
+        );
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
