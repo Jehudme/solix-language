@@ -337,6 +337,8 @@ pub fn execute_add(args: AddArgs) -> Result<()> {
         version: resolved_version.clone(),
         profile: requested_profile.unwrap_or_else(|| args.dep_profile.clone()),
         visibility: parsed_visibility,
+        github: None,
+        path: None,
     };
 
     if manifest.profiles.is_empty() {

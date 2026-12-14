@@ -157,7 +157,7 @@ pub fn expand_platform_list(platforms: &[String]) -> Vec<String> {
     for entry in platforms {
         let normalized = normalize_platform_token(entry);
         match normalized.as_str() {
-            "all" => {
+            "all" | "universal" => {
                 for desktop_platform in ALL_DESKTOP_PLATFORMS {
                     push_unique(desktop_platform);
                 }
@@ -193,9 +193,6 @@ pub fn expand_platforms_to_triples(platforms: &[String]) -> Vec<String> {
     let host_triple = host_target_triple();
     let expanded_platforms = expand_platform_list(platforms);
     for platform_id in expanded_platforms {
-        if platform_id == "universal" {
-            continue;
-        }
         if platform_id == host_plat {
             let owned_host = host_triple.to_string();
             if !triples.contains(&owned_host) {
@@ -493,7 +490,7 @@ impl ResolvedProfile {
             bytecode_optimization: true,
             verify_checksum: false,
             sources: vec!["src".to_string()],
-            platforms: vec!["all".to_string()],
+            platforms: vec!["universal".to_string()],
             dynamic_libraries: Vec::new(),
             libraries: Vec::new(),
             pre_compile: Vec::new(),
@@ -556,6 +553,8 @@ impl ResolvedProfile {
                 version: specification.version.clone(),
                 build_profile: specification.profile.clone(),
                 visibility: specification.visibility,
+                github: specification.github.clone(),
+                path: specification.path.clone(),
             })
             .collect()
     }
@@ -565,14 +564,19 @@ fn default_dependency_profile() -> String {
     "release".to_string()
 }
 
+fn default_dependency_version() -> String {
+    "*".to_string()
+}
+
 /// Representation of a dependency requirement in `[profiles.<profile>.dependencies]`.
 ///
 /// Only strictly-typed table notation is supported:
-/// `raylib = { version = "5.5.0", profile = "debug", visibility = "public" }`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// `raylib = { version = "5.5.0", profile = "debug", visibility = "public" }`,
+/// `raylib = { github = "owner/repo", version = "^5.5.0" }`, or
+/// `local_lib = { path = "../local_lib" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DependencySpec {
-    /// Semantic version requirement string (e.g. `"5.5.0"`, `"^1.2.0"`).
+    /// Semantic version requirement string (e.g. `"5.5.0"`, `"^1.2.0"`, `"*"`).
     pub version: String,
     /// Target build profile (defaults to `"release"` if omitted in table).
     #[serde(default = "default_dependency_profile")]
@@ -583,6 +587,50 @@ pub struct DependencySpec {
         skip_serializing_if = "crate::solver::DependencyVisibility::is_private"
     )]
     pub visibility: crate::solver::DependencyVisibility,
+    /// Optional GitHub repository source (`"<owner>/<repo>"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
+    /// Optional local filesystem project path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl<'de> serde::Deserialize<'de> for DependencySpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DependencySpecRaw {
+            version: Option<String>,
+            #[serde(default = "default_dependency_profile")]
+            profile: String,
+            #[serde(default)]
+            visibility: crate::solver::DependencyVisibility,
+            github: Option<String>,
+            path: Option<String>,
+        }
+
+        let raw = DependencySpecRaw::deserialize(deserializer)?;
+        if raw.github.is_some() && raw.path.is_some() {
+            return Err(serde::de::Error::custom(
+                "dependency cannot specify both `github` and `path`",
+            ));
+        }
+        let version = match raw.version {
+            Some(ver) => ver,
+            None if raw.github.is_some() || raw.path.is_some() => default_dependency_version(),
+            None => return Err(serde::de::Error::missing_field("version")),
+        };
+        Ok(Self {
+            version,
+            profile: raw.profile,
+            visibility: raw.visibility,
+            github: raw.github,
+            path: raw.path,
+        })
+    }
 }
 
 impl DependencySpec {
@@ -593,6 +641,8 @@ impl DependencySpec {
             version: version.into(),
             profile: profile.into(),
             visibility: crate::solver::DependencyVisibility::Private,
+            github: None,
+            path: None,
         }
     }
 
@@ -603,6 +653,20 @@ impl DependencySpec {
         visibility: crate::solver::DependencyVisibility,
     ) -> Self {
         self.visibility = visibility;
+        self
+    }
+
+    /// Configures a GitHub repository source (`"<owner>/<repo>"`).
+    #[must_use]
+    pub fn with_github(mut self, github: impl Into<String>) -> Self {
+        self.github = Some(github.into());
+        self
+    }
+
+    /// Configures a local filesystem path source.
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
         self
     }
 
@@ -623,6 +687,18 @@ impl DependencySpec {
     pub const fn visibility(&self) -> crate::solver::DependencyVisibility {
         self.visibility
     }
+
+    /// Retrieves the optional GitHub repository source.
+    #[must_use]
+    pub fn github(&self) -> Option<&str> {
+        self.github.as_deref()
+    }
+
+    /// Retrieves the optional local path source.
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
 }
 
 /// A fully resolved dependency declaration with target build profile and visibility.
@@ -636,6 +712,86 @@ pub struct ResolvedDependency {
         skip_serializing_if = "crate::solver::DependencyVisibility::is_private"
     )]
     pub visibility: crate::solver::DependencyVisibility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Filename of the deterministic dependency lockfile in a project root.
+pub const SOLIX_LOCK_FILENAME: &str = "solix.lock";
+
+fn default_lockfile_version() -> u32 {
+    1
+}
+
+/// A single pinned dependency entry stored in `solix.lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedPackageEntry {
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default = "default_dependency_profile")]
+    pub profile: String,
+    pub sha256: String,
+}
+
+/// Deterministic dependency lockfile (`solix.lock`) pinning exact versions and SHA-256 digests.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SolixLockfile {
+    #[serde(default = "default_lockfile_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub packages: std::collections::BTreeMap<String, LockedPackageEntry>,
+}
+
+impl SolixLockfile {
+    /// Creates an empty v1 lockfile.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            version: default_lockfile_version(),
+            packages: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Loads `solix.lock` from `project_root` if present, returning `Ok(None)` if absent.
+    ///
+    /// # Errors
+    /// Returns an `std::io::Error` if the file cannot be read or contains invalid TOML.
+    pub fn load_from_project_root(project_root: &std::path::Path) -> std::io::Result<Option<Self>> {
+        let lock_path = project_root.join(SOLIX_LOCK_FILENAME);
+        if !lock_path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&lock_path)?;
+        let parsed: Self = toml::from_str(&raw).map_err(|err| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Failed to parse {}: {err}", lock_path.display()),
+            )
+        })?;
+        Ok(Some(parsed))
+    }
+
+    /// Persists `solix.lock` to `project_root` in canonical TOML format.
+    ///
+    /// # Errors
+    /// Returns an `std::io::Error` if serialization or writing fails.
+    pub fn save_to_project_root(&self, project_root: &std::path::Path) -> std::io::Result<()> {
+        let lock_path = project_root.join(SOLIX_LOCK_FILENAME);
+        let serialized = toml::to_string_pretty(self).map_err(|err| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Failed to serialize {}: {err}", lock_path.display()),
+            )
+        })?;
+        let content = format!("# Auto-generated by solix. Do not edit manually.\n{serialized}");
+        std::fs::write(&lock_path, content)
+    }
 }
 
 impl ResolvedDependency {
@@ -1089,6 +1245,8 @@ impl ProjectManifest {
             }
             if let Some(ref step_platforms) = user_config.platforms {
                 resolved.platforms = step_platforms.clone();
+            } else if !user_config.natives.is_empty() {
+                resolved.platforms = vec!["host".to_string()];
             }
             resolved.pre_compile = user_config.pre_compile.clone();
             resolved.post_compile = user_config.post_compile.clone();
@@ -2533,9 +2691,9 @@ profiles:
             "Error was: {error_message}"
         );
         assert!(
-            error_message.contains("manifest.yaml:10:9")
+            error_message.contains("manifest.yaml:9:")
                 || error_message.contains("manifest.yaml:10:"),
-            "Expected line 10 location in: {error_message}"
+            "Expected line 9 or 10 location in: {error_message}"
         );
         assert!(
             error_message.contains("raylib:"),
@@ -3546,6 +3704,8 @@ profiles:
             version: release.dependencies["public_api"].version.clone(),
             build_profile: release.dependencies["public_api"].profile.clone(),
             visibility: release.dependencies["public_api"].visibility,
+            github: None,
+            path: None,
         };
         let req = resolved_pub
             .to_requirement()

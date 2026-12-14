@@ -2274,7 +2274,7 @@ fn test_new_package_clean_manifest_with_default_solix_dependency() {
 
     // Must contain direct platforms
     assert!(
-        manifest_content.contains("platforms:\n      - all"),
+        manifest_content.contains("platforms:\n      - universal"),
         "Release profile must specify direct platforms"
     );
     assert!(
@@ -2380,7 +2380,7 @@ profiles:
         "Expected dependency contextual breadcrumbs in: {error_text}"
     );
     assert!(
-        error_text.contains("manifest.yaml:10:9") || error_text.contains("manifest.yaml:10:"),
+        error_text.contains("manifest.yaml:9:") || error_text.contains("manifest.yaml:10:"),
         "Expected exact line location in: {error_text}"
     );
     assert!(

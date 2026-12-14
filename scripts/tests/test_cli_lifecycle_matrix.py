@@ -1069,6 +1069,19 @@ public class Main {
         execute_step(
             [
                 solix_executable_string,
+                "update",
+                str(application_directory),
+                "--pkg-dir",
+                package_store_argument,
+            ],
+            working_directory=workspace_path,
+            step_description="Refresh dependency lockfile via 'solix update'",
+            environment_variables=execution_environment,
+        )
+
+        execute_step(
+            [
+                solix_executable_string,
                 "clean",
                 str(application_directory),
                 "--dry-run",

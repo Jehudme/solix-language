@@ -5,15 +5,17 @@
 
 use crate::cli::{BuildArgs, CompileSourceArgs};
 use crate::commands::compile::collect_slx_sources_recursively;
-use crate::solver::{ClientModuleSolver, resolve_package_store_dir};
+use crate::github::{install_from_github, parse_owner_repo};
+use crate::solver::{ClientModuleSolver, ModuleSolver, resolve_package_store_dir};
 use anyhow::{Context, Result, bail};
-use solix_common::hash::sha256_file;
+use solix_common::hash::{sha256_file, sha256_hex};
 use solix_common::project::{
-    NativeTargetConfig, ProjectManifest, ResolvedProfile, expand_platform_list,
-    expand_platforms_to_triples, find_manifest_path, host_platform_id, host_target_triple,
-    normalize_platform_token, triple_to_platform_id, validate_archive_relative_path,
+    LockedPackageEntry, NativeTargetConfig, ProjectManifest, ResolvedProfile, SolixLockfile,
+    expand_platform_list, expand_platforms_to_triples, find_manifest_path, host_platform_id,
+    host_target_triple, normalize_platform_token, triple_to_platform_id,
+    validate_archive_relative_path,
 };
-use solix_common::solver::DependencyRequirement;
+use solix_common::solver::{DependencyRequirement, PackageVersion};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -205,6 +207,38 @@ fn execute_declarative_build(
     let build_root = project_root.join("build");
     let cache_dir = build_root.join(".cache");
     let profile_dir = build_root.join(&resolved_profile.name);
+    let output_slxp = profile_dir.join(format!("{}.slxp", manifest_data.configuration.name));
+
+    if !args.force {
+        let current_fp = compute_build_fingerprint(
+            args,
+            project_root,
+            manifest_path,
+            resolved_profile,
+            &output_slxp,
+        )?;
+        let fp_path = profile_dir.join(".build_fingerprint.json");
+        if current_fp.output_slxp_stamp.is_some()
+            && let Some(saved_fp) = load_json_fingerprint::<BuildFingerprint>(&fp_path)
+            && saved_fp == current_fp
+        {
+            println!(
+                "Up to date: '{}' ({})",
+                manifest_data.configuration.name, resolved_profile.name
+            );
+            if args.install {
+                crate::commands::pkg::install_package_artifact(
+                    &output_slxp,
+                    Some(project_root.to_path_buf()),
+                    args.force,
+                    Some(&resolved_profile.name),
+                    args.pkg_dir.as_deref(),
+                )?;
+            }
+            return Ok(());
+        }
+    }
+
     let stage_dir = profile_dir.join("stage");
     let stage_bin_dir = stage_dir.join("bin");
     let stage_resources_dir = stage_dir.join("resources");
@@ -270,6 +304,26 @@ fn execute_declarative_build(
     );
 
     for entry in &native_entries {
+        let native_fp_path = entry.directory.join(".native_fingerprint.json");
+        let native_stage_cache = cache_dir
+            .join("native_stage")
+            .join(&entry.name)
+            .join(&entry.native_profile);
+        let current_native_fp = compute_native_fingerprint(entry)?;
+        let cache_hit = !args.force
+            && native_stage_cache.is_dir()
+            && load_json_fingerprint::<NativeFingerprint>(&native_fp_path)
+                .is_some_and(|saved| saved == current_native_fp)
+            && copy_cached_native_outputs(&native_stage_cache, &stage_bin_dir)?;
+
+        if cache_hit {
+            println!(
+                "  [native] Up to date: '{}' ({})",
+                entry.name, entry.native_profile
+            );
+            continue;
+        }
+
         match entry.backend {
             NativeBackend::Cargo => {
                 compile_cargo_native(entry, project_root, &cache_dir, &stage_bin_dir)?;
@@ -278,12 +332,19 @@ fn execute_declarative_build(
                 compile_cmake_native(entry, project_root, &cache_dir, &stage_bin_dir)?;
             }
         }
+        snapshot_native_stage_outputs(&stage_bin_dir, &native_stage_cache)?;
+        save_json_fingerprint(&native_fp_path, &current_native_fp)?;
     }
 
     copy_project_tree_filtered(&project_root.join("bin"), &stage_bin_dir, true)?;
     copy_project_tree_filtered(&project_root.join("resources"), &stage_resources_dir, false)?;
 
     let mut resolved_profile = resolved_profile.clone();
+    let path_package_archives = resolve_and_lock_project_dependencies(
+        project_root,
+        &resolved_profile,
+        args.pkg_dir.as_deref(),
+    )?;
     let required_platforms = resolve_required_platform_ids(
         &resolved_profile,
         args.target.as_deref(),
@@ -293,6 +354,7 @@ fn execute_declarative_build(
     stage_dependency_native_libraries(
         &mut resolved_profile,
         args.pkg_dir.as_deref(),
+        &path_package_archives,
         &stage_bin_dir,
         &required_platforms,
         has_explicit_cli_target,
@@ -323,6 +385,10 @@ fn execute_declarative_build(
         resolved_profile.emit_disassembly = true;
     }
 
+    let path_archives_only: Vec<PathBuf> = path_package_archives
+        .iter()
+        .map(|(_, _, archive_path)| archive_path.clone())
+        .collect();
     let out_slxb = stage_dir.join("binaries.slxb");
     compile_solix_project_sources(
         project_root,
@@ -331,6 +397,7 @@ fn execute_declarative_build(
         &stage_bin_dir,
         &out_slxb,
         args.pkg_dir.as_deref(),
+        &path_archives_only,
     )?;
 
     let staged_slxasm = stage_dir.join("binaries.slxasm");
@@ -399,6 +466,16 @@ fn execute_declarative_build(
     )
     .map_err(|error| anyhow::anyhow!("{error}"))?;
     let _ = fs::copy(&output_slxp, &output_slxarc);
+
+    if let Ok(final_fp) = compute_build_fingerprint(
+        args,
+        project_root,
+        manifest_path,
+        &resolved_profile,
+        &output_slxp,
+    ) {
+        let _ = save_json_fingerprint(&profile_dir.join(".build_fingerprint.json"), &final_fp);
+    }
 
     println!("  [package] Emitted package: {}", output_slxp.display());
 
@@ -1051,11 +1128,7 @@ fn verify_build_environment(
     );
 
     if native_entries.is_empty() {
-        let expanded = expand_platforms_to_triples(&resolved_profile.platforms);
-        println!(
-            "  [platforms] Pure Solix archive (targets: universal / {})",
-            expanded.join(", ")
-        );
+        println!("  [platforms] Pure Solix archive (platforms: universal)");
         return Ok(());
     }
 
@@ -1882,43 +1955,250 @@ fn resolve_required_platform_ids(
     platform_ids
 }
 
+fn resolve_and_lock_project_dependencies(
+    project_root: &Path,
+    resolved_profile: &ResolvedProfile,
+    pkg_dir_override: Option<&Path>,
+) -> Result<Vec<(String, String, PathBuf)>> {
+    if resolved_profile.dependencies.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut lockfile =
+        SolixLockfile::load_from_project_root(project_root)?.unwrap_or_else(SolixLockfile::new);
+    let mut lockfile_dirty = false;
+    let mut path_package_archives = Vec::new();
+    let store_dir = resolve_package_store_dir(pkg_dir_override);
+
+    for (dep_name, dep_spec) in &resolved_profile.dependencies {
+        if let Some(ref local_path) = dep_spec.path {
+            let raw_dep = Path::new(local_path);
+            let dep_root = if raw_dep.is_absolute() {
+                raw_dep.to_path_buf()
+            } else {
+                project_root.join(raw_dep)
+            };
+            let dep_root = solix_common::canonicalize_host_path(&dep_root).with_context(|| {
+                format!(
+                    "Failed to resolve path dependency '{dep_name}' at '{}'",
+                    dep_root.display()
+                )
+            })?;
+            let dep_manifest_path = find_manifest_path(&dep_root).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Path dependency '{dep_name}' at '{}' does not contain manifest.yaml or manifest.toml",
+                    dep_root.display()
+                )
+            })?;
+            let dep_manifest = ProjectManifest::from_file(&dep_manifest_path)
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            if dep_manifest.configuration.name != *dep_name {
+                bail!(
+                    "Path dependency '{dep_name}' at '{}' declares configuration.name '{}', expected '{dep_name}'",
+                    dep_root.display(),
+                    dep_manifest.configuration.name
+                );
+            }
+
+            execute_build(BuildArgs {
+                path: dep_root.clone(),
+                platform: None,
+                profile: Some(dep_spec.profile.clone()),
+                debug: false,
+                release: false,
+                test: false,
+                pkg_dir: pkg_dir_override.map(Path::to_path_buf),
+                install: false,
+                force: false,
+                check_env: false,
+                target: None,
+                jit: None,
+                kind: None,
+                embed_ast: false,
+                no_embed_ast: false,
+                strip_dead_code: false,
+                no_strip_dead_code: false,
+                disasm: false,
+            })?;
+
+            let built_slxp = dep_root
+                .join("build")
+                .join(&dep_spec.profile)
+                .join(format!("{}.slxp", dep_manifest.configuration.name));
+            let built_slxarc = dep_root
+                .join("build")
+                .join(&dep_spec.profile)
+                .join(format!("{}.slxarc", dep_manifest.configuration.name));
+            let archive_path = if built_slxp.exists() {
+                built_slxp
+            } else if built_slxarc.exists() {
+                built_slxarc
+            } else {
+                bail!(
+                    "Path dependency '{dep_name}' built without producing '{}'",
+                    built_slxp.display()
+                );
+            };
+            let actual_sha256 = sha256_file(&archive_path)?;
+            let next_entry = LockedPackageEntry {
+                name: dep_manifest.configuration.name.clone(),
+                version: dep_manifest.configuration.version.clone(),
+                github: None,
+                path: Some(local_path.clone()),
+                profile: dep_spec.profile.clone(),
+                sha256: actual_sha256,
+            };
+            if lockfile.packages.get(dep_name) != Some(&next_entry) {
+                lockfile.packages.insert(dep_name.clone(), next_entry);
+                lockfile_dirty = true;
+            }
+            path_package_archives.push((dep_name.clone(), dep_spec.profile.clone(), archive_path));
+            continue;
+        }
+
+        let solver = ClientModuleSolver::with_store_dir(store_dir.clone());
+        let effective_ver = match lockfile.packages.get(dep_name) {
+            Some(locked)
+                if locked.profile == dep_spec.profile
+                    && locked.github == dep_spec.github
+                    && dep_spec.version == "*" =>
+            {
+                locked.version.as_str()
+            }
+            _ => dep_spec.version.as_str(),
+        };
+        let lookup_spec = if dep_spec.profile.is_empty() {
+            format!("{dep_name}@{effective_ver}")
+        } else {
+            format!("{dep_name}@{effective_ver}#{}", dep_spec.profile)
+        };
+        let req =
+            DependencyRequirement::parse(&lookup_spec).map_err(|err| anyhow::anyhow!("{err}"))?;
+
+        let lookup_name = if dep_spec.profile.is_empty() {
+            dep_name.clone()
+        } else {
+            format!("{dep_name}-{}", dep_spec.profile)
+        };
+        let (resolved_version, artifact_path) = match (
+            solver.resolve_compatible(&req.name, req.version),
+            solver.resolve_container_path(&lookup_name, req.version),
+        ) {
+            (Ok(solved), Ok(container_path)) => (solved.version.to_string(), container_path),
+            _ => {
+                if let Some(ref github_repo) = dep_spec.github {
+                    let (owner, repo) = parse_owner_repo(github_repo)?;
+                    let record = install_from_github(
+                        owner,
+                        repo,
+                        effective_ver,
+                        &dep_spec.profile,
+                        Some(dep_name),
+                        false,
+                        pkg_dir_override,
+                    )?;
+                    let resolved_ver = PackageVersion::parse(&record.version)
+                        .map_or_else(|_| record.version.clone(), |ver| ver.to_string());
+                    (resolved_ver, record.artifact_path)
+                } else {
+                    continue;
+                }
+            }
+        };
+
+        let actual_sha256 = sha256_file(&artifact_path)?;
+        if let Some(locked) = lockfile.packages.get(dep_name)
+            && locked.version == resolved_version
+            && locked.profile == dep_spec.profile
+            && locked.sha256 != actual_sha256
+        {
+            bail!(
+                "SHA-256 checksum mismatch for locked dependency '{dep_name}@{resolved_version}' in solix.lock: expected {}, got {}. Run 'solix update {dep_name}' if this change was intentional.",
+                locked.sha256,
+                actual_sha256
+            );
+        }
+
+        let next_entry = LockedPackageEntry {
+            name: dep_name.clone(),
+            version: resolved_version,
+            github: dep_spec.github.clone(),
+            path: None,
+            profile: dep_spec.profile.clone(),
+            sha256: actual_sha256,
+        };
+        if lockfile.packages.get(dep_name) != Some(&next_entry) {
+            lockfile.packages.insert(dep_name.clone(), next_entry);
+            lockfile_dirty = true;
+        }
+    }
+
+    if lockfile_dirty {
+        lockfile.save_to_project_root(project_root)?;
+    }
+
+    Ok(path_package_archives)
+}
+
 fn stage_dependency_native_libraries(
     resolved_profile: &mut ResolvedProfile,
     pkg_dir_override: Option<&Path>,
+    extra_archives: &[(String, String, PathBuf)],
     stage_bin_dir: &Path,
     required_platforms: &[String],
     has_explicit_cli_target: bool,
 ) -> Result<()> {
-    if resolved_profile.dependencies.is_empty() {
+    if resolved_profile.dependencies.is_empty() && extra_archives.is_empty() {
         return Ok(());
     }
 
     let store_dir = resolve_package_store_dir(pkg_dir_override);
-    if !store_dir.is_dir() {
-        return Ok(());
-    }
-
-    let solver = ClientModuleSolver::with_store_dir(store_dir);
+    let solver = ClientModuleSolver::with_store_dir(store_dir.clone());
     let mut pending: Vec<DependencyRequirement> = Vec::new();
     for resolved_dep in resolved_profile.resolved_dependencies() {
+        if resolved_dep.path.is_some() {
+            continue;
+        }
         if let Ok(req) = resolved_dep.to_requirement() {
             pending.push(req);
         }
     }
 
     let mut visited_archives: HashSet<PathBuf> = HashSet::new();
+    let mut extra_index = 0usize;
     let mut index = 0usize;
-    while index < pending.len() {
-        let req = pending[index].clone();
-        index += 1;
-
-        let lookup_name = match &req.profile {
-            Some(prof) => format!("{}-{prof}", req.name),
-            None => req.name.clone(),
-        };
-        let Ok(archive_path) = solver.resolve_container_path(&lookup_name, req.version) else {
-            continue;
-        };
+    while extra_index < extra_archives.len() || index < pending.len() {
+        let (req_name, req_version_display, req_profile, archive_path) =
+            if extra_index < extra_archives.len() {
+                let (dep_name, dep_profile, path) = &extra_archives[extra_index];
+                extra_index += 1;
+                (
+                    dep_name.clone(),
+                    "path".to_string(),
+                    dep_profile.clone(),
+                    path.clone(),
+                )
+            } else {
+                let req = pending[index].clone();
+                index += 1;
+                if !store_dir.is_dir() {
+                    continue;
+                }
+                let lookup_name = match &req.profile {
+                    Some(prof) => format!("{}-{prof}", req.name),
+                    None => req.name.clone(),
+                };
+                let Ok(resolved_archive) = solver.resolve_container_path(&lookup_name, req.version)
+                else {
+                    continue;
+                };
+                (
+                    req.name.clone(),
+                    req.version.to_string(),
+                    req.profile.clone().unwrap_or_else(|| "release".to_string()),
+                    resolved_archive,
+                )
+            };
         let is_container = archive_path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -1988,11 +2268,9 @@ fn stage_dependency_native_libraries(
             && !packaged_platforms.contains("universal")
             && !packaged_platforms.contains("all")
         {
-            let is_universal_all_requested = resolved_profile
-                .platforms
-                .iter()
-                .any(|plat| plat.eq_ignore_ascii_case("all"))
-                && !has_explicit_cli_target;
+            let is_universal_all_requested = resolved_profile.platforms.iter().any(|plat| {
+                plat.eq_ignore_ascii_case("all") || plat.eq_ignore_ascii_case("universal")
+            }) && !has_explicit_cli_target;
 
             let missing_platforms: Vec<String> = required_platforms
                 .iter()
@@ -2007,8 +2285,8 @@ fn stage_dependency_native_libraries(
                 if is_universal_all_requested && host_covered {
                     println!(
                         "  [platforms] Note: Dependency '{}@{}' covers [{}] (omitting unavailable targets: [{}])",
-                        req.name,
-                        req.version,
+                        req_name,
+                        req_version_display,
                         packaged_platforms
                             .iter()
                             .cloned()
@@ -2028,9 +2306,9 @@ fn stage_dependency_native_libraries(
                     };
                     bail!(
                         "Dependency '{}@{}' (profile '{}') does not support requested target platform(s) [{}]: missing native shared library (.so/.dll/.dylib) (packaged platforms: [{}]). Rebuild the dependency with matching 'platforms'.",
-                        req.name,
-                        req.version,
-                        req.profile.as_deref().unwrap_or("release"),
+                        req_name,
+                        req_version_display,
+                        req_profile,
                         missing_platforms.join(", "),
                         packaged_display
                     );
@@ -2082,7 +2360,7 @@ fn stage_dependency_native_libraries(
                     resolved_profile.dynamic_libraries.push(dep_lib.clone());
                 }
             }
-            let target_prof = req.profile.as_deref().unwrap_or("release");
+            let target_prof = req_profile.as_str();
             if let Ok(dep_resolved) = manifest.resolve_profile(target_prof) {
                 for dep_lib in &dep_resolved.dynamic_libraries {
                     if !resolved_profile.dynamic_libraries.contains(dep_lib) {
@@ -2113,6 +2391,7 @@ fn compile_solix_project_sources(
     stage_bin_dir: &Path,
     output_slxb: &Path,
     pkg_dir_override: Option<&Path>,
+    path_package_archives: &[PathBuf],
 ) -> Result<()> {
     let mut source_roots = Vec::new();
     for rel_src in &resolved_profile.sources {
@@ -2151,8 +2430,14 @@ fn compile_solix_project_sources(
     let mut libs = Vec::new();
     collect_slxb_libs_recursively(stage_bin_dir, &mut libs);
 
-    let dep_specs =
-        crate::commands::compile::format_manifest_dependency_specs(&resolved_profile.dependencies);
+    let store_dependencies: BTreeMap<String, solix_common::project::DependencySpec> =
+        resolved_profile
+            .dependencies
+            .iter()
+            .filter(|(_, spec)| spec.path.is_none())
+            .map(|(name, spec)| (name.clone(), spec.clone()))
+            .collect();
+    let dep_specs = crate::commands::compile::format_manifest_dependency_specs(&store_dependencies);
 
     let compiler_profile = if resolved_profile.name == "test" {
         "test".to_string()
@@ -2172,7 +2457,7 @@ fn compile_solix_project_sources(
             sources: discovered_files,
             output: Some(output_slxb.to_path_buf()),
             deps_source: Vec::new(),
-            deps_package: Vec::new(),
+            deps_package: path_package_archives.to_vec(),
             deps_binaries: Vec::new(),
             deps: dep_specs,
             libs,
@@ -2519,5 +2804,251 @@ fn execute_legacy_python_build(
         )?;
     }
 
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FileStatStamp {
+    rel_path: String,
+    size: u64,
+    mtime_ns: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct BuildFingerprint {
+    solix_version: String,
+    profile_name: String,
+    profile_hash: String,
+    manifest_sha256: String,
+    lockfile_sha256: Option<String>,
+    source_files: Vec<FileStatStamp>,
+    bin_files: Vec<FileStatStamp>,
+    native_files: Vec<FileStatStamp>,
+    output_slxp_stamp: Option<FileStatStamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct NativeFingerprint {
+    solix_version: String,
+    name: String,
+    backend: String,
+    native_profile: String,
+    target_triples: Vec<String>,
+    flags: Vec<String>,
+    docker_image: Option<String>,
+    input_files: Vec<FileStatStamp>,
+}
+
+fn stat_single_file(path: &Path, rel_path: String) -> Option<FileStatStamp> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |dur| dur.as_nanos());
+    Some(FileStatStamp {
+        rel_path,
+        size: meta.len(),
+        mtime_ns,
+    })
+}
+
+fn collect_tree_stamps(
+    base_root: &Path,
+    dir: &Path,
+    skip_dirs: &[&str],
+    out: &mut Vec<FileStatStamp>,
+) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if dir.is_file() {
+        let rel = dir
+            .strip_prefix(base_root)
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Some(stamp) = stat_single_file(dir, rel) {
+            out.push(stamp);
+        }
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if path.is_dir() {
+            if skip_dirs.iter().any(|skip| *skip == name_str) {
+                continue;
+            }
+            collect_tree_stamps(base_root, &path, skip_dirs, out)?;
+        } else if path.is_file() && name_str != ".native_fingerprint.json" {
+            let rel = path
+                .strip_prefix(base_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Some(stamp) = stat_single_file(&path, rel) {
+                out.push(stamp);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compute_build_fingerprint(
+    args: &BuildArgs,
+    project_root: &Path,
+    manifest_path: &Path,
+    resolved_profile: &ResolvedProfile,
+    output_slxp: &Path,
+) -> Result<BuildFingerprint> {
+    let manifest_sha256 = sha256_file(manifest_path)?;
+    let lock_path = project_root.join(solix_common::project::SOLIX_LOCK_FILENAME);
+    let lockfile_sha256 = if lock_path.is_file() {
+        Some(sha256_file(&lock_path)?)
+    } else {
+        None
+    };
+
+    let profile_payload = serde_json::json!({
+        "profile": resolved_profile,
+        "target": args.target,
+        "platform": args.platform,
+        "kind": args.kind,
+        "jit": args.jit,
+        "embed_ast": args.embed_ast,
+        "no_embed_ast": args.no_embed_ast,
+        "strip_dead_code": args.strip_dead_code,
+        "no_strip_dead_code": args.no_strip_dead_code,
+        "disasm": args.disasm,
+    });
+    let profile_hash = sha256_hex(profile_payload.to_string().as_bytes());
+
+    let mut source_files = Vec::new();
+    for rel_src in &resolved_profile.sources {
+        let candidate = if Path::new(rel_src).is_absolute() {
+            PathBuf::from(rel_src)
+        } else {
+            project_root.join(rel_src)
+        };
+        collect_tree_stamps(
+            project_root,
+            &candidate,
+            &["target", "build", ".git"],
+            &mut source_files,
+        )?;
+    }
+    source_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    source_files.dedup();
+
+    let mut bin_files = Vec::new();
+    collect_tree_stamps(
+        project_root,
+        &project_root.join("bin"),
+        &[".git"],
+        &mut bin_files,
+    )?;
+    bin_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+
+    let mut native_files = Vec::new();
+    collect_tree_stamps(
+        project_root,
+        &project_root.join("natives"),
+        &["target", "build", ".git"],
+        &mut native_files,
+    )?;
+    native_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+
+    let output_slxp_stamp = stat_single_file(
+        output_slxp,
+        output_slxp
+            .file_name()
+            .and_then(|val| val.to_str())
+            .unwrap_or("output.slxp")
+            .to_string(),
+    );
+
+    Ok(BuildFingerprint {
+        solix_version: env!("CARGO_PKG_VERSION").to_string(),
+        profile_name: resolved_profile.name.clone(),
+        profile_hash,
+        manifest_sha256,
+        lockfile_sha256,
+        source_files,
+        bin_files,
+        native_files,
+        output_slxp_stamp,
+    })
+}
+
+fn compute_native_fingerprint(entry: &ResolvedNativeEntry) -> Result<NativeFingerprint> {
+    let mut input_files = Vec::new();
+    collect_tree_stamps(
+        &entry.directory,
+        &entry.directory,
+        &["target", "build", ".git"],
+        &mut input_files,
+    )?;
+    input_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    Ok(NativeFingerprint {
+        solix_version: env!("CARGO_PKG_VERSION").to_string(),
+        name: entry.name.clone(),
+        backend: entry.backend.label().to_string(),
+        native_profile: entry.native_profile.clone(),
+        target_triples: entry.target_triples.clone(),
+        flags: entry.flags.clone(),
+        docker_image: entry.docker_image.clone(),
+        input_files,
+    })
+}
+
+fn load_json_fingerprint<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_json_fingerprint<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(value)?;
+    fs::write(path, json)?;
+    Ok(())
+}
+
+fn copy_cached_native_outputs(cache_dir: &Path, stage_bin_dir: &Path) -> Result<bool> {
+    let mut copied_any = false;
+    let mut stack = vec![cache_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                let rel = path.strip_prefix(cache_dir).unwrap_or(&path);
+                let dst = stage_bin_dir.join(rel);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(&path, &dst)?;
+                copied_any = true;
+            }
+        }
+    }
+    Ok(copied_any)
+}
+
+fn snapshot_native_stage_outputs(stage_bin_dir: &Path, cache_dir: &Path) -> Result<()> {
+    if cache_dir.exists() {
+        fs::remove_dir_all(cache_dir)?;
+    }
+    fs::create_dir_all(cache_dir)?;
+    let _ = copy_cached_native_outputs(stage_bin_dir, cache_dir)?;
     Ok(())
 }

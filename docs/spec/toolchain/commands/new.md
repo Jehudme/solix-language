@@ -43,6 +43,7 @@ Positional arguments:
 | `--no-native` | flag | `false` | `new`, `package` | Explicitly omit native bridge scaffolding. Conflicts with `--native`. |
 | `--no-std` (`--no-default-deps`) | flag | `false` | `new`, `package` | Do not automatically add the bundled `solix` standard library dependency. |
 | `-d`, `--deps` | `<SPEC>` (repeatable) | `[]` | `new`, `package` | Add dependencies (`pkg@ver`, `pkg:ver`, `pkg=ver`, or bare `pkg` defaulting to `"*"`). |
+| `--ci` | flag | `false` | `new`, `package` | Generate a GitHub Actions release workflow (`.github/workflows/release.yml`). |
 | `-p`, `--project` | `<DIR>` | `.` (when `--output` omitted) | `native` | Existing Solix project root containing `manifest.yaml`. |
 | `--lang` (`--backend`) | `<rust\|c\|cpp>` | `rust` | `native` | Native backend language: `rust` (Cargo), `c` (CMake C11), or `cpp` (CMake C++17). |
 | `-o`, `--output` | `<DIR>` | `<project>/natives/<pkg>` | `native` | Output directory for the generated native subproject. |
@@ -85,7 +86,7 @@ Created Solix library package 'audio_dsp' with C++ native bridge at './audio_dsp
 Add a dual-mode Rust native subproject into an existing Solix project and register it in `manifest.yaml`:
 
 ```bash
-solix new native crypto_hash --project ./hello_world --lang rust --platforms linux,darwin
+solix new native crypto_hash --project ./hello_world --lang rust --platforms linux,macos
 ```
 
 ```text

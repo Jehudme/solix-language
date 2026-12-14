@@ -5,7 +5,10 @@
 use crate::cli::{BuildArgs, RunArgs, RunPackageArgs, RunSourceArgs, RunSubcommand};
 use crate::diagnostics::render_diagnostics;
 use crate::registry::{PackageRecord, PackageRegistry, parse_package_spec};
-use crate::solver::{ClientModuleSolver, resolve_package_store_dir};
+use crate::solver::{
+    ClientModuleSolver, InstalledPackageResolver, ManifestPackageResolver,
+    resolve_package_store_dir,
+};
 use crate::telemetry::{
     ExecutionTelemetry, MemoryTelemetry, RunMetricsReport, TimingsTelemetry,
     capture_process_telemetry,
@@ -175,6 +178,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         subcommand: None,
         binaries: vec![package_binary],
         libs: Vec::new(),
+        deps: Vec::new(),
         entry: entry_override,
         profile: Some(effective_profile),
         debug: args.debug,
@@ -211,6 +215,7 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         subcommand: None,
         binaries: args.sources,
         libs: args.libs,
+        deps: args.deps,
         entry: args.entry,
         profile: args.profile,
         debug: args.debug,
@@ -772,6 +777,34 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         for binary_program in &loaded_binary_programs {
             compilation_options =
                 compilation_options.with_dependency_binary(binary_program.clone());
+        }
+
+        for dep_spec in &args.deps {
+            let requirement = solix_common::solver::DependencyRequirement::parse(dep_spec)
+                .map_err(|parse_error| {
+                    anyhow::anyhow!("Invalid dependency requirement '{dep_spec}': {parse_error}")
+                })?;
+            compilation_options = compilation_options.with_dependency_spec(requirement);
+        }
+
+        if parent_manifest.is_some() {
+            let mut declared: std::collections::HashSet<String> = compilation_options
+                .dependency_specs
+                .iter()
+                .map(|req| req.name.clone())
+                .collect();
+            for binary in &compilation_options.dependency_binaries {
+                if !binary.package_name.is_empty() {
+                    declared.insert(binary.package_name.clone());
+                }
+            }
+            compilation_options = compilation_options
+                .with_package_resolver(Arc::new(ManifestPackageResolver::new(declared)));
+        } else {
+            let dep_specs = compilation_options.dependency_specs.clone();
+            compilation_options = compilation_options.with_package_resolver(Arc::new(
+                InstalledPackageResolver::new(solver.clone(), dep_specs),
+            ));
         }
 
         let mut pipeline = CompilationPipeline::for_profile(selected_build_profile);

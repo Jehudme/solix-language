@@ -841,9 +841,10 @@ public class Main {
     assert!(
         !dce_prog
             .export_manifest
-            .api_header
+            .resolve_public_api_ast()
+            .render_api_signature_summary()
             .contains("dead_top_level_helper"),
-        "Pruned declarations must not appear in serialized API header"
+        "Pruned declarations must not appear in serialized PublicApiAst"
     );
 
     // 5. Positive: StaticLinker tree-shakes unused dependency classes while preserving FFI struct params + transitive field classes

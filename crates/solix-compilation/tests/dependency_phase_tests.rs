@@ -59,7 +59,6 @@ fn create_dummy_library_binary(
         exported_statics: Vec::new(),
         generic_templates: Vec::new(),
         source_files: Vec::new(),
-        api_header: String::new(),
         exported_ast_bytes: Vec::new(),
         target_kind: solix_common::TargetKind::Library,
     };
@@ -263,9 +262,9 @@ fn test_extern_import_on_the_fly_resolution_and_root_facade() {
         raylib_binary,
     ));
 
-    // Notice: no --deps option passed! The file uses 'extern import raylib.*;'
+    // Notice: no --deps option passed! The file uses standard 'import raylib.*;'
     let consumer_code = r#"
-        extern import raylib.*;
+        import raylib.*;
 
         class Main {
             public static int32 main() {
@@ -312,7 +311,7 @@ fn test_extern_import_specific_symbol_and_root_facade() {
     ));
 
     let consumer_code = r#"
-        extern import math.compute_sum;
+        import math.compute_sum;
 
         class Main {
             public static int32 main() {
@@ -1512,4 +1511,24 @@ public class TopApi {
     top_ctx
         .execute()
         .expect("2-hop unbroken public chain must allow public re-export of SecretBase");
+}
+
+#[test]
+fn test_extern_import_syntax_is_rejected() {
+    let source_code = r#"
+extern import foo.Bar;
+
+public class Main {
+    public static int32 main() {
+        return 0;
+    }
+}
+"#;
+    let mut context =
+        CompilationContext::new(CompilationOptions::new().with_source("Main.slx", source_code));
+    let result = context.execute();
+    assert!(
+        result.is_err(),
+        "Legacy 'extern import' syntax must be rejected by the parser"
+    );
 }

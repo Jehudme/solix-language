@@ -10,42 +10,68 @@ use crate::phases::parser::statements::{
     OperatorDeclaration, PackageStatement, Parameter, ProgramAst, Statement, TypeAnnotation,
 };
 
-fn remap_span_list(spans: &mut [Span], target_source_id: u16) {
-    for span_item in spans {
-        span_item.id = target_source_id;
+/// Coordinate transformation applied to every `Span` in a deserialized AST subtree.
+#[derive(Debug, Clone, Copy)]
+pub struct SpanTransform {
+    /// Target `source_id` in the active `CompilationContext`.
+    pub target_source_id: u16,
+    /// Byte offset subtracted from `start`/`end` before adding `add_offset`.
+    pub sub_offset: u32,
+    /// Byte offset added to `start`/`end` after subtracting `sub_offset`.
+    pub add_offset: u32,
+}
+
+impl SpanTransform {
+    /// Applies this coordinate transform to `span`.
+    pub fn apply(self, span: &mut Span) {
+        span.id = self.target_source_id;
+        span.start = span
+            .start
+            .saturating_sub(self.sub_offset)
+            .saturating_add(self.add_offset);
+        span.end = span
+            .end
+            .saturating_sub(self.sub_offset)
+            .saturating_add(self.add_offset);
     }
 }
 
-fn remap_type_annotation(annotation: &mut TypeAnnotation, target_source_id: u16) {
+fn remap_span_list(spans: &mut [Span], transform: SpanTransform) {
+    for span_item in spans {
+        transform.apply(span_item);
+    }
+}
+
+fn remap_type_annotation(annotation: &mut TypeAnnotation, transform: SpanTransform) {
     match annotation {
         TypeAnnotation::Primitive { span, .. } => {
-            span.id = target_source_id;
+            transform.apply(span);
         }
         TypeAnnotation::Named { span, path } => {
-            span.id = target_source_id;
-            remap_span_list(path, target_source_id);
+            transform.apply(span);
+            remap_span_list(path, transform);
         }
         TypeAnnotation::Generic {
             span,
             base,
             arguments,
         } => {
-            span.id = target_source_id;
-            remap_type_annotation(base, target_source_id);
+            transform.apply(span);
+            remap_type_annotation(base, transform);
             for arg in arguments {
-                remap_type_annotation(arg, target_source_id);
+                remap_type_annotation(arg, transform);
             }
         }
         TypeAnnotation::Array {
             span, element_type, ..
         } => {
-            span.id = target_source_id;
-            remap_type_annotation(element_type, target_source_id);
+            transform.apply(span);
+            remap_type_annotation(element_type, transform);
         }
         TypeAnnotation::Tuple { span, elements } => {
-            span.id = target_source_id;
+            transform.apply(span);
             for elem in elements {
-                remap_type_annotation(elem, target_source_id);
+                remap_type_annotation(elem, transform);
             }
         }
         TypeAnnotation::FunctionPointer {
@@ -53,30 +79,30 @@ fn remap_type_annotation(annotation: &mut TypeAnnotation, target_source_id: u16)
             return_type,
             parameters,
         } => {
-            span.id = target_source_id;
-            remap_type_annotation(return_type, target_source_id);
+            transform.apply(span);
+            remap_type_annotation(return_type, transform);
             for param in parameters {
-                remap_type_annotation(param, target_source_id);
+                remap_type_annotation(param, transform);
             }
         }
     }
 }
 
-fn remap_expression(expr: &mut Expression, target_source_id: u16) {
+fn remap_expression(expr: &mut Expression, transform: SpanTransform) {
     match expr {
         Expression::Literal { span, .. } | Expression::Identifier { span } => {
-            span.id = target_source_id;
+            transform.apply(span);
         }
         Expression::Binary {
             span, left, right, ..
         } => {
-            span.id = target_source_id;
-            remap_expression(left, target_source_id);
-            remap_expression(right, target_source_id);
+            transform.apply(span);
+            remap_expression(left, transform);
+            remap_expression(right, transform);
         }
         Expression::Unary { span, operand, .. } => {
-            span.id = target_source_id;
-            remap_expression(operand, target_source_id);
+            transform.apply(span);
+            remap_expression(operand, transform);
         }
         Expression::Assignment {
             span,
@@ -84,9 +110,9 @@ fn remap_expression(expr: &mut Expression, target_source_id: u16) {
             value,
             ..
         } => {
-            span.id = target_source_id;
-            remap_expression(target, target_source_id);
-            remap_expression(value, target_source_id);
+            transform.apply(span);
+            remap_expression(target, transform);
+            remap_expression(value, transform);
         }
         Expression::MemberAccess {
             span,
@@ -94,9 +120,9 @@ fn remap_expression(expr: &mut Expression, target_source_id: u16) {
             member_span,
             ..
         } => {
-            span.id = target_source_id;
-            member_span.id = target_source_id;
-            remap_expression(object, target_source_id);
+            transform.apply(span);
+            transform.apply(member_span);
+            remap_expression(object, transform);
         }
         Expression::MethodCall {
             span,
@@ -104,34 +130,34 @@ fn remap_expression(expr: &mut Expression, target_source_id: u16) {
             generic_arguments,
             arguments,
         } => {
-            span.id = target_source_id;
-            remap_expression(callee, target_source_id);
+            transform.apply(span);
+            remap_expression(callee, transform);
             for generic_arg in generic_arguments {
-                remap_type_annotation(generic_arg, target_source_id);
+                remap_type_annotation(generic_arg, transform);
             }
             for arg in arguments {
-                remap_expression(arg, target_source_id);
+                remap_expression(arg, transform);
             }
         }
         Expression::ArrayAccess { span, array, index } => {
-            span.id = target_source_id;
-            remap_expression(array, target_source_id);
-            remap_expression(index, target_source_id);
+            transform.apply(span);
+            remap_expression(array, transform);
+            remap_expression(index, transform);
         }
         Expression::ArrayCreation {
             span,
             element_type,
             size,
         } => {
-            span.id = target_source_id;
-            remap_type_annotation(element_type, target_source_id);
-            remap_expression(size, target_source_id);
+            transform.apply(span);
+            remap_type_annotation(element_type, transform);
+            remap_expression(size, transform);
         }
         Expression::ArrayLiteral { span, elements }
         | Expression::TupleCreation { span, elements } => {
-            span.id = target_source_id;
+            transform.apply(span);
             for elem in elements {
-                remap_expression(elem, target_source_id);
+                remap_expression(elem, transform);
             }
         }
         Expression::NewInstance {
@@ -139,10 +165,10 @@ fn remap_expression(expr: &mut Expression, target_source_id: u16) {
             instance_type,
             arguments,
         } => {
-            span.id = target_source_id;
-            remap_type_annotation(instance_type, target_source_id);
+            transform.apply(span);
+            remap_type_annotation(instance_type, transform);
             for arg in arguments {
-                remap_expression(arg, target_source_id);
+                remap_expression(arg, transform);
             }
         }
         Expression::Cast {
@@ -155,9 +181,9 @@ fn remap_expression(expr: &mut Expression, target_source_id: u16) {
             expression,
             target_type,
         } => {
-            span.id = target_source_id;
-            remap_expression(expression, target_source_id);
-            remap_type_annotation(target_type, target_source_id);
+            transform.apply(span);
+            remap_expression(expression, transform);
+            remap_type_annotation(target_type, transform);
         }
         Expression::Ternary {
             span,
@@ -165,10 +191,10 @@ fn remap_expression(expr: &mut Expression, target_source_id: u16) {
             then_branch,
             else_branch,
         } => {
-            span.id = target_source_id;
-            remap_expression(condition, target_source_id);
-            remap_expression(then_branch, target_source_id);
-            remap_expression(else_branch, target_source_id);
+            transform.apply(span);
+            remap_expression(condition, transform);
+            remap_expression(then_branch, transform);
+            remap_expression(else_branch, transform);
         }
         Expression::Lambda {
             span,
@@ -176,290 +202,290 @@ fn remap_expression(expr: &mut Expression, target_source_id: u16) {
             parameters,
             body,
         } => {
-            span.id = target_source_id;
-            remap_span_list(captures, target_source_id);
+            transform.apply(span);
+            remap_span_list(captures, transform);
             for param in parameters {
-                remap_parameter(param, target_source_id);
+                remap_parameter(param, transform);
             }
             match body {
-                LambdaBody::Expression(inner) => remap_expression(inner, target_source_id),
-                LambdaBody::Block(block) => remap_block(block, target_source_id),
+                LambdaBody::Expression(inner) => remap_expression(inner, transform),
+                LambdaBody::Block(block) => remap_block(block, transform),
             }
         }
         Expression::Sizeof { span, target_type } | Expression::Default { span, target_type } => {
-            span.id = target_source_id;
-            remap_type_annotation(target_type, target_source_id);
+            transform.apply(span);
+            remap_type_annotation(target_type, transform);
         }
         Expression::Block {
             span,
             statements,
             result,
         } => {
-            span.id = target_source_id;
+            transform.apply(span);
             for stmt in statements {
-                remap_statement(stmt, target_source_id);
+                remap_statement(stmt, transform);
             }
             if let Some(res_expr) = result {
-                remap_expression(res_expr, target_source_id);
+                remap_expression(res_expr, transform);
             }
         }
     }
 }
 
-fn remap_block(block: &mut BlockStatement, target_source_id: u16) {
-    block.span.id = target_source_id;
+fn remap_block(block: &mut BlockStatement, transform: SpanTransform) {
+    transform.apply(&mut block.span);
     for stmt in &mut block.statements {
-        remap_statement(stmt, target_source_id);
+        remap_statement(stmt, transform);
     }
 }
 
-fn remap_statement(stmt: &mut Statement, target_source_id: u16) {
+fn remap_statement(stmt: &mut Statement, transform: SpanTransform) {
     match stmt {
-        Statement::Block(block) => remap_block(block, target_source_id),
+        Statement::Block(block) => remap_block(block, transform),
         Statement::If(if_stmt) => {
-            if_stmt.span.id = target_source_id;
-            remap_expression(&mut if_stmt.condition, target_source_id);
-            remap_statement(&mut if_stmt.then_branch, target_source_id);
+            transform.apply(&mut if_stmt.span);
+            remap_expression(&mut if_stmt.condition, transform);
+            remap_statement(&mut if_stmt.then_branch, transform);
             if let Some(else_branch) = &mut if_stmt.else_branch {
-                remap_statement(else_branch, target_source_id);
+                remap_statement(else_branch, transform);
             }
         }
         Statement::While(while_stmt) => {
-            while_stmt.span.id = target_source_id;
-            remap_expression(&mut while_stmt.condition, target_source_id);
-            remap_statement(&mut while_stmt.body, target_source_id);
+            transform.apply(&mut while_stmt.span);
+            remap_expression(&mut while_stmt.condition, transform);
+            remap_statement(&mut while_stmt.body, transform);
         }
         Statement::DoWhile(do_while) => {
-            do_while.span.id = target_source_id;
-            remap_statement(&mut do_while.body, target_source_id);
-            remap_expression(&mut do_while.condition, target_source_id);
+            transform.apply(&mut do_while.span);
+            remap_statement(&mut do_while.body, transform);
+            remap_expression(&mut do_while.condition, transform);
         }
         Statement::For(for_stmt) => {
-            for_stmt.span.id = target_source_id;
+            transform.apply(&mut for_stmt.span);
             if let Some(init) = &mut for_stmt.initializer {
-                remap_statement(init, target_source_id);
+                remap_statement(init, transform);
             }
             if let Some(cond) = &mut for_stmt.condition {
-                remap_expression(cond, target_source_id);
+                remap_expression(cond, transform);
             }
             if let Some(upd) = &mut for_stmt.update {
-                remap_expression(upd, target_source_id);
+                remap_expression(upd, transform);
             }
-            remap_statement(&mut for_stmt.body, target_source_id);
+            remap_statement(&mut for_stmt.body, transform);
         }
         Statement::Switch(switch_stmt) => {
-            switch_stmt.span.id = target_source_id;
-            remap_expression(&mut switch_stmt.discriminant, target_source_id);
+            transform.apply(&mut switch_stmt.span);
+            remap_expression(&mut switch_stmt.discriminant, transform);
             for case_clause in &mut switch_stmt.cases {
-                case_clause.span.id = target_source_id;
-                remap_expression(&mut case_clause.case_value, target_source_id);
+                transform.apply(&mut case_clause.span);
+                remap_expression(&mut case_clause.case_value, transform);
                 for inner_stmt in &mut case_clause.statements {
-                    remap_statement(inner_stmt, target_source_id);
+                    remap_statement(inner_stmt, transform);
                 }
             }
             if let Some(default_stmts) = &mut switch_stmt.default_case {
                 for inner_stmt in default_stmts {
-                    remap_statement(inner_stmt, target_source_id);
+                    remap_statement(inner_stmt, transform);
                 }
             }
         }
         Statement::Try(try_stmt) => {
-            try_stmt.span.id = target_source_id;
-            remap_block(&mut try_stmt.try_block, target_source_id);
+            transform.apply(&mut try_stmt.span);
+            remap_block(&mut try_stmt.try_block, transform);
             for catch_clause in &mut try_stmt.catch_clauses {
-                catch_clause.span.id = target_source_id;
-                catch_clause.variable_name.id = target_source_id;
-                remap_type_annotation(&mut catch_clause.exception_type, target_source_id);
-                remap_block(&mut catch_clause.block, target_source_id);
+                transform.apply(&mut catch_clause.span);
+                transform.apply(&mut catch_clause.variable_name);
+                remap_type_annotation(&mut catch_clause.exception_type, transform);
+                remap_block(&mut catch_clause.block, transform);
             }
             if let Some(finally_block) = &mut try_stmt.finally_block {
-                remap_block(finally_block, target_source_id);
+                remap_block(finally_block, transform);
             }
         }
         Statement::Throw(throw_stmt) => {
-            throw_stmt.span.id = target_source_id;
-            remap_expression(&mut throw_stmt.expression, target_source_id);
+            transform.apply(&mut throw_stmt.span);
+            remap_expression(&mut throw_stmt.expression, transform);
         }
         Statement::Return(ret_stmt) => {
-            ret_stmt.span.id = target_source_id;
+            transform.apply(&mut ret_stmt.span);
             if let Some(val_expr) = &mut ret_stmt.value {
-                remap_expression(val_expr, target_source_id);
+                remap_expression(val_expr, transform);
             }
         }
-        Statement::Break(break_stmt) => break_stmt.span.id = target_source_id,
-        Statement::Continue(cont_stmt) => cont_stmt.span.id = target_source_id,
+        Statement::Break(break_stmt) => transform.apply(&mut break_stmt.span),
+        Statement::Continue(cont_stmt) => transform.apply(&mut cont_stmt.span),
         Statement::VariableDeclaration(var_decl) => {
-            var_decl.span.id = target_source_id;
-            var_decl.name_span.id = target_source_id;
-            remap_type_annotation(&mut var_decl.var_type, target_source_id);
+            transform.apply(&mut var_decl.span);
+            transform.apply(&mut var_decl.name_span);
+            remap_type_annotation(&mut var_decl.var_type, transform);
             if let Some(init_expr) = &mut var_decl.initializer {
-                remap_expression(init_expr, target_source_id);
+                remap_expression(init_expr, transform);
             }
         }
         Statement::Expression(expr_stmt) => {
-            expr_stmt.span.id = target_source_id;
-            remap_expression(&mut expr_stmt.expression, target_source_id);
+            transform.apply(&mut expr_stmt.span);
+            remap_expression(&mut expr_stmt.expression, transform);
         }
         Statement::Assert(assert_stmt) => {
-            assert_stmt.span.id = target_source_id;
-            remap_expression(&mut assert_stmt.condition, target_source_id);
+            transform.apply(&mut assert_stmt.span);
+            remap_expression(&mut assert_stmt.condition, transform);
             if let Some(msg_expr) = &mut assert_stmt.message {
-                remap_expression(msg_expr, target_source_id);
+                remap_expression(msg_expr, transform);
             }
         }
         Statement::Exit(exit_stmt) => {
-            exit_stmt.span.id = target_source_id;
-            remap_expression(&mut exit_stmt.code, target_source_id);
+            transform.apply(&mut exit_stmt.span);
+            remap_expression(&mut exit_stmt.code, transform);
         }
-        Statement::Declaration(decl) => remap_declaration(decl, target_source_id),
+        Statement::Declaration(decl) => remap_declaration(decl, transform),
     }
 }
 
-fn remap_generic_parameter(param: &mut GenericParameter, target_source_id: u16) {
-    param.span.id = target_source_id;
-    param.name_span.id = target_source_id;
+fn remap_generic_parameter(param: &mut GenericParameter, transform: SpanTransform) {
+    transform.apply(&mut param.span);
+    transform.apply(&mut param.name_span);
     for bound in &mut param.bounds {
-        remap_type_annotation(bound, target_source_id);
+        remap_type_annotation(bound, transform);
     }
 }
 
-fn remap_parameter(param: &mut Parameter, target_source_id: u16) {
-    param.span.id = target_source_id;
-    param.name_span.id = target_source_id;
-    remap_type_annotation(&mut param.param_type, target_source_id);
+fn remap_parameter(param: &mut Parameter, transform: SpanTransform) {
+    transform.apply(&mut param.span);
+    transform.apply(&mut param.name_span);
+    remap_type_annotation(&mut param.param_type, transform);
     if let Some(default_val) = &mut param.default_value {
-        remap_expression(default_val, target_source_id);
+        remap_expression(default_val, transform);
     }
 }
 
-fn remap_field(field: &mut FieldDeclaration, target_source_id: u16) {
-    field.span.id = target_source_id;
-    remap_span_list(&mut field.namespace_path, target_source_id);
-    field.name_span.id = target_source_id;
-    remap_type_annotation(&mut field.field_type, target_source_id);
+fn remap_field(field: &mut FieldDeclaration, transform: SpanTransform) {
+    transform.apply(&mut field.span);
+    remap_span_list(&mut field.namespace_path, transform);
+    transform.apply(&mut field.name_span);
+    remap_type_annotation(&mut field.field_type, transform);
     if let Some(init_expr) = &mut field.initializer {
-        remap_expression(init_expr, target_source_id);
+        remap_expression(init_expr, transform);
     }
 }
 
-fn remap_method(method: &mut MethodDeclaration, target_source_id: u16) {
-    method.span.id = target_source_id;
-    remap_span_list(&mut method.namespace_path, target_source_id);
-    method.name_span.id = target_source_id;
-    remap_type_annotation(&mut method.return_type, target_source_id);
+fn remap_method(method: &mut MethodDeclaration, transform: SpanTransform) {
+    transform.apply(&mut method.span);
+    remap_span_list(&mut method.namespace_path, transform);
+    transform.apply(&mut method.name_span);
+    remap_type_annotation(&mut method.return_type, transform);
     for generic_param in &mut method.generic_params {
-        remap_generic_parameter(generic_param, target_source_id);
+        remap_generic_parameter(generic_param, transform);
     }
     for param in &mut method.parameters {
-        remap_parameter(param, target_source_id);
+        remap_parameter(param, transform);
     }
     if let Some(body) = &mut method.body {
-        remap_block(body, target_source_id);
+        remap_block(body, transform);
     }
 }
 
-fn remap_constructor(ctor: &mut ConstructorDeclaration, target_source_id: u16) {
-    ctor.span.id = target_source_id;
-    ctor.name_span.id = target_source_id;
+fn remap_constructor(ctor: &mut ConstructorDeclaration, transform: SpanTransform) {
+    transform.apply(&mut ctor.span);
+    transform.apply(&mut ctor.name_span);
     for param in &mut ctor.parameters {
-        remap_parameter(param, target_source_id);
+        remap_parameter(param, transform);
     }
     if let Some(super_args) = &mut ctor.super_call_args {
         for arg in super_args {
-            remap_expression(arg, target_source_id);
+            remap_expression(arg, transform);
         }
     }
-    remap_block(&mut ctor.body, target_source_id);
+    remap_block(&mut ctor.body, transform);
 }
 
-fn remap_destructor(dtor: &mut DestructorDeclaration, target_source_id: u16) {
-    dtor.span.id = target_source_id;
-    dtor.name_span.id = target_source_id;
-    remap_block(&mut dtor.body, target_source_id);
+fn remap_destructor(dtor: &mut DestructorDeclaration, transform: SpanTransform) {
+    transform.apply(&mut dtor.span);
+    transform.apply(&mut dtor.name_span);
+    remap_block(&mut dtor.body, transform);
 }
 
-fn remap_operator(op_decl: &mut OperatorDeclaration, target_source_id: u16) {
-    op_decl.span.id = target_source_id;
-    op_decl.operator_span.id = target_source_id;
+fn remap_operator(op_decl: &mut OperatorDeclaration, transform: SpanTransform) {
+    transform.apply(&mut op_decl.span);
+    transform.apply(&mut op_decl.operator_span);
     for param in &mut op_decl.parameters {
-        remap_parameter(param, target_source_id);
+        remap_parameter(param, transform);
     }
-    remap_type_annotation(&mut op_decl.return_type, target_source_id);
-    remap_block(&mut op_decl.body, target_source_id);
+    remap_type_annotation(&mut op_decl.return_type, transform);
+    remap_block(&mut op_decl.body, transform);
 }
 
-fn remap_enum(enum_decl: &mut EnumDeclaration, target_source_id: u16) {
-    enum_decl.span.id = target_source_id;
-    remap_span_list(&mut enum_decl.namespace_path, target_source_id);
-    enum_decl.name_span.id = target_source_id;
+fn remap_enum(enum_decl: &mut EnumDeclaration, transform: SpanTransform) {
+    transform.apply(&mut enum_decl.span);
+    remap_span_list(&mut enum_decl.namespace_path, transform);
+    transform.apply(&mut enum_decl.name_span);
     for EnumVariant {
         span,
         name_span,
         explicit_value,
     } in &mut enum_decl.variants
     {
-        span.id = target_source_id;
-        name_span.id = target_source_id;
+        transform.apply(span);
+        transform.apply(name_span);
         if let Some(val_expr) = explicit_value {
-            remap_expression(val_expr, target_source_id);
+            remap_expression(val_expr, transform);
         }
     }
 }
 
-fn remap_interface(iface_decl: &mut InterfaceDeclaration, target_source_id: u16) {
-    iface_decl.span.id = target_source_id;
-    remap_span_list(&mut iface_decl.namespace_path, target_source_id);
-    iface_decl.name_span.id = target_source_id;
+fn remap_interface(iface_decl: &mut InterfaceDeclaration, transform: SpanTransform) {
+    transform.apply(&mut iface_decl.span);
+    remap_span_list(&mut iface_decl.namespace_path, transform);
+    transform.apply(&mut iface_decl.name_span);
     for generic_param in &mut iface_decl.generic_params {
-        remap_generic_parameter(generic_param, target_source_id);
+        remap_generic_parameter(generic_param, transform);
     }
     for super_iface in &mut iface_decl.super_interfaces {
-        remap_type_annotation(super_iface, target_source_id);
+        remap_type_annotation(super_iface, transform);
     }
     for method in &mut iface_decl.methods {
-        remap_method(method, target_source_id);
+        remap_method(method, transform);
     }
 }
 
-fn remap_class(class_decl: &mut ClassDeclaration, target_source_id: u16) {
-    class_decl.span.id = target_source_id;
-    remap_span_list(&mut class_decl.namespace_path, target_source_id);
-    class_decl.name_span.id = target_source_id;
+fn remap_class(class_decl: &mut ClassDeclaration, transform: SpanTransform) {
+    transform.apply(&mut class_decl.span);
+    remap_span_list(&mut class_decl.namespace_path, transform);
+    transform.apply(&mut class_decl.name_span);
     for generic_param in &mut class_decl.generic_params {
-        remap_generic_parameter(generic_param, target_source_id);
+        remap_generic_parameter(generic_param, transform);
     }
     if let Some(super_cls) = &mut class_decl.super_class {
-        remap_type_annotation(super_cls, target_source_id);
+        remap_type_annotation(super_cls, transform);
     }
     for iface in &mut class_decl.interfaces {
-        remap_type_annotation(iface, target_source_id);
+        remap_type_annotation(iface, transform);
     }
     for member in &mut class_decl.members {
         match member {
-            ClassMember::Field(field) => remap_field(field, target_source_id),
-            ClassMember::Method(method) => remap_method(method, target_source_id),
-            ClassMember::Constructor(ctor) => remap_constructor(ctor, target_source_id),
-            ClassMember::Destructor(dtor) => remap_destructor(dtor, target_source_id),
-            ClassMember::Operator(op_decl) => remap_operator(op_decl, target_source_id),
-            ClassMember::Enum(enum_decl) => remap_enum(enum_decl, target_source_id),
-            ClassMember::Class(nested_cls) => remap_class(nested_cls, target_source_id),
+            ClassMember::Field(field) => remap_field(field, transform),
+            ClassMember::Method(method) => remap_method(method, transform),
+            ClassMember::Constructor(ctor) => remap_constructor(ctor, transform),
+            ClassMember::Destructor(dtor) => remap_destructor(dtor, transform),
+            ClassMember::Operator(op_decl) => remap_operator(op_decl, transform),
+            ClassMember::Enum(enum_decl) => remap_enum(enum_decl, transform),
+            ClassMember::Class(nested_cls) => remap_class(nested_cls, transform),
             ClassMember::Interface(nested_iface) => {
-                remap_interface(nested_iface, target_source_id);
+                remap_interface(nested_iface, transform);
             }
         }
     }
 }
 
-fn remap_declaration(decl: &mut Declaration, target_source_id: u16) {
+fn remap_declaration(decl: &mut Declaration, transform: SpanTransform) {
     match decl {
-        Declaration::Class(cls) => remap_class(cls, target_source_id),
-        Declaration::Interface(iface) => remap_interface(iface, target_source_id),
-        Declaration::Enum(enum_decl) => remap_enum(enum_decl, target_source_id),
-        Declaration::Field(field) => remap_field(field, target_source_id),
-        Declaration::Method(method) => remap_method(method, target_source_id),
-        Declaration::Constructor(ctor) => remap_constructor(ctor, target_source_id),
-        Declaration::Destructor(dtor) => remap_destructor(dtor, target_source_id),
-        Declaration::Operator(op_decl) => remap_operator(op_decl, target_source_id),
+        Declaration::Class(cls) => remap_class(cls, transform),
+        Declaration::Interface(iface) => remap_interface(iface, transform),
+        Declaration::Enum(enum_decl) => remap_enum(enum_decl, transform),
+        Declaration::Field(field) => remap_field(field, transform),
+        Declaration::Method(method) => remap_method(method, transform),
+        Declaration::Constructor(ctor) => remap_constructor(ctor, transform),
+        Declaration::Destructor(dtor) => remap_destructor(dtor, transform),
+        Declaration::Operator(op_decl) => remap_operator(op_decl, transform),
     }
 }
 
@@ -467,20 +493,25 @@ fn remap_declaration(decl: &mut Declaration, target_source_id: u16) {
 /// so source slicing during generic monomorphization and diagnostics resolves against the external
 /// file entry instead of slot `0`.
 pub fn remap_program_ast_source_id(program: &mut ProgramAst, target_source_id: u16) {
+    let transform = SpanTransform {
+        target_source_id,
+        sub_offset: 0,
+        add_offset: 0,
+    };
     program.source_id = target_source_id;
-    program.span.id = target_source_id;
+    transform.apply(&mut program.span);
     if let Some(PackageStatement { span, path }) = &mut program.package {
-        span.id = target_source_id;
-        remap_span_list(path, target_source_id);
+        transform.apply(span);
+        remap_span_list(path, transform);
     }
     for ImportStatement {
         span, path, alias, ..
     } in &mut program.imports
     {
-        span.id = target_source_id;
-        remap_span_list(path, target_source_id);
+        transform.apply(span);
+        remap_span_list(path, transform);
         if let Some(alias_span) = alias {
-            alias_span.id = target_source_id;
+            transform.apply(alias_span);
         }
     }
     for AliasStatement {
@@ -491,13 +522,23 @@ pub fn remap_program_ast_source_id(program: &mut ProgramAst, target_source_id: u
         target_type,
     } in &mut program.aliases
     {
-        span.id = target_source_id;
-        remap_span_list(namespace_path, target_source_id);
-        name_span.id = target_source_id;
-        remap_span_list(generic_params, target_source_id);
-        remap_type_annotation(target_type, target_source_id);
+        transform.apply(span);
+        remap_span_list(namespace_path, transform);
+        transform.apply(name_span);
+        remap_span_list(generic_params, transform);
+        remap_type_annotation(target_type, transform);
     }
     for decl in &mut program.declarations {
-        remap_declaration(decl, target_source_id);
+        remap_declaration(decl, transform);
     }
+}
+
+/// Remaps `source_id` and shifts byte offsets on a deserialized `BlockStatement`.
+pub fn remap_block_spans(block: &mut BlockStatement, transform: SpanTransform) {
+    remap_block(block, transform);
+}
+
+/// Remaps `source_id` and shifts byte offsets on a deserialized `Expression`.
+pub fn remap_expression_spans(expression: &mut Expression, transform: SpanTransform) {
+    remap_expression(expression, transform);
 }

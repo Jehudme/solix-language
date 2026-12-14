@@ -13,7 +13,9 @@ pub use control_flow::*;
 pub use declarations::*;
 pub use expressions::*;
 pub use modules::*;
-pub use span_remap::remap_program_ast_source_id;
+pub use span_remap::{
+    SpanTransform, remap_block_spans, remap_expression_spans, remap_program_ast_source_id,
+};
 pub use types::*;
 
 use crate::phases::lexing::Span;

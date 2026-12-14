@@ -436,37 +436,12 @@ impl WorkspaceManager {
         {
             let manifest = &solved_package.program.export_manifest;
 
-            // Pre-parse API header declarations for fallback namespace mapping
+            // Read namespace mapping directly from binary Light-AST (PublicApiAst)
             let mut api_header_namespaces: HashMap<String, String> = HashMap::new();
-            if !manifest.api_header.is_empty() {
-                let mut current_package = target_package_name.to_string();
-                for raw_line in manifest.api_header.lines() {
-                    let trimmed_line = raw_line.trim();
-                    if let Some(pkg) = trimmed_line.strip_prefix("package ") {
-                        let cleaned = pkg.trim_end_matches(';').trim().replace("::", ".");
-                        current_package = cleaned;
-                    } else if trimmed_line.starts_with("public class ")
-                        || trimmed_line.starts_with("public interface ")
-                        || trimmed_line.starts_with("public enum ")
-                        || trimmed_line.starts_with("class ")
-                        || trimmed_line.starts_with("interface ")
-                        || trimmed_line.starts_with("enum ")
-                    {
-                        let words: Vec<&str> = trimmed_line.split_whitespace().collect();
-                        if let Some(name_token) = words.get(2).or_else(|| words.get(1)) {
-                            let clean_token = name_token.split('<').next().unwrap_or(name_token);
-                            let clean_token = clean_token.trim_end_matches('{').trim();
-                            if let Some(last_colons) = clean_token.rfind("::") {
-                                let namespace_part = clean_token[..last_colons].replace("::", ".");
-                                let simple_name = &clean_token[last_colons + 2..];
-                                api_header_namespaces
-                                    .insert(simple_name.to_string(), namespace_part);
-                            } else if !clean_token.is_empty() {
-                                api_header_namespaces
-                                    .insert(clean_token.to_string(), current_package.clone());
-                            }
-                        }
-                    }
+            for item in &manifest.resolve_public_api_ast().items {
+                let (ns_dot, simple_name, _) = item.identity();
+                if !ns_dot.is_empty() && !simple_name.is_empty() {
+                    api_header_namespaces.insert(simple_name.to_string(), ns_dot.to_string());
                 }
             }
 
@@ -1175,11 +1150,13 @@ impl WorkspaceManager {
             }
         }
 
-        // Stage 2.5: Resilient extern import and standard library auto-resolution
+        // Stage 2.5: Resilient external package import auto-resolution
+        let local_roots =
+            solix_compilation::phases::dependency::collect_local_root_packages(&context);
         let mut resolved_packages = std::collections::HashSet::new();
         let mut ast_cursor = 0;
         while ast_cursor < context.ast.len() {
-            let mut new_extern_imports = Vec::new();
+            let mut new_external_imports = Vec::new();
             if let Some(ast) = &context.ast[ast_cursor] {
                 for import_statement in &ast.imports {
                     let first_segment = if let Some(first_seg_span) = import_statement.path.first()
@@ -1195,21 +1172,21 @@ impl WorkspaceManager {
                         String::new()
                     };
 
-                    let should_resolve = import_statement.is_extern
-                        && !first_segment.is_empty()
+                    let should_resolve = !first_segment.is_empty()
+                        && !local_roots.contains(first_segment.as_str())
                         && !context.loaded_api_packages.contains(&first_segment)
                         && resolved_packages.insert(first_segment.clone());
 
                     if should_resolve {
-                        new_extern_imports.push((first_segment, import_statement.span));
+                        new_external_imports.push((first_segment, import_statement.span));
                     }
                 }
             }
             ast_cursor += 1;
 
-            for (package_name, import_span) in new_extern_imports {
+            for (package_name, import_span) in new_external_imports {
                 if let Err(extern_errors) =
-                    solix_compilation::phases::dependency::resolve_extern_import(
+                    solix_compilation::phases::dependency::resolve_import_package(
                         &package_name,
                         import_span,
                         &mut context,

@@ -2,6 +2,7 @@
 pub mod CompilationContext;
 pub mod diagnostics;
 pub mod manifest;
+pub mod package_resolver;
 pub mod phases;
 pub mod pipeline;
 pub mod telemetry;
@@ -12,6 +13,7 @@ pub use diagnostics::{
     ParsingError,
 };
 pub use manifest::manifest_to_source;
+pub use package_resolver::PackageResolver;
 pub use phases::{
     BinderPhase, CompilationPhase, EmitterPhase, LexerPhase, ParserPhase, PhaseDecision,
     parse_context_resilient, parse_source_resilient,

@@ -7,6 +7,7 @@ pub mod cache;
 pub mod cli;
 pub mod commands;
 pub mod diagnostics;
+pub mod github;
 pub mod process;
 pub mod registry;
 pub mod solver;
@@ -19,7 +20,7 @@ pub use cli::{
     InstallBinariesArgs, InstallPackageArgs, InstallSubcommand, ListArgs, LspArgs, NewArgs,
     NewNativeArgs, NewPackageArgs, NewSubcommand, RunArgs, RunPackageArgs, RunSourceArgs,
     RunSubcommand, TestArgs, UninstallArgs, UninstallBinariesArgs, UninstallPackageArgs,
-    UninstallSubcommand, WikiArgs,
+    UninstallSubcommand, UpdateArgs, WikiArgs,
 };
 pub use commands::{
     APPLE_DARWIN_CROSS_IMAGE, CargoBuildStrategy, cross_image_for_triple,
@@ -29,7 +30,7 @@ pub use commands::{
     execute_install_binaries, execute_install_package, execute_list, execute_lsp, execute_new,
     execute_new_native, execute_new_package, execute_run, execute_run_package, execute_run_source,
     execute_test, execute_uninstall, execute_uninstall_binaries, execute_uninstall_package,
-    execute_wiki, install_package_artifact, osxcross_cargo_env_vars,
+    execute_update, execute_wiki, install_package_artifact, osxcross_cargo_env_vars,
     prepare_effective_cross_config, resolve_bin_store_dir, resolve_cargo_target_cache_dir,
     resolve_cmake_target_cache_dir, resolve_native_triples_for_test, select_cargo_strategy,
     verify_docker_daemon_active, write_zig_toolchain_file_for_test,
@@ -38,7 +39,10 @@ pub use diagnostics::render_diagnostics;
 pub use process::{
     create_process_command, find_executable_in_path, find_executable_in_search_paths,
 };
-pub use solver::{ClientModuleSolver, resolve_native_cache_dir, resolve_package_store_dir};
+pub use solver::{
+    ClientModuleSolver, InstalledPackageResolver, ManifestPackageResolver,
+    resolve_native_cache_dir, resolve_package_store_dir,
+};
 pub use telemetry::{
     CompileMetricsReport, ProcessTelemetry, RunMetricsReport, capture_process_telemetry,
 };
@@ -123,6 +127,10 @@ pub fn run(cli: Cli) -> anyhow::Result<i32> {
         }
         Commands::Add(args) => {
             execute_add(args)?;
+            Ok(0)
+        }
+        Commands::Update(args) => {
+            execute_update(args)?;
             Ok(0)
         }
     }

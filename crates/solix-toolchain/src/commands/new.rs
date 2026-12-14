@@ -190,6 +190,7 @@ pub fn execute_new(args: NewArgs) -> Result<()> {
         no_native: args.no_native,
         no_std: args.no_std,
         deps: args.deps,
+        ci: args.ci,
         force: args.force,
     })
 }
@@ -325,6 +326,16 @@ pub fn execute_new_package(args: NewPackageArgs) -> Result<()> {
     } else {
         fs::create_dir_all(target_path.join("natives"))?;
         fs::write(target_path.join("natives").join(".gitkeep"), "")?;
+    }
+
+    if args.ci {
+        let workflows_dir = target_path.join(".github").join("workflows");
+        fs::create_dir_all(&workflows_dir)?;
+        let workflow_yaml = format!(
+            "name: Release\n\non:\n  push:\n    tags:\n      - \"v*\"\n\npermissions:\n  contents: write\n\njobs:\n  release:\n    uses: Jehudme/solix-language/.github/workflows/reusable-package-release.yml@{}\n",
+            crate::DEFAULT_FFI_GIT_TAG
+        );
+        fs::write(workflows_dir.join("release.yml"), workflow_yaml)?;
     }
 
     println!(
@@ -524,7 +535,7 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
         if spec.native_key.is_some() {
             "      - host".to_string()
         } else {
-            "      - all".to_string()
+            "      - universal".to_string()
         },
     ]);
     if let Some(key) = spec.native_key {
@@ -1398,6 +1409,7 @@ mod tests {
             no_native: false,
             no_std: true,
             deps: Vec::new(),
+            ci: false,
             force: false,
         }
     }

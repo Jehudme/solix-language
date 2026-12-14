@@ -238,31 +238,30 @@ impl CompilationPhase for ParserPhase {
             }
         }
 
+        let local_roots = crate::phases::dependency::collect_local_root_packages(context);
         let mut resolved_packages = std::collections::HashSet::new();
         let mut ast_cursor = 0;
         while ast_cursor < context.ast.len() {
-            let mut new_extern_imports = Vec::new();
+            let mut new_external_imports = Vec::new();
             if let Some(ast) = &context.ast[ast_cursor] {
                 for import_statement in &ast.imports {
-                    if import_statement.is_extern {
-                        let package_name =
-                            if let Some(first_segment) = import_statement.path.first() {
-                                context.get_lexeme(*first_segment).to_string()
-                            } else {
-                                String::new()
-                            };
-                        if !package_name.is_empty()
-                            && resolved_packages.insert(package_name.clone())
-                        {
-                            new_extern_imports.push((package_name, import_statement.span));
-                        }
+                    let package_name = if let Some(first_segment) = import_statement.path.first() {
+                        context.get_lexeme(*first_segment).to_string()
+                    } else {
+                        String::new()
+                    };
+                    if !package_name.is_empty()
+                        && !local_roots.contains(package_name.as_str())
+                        && resolved_packages.insert(package_name.clone())
+                    {
+                        new_external_imports.push((package_name, import_statement.span));
                     }
                 }
             }
             ast_cursor += 1;
 
-            for (package_name, import_span) in new_extern_imports {
-                if let Err(resolution_errors) = crate::phases::dependency::resolve_extern_import(
+            for (package_name, import_span) in new_external_imports {
+                if let Err(resolution_errors) = crate::phases::dependency::resolve_import_package(
                     &package_name,
                     import_span,
                     context,

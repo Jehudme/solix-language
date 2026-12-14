@@ -465,7 +465,7 @@ public class MathService {
         .write_file(
             "app.slx",
             r#"
-extern import math_service.MathService;
+import math_service.MathService;
 
 public class Main {
     public static int32 main() {

@@ -79,6 +79,9 @@ pub enum Commands {
 
     /// Adds a package dependency to the project's manifest.yaml
     Add(AddArgs),
+
+    /// Updates dependencies declared in manifest.yaml and refreshes solix.lock
+    Update(UpdateArgs),
 }
 
 /// Arguments for `solix dap`.
@@ -180,7 +183,7 @@ pub struct BuildArgs {
     #[arg(default_value = ".")]
     pub path: PathBuf,
 
-    /// Filter native build targets by platform family (e.g. 'windows', 'linux', 'darwin', 'all')
+    /// Filter native build targets by platform family (e.g. 'windows', 'linux', 'macos', 'host', 'universal')
     #[arg(long)]
     pub platform: Option<String>,
 
@@ -790,6 +793,10 @@ pub struct RunSourceArgs {
     #[arg(short = 'l', long = "lib")]
     pub libs: Vec<PathBuf>,
 
+    /// Package dependency overrides formatted as <name>@<version>[:profile] (On-the-Fly mode)
+    #[arg(short = 'd', long = "deps", visible_alias = "dep")]
+    pub deps: Vec<String>,
+
     /// Arguments passed to the Solix application entry point
     #[arg(last = true)]
     pub args: Vec<String>,
@@ -896,6 +903,10 @@ pub struct RunArgs {
     /// Library files to load (*.slxb, *.slxp, *.slxarc, *.so, *.dll, *.dylib)
     #[arg(short = 'l', long = "lib")]
     pub libs: Vec<PathBuf>,
+
+    /// Package dependency overrides formatted as <name>@<version>[:profile] (On-the-Fly mode)
+    #[arg(short = 'd', long = "deps", visible_alias = "dep")]
+    pub deps: Vec<String>,
 
     /// Override default entry point symbol (e.g. "Main::main")
     #[arg(short, long)]
@@ -1362,6 +1373,10 @@ pub struct NewPackageArgs {
     #[arg(short = 'd', long = "deps")]
     pub deps: Vec<String>,
 
+    /// Generate a GitHub Actions release workflow (.github/workflows/release.yml)
+    #[arg(long)]
+    pub ci: bool,
+
     /// Overwrite existing manifest.yaml if present
     #[arg(long)]
     pub force: bool,
@@ -1493,9 +1508,32 @@ pub struct NewArgs {
     #[arg(short = 'd', long = "deps")]
     pub deps: Vec<String>,
 
+    /// Generate a GitHub Actions release workflow (.github/workflows/release.yml)
+    #[arg(long)]
+    pub ci: bool,
+
     /// Overwrite existing manifest.yaml if present
     #[arg(long)]
     pub force: bool,
+}
+
+/// Arguments for `solix update`.
+#[derive(Debug, Args, Clone)]
+pub struct UpdateArgs {
+    /// Project root directory containing manifest.yaml [default: current directory]
+    #[arg(default_value = ".")]
+    pub path: PathBuf,
+
+    /// Specific dependency package name to update (updates all if omitted)
+    pub package: Option<String>,
+
+    /// Target build profile [default: release]
+    #[arg(long, default_value = "release")]
+    pub profile: String,
+
+    /// Optional package store root directory override
+    #[arg(long)]
+    pub pkg_dir: Option<PathBuf>,
 }
 
 /// Arguments for `solix clean`.

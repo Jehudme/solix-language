@@ -25,7 +25,6 @@ Across compilation, declarations drive symbol discovery, type checking, library 
 | :--- | :--- |
 | [Package Declaration](package.md) | First statement in compilation unit (`package path.to.pkg;`; at most once per file, zero modifiers, validated against `manifest.yaml` root package via `E0326`). |
 | [Import Declaration](import.md) | Top of compilation unit before type/function declarations (`import pkg.Symbol [as LocalAlias];` or `import pkg.*;`; zero modifiers). |
-| [Extern Import Declaration](extern_import.md) | Top of compilation unit before type/function declarations (`extern import pkg.Symbol;`; resolves precompiled `.slxast` dependencies on demand). |
 | [Type Alias Declaration](alias.md) | Top-level compilation unit (`alias Name [<Params>] = TargetType;`; zero modifiers; resolved transparently without new runtime identity). |
 | [Class Declaration](class.md) | Top-level compilation unit or nested inside a class (`public`, `internal`, `abstract`, `final`, `extern`; single `extends`, multiple `implements`). |
 | [Interface Declaration](interface.md) | Top-level compilation unit or nested inside a class (`public`, `internal`, `extern`; multiple `extends`, signature-only methods). |
@@ -45,7 +44,6 @@ Across compilation, declarations drive symbol discovery, type checking, library 
 ### Uses / Redirects To
 - [Package Declaration](package.md) — Specifies compilation-unit namespace declaration and root-package ownership enforcement (`E0326`).
 - [Import Declaration](import.md) — Specifies lexical symbol and wildcard imports, `as` aliasing, and visibility rules.
-- [Extern Import Declaration](extern_import.md) — Specifies on-demand external dependency resolution backed by precompiled `.slxast` metadata.
 - [Type Alias Declaration](alias.md) — Specifies concrete and generic type synonyms, cycle checks (`E0230`), and API export behavior.
 - [Class Declaration](class.md) — Specifies nominal ARC-managed reference classes, inheritance, and member layout.
 - [Interface Declaration](interface.md) — Specifies polymorphic interface contracts and multi-interface inheritance.

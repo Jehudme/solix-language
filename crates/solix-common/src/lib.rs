@@ -17,7 +17,11 @@ pub use bytecode::{
     DTOR_SYMBOL, DeclarationModifier, EXTERNAL_HASH_PREFIX_LEN, ExceptionHandlerEntry,
     ExportManifest, ExportedClass, ExportedField, ExportedFunction, ExportedGenericTemplate,
     ExportedParameter, ExportedStatic, FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, INIT_SYMBOL,
-    Instruction, JitMode, LAMBDA_PREFIX, OP_PREFIX, OpCode, SourceMapEntry, TargetKind,
+    Instruction, JitMode, LAMBDA_PREFIX, OP_PREFIX, OpCode, PUBLIC_API_AST_MAGIC,
+    PUBLIC_API_AST_VERSION, PublicApiAst, PublicApiItem, PublicBodyAst, PublicClassDecl,
+    PublicEnumDecl, PublicEnumVariant, PublicFieldDecl, PublicFunctionDecl, PublicGenericParam,
+    PublicGenericTemplateDecl, PublicInterfaceDecl, PublicMethodDecl, PublicParam,
+    PublicStaticDecl, PublicTypeAliasDecl, PublicTypeRef, SourceMapEntry, TargetKind,
     extract_api_manifest, infer_root_package_from_sources, is_ctor_symbol, is_dtor_symbol,
     is_init_symbol, is_module_synthetic_symbol, lambda_member_name, mangle_external_symbol,
     op_member_name, parse_hashed_symbol_prefix, qualify_with_package, sha256_prefix_16,
@@ -30,11 +34,11 @@ pub use cache::{
 pub use diagnostics::EmissionError;
 pub use hash::{Sha256Hasher, format_hex_digest, sha256_bytes, sha256_file, sha256_hex};
 pub use project::{
-    DependencySpec, LoadedSlxarc, ProfileConfig, ProjectConfiguration, ProjectInfo,
-    ProjectManifest, ResolvedDependency, ResolvedProfile, SlxarcArchive, SlxarcFileEntry,
-    SlxarcInspection, canonicalize_host_path, matches_native_target_subdir,
-    native_checksum_key_applies_to_host, native_target_subdir_priority,
-    resolve_expected_native_checksum, strip_windows_verbatim_prefix,
+    DependencySpec, LoadedSlxarc, LockedPackageEntry, ProfileConfig, ProjectConfiguration,
+    ProjectInfo, ProjectManifest, ResolvedDependency, ResolvedProfile, SlxarcArchive,
+    SlxarcFileEntry, SlxarcInspection, SolixLockfile, canonicalize_host_path,
+    matches_native_target_subdir, native_checksum_key_applies_to_host,
+    native_target_subdir_priority, resolve_expected_native_checksum, strip_windows_verbatim_prefix,
 };
 pub use solver::{
     ClientModuleSolver, DependencyRequirement, DependencyVisibility, InMemoryModuleSolver,

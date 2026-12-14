@@ -97,6 +97,8 @@ pub struct CompilationOptions {
     pub dependency_specs: Vec<DependencyRequirement>,
     /// Pluggable module solver for fetching missing/transitive dependencies.
     pub solver: Option<Arc<dyn ModuleSolver>>,
+    /// Pluggable package resolver for external `import` statements (Manifest vs On-the-Fly mode).
+    pub package_resolver: Option<Arc<dyn crate::PackageResolver>>,
     /// Optional explicit entry point symbol (e.g. from `--entry <symbol>`).
     pub entry_point: Option<String>,
     /// Linking mode for dependencies and executable emission (`dynamic` or `static`).
@@ -142,6 +144,7 @@ impl CompilationOptions {
             dependency_binaries: Vec::new(),
             dependency_specs: Vec::new(),
             solver: None,
+            package_resolver: None,
             entry_point: None,
             link_mode: LinkMode::Dynamic,
             verify_checksums: true,
@@ -302,6 +305,13 @@ impl CompilationOptions {
         self
     }
 
+    /// Configures the pluggable external package resolver (`ManifestPackageResolver` or `InstalledPackageResolver`).
+    #[must_use]
+    pub fn with_package_resolver(mut self, resolver: Arc<dyn crate::PackageResolver>) -> Self {
+        self.package_resolver = Some(resolver);
+        self
+    }
+
     /// Sets a customized compilation pipeline for this compilation context.
     #[must_use]
     pub fn with_pipeline(mut self, pipeline: crate::pipeline::CompilationPipeline) -> Self {
@@ -382,6 +392,8 @@ pub struct CompilationContext {
     pub binding_errors: Vec<(u16, crate::diagnostics::BindingError)>,
     /// Pluggable module solver reference for resolving external modules.
     pub solver: Option<Arc<dyn ModuleSolver>>,
+    /// Pluggable external package resolver reference.
+    pub package_resolver: Option<Arc<dyn crate::PackageResolver>>,
 }
 
 impl CompilationContext {
@@ -412,6 +424,7 @@ impl CompilationContext {
         }
 
         let solver = options.solver.clone();
+        let package_resolver = options.package_resolver.clone();
 
         let mut cli_linked_packages = HashSet::new();
         if options.implicit_link_dependency_binaries {
@@ -447,6 +460,7 @@ impl CompilationContext {
             external_source_ids: HashSet::new(),
             binding_errors: Vec::new(),
             solver,
+            package_resolver,
         }
     }
 

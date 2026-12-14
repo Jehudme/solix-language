@@ -26,7 +26,7 @@ flowchart LR
     Src["Source Buffers & manifest.yaml"] --> Dep["Phase 0: DependencyResolutionPhase"]
     Src -. "lsp() / syntax_only()" .-> Lex["Phase 1: LexerPhase (Rayon)"]
     Dep --> Lex
-    Lex --> Parse["Phase 2: ParserPhase (+ extern import)"]
+    Lex --> Parse["Phase 2: ParserPhase (+ PackageResolver)"]
     Parse --> Bind["Phase 3: BinderPhase (Passes 1-3)"]
     Bind -- "check() / lsp() exit" --> OutCheck["BindingArtifacts & Diagnostics"]
     Bind -- "debug / test" --> Emit["Phase 5: EmitterPhase"]
@@ -50,7 +50,7 @@ flowchart LR
 
 | Stage | Scope | Specification |
 | :--- | :--- | :--- |
-| **Dependency Resolution** | Resolves `dependency_specs`, `dependency_binaries`, and `extern import` packages; builds `visible_packages`; deserializes `SLXAST01` external headers | [dependency_resolution.md](dependency_resolution.md) |
+| **Dependency Resolution** | Resolves `dependency_specs`, `dependency_binaries`, and `PackageResolver` `import` packages; builds `visible_packages`; deserializes `SLXAPI01` Light-AST metadata | [dependency_resolution.md](dependency_resolution.md) |
 | **Lexer** | Scans UTF-8 source buffers in parallel (`rayon`) into deterministic `Token` streams and `Span` coordinates (`E0000`, `E0011`–`E0018`) | [lexer.md](lexer.md) |
 | **Parser** | Builds `ProgramAst` via recursive descent and precedence climbing, enforces modifier rules, and provides `parse_context_resilient` (`E0101`–`E0200`) | [parser.md](parser.md) |
 | **AST Visitor** | Immutable recursive AST traversal (`AstVisitor` and `Visitable`) consumed by semantic type checking | [ast_visitor.md](ast_visitor.md) |

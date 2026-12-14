@@ -4,7 +4,10 @@
 
 use crate::cli::{CompileArgs, CompilePackageArgs, CompileSourceArgs, CompileSubcommand};
 use crate::diagnostics::render_diagnostics;
-use crate::solver::{ClientModuleSolver, resolve_package_store_dir};
+use crate::solver::{
+    ClientModuleSolver, InstalledPackageResolver, ManifestPackageResolver,
+    resolve_package_store_dir,
+};
 use crate::telemetry::CompileMetricsReport;
 use anyhow::{Context, Result, bail};
 use solix_common::bytecode::{BinaryProgram, extract_api_manifest};
@@ -292,7 +295,7 @@ pub(crate) fn execute_compile_source_with_resolved(
         .with_profile(profile)
         .with_link_mode(link_mode)
         .with_package_metadata(&package_name, package_version, package_description)
-        .with_solver(solver)
+        .with_solver(solver.clone())
         .with_verify_checksums(!args.no_verify);
 
     if let Some(resolved_prof) = effective_resolved_profile {
@@ -556,6 +559,25 @@ pub(crate) fn execute_compile_source_with_resolved(
             })?;
             options = options.with_dependency_binary(lib_binary);
         }
+    }
+
+    // Attach dual-mode PackageResolver (Manifest mode vs On-the-Fly mode)
+    if parent_manifest.is_some() {
+        let mut declared: std::collections::HashSet<String> = options
+            .dependency_specs
+            .iter()
+            .map(|req| req.name.clone())
+            .collect();
+        for binary in &options.dependency_binaries {
+            if !binary.package_name.is_empty() {
+                declared.insert(binary.package_name.clone());
+            }
+        }
+        options = options.with_package_resolver(Arc::new(ManifestPackageResolver::new(declared)));
+    } else {
+        let dep_specs = options.dependency_specs.clone();
+        options = options
+            .with_package_resolver(Arc::new(InstalledPackageResolver::new(solver, dep_specs)));
     }
 
     // 8. Build and execute pipeline

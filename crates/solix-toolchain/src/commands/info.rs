@@ -8,12 +8,11 @@ use crate::commands::clean::format_human_size;
 use crate::registry::{PackageRecord, PackageRegistry};
 use crate::solver::resolve_package_store_dir;
 use anyhow::{Context, Result, bail};
-use solix_common::bytecode::{BinaryProgram, extract_api_manifest};
+use solix_common::bytecode::BinaryProgram;
 use solix_common::cache::PackageCache;
 use solix_common::hash::{sha256_file, sha256_hex};
 use solix_common::project::SlxarcInspection;
 use solix_common::solver::PackageVersion;
-use solix_compilation::manifest_to_source;
 use solix_compilation::phases::emitter::disassemble_program;
 use std::fmt::Write as FmtWrite;
 use std::fs;
@@ -180,15 +179,10 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
         } else if args.api {
             let mut reconstructed_apis = String::new();
             for (name, program) in &inspection.binaries {
-                let api_source = if !program.export_manifest.api_header.is_empty() {
-                    program.export_manifest.api_header.clone()
-                } else {
-                    let manifest_json = extract_api_manifest(program)
-                        .with_context(|| format!("Failed to extract API manifest from '{name}'"))?;
-                    let (_, fallback_source) = manifest_to_source(&manifest_json)
-                        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-                    fallback_source
-                };
+                let api_source = program
+                    .export_manifest
+                    .resolve_public_api_ast()
+                    .render_api_signature_summary();
                 let _ = writeln!(reconstructed_apis, "// === Interface API for '{name}' ===");
                 reconstructed_apis.push_str(&api_source);
                 reconstructed_apis.push('\n');
@@ -309,15 +303,10 @@ pub fn execute_info(args: InfoArgs) -> Result<()> {
     let content = if args.disasm {
         disassemble_program(&program)
     } else if args.api {
-        if !program.export_manifest.api_header.is_empty() {
-            program.export_manifest.api_header.clone()
-        } else {
-            let manifest_json = extract_api_manifest(&program)
-                .with_context(|| "Failed to extract API manifest from binary")?;
-            let (_, api_source) =
-                manifest_to_source(&manifest_json).map_err(|error| anyhow::anyhow!("{error:?}"))?;
-            api_source
-        }
+        program
+            .export_manifest
+            .resolve_public_api_ast()
+            .render_api_signature_summary()
     } else if args.json {
         let json_value = serde_json::json!({
             "target": target_path.display().to_string(),

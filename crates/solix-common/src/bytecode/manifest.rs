@@ -222,13 +222,11 @@ pub struct ExportManifest {
     pub exported_statics: Vec<ExportedStatic>,
     /// Uninstantiated generic templates for downstream monomorphization.
     pub generic_templates: Vec<ExportedGenericTemplate>,
-    /// Compact generated Solix API declaration source (using `pkg::Class` syntax).
-    #[serde(default)]
-    pub api_header: String,
     /// Canonical source file paths indexed by `source_id`.
     #[serde(default)]
     pub source_files: Vec<String>,
-    /// Pre-parsed AST bytes for instant dependency injection without re-parsing.
+    /// Versioned compact binary Light-AST (`SLXAPI01`) bytes for zero-lex, zero-parse
+    /// dependency ingestion, LSP indexing, and `solix info --api` rendering.
     /// Skipped from JSON serialization in favour of BinaryProgram Section 7.
     #[serde(default, skip_serializing)]
     pub exported_ast_bytes: Vec<u8>,
@@ -238,6 +236,20 @@ pub struct ExportManifest {
     /// Explicit compilation target kind recorded in the export manifest.
     #[serde(default)]
     pub target_kind: TargetKind,
+}
+
+impl ExportManifest {
+    /// Decodes the embedded binary Light-AST (`PublicApiAst`) from `exported_ast_bytes`,
+    /// falling back to `PublicApiAst::from_export_manifest(self)` when empty.
+    #[must_use]
+    pub fn resolve_public_api_ast(&self) -> crate::bytecode::light_ast::PublicApiAst {
+        if let Some(decoded) =
+            crate::bytecode::light_ast::PublicApiAst::decode(&self.exported_ast_bytes)
+        {
+            return decoded;
+        }
+        crate::bytecode::light_ast::PublicApiAst::from_export_manifest(self)
+    }
 }
 
 /// Extracts the public API manifest from a compiled binary program as a formatted JSON string.

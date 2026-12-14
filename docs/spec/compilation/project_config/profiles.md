@@ -36,7 +36,7 @@ For recognized or declared profile names, `resolve_profile` initializes a `Resol
 | `entrypoint` | `Some("Main::main")` | `Some("Main::main")` | `Some("TestRunner::test")` |
 | `kind` | `TargetKind::Executable` | `TargetKind::Executable` | `TargetKind::Executable` |
 | `sources` | `["src"]` | `["src"]` | `["src", "tests"]` |
-| `platforms` | `["all"]` | `["host"]` | `["host"]` |
+| `platforms` | `["universal"]` (or `["host"]` when `natives` is set) | `["host"]` | `["host"]` |
 | `opt_level` | `3` | `0` | `0` |
 | `inline_threshold` | `16` | `0` | `0` |
 | `debug_symbols` | `false` | `true` | `true` |
@@ -67,7 +67,7 @@ profiles:
     kind: executable
     optimization_level: 3
     sources: ["src"]
-    platforms: ["all"]
+    platforms: ["universal"]
     dependencies:
       <<: *shared_deps
 
