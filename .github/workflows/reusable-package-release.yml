@@ -13,6 +13,16 @@ on:
         required: false
         type: string
         default: latest
+      apt_packages:
+        description: Optional space-separated apt packages to install on Ubuntu before building
+        required: false
+        type: string
+        default: ""
+      platform:
+        description: Optional --platform override passed to solix build (e.g. host)
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -58,13 +68,34 @@ jobs:
           chmod +x "$HOME/.solix/bin/solix"
           echo "$HOME/.solix/bin" >> "$GITHUB_PATH"
 
-      - name: Build Solix package
+      - name: Install build dependencies
         env:
-          BUILD_PROFILE: ${{ inputs.profile }}
+          APT_PACKAGES: ${{ inputs.apt_packages }}
         shell: bash
         run: |
           set -euo pipefail
-          solix build --profile "$BUILD_PROFILE"
+          if [ -n "$APT_PACKAGES" ]; then
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install -y $APT_PACKAGES
+          fi
+          if ! command -v cross >/dev/null 2>&1; then
+            curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz \
+              | sudo tar -xz -C /usr/local/bin || true
+          fi
+
+      - name: Build Solix package
+        env:
+          BUILD_PROFILE: ${{ inputs.profile }}
+          BUILD_PLATFORM: ${{ inputs.platform }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$BUILD_PLATFORM" ]; then
+            solix build --profile "$BUILD_PROFILE" --platform "$BUILD_PLATFORM"
+          else
+            solix build --profile "$BUILD_PROFILE"
+          fi
 
       - name: Prepare versioned release asset
         id: pkg

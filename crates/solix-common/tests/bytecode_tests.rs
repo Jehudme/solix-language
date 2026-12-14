@@ -595,7 +595,7 @@ fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation
 
     let mut program = BinaryProgram::new();
     assert_eq!(program.version_minor, VERSION_MINOR);
-    assert_eq!(program.version_minor, 1);
+    assert_eq!(program.version_minor, 2);
 
     let mut off_fn = CompiledFunction::new("pkg::cold_fn", 0, 0, 1);
     off_fn.jit_mode = JitMode::Off;
@@ -624,8 +624,8 @@ fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation
     assert_eq!(decoded.functions[2].jit_mode, JitMode::Eager);
 
     let manifest_only =
-        BinaryProgram::from_bytes_manifest_only(&bytes).expect("manifest-only decode SLXB 1.1");
-    assert_eq!(manifest_only.version_minor, 1);
+        BinaryProgram::from_bytes_manifest_only(&bytes).expect("manifest-only decode SLXB 1.2");
+    assert_eq!(manifest_only.version_minor, VERSION_MINOR);
 
     // Build single-function binary with sentinel metadata marker to test SLXB 1.0 compat and corrupt byte
     let mut single_prog = BinaryProgram::new();
@@ -662,10 +662,9 @@ fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation
         other => panic!("Expected CorruptBinaryContainer, got {other:?}"),
     }
 
-    // Backward compatibility: SLXB v1.0 container (minor=0 without per-function jit_mode byte) defaults to Tiered
-    let mut v10_bytes = single_bytes.clone();
-    v10_bytes[6..8].copy_from_slice(&0u16.to_le_bytes());
-    v10_bytes.remove(sentinel_pos - 1);
+    // Backward compatibility: SLXB v1.0 container (minor=0 without per-function jit_mode byte or compiler_version) defaults to Tiered
+    single_prog.version_minor = 0;
+    let v10_bytes = single_prog.to_bytes();
     let v10_decoded = BinaryProgram::from_bytes(&v10_bytes).expect("decode SLXB 1.0");
     assert_eq!(v10_decoded.functions[0].jit_mode, JitMode::Tiered);
 }

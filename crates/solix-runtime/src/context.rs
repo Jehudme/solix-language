@@ -130,6 +130,15 @@ impl RuntimeContext {
             options.binaries.push(binary);
         }
 
+        // Verify compiler version compatibility for all preloaded binaries
+        for binary in &options.binaries {
+            binary
+                .check_compiler_compatibility()
+                .map_err(|err| RuntimeError::BinaryLoadError {
+                    reason: format!("{err}"),
+                })?;
+        }
+
         // Verify SemVer compatibility across dependencies and auto-mount external modules
         verify_and_resolve_runtime_dependencies(&mut options)?;
 
@@ -1255,12 +1264,22 @@ impl RuntimeContext {
         let bytes = fs::read(path).map_err(|err| RuntimeError::BinaryLoadError {
             reason: format!("failed to read file '{}': {err}", path.display()),
         })?;
-        BinaryProgram::from_bytes(&bytes).map_err(|err| RuntimeError::BinaryLoadError {
-            reason: format!(
-                "failed to deserialize binary from '{}': {err}",
-                path.display()
-            ),
-        })
+        let program =
+            BinaryProgram::from_bytes(&bytes).map_err(|err| RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "failed to deserialize binary from '{}': {err}",
+                    path.display()
+                ),
+            })?;
+        program
+            .check_compiler_compatibility()
+            .map_err(|err| RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "incompatible compiler version in '{}': {err}",
+                    path.display()
+                ),
+            })?;
+        Ok(program)
     }
 
     /// Retrieves a reference to a function by its global function ID.

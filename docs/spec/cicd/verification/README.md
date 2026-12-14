@@ -40,7 +40,7 @@ The table below indexes all eleven leaf specifications in the verification categ
 | [Dependabot Update & Grouping Policy](dependabot_config.md) | [`.github/dependabot.yml`](../../../../.github/dependabot.yml) | Configures weekly Cargo and GitHub Actions dependency PRs targeting `dev`. |
 
 ### Rust Crate Test Split
-Single-crate unit and diagnostic suites live directly inside their owning crates (`crates/solix-compilation/tests/` and `crates/solix-runtime/tests/`), whereas `crates/solix-tests/tests/` is reserved exclusively for cross-crate compile-to-run E2E, concurrency, `.slxp` consumer integration, the Cartesian Type x Operator x 4-Way Matrix (`cartesian_matrix_tests.rs`), and the conformance + deterministic 4-way differential fuzz suite (`conformance_and_differential_fuzz_tests.rs`).
+Single-crate unit and diagnostic suites live directly inside their owning crates (`crates/solix-compilation/tests/` and `crates/solix-runtime/tests/`), whereas `crates/solix-tests/tests/` is reserved exclusively for cross-crate compile-to-run E2E, concurrency, `.slxp` consumer integration, backward-compatibility golden `.slxb` & forward-rejection checks (`compat_tests.rs` + [Backward Compatibility Spec](../../compatibility.md)), the Cartesian Type x Operator x 4-Way Matrix (`cartesian_matrix_tests.rs`), and the conformance + deterministic 4-way differential fuzz suite (`conformance_and_differential_fuzz_tests.rs`). In CI, the `solixlib-compat` job in `.github/workflows/ci.yml` additionally executes published historical `solix-*-test.slxp` releases from `Jehudme/solix-standart` under both `--jit off` and `--jit tiered`.
 
 ---
 
