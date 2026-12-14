@@ -351,10 +351,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Rust and Python
-        uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          enable-rust-cache: "false"
+          toolchain: stable
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
 
       - name: Download staged offline solix wiki portal
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -452,11 +457,11 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Set up Rust and Python
-        uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          rust-targets: ${{ join(matrix.targets, ',') }}
-          enable-rust-cache: "false"
+          toolchain: stable
+          targets: ${{ join(matrix.targets, ',') }}
 
       - name: Install dist
         if: runner.os != 'Windows'
@@ -663,11 +668,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Rust and Cargo cache
-        uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          rust-cache-shared-key: ci-linux
-          enable-python: "false"
+          toolchain: stable
 
       - id: promote # zizmor: ignore[use-trusted-publishing]
         name: Promote release branch to master, tag, and publish Draft Release & crates

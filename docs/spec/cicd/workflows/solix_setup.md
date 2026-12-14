@@ -61,4 +61,4 @@ Because `rust-cache` and `actions/cache` evaluate `if:` conditions on string equ
 - [Workflows Index](README.md) — Lists `solix-setup` as the shared composite action.
 - [Continuous Integration Workflow (`ci.yml`)](ci.md) — Uses `solix-setup` across `pr-risk-audit`, `lint-and-docs`, `test-matrix`, `coverage`, and `pr-benchmark`.
 - [Rolling Dev Pre-Release Workflow (`dev-release.yml`)](dev_release.md) — Uses `solix-setup` with `llvm-tools-preview`, `ci-linux` shared cache, and `solix-bundled-dev-all`.
-- [Production Release Workflow (`release.yml`)](production_release.md) — Uses `solix-setup` across `prepare-release`, `benchmark-release`, `build-local-artifacts`, `stage-draft-release`, `promote-and-publish`, and `sync-wiki`.
+- [Production Release Workflow (`release.yml`)](production_release.md) — Uses `solix-setup` in `prepare-release` and `sync-wiki`.

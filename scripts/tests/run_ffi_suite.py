@@ -80,9 +80,9 @@ def verify_new_native_smoke(
     """Scaffolds a fresh project with C, C++, and Rust native modules and runs verification."""
     app_dir = scratch_root / "smoke_polyglot_app"
     run_step(
-        [*solix_cmd, "new", str(app_dir), "--no-native"],
+        [*solix_cmd, "new", str(app_dir), "--no-native", "--no-std"],
         cwd=repo_root,
-        label="smoke: solix new --no-native",
+        label="smoke: solix new --no-native --no-std",
     )
 
     for module_name, backend_lang in [("mod_c", "c"), ("mod_cpp", "cpp"), ("mod_rust", "rust")]:
