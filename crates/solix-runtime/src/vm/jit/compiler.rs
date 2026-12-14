@@ -370,6 +370,20 @@ impl VarTable {
     }
 }
 
+fn emit_is_array_header_tag(builder: &mut FunctionBuilder<'_>, tag_nibble: ClifVal) -> ClifVal {
+    let is_ref = builder.ins().icmp_imm_s(
+        IntCC::Equal,
+        tag_nibble,
+        i64::from(crate::memory::BlockTag::ArrayRef.to_u8()),
+    );
+    let is_prim = builder.ins().icmp_imm_s(
+        IntCC::Equal,
+        tag_nibble,
+        i64::from(crate::memory::BlockTag::ArrayPrimitive.to_u8()),
+    );
+    builder.ins().bor(is_ref, is_prim)
+}
+
 fn emit_box_value(
     builder: &mut FunctionBuilder<'_>,
     val: ClifVal,
@@ -4797,7 +4811,12 @@ fn translate_function(
                 builder
                     .ins()
                     .store(MemFlagsData::new(), payload_size_i32, block_ptr, 0);
-                let tag_and_ref_u32: u32 = ((u32::from(BlockTag::ArrayRef.to_u8()) & 0x0F) << 28)
+                let arr_block_tag = if crate::memory::layout::is_ref_array_type_tag(type_tag) {
+                    BlockTag::ArrayRef
+                } else {
+                    BlockTag::ArrayPrimitive
+                };
+                let tag_and_ref_u32: u32 = ((u32::from(arr_block_tag.to_u8()) & 0x0F) << 28)
                     | ((u32::from(GcColor::Black.to_u8()) & 0x03) << 26)
                     | 1;
                 let tag_and_ref = builder.ins().iconst(types::I32, i64::from(tag_and_ref_u32));
@@ -5314,11 +5333,7 @@ fn translate_function(
                     .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
                 let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
                 let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
-                let is_arr = builder.ins().icmp_imm_s(
-                    IntCC::Equal,
-                    tag_nibble,
-                    i64::from(BlockTag::ArrayRef.to_u8()),
-                );
+                let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
 
                 let arr_blk = builder.create_block();
                 let bounds_ok_blk = builder.create_block();
@@ -5532,11 +5547,7 @@ fn translate_function(
                         .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
                     let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
                     let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
-                    let is_arr = builder.ins().icmp_imm_s(
-                        IntCC::Equal,
-                        tag_nibble,
-                        i64::from(BlockTag::ArrayRef.to_u8()),
-                    );
+                    let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
 
                     let arr_blk = builder.create_block();
                     let bounds_ok_blk = builder.create_block();
@@ -5685,11 +5696,7 @@ fn translate_function(
                     .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
                 let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
                 let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
-                let is_arr = builder.ins().icmp_imm_s(
-                    IntCC::Equal,
-                    tag_nibble,
-                    i64::from(BlockTag::ArrayRef.to_u8()),
-                );
+                let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
                 let elem_sz = builder
                     .ins()
                     .load(types::I8, MemFlagsData::new(), arr_ptr, 4);

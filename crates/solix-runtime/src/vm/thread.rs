@@ -126,6 +126,7 @@ pub struct VmThreadHandle {
     pub detached: AtomicBool,
     pub handle_dropped: AtomicBool,
     pub in_native_call: AtomicBool,
+    pub in_vm_callback: AtomicBool,
     pub stw_parked: AtomicBool,
     pub priority: AtomicU8,
     pub stack_size_bytes: AtomicUsize,
@@ -167,6 +168,7 @@ impl VmThreadHandle {
             detached: AtomicBool::new(false),
             handle_dropped: AtomicBool::new(false),
             in_native_call: AtomicBool::new(false),
+            in_vm_callback: AtomicBool::new(false),
             stw_parked: AtomicBool::new(false),
             priority: AtomicU8::new(ThreadPriority::Normal as u8),
             stack_size_bytes: AtomicUsize::new(0),
@@ -1091,6 +1093,21 @@ impl ThreadManager {
             self.request_stop(target, timeout_ms, budget_ticks);
             return Ok(());
         }
+        struct StopWaitBlockedGuard<'a> {
+            tm: &'a ThreadManager,
+            waiter: Option<&'a Arc<VmThreadHandle>>,
+        }
+        impl Drop for StopWaitBlockedGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(waiter_handle) = self.waiter {
+                    waiter_handle.resume_from_blocked(self.tm, ThreadState::Waiting);
+                }
+            }
+        }
+        if let Some(waiter_handle) = waiter {
+            waiter_handle.enter_blocked_state(ThreadState::Waiting);
+        }
+        let _blocked_guard = StopWaitBlockedGuard { tm: self, waiter };
         self.request_stop(target, timeout_ms, budget_ticks);
         let (eff_timeout_ms, _) = self.effective_stop_limits(target, timeout_ms, budget_ticks);
         // Wait without letting waiter's own non-abort interrupt skip cleaning up child thread.
@@ -1238,12 +1255,15 @@ impl ThreadManager {
         let any_unparked = || {
             handles.iter().any(|handle| {
                 let state = ThreadState::from_u8(handle.state.load(Ordering::SeqCst));
+                let parked_in_pure_extern = handle.in_native_call.load(Ordering::SeqCst)
+                    && !handle.in_vm_callback.load(Ordering::SeqCst);
                 handle.thread_id != collector_thread_id
                     && matches!(
                         state,
                         ThreadState::Running | ThreadState::Stopping | ThreadState::Aborting
                     )
                     && !handle.stw_parked.load(Ordering::SeqCst)
+                    && !parked_in_pure_extern
             })
         };
         if any_unparked() {
@@ -1646,6 +1666,7 @@ mod tests {
         let worker = manager.create_thread("native-worker".to_string());
         manager.mark_thread_starting(&worker).expect("start worker");
         worker.in_native_call.store(true, Ordering::Release);
+        worker.in_vm_callback.store(true, Ordering::Release);
 
         assert!(manager.begin_stw_pause(1).is_none());
         assert_eq!(
@@ -1653,8 +1674,59 @@ mod tests {
             0
         );
         assert_eq!(worker.get_state(), ThreadState::Running);
-
+        worker.in_vm_callback.store(false, Ordering::Release);
+        worker.in_native_call.store(false, Ordering::Release);
         manager.mark_thread_finished(&worker);
+    }
+
+    #[test]
+    fn test_stw_does_not_stall_on_pure_extern_call() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
+        let worker = manager.create_thread("pure-extern-worker".to_string());
+        manager.mark_thread_starting(&worker).expect("start worker");
+        worker.in_native_call.store(true, Ordering::Release);
+
+        let start = Instant::now();
+        let gate = manager.begin_stw_pause(1);
+        assert!(gate.is_some(), "pure extern without in_vm_callback must be treated as parked");
+        assert!(start.elapsed() < Duration::from_millis(50));
+        drop(gate);
+        manager.end_stw_pause();
+        worker.in_native_call.store(false, Ordering::Release);
+        manager.mark_thread_finished(&worker);
+    }
+
+    #[test]
+    fn test_stop_and_wait_parks_for_stw() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(true)),
+        ));
+        let waiter = manager.get_thread(1).expect("main thread");
+        let child = manager.create_thread("child".to_string());
+        manager.mark_thread_starting(&child).expect("start child");
+
+        let child_mgr = Arc::clone(&manager);
+        let child_h = Arc::clone(&child);
+        let child_thread = std::thread::spawn(move || {
+            while (child_h.safepoint_flags.load(Ordering::Acquire) & BIT_STOP_INTERRUPT) == 0 {
+                std::thread::yield_now();
+            }
+            let stw = child_mgr.begin_stw_pause(child_h.thread_id);
+            assert!(stw.is_some(), "waiter in stop_and_wait must not block STW");
+            drop(stw);
+            child_mgr.end_stw_pause();
+            child_mgr.mark_thread_finished(&child_h);
+        });
+
+        manager
+            .stop_and_wait(Some(&waiter), &child, 2000, -1)
+            .expect("stop_and_wait");
+        child_thread.join().expect("join child");
+        manager.mark_thread_finished(&waiter);
     }
 
     #[test]

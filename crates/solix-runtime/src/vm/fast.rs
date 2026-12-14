@@ -549,8 +549,13 @@ pub(crate) fn alloc_array_trap(
         .and_then(|bytes| bytes.checked_add(8))
         .filter(|&total_size| total_size <= u32::MAX as usize)
         .ok_or_else(|| VmTrap::out_of_memory(usize::MAX, heap.buffer.len()))?;
+    let array_tag = if crate::memory::layout::is_ref_array_type_tag(type_tag) {
+        BlockTag::ArrayRef
+    } else {
+        BlockTag::ArrayPrimitive
+    };
     let payload_addr = heap
-        .allocate(payload_size, BlockTag::ArrayRef)
+        .allocate(payload_size, array_tag)
         .map_err(VmTrap::from_error)?;
     heap.write_u32(payload_addr, array_len as u32)
         .map_err(VmTrap::from_error)?;
@@ -629,7 +634,7 @@ fn try_complete_array_fill_loop(
         return None;
     }
     let tag_nibble = (heap_buf[arr_offset - 1] >> 4) & 0x0F;
-    if tag_nibble != BlockTag::ArrayRef as u8 {
+    if tag_nibble != BlockTag::ArrayRef as u8 && tag_nibble != BlockTag::ArrayPrimitive as u8 {
         return None;
     }
     let header_qword =
@@ -4669,7 +4674,7 @@ impl VirtualMachine {
         if header.tag == BlockTag::Tuple || header.tag == BlockTag::String {
             return self.execute_get_array_special(arr_offset, index_i64, header.tag as u8);
         }
-        if header.tag != BlockTag::ArrayRef {
+        if !header.tag.is_array_header_layout() {
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
         }
         let arr_len = self.heap.read_u32(arr_addr).map_err(VmTrap::from_error)? as usize;
@@ -4755,7 +4760,7 @@ impl VirtualMachine {
             self.execute_set_tuple(arr_offset, index_i64 as usize, val, is_move)?;
             return Ok(());
         }
-        if header.tag != BlockTag::ArrayRef {
+        if !header.tag.is_array_header_layout() {
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
         }
         let arr_len = self.heap.read_u32(arr_addr).map_err(VmTrap::from_error)? as usize;
@@ -6771,7 +6776,9 @@ impl VirtualMachine {
                         let buf_ptr = self.heap.buffer.as_ptr();
                         let tag_nibble = unsafe { (*buf_ptr.add(arr_offset - 1) >> 4) & 0x0F };
                         let dst_idx = inst.dst() as usize;
-                        if tag_nibble == BlockTag::ArrayRef as u8 {
+                        if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let header_qword = unsafe {
                                 u64::from_le(std::ptr::read_unaligned(
                                     buf_ptr.add(arr_offset).cast::<u64>(),
@@ -6901,7 +6908,9 @@ impl VirtualMachine {
                         }
                         let index_usize = index_i64 as usize;
 
-                        if tag_nibble == BlockTag::ArrayRef as u8 {
+                        if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let meta_masked = ((header_qword >> 32) as u32) & 0xFF00_00FF;
                             let val_idx = inst.src2() as usize;
                             let val_ref = unsafe { &*reg_base.add(val_idx) };
@@ -7503,7 +7512,9 @@ impl VirtualMachine {
                         }
                         let buf_ptr = self.heap.buffer.as_ptr();
                         let tag_nibble = unsafe { (*buf_ptr.add(arr_offset - 1) >> 4) & 0x0F };
-                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8 {
+                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let header_qword = unsafe {
                                 u64::from_le(std::ptr::read_unaligned(
                                     buf_ptr.add(arr_offset).cast::<u64>(),
@@ -7575,7 +7586,9 @@ impl VirtualMachine {
                         }
                         let buf_ptr = self.heap.buffer.as_ptr();
                         let tag_nibble = unsafe { (*buf_ptr.add(arr_offset - 1) >> 4) & 0x0F };
-                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8 {
+                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let header_qword = unsafe {
                                 u64::from_le(std::ptr::read_unaligned(
                                     buf_ptr.add(arr_offset).cast::<u64>(),

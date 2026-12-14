@@ -1232,8 +1232,8 @@ impl VirtualHeap {
                 if header.ref_count > 0 {
                     match header.tag {
                         BlockTag::String => string_count += 1,
-                        BlockTag::ArrayRef => array_count += 1,
-                        BlockTag::Object => object_count += 1,
+                        BlockTag::ArrayRef | BlockTag::ArrayPrimitive => array_count += 1,
+                        BlockTag::Object | BlockTag::ObjectPod => object_count += 1,
                         BlockTag::Closure => closure_count += 1,
                         _ => {}
                     }

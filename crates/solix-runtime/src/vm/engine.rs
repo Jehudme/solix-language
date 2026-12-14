@@ -129,6 +129,12 @@ pub struct VirtualMachine {
     pub cycle_budget_us: Option<u64>,
     /// Preallocated candidate purple root buffer.
     pub purple_buffer: Vec<u32>,
+    /// Reusable scratch buffers for Bacon & Rajan cycle collection.
+    cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch,
+    /// Exponential backoff deadline after an STW pause timeout.
+    stw_backoff_until: Option<std::time::Instant>,
+    /// Current exponential backoff duration in milliseconds after STW timeout.
+    stw_backoff_ms: u64,
     /// Total cycle collections executed.
     pub arc_cycle_collector_runs: u64,
     /// Total candidate roots suspected.
@@ -341,6 +347,9 @@ impl VirtualMachine {
             cycle_threshold,
             cycle_budget_us,
             purple_buffer: Vec::new(),
+            cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch::default(),
+            stw_backoff_until: None,
+            stw_backoff_ms: 0,
             arc_cycle_collector_runs: 0,
             arc_cycle_collector_candidates: 0,
             arc_cycles_collected: 0,
@@ -406,6 +415,9 @@ impl VirtualMachine {
             cycle_threshold: self.cycle_threshold,
             cycle_budget_us: self.cycle_budget_us,
             purple_buffer: Vec::new(),
+            cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch::default(),
+            stw_backoff_until: None,
+            stw_backoff_ms: 0,
             arc_cycle_collector_runs: 0,
             arc_cycle_collector_candidates: 0,
             arc_cycles_collected: 0,
@@ -1125,10 +1137,19 @@ impl VirtualMachine {
             }
 
             let (header_tag, header_size) = if self.heap.is_multithreaded() {
-                let (new_rc, payload_size, block_tag, became_purple) = self
-                    .heap
-                    .buffer
-                    .atomic_dec_ref(current_addr, self.cycle_collector_enabled)?;
+                let can_cycle = if self.cycle_collector_enabled {
+                    let pre_header = self.heap.read_header(current_addr)?;
+                    if pre_header.tag == BlockTag::Object {
+                        let vtable_id = self.heap.read_u32(current_addr).unwrap_or(0);
+                        !self.context.is_class_acyclic(vtable_id)
+                    } else {
+                        crate::memory::layout::can_contain_references(pre_header.tag)
+                    }
+                } else {
+                    false
+                };
+                let (new_rc, payload_size, block_tag, became_purple) =
+                    self.heap.buffer.atomic_dec_ref(current_addr, can_cycle)?;
                 if new_rc == crate::memory::layout::MAX_REF_COUNT {
                     continue;
                 }
@@ -1136,7 +1157,11 @@ impl VirtualMachine {
                     if became_purple {
                         self.purple_buffer.push(current_addr);
                         self.arc_cycle_collector_candidates += 1;
-                        if self.purple_buffer.len() >= self.cycle_threshold {
+                        if self.purple_buffer.len() >= self.cycle_threshold
+                            && self
+                                .stw_backoff_until
+                                .is_none_or(|until| std::time::Instant::now() >= until)
+                        {
                             should_collect_cycles = true;
                         }
                     }
@@ -1172,7 +1197,7 @@ impl VirtualMachine {
             };
 
             // ref_count hit 0!
-            if header_tag == BlockTag::ObjectPod {
+            if header_tag == BlockTag::ObjectPod || header_tag == BlockTag::ArrayPrimitive {
                 self.heap.deallocate_pod_fast(current_addr, header_size)?;
                 continue;
             }
@@ -1327,6 +1352,11 @@ impl VirtualMachine {
     /// # Errors
     /// Returns `RuntimeError` on invalid heap operations.
     pub fn collect_cycles(&mut self) -> Result<u64, RuntimeError> {
+        if let Some(until) = self.stw_backoff_until
+            && std::time::Instant::now() < until
+        {
+            return Ok(0);
+        }
         {
             let mut shared_purple = self
                 .thread_manager
@@ -1346,8 +1376,19 @@ impl VirtualMachine {
                 .thread_manager
                 .begin_stw_pause(self.thread_handle.thread_id)
             else {
+                let next_backoff = if self.stw_backoff_ms == 0 {
+                    50
+                } else {
+                    (self.stw_backoff_ms * 2).min(500)
+                };
+                self.stw_backoff_ms = next_backoff;
+                self.stw_backoff_until = Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(next_backoff),
+                );
                 return Ok(0);
             };
+            self.stw_backoff_ms = 0;
+            self.stw_backoff_until = None;
             Some(start_gate)
         } else {
             None
@@ -1356,12 +1397,13 @@ impl VirtualMachine {
         self.arc_cycle_collector_runs += 1;
 
         let candidate_roots = std::mem::take(&mut self.purple_buffer);
-        let batch_result = crate::memory::cycle_collector::collect_cycles_deferred(
+        let batch_result = crate::memory::cycle_collector::collect_cycles_deferred_with_scratch(
             &mut self.heap,
             &self.context,
             &candidate_roots,
             self.cycle_budget_us,
             Some(&self.active_destructors),
+            &mut self.cycle_scratch,
         );
         let batch = match batch_result {
             Ok(batch) => batch,
@@ -2443,12 +2485,52 @@ mod tests {
             .mark_thread_starting(&worker)
             .expect("start worker");
         worker.in_native_call.store(true, Ordering::Release);
+        worker.in_vm_callback.store(true, Ordering::Release);
         vm.purple_buffer.push(u32::MAX);
 
         assert_eq!(vm.collect_cycles().expect("deferred collection"), 0);
         assert_eq!(vm.arc_cycle_collector_runs, 0);
         assert_eq!(vm.purple_buffer, vec![u32::MAX]);
+        assert!(vm.stw_backoff_until.is_some());
+        assert_eq!(vm.stw_backoff_ms, 50);
 
+        worker.in_vm_callback.store(false, Ordering::Release);
+        worker.in_native_call.store(false, Ordering::Release);
         vm.thread_manager.mark_thread_finished(&worker);
+    }
+
+    #[test]
+    fn primitive_arrays_never_enter_purple_buffer() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        for _ in 0..2000 {
+            let addr = crate::vm::fast::alloc_array_trap(&mut vm.heap, 32, 1, 5, 0)
+                .unwrap_or_else(|_| panic!("alloc uint8[]"));
+            let header = vm.heap.read_header(addr).expect("header");
+            assert_eq!(header.tag, BlockTag::ArrayPrimitive);
+            vm.heap.buffer.atomic_inc_ref(addr).expect("inc_ref");
+            vm.release_reference(addr).expect("release 1");
+            vm.release_reference(addr).expect("release 2");
+        }
+        assert!(vm.purple_buffer.is_empty());
+        assert_eq!(vm.arc_cycle_collector_runs, 0);
+    }
+
+    #[test]
+    fn acyclic_objects_multithreaded_skip_purple_buffer() {
+        let mut context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        context.class_acyclic = vec![false, true];
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        for _ in 0..2000 {
+            let addr = vm.heap.allocate(16, BlockTag::Object).expect("alloc obj");
+            vm.heap.write_u32(addr, 1).expect("write vtable");
+            vm.heap.buffer.atomic_inc_ref(addr).expect("inc_ref");
+            vm.release_reference(addr).expect("release 1");
+            vm.release_reference(addr).expect("release 2");
+        }
+        assert!(vm.purple_buffer.is_empty());
+        assert_eq!(vm.arc_cycle_collector_runs, 0);
     }
 }

@@ -10,23 +10,34 @@ use crate::value::model::Value;
 use std::collections::HashSet;
 use std::time::Instant;
 
-/// Extracts all valid, outgoing child reference heap pointers from the given block.
-pub fn get_outgoing_references(
+/// Reusable scratch buffers for `collect_cycles_deferred_with_scratch`, avoiding per-node heap allocations.
+#[derive(Debug, Default)]
+pub(crate) struct CycleCollectorScratch {
+    pub outgoing: Vec<u32>,
+    pub worklist: Vec<u32>,
+    pub sub_worklist: Vec<u32>,
+    pub valid_roots: Vec<u32>,
+    pub roots_to_process: Vec<u32>,
+    pub freed_addresses: HashSet<u32>,
+}
+
+/// Extracts all valid, outgoing child reference heap pointers from the given block into `children`.
+pub fn get_outgoing_references_into(
     heap: &VirtualHeap,
     context: &RuntimeContext,
     address: u32,
-) -> Vec<u32> {
+    children: &mut Vec<u32>,
+) {
+    children.clear();
     if address == 0 {
-        return Vec::new();
+        return;
     }
     let Ok(header) = heap.read_header(address) else {
-        return Vec::new();
+        return;
     };
     if header.ref_count == MAX_REF_COUNT || !can_contain_references(header.tag) {
-        return Vec::new();
+        return;
     }
-
-    let mut children = Vec::new();
     match header.tag {
         BlockTag::Object => {
             let vtable_identifier = heap.read_u32(address).unwrap_or(0);
@@ -109,7 +120,16 @@ pub fn get_outgoing_references(
         }
         _ => {}
     }
+}
 
+/// Extracts all valid, outgoing child reference heap pointers from the given block.
+pub fn get_outgoing_references(
+    heap: &VirtualHeap,
+    context: &RuntimeContext,
+    address: u32,
+) -> Vec<u32> {
+    let mut children = Vec::new();
+    get_outgoing_references_into(heap, context, address, &mut children);
     children
 }
 
@@ -134,7 +154,16 @@ pub fn mark_gray(
     start_address: u32,
 ) -> Result<(), RuntimeError> {
     let mut unused_log = std::collections::HashMap::new();
-    mark_gray_tracked(heap, context, start_address, &mut unused_log)
+    let mut worklist = Vec::new();
+    let mut outgoing = Vec::new();
+    mark_gray_tracked(
+        heap,
+        context,
+        start_address,
+        &mut unused_log,
+        &mut worklist,
+        &mut outgoing,
+    )
 }
 
 fn mark_gray_tracked(
@@ -142,16 +171,19 @@ fn mark_gray_tracked(
     context: &RuntimeContext,
     start_address: u32,
     trial_decrements: &mut std::collections::HashMap<(u32, u32), u32>,
+    worklist: &mut Vec<u32>,
+    outgoing: &mut Vec<u32>,
 ) -> Result<(), RuntimeError> {
-    let mut worklist = vec![start_address];
+    worklist.clear();
+    worklist.push(start_address);
     while let Some(current_address) = worklist.pop() {
         let mut header = heap.read_header(current_address)?;
         if header.color != GcColor::Gray {
             header.color = GcColor::Gray;
             heap.write_header(current_address, header)?;
 
-            let child_pointers = get_outgoing_references(heap, context, current_address);
-            for child_address in child_pointers {
+            get_outgoing_references_into(heap, context, current_address, outgoing);
+            for &child_address in outgoing.iter() {
                 let Ok(mut child_header) = heap.read_header(child_address) else {
                     continue;
                 };
@@ -206,21 +238,30 @@ fn scan_tracked(
     context: &RuntimeContext,
     start_address: u32,
     trial_decrements: &mut std::collections::HashMap<(u32, u32), u32>,
+    worklist: &mut Vec<u32>,
+    sub_worklist: &mut Vec<u32>,
+    outgoing: &mut Vec<u32>,
 ) -> Result<(), RuntimeError> {
-    let mut worklist = vec![start_address];
+    worklist.clear();
+    worklist.push(start_address);
     while let Some(current_address) = worklist.pop() {
         let mut header = heap.read_header(current_address)?;
         if header.color == GcColor::Gray {
             if header.ref_count > 0 {
-                scan_black_tracked(heap, context, current_address, trial_decrements)?;
+                scan_black_tracked(
+                    heap,
+                    context,
+                    current_address,
+                    trial_decrements,
+                    sub_worklist,
+                    outgoing,
+                )?;
             } else {
                 header.color = GcColor::White;
                 heap.write_header(current_address, header)?;
 
-                let child_pointers = get_outgoing_references(heap, context, current_address);
-                for child_address in child_pointers {
-                    worklist.push(child_address);
-                }
+                get_outgoing_references_into(heap, context, current_address, outgoing);
+                worklist.extend_from_slice(outgoing);
             }
         }
     }
@@ -265,15 +306,18 @@ fn scan_black_tracked(
     context: &RuntimeContext,
     start_address: u32,
     trial_decrements: &mut std::collections::HashMap<(u32, u32), u32>,
+    worklist: &mut Vec<u32>,
+    outgoing: &mut Vec<u32>,
 ) -> Result<(), RuntimeError> {
-    let mut worklist = vec![start_address];
+    worklist.clear();
+    worklist.push(start_address);
     let mut header = heap.read_header(start_address)?;
     header.color = GcColor::Black;
     heap.write_header(start_address, header)?;
 
     while let Some(current_address) = worklist.pop() {
-        let child_pointers = get_outgoing_references(heap, context, current_address);
-        for child_address in child_pointers {
+        get_outgoing_references_into(heap, context, current_address, outgoing);
+        for &child_address in outgoing.iter() {
             let mut child_header = heap.read_header(child_address)?;
             let should_restore = trial_decrements
                 .get_mut(&(current_address, child_address))
@@ -309,12 +353,16 @@ pub fn collect_white(
     freed_addresses: &mut HashSet<u32>,
 ) -> Result<u64, RuntimeError> {
     let mut to_deallocate = Vec::new();
+    let mut worklist = Vec::new();
+    let mut outgoing = Vec::new();
     collect_white_addresses(
         heap,
         context,
         start_address,
         freed_addresses,
         &mut to_deallocate,
+        &mut worklist,
+        &mut outgoing,
     )?;
 
     let mut collected_total = 0u64;
@@ -331,8 +379,11 @@ fn collect_white_addresses(
     start_address: u32,
     freed_addresses: &mut HashSet<u32>,
     to_deallocate: &mut Vec<u32>,
+    worklist: &mut Vec<u32>,
+    outgoing: &mut Vec<u32>,
 ) -> Result<(), RuntimeError> {
-    let mut worklist = vec![start_address];
+    worklist.clear();
+    worklist.push(start_address);
 
     while let Some(current_address) = worklist.pop() {
         if freed_addresses.contains(&current_address) {
@@ -347,8 +398,8 @@ fn collect_white_addresses(
             freed_addresses.insert(current_address);
             to_deallocate.push(current_address);
 
-            let child_pointers = get_outgoing_references(heap, context, current_address);
-            for child_address in child_pointers {
+            get_outgoing_references_into(heap, context, current_address, outgoing);
+            for &child_address in outgoing.iter() {
                 if !freed_addresses.contains(&child_address) {
                     worklist.push(child_address);
                 }
@@ -367,8 +418,30 @@ pub(crate) fn collect_cycles_deferred(
     budget_microseconds: Option<u64>,
     active_destructors: Option<&HashSet<u32>>,
 ) -> Result<CollectedCycleBatch, RuntimeError> {
+    let mut scratch = CycleCollectorScratch::default();
+    collect_cycles_deferred_with_scratch(
+        heap,
+        context,
+        roots,
+        budget_microseconds,
+        active_destructors,
+        &mut scratch,
+    )
+}
+
+/// Scratch-buffer-reusing variant of `collect_cycles_deferred`.
+pub(crate) fn collect_cycles_deferred_with_scratch(
+    heap: &mut VirtualHeap,
+    context: &RuntimeContext,
+    roots: &[u32],
+    budget_microseconds: Option<u64>,
+    active_destructors: Option<&HashSet<u32>>,
+    scratch: &mut CycleCollectorScratch,
+) -> Result<CollectedCycleBatch, RuntimeError> {
     let collection_start_time = Instant::now();
-    let mut valid_roots = Vec::new();
+    scratch.valid_roots.clear();
+    scratch.roots_to_process.clear();
+    scratch.freed_addresses.clear();
 
     for candidate_address in roots {
         let address = *candidate_address;
@@ -388,7 +461,7 @@ pub(crate) fn collect_cycles_deferred(
             && header.ref_count > 0
             && can_contain_references(header.tag)
         {
-            valid_roots.push(address);
+            scratch.valid_roots.push(address);
         } else if !heap.is_multithreaded()
             && header.color == GcColor::Black
             && header.ref_count == 0
@@ -398,13 +471,12 @@ pub(crate) fn collect_cycles_deferred(
     }
 
     let mut deferred_roots = Vec::new();
-    let mut roots_to_process = Vec::new();
 
-    for (root_index, root_address) in valid_roots.iter().enumerate() {
+    for (root_index, root_address) in scratch.valid_roots.iter().enumerate() {
         if let Some(budget_limit) = budget_microseconds
             && collection_start_time.elapsed().as_micros() as u64 >= budget_limit
         {
-            deferred_roots.extend_from_slice(&valid_roots[root_index..]);
+            deferred_roots.extend_from_slice(&scratch.valid_roots[root_index..]);
             eprintln!(
                 "[W0340] Cycle collector exceeded time slice budget of {} us; deferred {} roots to next cycle.",
                 budget_limit,
@@ -412,19 +484,19 @@ pub(crate) fn collect_cycles_deferred(
             );
             break;
         }
-        roots_to_process.push(*root_address);
+        scratch.roots_to_process.push(*root_address);
     }
 
     let mut trial_decrements = std::collections::HashMap::new();
 
     // Phase 1: MarkGray (Trial Deletion), honoring cycle_budget_us during traversal
     let mut processed_root_count = 0usize;
-    for (idx, root_address) in roots_to_process.iter().enumerate() {
+    for (idx, root_address) in scratch.roots_to_process.iter().enumerate() {
         if idx > 0
             && let Some(budget_limit) = budget_microseconds
             && collection_start_time.elapsed().as_micros() as u64 >= budget_limit
         {
-            deferred_roots.extend_from_slice(&roots_to_process[idx..]);
+            deferred_roots.extend_from_slice(&scratch.roots_to_process[idx..]);
             eprintln!(
                 "[W0340] Cycle collector exceeded time slice budget of {} us during traversal; deferred {} roots to next cycle.",
                 budget_limit,
@@ -441,28 +513,44 @@ pub(crate) fn collect_cycles_deferred(
             continue;
         };
         if current_header.color == GcColor::Purple {
-            mark_gray_tracked(heap, context, *root_address, &mut trial_decrements)?;
+            mark_gray_tracked(
+                heap,
+                context,
+                *root_address,
+                &mut trial_decrements,
+                &mut scratch.worklist,
+                &mut scratch.outgoing,
+            )?;
         }
         processed_root_count = idx + 1;
     }
 
-    let processed_roots = &roots_to_process[..processed_root_count];
+    let processed_roots = &scratch.roots_to_process[..processed_root_count];
 
     // Phase 2: Scan
     for root_address in processed_roots {
-        scan_tracked(heap, context, *root_address, &mut trial_decrements)?;
+        scan_tracked(
+            heap,
+            context,
+            *root_address,
+            &mut trial_decrements,
+            &mut scratch.worklist,
+            &mut scratch.sub_worklist,
+            &mut scratch.outgoing,
+        )?;
     }
 
     // Phase 3: CollectWhite (gather addresses before freeing so destructors run cleanly)
     let mut reclaimed_addresses = Vec::new();
-    let mut freed_addresses = HashSet::new();
     for root_address in processed_roots {
         collect_white_addresses(
             heap,
             context,
             *root_address,
-            &mut freed_addresses,
+            &mut scratch.freed_addresses,
             &mut reclaimed_addresses,
+            &mut scratch.worklist,
+            &mut scratch.outgoing,
         )?;
     }
 

@@ -330,7 +330,7 @@ pub fn invoke_c_native(
 
     vm.thread_handle
         .in_native_call
-        .store(true, std::sync::atomic::Ordering::Release);
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let execution_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         function_ptr(
             context_wrapper_ptr,
@@ -341,7 +341,18 @@ pub fn invoke_c_native(
     }));
     vm.thread_handle
         .in_native_call
-        .store(false, std::sync::atomic::Ordering::Release);
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    if vm.heap.is_multithreaded()
+        && (vm
+            .thread_handle
+            .safepoint_flags
+            .load(std::sync::atomic::Ordering::SeqCst)
+            & crate::vm::thread::BIT_STW_PAUSE)
+            != 0
+    {
+        vm.thread_manager
+            .wait_if_stw_paused_for(Some(&vm.thread_handle));
+    }
 
     let result = match execution_result {
         Ok(call_result) => call_result,
@@ -707,9 +718,10 @@ pub unsafe extern "C" fn solix_vm_get_field_i32(
     object_address: u32,
     offset: u32,
 ) -> i32 {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return 0;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return 0;
     }
@@ -738,9 +750,10 @@ pub unsafe extern "C" fn solix_vm_set_field_i32(
     offset: u32,
     value: i32,
 ) {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return;
     }
@@ -764,9 +777,10 @@ pub unsafe extern "C" fn solix_vm_get_field_i32_by_index(
     object_address: u32,
     field_index: u32,
 ) -> i32 {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return 0;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return 0;
     }
@@ -789,9 +803,10 @@ pub unsafe extern "C" fn solix_vm_set_field_i32_by_index(
     field_index: u32,
     value: i32,
 ) {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return;
     }
@@ -813,9 +828,10 @@ pub unsafe extern "C" fn solix_vm_get_field_i32_by_offset(
     object_address: u32,
     byte_offset: u32,
 ) -> i32 {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return 0;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return 0;
     }
@@ -835,9 +851,10 @@ pub unsafe extern "C" fn solix_vm_set_field_i32_by_offset(
     byte_offset: u32,
     value: i32,
 ) {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return;
     }
@@ -846,8 +863,75 @@ pub unsafe extern "C" fn solix_vm_set_field_i32_by_offset(
     write_field_i32_resolved(vm_instance, object_address, actual_offset, field_tag, value);
 }
 
-/// Safely resolves a `*mut c_void` context pointer into an optional `VirtualMachine` reference.
-unsafe fn resolve_vm<'vm>(vm_context: *mut c_void) -> Option<&'vm mut VirtualMachine> {
+struct VmCallbackGuard<'vm> {
+    vm: &'vm mut VirtualMachine,
+}
+
+impl<'vm> VmCallbackGuard<'vm> {
+    #[inline]
+    fn enter(vm: &'vm mut VirtualMachine) -> Self {
+        if vm.heap.is_multithreaded() {
+            loop {
+                if (vm
+                    .thread_handle
+                    .safepoint_flags
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    & crate::vm::thread::BIT_STW_PAUSE)
+                    != 0
+                {
+                    vm.thread_manager
+                        .wait_if_stw_paused_for(Some(&vm.thread_handle));
+                }
+                vm.thread_handle
+                    .in_vm_callback
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                if (vm
+                    .thread_handle
+                    .safepoint_flags
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    & crate::vm::thread::BIT_STW_PAUSE)
+                    == 0
+                {
+                    break;
+                }
+                vm.thread_handle
+                    .in_vm_callback
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        Self { vm }
+    }
+}
+
+impl std::ops::Deref for VmCallbackGuard<'_> {
+    type Target = VirtualMachine;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.vm
+    }
+}
+
+impl std::ops::DerefMut for VmCallbackGuard<'_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.vm
+    }
+}
+
+impl Drop for VmCallbackGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.vm.heap.is_multithreaded() {
+            self.vm
+                .thread_handle
+                .in_vm_callback
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// Safely resolves a `*mut c_void` context pointer into an optional guarded `VirtualMachine` reference.
+unsafe fn resolve_vm<'vm>(vm_context: *mut c_void) -> Option<VmCallbackGuard<'vm>> {
     if vm_context.is_null() {
         return None;
     }
@@ -864,13 +948,13 @@ unsafe fn resolve_vm<'vm>(vm_context: *mut c_void) -> Option<&'vm mut VirtualMac
             if vm_ptr.is_null() || !vm_ptr.is_aligned() {
                 return None;
             }
-            return Some(unsafe { &mut *vm_ptr });
+            return Some(VmCallbackGuard::enter(unsafe { &mut *vm_ptr }));
         }
         let vm_ptr = inner_ptr as *mut VirtualMachine;
         if !vm_ptr.is_aligned() {
             return None;
         }
-        return Some(unsafe { &mut *vm_ptr });
+        return Some(VmCallbackGuard::enter(unsafe { &mut *vm_ptr }));
     }
     let handle_ptr = vm_context as *mut SolixVmHandle;
     if handle_ptr.is_aligned() && unsafe { (*handle_ptr).magic } == SOLIX_VM_HANDLE_MAGIC {
@@ -878,7 +962,7 @@ unsafe fn resolve_vm<'vm>(vm_context: *mut c_void) -> Option<&'vm mut VirtualMac
         if vm_ptr.is_null() || !vm_ptr.is_aligned() {
             return None;
         }
-        return Some(unsafe { &mut *vm_ptr });
+        return Some(VmCallbackGuard::enter(unsafe { &mut *vm_ptr }));
     }
     None
 }
@@ -896,10 +980,11 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
     out_buffer: *mut u8,
     capacity: u32,
 ) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if source_address == 0 {
         return 0;
     }
@@ -927,7 +1012,7 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
             }
         }
         total_length
-    } else if header.tag == BlockTag::ArrayRef {
+    } else if header.tag.is_array_header_layout() {
         let total_length = vm_instance.heap.read_u32(source_address).unwrap_or(0);
         let array_offset = source_address as usize;
         let element_size = array_offset
@@ -1045,10 +1130,11 @@ pub unsafe extern "C" fn solix_vm_alloc_string(
     source_pointer: *const u8,
     byte_count: u32,
 ) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     let string_address = match vm_instance
         .heap
         .allocate(byte_count as usize, BlockTag::String)
@@ -1075,10 +1161,11 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
     source_pointer: *const u8,
     char_count: u32,
 ) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
 
     if !source_pointer.is_null() && char_count > 0 {
         let source_slice =
@@ -1191,10 +1278,11 @@ pub unsafe extern "C" fn solix_vm_alloc_byte_array(
     source_pointer: *const u8,
     byte_count: u32,
 ) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     let payload_size = match (byte_count as usize)
         .checked_mul(8)
         .and_then(|computed_bytes| computed_bytes.checked_add(8))
@@ -1243,10 +1331,11 @@ pub unsafe extern "C" fn solix_vm_alloc_array(
     element_count: u32,
     type_tag: u8,
 ) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     let payload_size = match (element_count as usize)
         .checked_mul(8)
         .and_then(|computed_bytes| computed_bytes.checked_add(8))
@@ -1274,10 +1363,11 @@ pub unsafe extern "C" fn solix_vm_alloc_array(
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn solix_vm_array_len(vm_context: *mut c_void, array_address: u32) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if array_address == 0 {
         return 0;
     }
@@ -1298,10 +1388,11 @@ pub unsafe extern "C" fn solix_vm_array_get_u64(
     array_address: u32,
     element_index: u32,
 ) -> u64 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if array_address == 0 {
         return 0;
     }
@@ -1356,17 +1447,18 @@ pub unsafe extern "C" fn solix_vm_array_set_u64(
     element_index: u32,
     raw_value: u64,
 ) {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if array_address == 0 {
         return;
     }
     let Ok(arr_header) = vm_instance.heap.read_header(array_address) else {
         return;
     };
-    if arr_header.tag != BlockTag::ArrayRef {
+    if !arr_header.tag.is_array_header_layout() {
         return;
     }
     let total_length = vm_instance.heap.read_u32(array_address).unwrap_or(0);
@@ -1480,10 +1572,11 @@ pub unsafe extern "C" fn solix_vm_alloc_object(
     class_vtable_id: u32,
     field_count: u32,
 ) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     let min_size = match (field_count as usize)
         .checked_mul(8)
         .and_then(|computed_bytes| computed_bytes.checked_add(8))
@@ -1624,10 +1717,11 @@ pub unsafe extern "C" fn solix_vm_read_field_u64(
     object_address: u32,
     offset: u32,
 ) -> u64 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return 0;
     }
@@ -1670,10 +1764,11 @@ pub unsafe extern "C" fn solix_vm_write_field_u64(
     offset: u32,
     raw_value: u64,
 ) {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return;
     }
@@ -1718,9 +1813,10 @@ pub unsafe extern "C" fn solix_vm_read_field_u64_by_index(
     object_address: u32,
     field_index: u32,
 ) -> u64 {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return 0;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return 0;
     }
@@ -1743,9 +1839,10 @@ pub unsafe extern "C" fn solix_vm_write_field_u64_by_index(
     field_index: u32,
     raw_value: u64,
 ) {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return;
     }
@@ -1773,9 +1870,10 @@ pub unsafe extern "C" fn solix_vm_read_field_u64_by_offset(
     object_address: u32,
     byte_offset: u32,
 ) -> u64 {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return 0;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return 0;
     }
@@ -1795,9 +1893,10 @@ pub unsafe extern "C" fn solix_vm_write_field_u64_by_offset(
     byte_offset: u32,
     raw_value: u64,
 ) {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if object_address == 0 {
         return;
     }
@@ -1821,10 +1920,11 @@ pub unsafe extern "C" fn solix_vm_get_class_vtable_id(
     vm_context: *mut c_void,
     name_ptr: *const c_char,
 ) -> u32 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if name_ptr.is_null() {
         return 0;
     }
@@ -1869,9 +1969,10 @@ pub unsafe extern "C" fn solix_vm_get_class_vtable_id(
 /// The caller must ensure `vm_context` is null or points to a valid `VirtualMachine` or `SolixVmContext`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn solix_vm_is_stop_requested(vm_context: *mut c_void) -> i32 {
-    let Some(vm_instance) = (unsafe { resolve_vm(vm_context) }) else {
+    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
         return 0;
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     let flags = vm_instance
         .thread_handle
         .safepoint_flags
@@ -1884,10 +1985,11 @@ pub unsafe extern "C" fn solix_vm_is_stop_requested(vm_context: *mut c_void) -> 
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn solix_vm_get_metric(vm_context: *mut c_void, metric_id: u32) -> u64 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     vm_instance.get_metric_by_id(metric_id)
 }
 
@@ -1897,10 +1999,11 @@ pub unsafe extern "C" fn solix_vm_get_metric(vm_context: *mut c_void, metric_id:
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn solix_vm_collect_cycles(vm_context: *mut c_void) -> u64 {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return 0,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     vm_instance.collect_cycles().unwrap_or(0)
 }
 
@@ -1910,10 +2013,11 @@ pub unsafe extern "C" fn solix_vm_collect_cycles(vm_context: *mut c_void) -> u64
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn solix_vm_set_cycle_threshold(vm_context: *mut c_void, threshold: u32) {
-    let vm_instance = match unsafe { resolve_vm(vm_context) } {
+    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
         Some(resolved_instance) => resolved_instance,
         None => return,
     };
+    let vm_instance: &mut VirtualMachine = &mut vm_guard;
     vm_instance.cycle_threshold = threshold.max(1) as usize;
 }
 
