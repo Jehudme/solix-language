@@ -309,6 +309,10 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
     let off_telemetry = off_vm.telemetry();
     assert_eq!(off_telemetry.jit_compiled_functions, 0);
     assert_eq!(off_telemetry.jit_unsupported_functions, 0);
+    assert!(off_vm.get_metric_by_id(56) > 0);
+    assert_eq!(off_vm.get_metric_by_id(57), 0);
+    assert_eq!(off_vm.get_metric_by_id(58), 0);
+    assert_eq!(off_vm.get_metric_by_id(59), 0);
 
     #[cfg(all(
         feature = "jit",
@@ -336,5 +340,15 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
             eager_telemetry.jit_compiled_functions >= 1,
             "main should have been compiled"
         );
+        assert!(eager_vm.get_metric_by_id(56) > 0);
+        assert_eq!(
+            eager_vm.get_metric_by_id(57),
+            eager_telemetry.jit_compiled_functions
+        );
+        assert_eq!(
+            eager_vm.get_metric_by_id(58),
+            eager_telemetry.jit_compile_time_ns / 1_000
+        );
+        assert_eq!(eager_vm.get_metric_by_id(59), 1);
     }
 }

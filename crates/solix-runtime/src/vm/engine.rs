@@ -2385,6 +2385,10 @@ impl VirtualMachine {
                 }
                 8 * 1024 * 1024 * 1024
             }
+            56 => self.heap.dynamic_capacity() as u64,
+            57 => self.telemetry().jit_compiled_functions as u64,
+            58 => self.telemetry().jit_compile_time_ns / 1_000,
+            59 => self.telemetry().jit_unsupported_functions as u64,
             _ => 0,
         }
     }

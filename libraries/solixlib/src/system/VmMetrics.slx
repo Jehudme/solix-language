@@ -68,4 +68,10 @@ public class VmMetrics {
     public int64 sys_page_size_bytes;
     public int64 sys_total_memory_bytes;
     public int64 sys_free_memory_bytes;
+
+    // Heap Capacity & JIT Telemetry (56..=59)
+    public int64 heap_capacity_bytes;
+    public int64 jit_compiled_functions;
+    public int64 jit_compile_time_micros;
+    public int64 jit_unsupported_functions;
 }

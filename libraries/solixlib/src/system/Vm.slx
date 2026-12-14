@@ -78,6 +78,12 @@ public class Vm {
         metrics_data.sys_total_memory_bytes = Vm::native_get_metric(54);
         metrics_data.sys_free_memory_bytes = Vm::native_get_metric(55);
 
+        // Heap Capacity & JIT Telemetry (56..=59)
+        metrics_data.heap_capacity_bytes = Vm::native_get_metric(56);
+        metrics_data.jit_compiled_functions = Vm::native_get_metric(57);
+        metrics_data.jit_compile_time_micros = Vm::native_get_metric(58);
+        metrics_data.jit_unsupported_functions = Vm::native_get_metric(59);
+
         return metrics_data;
     }
 
