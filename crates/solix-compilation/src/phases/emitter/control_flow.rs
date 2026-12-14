@@ -256,6 +256,24 @@ impl<'ctx> Emitter<'ctx> {
         Ok(())
     }
 
+    fn statement_always_terminates(stmt: &Statement) -> bool {
+        match stmt {
+            Statement::Return(_)
+            | Statement::Throw(_)
+            | Statement::Break(_)
+            | Statement::Continue(_) => true,
+            Statement::Block(block) => block
+                .statements
+                .last()
+                .is_some_and(Self::statement_always_terminates),
+            Statement::If(if_stmt) => if_stmt.else_branch.as_ref().is_some_and(|else_stmt| {
+                Self::statement_always_terminates(&if_stmt.then_branch)
+                    && Self::statement_always_terminates(else_stmt)
+            }),
+            _ => false,
+        }
+    }
+
     /// Compiles a scoped block statement.
     pub fn emit_block_statement(
         &mut self,
@@ -266,19 +284,10 @@ impl<'ctx> Emitter<'ctx> {
         for stmt in &block.statements {
             self.emit_statement(stmt, loop_stack)?;
         }
-        let ends_with_terminator = self.function.instructions.last().is_some_and(|inst| {
-            matches!(
-                OpCode::from_raw_u8(inst.raw_opcode()),
-                Some(
-                    OpCode::Return
-                        | OpCode::ReturnValue
-                        | OpCode::Throw
-                        | OpCode::Jump
-                        | OpCode::TailCallDirect
-                        | OpCode::Exit
-                )
-            )
-        });
+        let ends_with_terminator = block
+            .statements
+            .last()
+            .is_some_and(Self::statement_always_terminates);
         if !ends_with_terminator {
             self.emit_block_exit_arc_cleanup();
         }
