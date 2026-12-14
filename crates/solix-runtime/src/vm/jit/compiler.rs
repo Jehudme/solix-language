@@ -4751,13 +4751,19 @@ fn translate_function(
                 builder
                     .ins()
                     .store(MemFlagsData::new(), vtable_const, block_ptr, 8);
-                let zero_i32 = builder.ins().iconst(types::I32, 0);
+                let zero_i64 = builder.ins().iconst(types::I64, 0);
                 let mut z_off = 12i32;
-                while z_off + 4 <= required_block as i32 {
+                while z_off + 8 <= required_block as i32 {
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), zero_i64, block_ptr, z_off);
+                    z_off += 8;
+                }
+                if z_off + 4 <= required_block as i32 {
+                    let zero_i32 = builder.ins().iconst(types::I32, 0);
                     builder
                         .ins()
                         .store(MemFlagsData::new(), zero_i32, block_ptr, z_off);
-                    z_off += 4;
                 }
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
@@ -5848,19 +5854,62 @@ fn translate_function(
                     .brif(is_null, done_blk, &[], non_null_blk, &[]);
 
                 builder.switch_to_block(non_null_blk);
+                let heap_base = opt_state.peek_or_load_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                let addr_ext = builder.ins().uextend(ptr_ty, addr);
+                let payload_ptr = builder.ins().iadd(heap_base, addr_ext);
+                let mt_blk = builder.create_block();
                 let single_thread_blk = builder.create_block();
                 emit_multithreaded_guard(
                     &mut builder,
                     ctx_ptr,
                     ptr_ty,
-                    slow_blk,
+                    mt_blk,
                     single_thread_blk,
                 );
 
+                builder.switch_to_block(mt_blk);
+                let mt_word_ptr = builder.ins().iadd_imm_s(payload_ptr, -4);
+                let mt_word = builder
+                    .ins()
+                    .atomic_load(types::I32, MemFlagsData::trusted(), mt_word_ptr);
+                let mt_rc = builder.ins().band_imm_u(mt_word, i64::from(MAX_REF_COUNT));
+                let mt_rc_sub1 = builder.ins().iadd_imm_s(mt_rc, -1);
+                let mt_can_fast = builder.ins().icmp_imm_s(
+                    IntCC::UnsignedLessThan,
+                    mt_rc_sub1,
+                    i64::from(MAX_REF_COUNT - 2),
+                );
+                let mt_cas_blk = builder.create_block();
+                let mt_check_immortal_blk = builder.create_block();
+                builder
+                    .ins()
+                    .brif(mt_can_fast, mt_cas_blk, &[], mt_check_immortal_blk, &[]);
+
+                builder.switch_to_block(mt_cas_blk);
+                let mt_cleared_color =
+                    builder.ins().band_imm_u(mt_word, i64::from(0xF3FF_FFFF_u32));
+                let mt_updated = builder.ins().iadd_imm_s(mt_cleared_color, 1);
+                let mt_cas_old = builder.ins().atomic_cas(
+                    MemFlagsData::trusted(),
+                    mt_word_ptr,
+                    mt_word,
+                    mt_updated,
+                );
+                let mt_cas_ok = builder.ins().icmp(IntCC::Equal, mt_cas_old, mt_word);
+                builder
+                    .ins()
+                    .brif(mt_cas_ok, done_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(mt_check_immortal_blk);
+                let mt_is_immortal =
+                    builder
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, mt_rc, i64::from(MAX_REF_COUNT));
+                builder
+                    .ins()
+                    .brif(mt_is_immortal, done_blk, &[], slow_blk, &[]);
+
                 builder.switch_to_block(single_thread_blk);
-                let heap_base = opt_state.peek_or_load_heap_base(&mut builder, ctx_ptr, ptr_ty);
-                let addr_ext = builder.ins().uextend(ptr_ty, addr);
-                let payload_ptr = builder.ins().iadd(heap_base, addr_ext);
                 let word = builder
                     .ins()
                     .load(types::I32, MemFlagsData::new(), payload_ptr, -4);
@@ -5918,19 +5967,84 @@ fn translate_function(
                     .brif(is_null, done_blk, &[], non_null_blk, &[]);
 
                 builder.switch_to_block(non_null_blk);
+                let heap_base = opt_state.peek_or_load_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                let addr_ext = builder.ins().uextend(ptr_ty, addr);
+                let payload_ptr = builder.ins().iadd(heap_base, addr_ext);
+                let mt_blk = builder.create_block();
                 let single_thread_blk = builder.create_block();
                 emit_multithreaded_guard(
                     &mut builder,
                     ctx_ptr,
                     ptr_ty,
-                    slow_blk,
+                    mt_blk,
                     single_thread_blk,
                 );
 
+                builder.switch_to_block(mt_blk);
+                let mt_word_ptr = builder.ins().iadd_imm_s(payload_ptr, -4);
+                let mt_word = builder
+                    .ins()
+                    .atomic_load(types::I32, MemFlagsData::trusted(), mt_word_ptr);
+                let mt_rc = builder.ins().band_imm_u(mt_word, i64::from(MAX_REF_COUNT));
+                let mt_rc_sub2 = builder.ins().iadd_imm_s(mt_rc, -2);
+                let mt_can_fast_rc = builder.ins().icmp_imm_s(
+                    IntCC::UnsignedLessThan,
+                    mt_rc_sub2,
+                    i64::from(MAX_REF_COUNT - 2),
+                );
+                let mt_check_tag_blk = builder.create_block();
+                let mt_check_immortal_blk = builder.create_block();
+                builder
+                    .ins()
+                    .brif(mt_can_fast_rc, mt_check_tag_blk, &[], mt_check_immortal_blk, &[]);
+
+                builder.switch_to_block(mt_check_immortal_blk);
+                let mt_is_immortal =
+                    builder
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, mt_rc, i64::from(MAX_REF_COUNT));
+                builder
+                    .ins()
+                    .brif(mt_is_immortal, done_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(mt_check_tag_blk);
+                let mt_tag = builder.ins().ushr_imm_u(mt_word, 28);
+                let is_acyclic_prim = builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    mt_tag,
+                    i64::from(crate::memory::BlockTag::ArrayPrimitive.to_u8()),
+                );
+                let is_acyclic_pod = builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    mt_tag,
+                    i64::from(crate::memory::BlockTag::ObjectPod.to_u8()),
+                );
+                let is_acyclic_str = builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    mt_tag,
+                    i64::from(crate::memory::BlockTag::String.to_u8()),
+                );
+                let ac1 = builder.ins().bor(is_acyclic_prim, is_acyclic_pod);
+                let is_acyclic_tag = builder.ins().bor(ac1, is_acyclic_str);
+                let mt_cas_blk = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_acyclic_tag, mt_cas_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(mt_cas_blk);
+                let mt_updated = builder.ins().iadd_imm_s(mt_word, -1);
+                let mt_cas_old = builder.ins().atomic_cas(
+                    MemFlagsData::trusted(),
+                    mt_word_ptr,
+                    mt_word,
+                    mt_updated,
+                );
+                let mt_cas_ok = builder.ins().icmp(IntCC::Equal, mt_cas_old, mt_word);
+                builder
+                    .ins()
+                    .brif(mt_cas_ok, done_blk, &[], slow_blk, &[]);
+
                 builder.switch_to_block(single_thread_blk);
-                let heap_base = opt_state.peek_or_load_heap_base(&mut builder, ctx_ptr, ptr_ty);
-                let addr_ext = builder.ins().uextend(ptr_ty, addr);
-                let payload_ptr = builder.ins().iadd(heap_base, addr_ext);
                 let word = builder
                     .ins()
                     .load(types::I32, MemFlagsData::new(), payload_ptr, -4);

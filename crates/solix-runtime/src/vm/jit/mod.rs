@@ -4667,4 +4667,42 @@ mod tests {
             JitSharedTable::STATE_COMPILED
         );
     }
+
+    #[test]
+    fn test_jit_mt_inline_incref_decref_pod_and_immortal() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        let mut func = CompiledFunction::new("Main::mt_arc".to_string(), 1, 1, 1);
+        func.reference_registers = vec![0];
+        func.return_type = Type::Primitive(PrimitiveKind::Int32);
+        func.instructions = vec![
+            Instruction::format_a(OpCode::IncRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(func);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        vm.enable_multithreading();
+
+        let pod_addr = vm.heap.allocate(16, BlockTag::ObjectPod).expect("alloc pod");
+        vm.heap.buffer.atomic_inc_ref(pod_addr).expect("rc=2");
+        vm.register_stack.resize(1, Value::Null);
+        vm.register_stack[0] = Value::Ref(pod_addr);
+
+        assert!(try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("jit ok").is_ok());
+        assert_eq!(vm.heap.read_header(pod_addr).expect("hdr").ref_count, 2);
+
+        vm.release_reference(pod_addr).expect("rel 1");
+        vm.release_reference(pod_addr).expect("rel 2");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
