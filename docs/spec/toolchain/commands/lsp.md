@@ -33,7 +33,7 @@ Positional arguments:
 
 ## Behavioral Workflow
 
-1. **Workspace & Store Initialization:** Resolves `[PATH]` to a canonical workspace root directory and initializes `ClientModuleSolver` against `--pkg-dir` (or `~/.solix/packages/`).
+1. **Workspace & Store Initialization:** Resolves `[PATH]` to a canonical workspace root directory and initializes `ClientModuleSolver` against `--pkg-dir` (or `~/.solix/packages/`), loading `SLXAPI01` Light-AST metadata from installed `.slxb`/`.slxp` dependencies and providing standard `import` completions.
 2. **Tokio Runtime & Stdio Server:** Spawns a multi-threaded Tokio async runtime and runs `solix_lsp::run_stdio_server`, reading Content-Length framed JSON-RPC messages from `stdin` and writing responses and notifications to `stdout`.
 3. **Lifecycle & Exit Codes:** Runs until the client issues LSP `shutdown` followed by `exit` (or closes `stdin`), exiting with code `0` on clean shutdown and non-zero if runtime initialization or transport I/O fails fatally.
 
