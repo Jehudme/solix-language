@@ -198,6 +198,14 @@ def main() -> None:
             label="crates/solix-ffi: cargo test",
         )
 
+        # 2b. C/C++ Embedding library (embed/c) CMake CTest
+        run_step(
+            ["cargo", "build", "-p", "solix-embed"],
+            cwd=repo_root,
+            label="embed/c: cargo build -p solix-embed",
+        )
+        run_cmake_ctest(repo_root / "embed" / "c", scratch / "embed_c_build", "embed/c")
+
         # 3. `solix new` + `solix new native` cross-language dual-mode smoke test
         verify_new_native_smoke(repo_root, solix_cmd, scratch, standalone_only=args.standalone_only)
 

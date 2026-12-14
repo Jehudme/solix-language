@@ -1567,6 +1567,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "solix-embed"
+version = "3.9.0"
+dependencies = [
+ "solix-common",
+ "solix-compilation",
+ "solix-runtime",
+]
+
+[[package]]
 name = "solix-ffi"
 version = "3.9.0"
 
