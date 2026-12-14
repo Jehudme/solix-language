@@ -670,6 +670,7 @@ impl RuntimeContext {
                         if func_offset > 0
                             && (inst.raw_opcode() == OpCode::CallDirect as u8
                                 || inst.raw_opcode() == OpCode::CallNativeDirect as u8
+                                || inst.raw_opcode() == OpCode::CallVirtualDirect as u8
                                 || inst.raw_opcode() == OpCode::TailCallDirect as u8
                                 || inst.raw_opcode() == OpCode::PackClosure as u8)
                         {
