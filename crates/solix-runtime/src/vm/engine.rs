@@ -142,6 +142,8 @@ pub struct VirtualMachine {
     pub exit_code: Option<i32>,
     /// Return value produced by the top-level entry point function.
     pub last_return_value: Value,
+    /// Captured call stack trace from the most recent unhandled exception unwind.
+    pub last_exception_trace: Option<String>,
     /// Execution mode: true for bounds-checked safe mode, false for unchecked fast mode.
     pub safe_mode: bool,
     /// When true, increments instruction dispatch telemetry and tracks peak stack depth.
@@ -397,6 +399,7 @@ impl VirtualMachine {
             is_shut_down: false,
             exit_code: None,
             last_return_value: Value::Null,
+            last_exception_trace: None,
             safe_mode,
             track_metrics,
             stdout: Vec::new(),
@@ -474,6 +477,7 @@ impl VirtualMachine {
             is_shut_down: false,
             exit_code: None,
             last_return_value: Value::Null,
+            last_exception_trace: None,
             safe_mode: self.safe_mode,
             track_metrics: self.track_metrics,
             stdout: Vec::new(),
@@ -1982,12 +1986,11 @@ impl VirtualMachine {
         res
     }
 
-    /// Formats a [`RuntimeError`] with the active call stack, function symbols, and source
-    /// file/line coordinates when debug source-map metadata is present in the loaded binaries.
+    /// Formats a slice of [`CallFrame`]s into a human-readable stack trace string.
     #[must_use]
-    pub fn format_runtime_error(&self, error: &RuntimeError) -> String {
-        let mut output = error.to_string();
-        for frame in self.call_frames.iter().rev() {
+    pub fn format_frames_trace(&self, frames: &[CallFrame]) -> String {
+        let mut output = String::new();
+        for frame in frames.iter().rev() {
             let Some(func_meta) = self.context.get_function(frame.function_id) else {
                 continue;
             };
@@ -2034,6 +2037,19 @@ impl VirtualMachine {
                     output.push_str(&format!("\n  at {} (pc {})", func_meta.symbol, lookup_pc));
                 }
             }
+        }
+        output
+    }
+
+    /// Formats a [`RuntimeError`] with the active call stack, function symbols, and source
+    /// file/line coordinates when debug source-map metadata is present in the loaded binaries.
+    #[must_use]
+    pub fn format_runtime_error(&self, error: &RuntimeError) -> String {
+        let mut output = error.to_string();
+        if !self.call_frames.is_empty() {
+            output.push_str(&self.format_frames_trace(&self.call_frames));
+        } else if let Some(ref trace) = self.last_exception_trace {
+            output.push_str(trace);
         }
         output
     }

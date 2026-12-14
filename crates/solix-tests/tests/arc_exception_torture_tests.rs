@@ -354,3 +354,48 @@ fn test_multi_frame_native_ffi_callback_exception_unwinds_without_leaks() {
     );
     assert_eq!(vm.active_guest_objects(), 0);
 }
+
+#[test]
+fn test_unhandled_user_exception_preserves_call_stack_trace() {
+    let mut binary = BinaryProgram::new();
+    binary.source_files.push("stack_trace.slx".to_string());
+    let msg_idx = binary
+        .constant_pool
+        .add_string("boom_nested")
+        .expect("add string") as u32;
+
+    // Func 0: inner_thrower()
+    let mut inner_fn = CompiledFunction::new("Main::inner_thrower", 0, 0, 2);
+    inner_fn.emit(
+        Instruction::format_b(OpCode::LoadConst, 0, 0, msg_idx),
+        None,
+    );
+    inner_fn.emit(Instruction::format_a(OpCode::Throw, 0, 0, 0, 0), None);
+    binary.functions.push(inner_fn);
+
+    // Func 1: Main::main()
+    let mut main_fn = CompiledFunction::new("Main::main", 0, 0, 2);
+    main_fn.emit(
+        Instruction::format_call(OpCode::CallDirect, 0, 0, 0, 0),
+        None,
+    );
+    main_fn.emit(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0), None);
+    binary.functions.push(main_fn);
+    binary.entry_point_id = Some(1);
+
+    let options = RuntimeOptions::new().with_binary(binary);
+    let context = RuntimeContext::new(options).expect("RuntimeContext failed");
+    let mut vm = VirtualMachine::new(context);
+    let err = vm
+        .run()
+        .expect_err("unhandled throw in nested helper must fail");
+    let formatted = vm.format_runtime_error(&err);
+    assert!(
+        formatted.contains("boom_nested"),
+        "expected exception message in:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("at Main::inner_thrower") && formatted.contains("at Main::main"),
+        "expected preserved call stack trace in:\n{formatted}"
+    );
+}

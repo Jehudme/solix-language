@@ -4015,10 +4015,16 @@ impl VirtualMachine {
             self.pending_abort = true;
         }
 
+        let throwing_trace = if self.call_frames.is_empty() {
+            None
+        } else {
+            Some(self.format_frames_trace(&self.call_frames))
+        };
         let mut is_throwing_frame = true;
         loop {
             if self.call_frames.is_empty() {
                 let message = self.format_exception_message(exc_val);
+                self.last_exception_trace = throwing_trace;
                 if let Some(exc_addr) = exc_flight_addr {
                     let _ = self.release_reference(exc_addr);
                 }
@@ -4308,6 +4314,7 @@ impl VirtualMachine {
 
             if self.call_frames.len() <= target_depth {
                 let message = self.format_exception_message(exc_val);
+                self.last_exception_trace = throwing_trace;
                 if target_depth > 0 && self.jit_mode != Some(crate::options::JitMode::Off) {
                     if let Some(Value::Ref(old_addr)) = self.pending_jit_exception.replace(exc_val)
                         && old_addr > 0

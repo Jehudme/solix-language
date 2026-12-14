@@ -15,7 +15,7 @@ The `.slxb` container format is Solix's self-describing binary artifact for both
 Solix enforces strict structural invariants on `.slxb` containers so that both the [Runtime Binary Loader](../../runtime/loader/binary_loader.md) and compiler dependency ingestion can process binaries safely under `#![forbid(unsafe_code)]`. Every variable-length section is prefixed by a `u32` count or byte length, every boolean or option discriminant is restricted to `0x00` or `0x01`, and `ByteReader` validates remaining stream capacity before allocating vectors. During deserialization, `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` compute the container's cryptographic SHA-256 digest in a single pass over the raw input bytes and cache it in `content_sha256`.
 
 > [!NOTE]
-> Downstream dependency resolution and IDE services use `BinaryProgram::from_bytes_manifest_only` to skip Sections 2–5 without allocating constant pools, classes, or instruction vectors, jumping directly to Section 6 (`ExportManifest`) and Section 7 ([`SLXAST01`](slxast_metadata.md)).
+> Downstream dependency resolution and IDE services use `BinaryProgram::from_bytes_manifest_only` to skip Sections 2–5 without allocating constant pools, classes, or instruction vectors, jumping directly to Section 6 (`ExportManifest`) and Section 7 ([`SLXAST01`](slxast_metadata.md)). All 140 active ISA opcodes in `OpCode` are roundtrip-verified against `.slxb` serialization in `bytecode_tests.rs`.
 
 ## Container Header & Version Flags
 

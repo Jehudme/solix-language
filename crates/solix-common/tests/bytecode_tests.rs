@@ -792,3 +792,36 @@ fn test_content_sha256_cached_on_from_bytes_and_symbol_helpers() {
         "raylib::Camera3D::@ctor(raylib::Vector3,float32)"
     );
 }
+
+#[test]
+fn test_all_active_opcodes_roundtrip_through_slxb_container() {
+    let mut program = BinaryProgram::new();
+    let mut func = CompiledFunction::new("Main::all_opcodes", 0, 0, 1);
+    let mut expected = Vec::new();
+    for raw in 0u8..=u8::MAX {
+        if let Some(opcode) = OpCode::from_raw_u8(raw) {
+            func.emit(Instruction::format_a(opcode, 0, 1, 2, 3), None);
+            expected.push((raw, opcode));
+        }
+    }
+    assert!(
+        expected.len() >= 140,
+        "expected full active ISA coverage, found {}",
+        expected.len()
+    );
+    program.functions.push(func);
+
+    let encoded = program.try_to_bytes().expect("serialize all opcodes");
+    let decoded = BinaryProgram::from_bytes(&encoded).expect("deserialize all opcodes");
+    let decoded_func = &decoded.functions[0];
+    assert_eq!(decoded_func.instructions.len(), expected.len());
+    for (idx, (raw, opcode)) in expected.iter().enumerate() {
+        let inst = decoded_func.instructions[idx];
+        assert_eq!(inst.raw_opcode(), *raw, "raw opcode mismatch at {idx}");
+        assert_eq!(
+            inst.opcode(idx),
+            Ok(*opcode),
+            "decoded opcode mismatch at {idx}"
+        );
+    }
+}

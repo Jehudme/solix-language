@@ -2796,6 +2796,9 @@ unsafe extern "C" fn rt_throw(
         vm.pending_abort = true;
     }
 
+    if !vm.call_frames.is_empty() {
+        vm.last_exception_trace = Some(vm.format_frames_trace(&vm.call_frames));
+    }
     let message = vm.format_exception_message(exc_val);
     if let Some(Value::Ref(old_addr)) = vm.pending_jit_exception.replace(exc_val)
         && old_addr > 0
