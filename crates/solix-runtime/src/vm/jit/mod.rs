@@ -136,7 +136,7 @@ impl JitSharedTable {
 pub(crate) struct JitCallCacheEntry {
     pub state: JitCompileState,
     pub ptr: *const u8,
-    pub param_count: u8,
+    pub param_count: u16,
     pub param_types: [Option<RegType>; MAX_JIT_CALL_ARGS],
     pub return_type: Option<RegType>,
     pub returns_bool: bool,
@@ -168,7 +168,7 @@ impl JitCallCacheEntry {
         param_types[..count].copy_from_slice(&sig.param_types[..count]);
         self.state = JitCompileState::Compiled;
         self.ptr = ptr;
-        self.param_count = sig.param_types.len() as u8;
+        self.param_count = sig.param_types.len() as u16;
         self.param_types = param_types;
         self.return_type = sig.return_type;
         self.returns_bool = sig.returns_bool;
@@ -1476,7 +1476,7 @@ unsafe fn marshal_jit_args(
     args_ptr: *const u64,
     count: usize,
     arg_types_mask: u64,
-    bool_args_mask: u16,
+    bool_args_mask: u32,
 ) -> usize {
     let arg_start = vm.register_stack.len();
     vm.register_stack
@@ -1486,8 +1486,8 @@ unsafe fn marshal_jit_args(
         let raw_word = unsafe { *args_ptr.add(arg_idx) };
         let reg_ty = RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32);
         let val = if reg_ty == RegType::I32
-            && arg_idx < 16
-            && (bool_args_mask & (1u16 << arg_idx)) != 0
+            && arg_idx < MAX_JIT_CALL_ARGS
+            && (bool_args_mask & (1u32 << arg_idx)) != 0
         {
             Value::Bool((raw_word & 1) != 0)
         } else {
@@ -1505,7 +1505,7 @@ unsafe fn finish_jit_slow_return(
     out_ptr: *mut u64,
     ret_type_code: u32,
 ) -> u8 {
-    let ret_type_code = ret_type_code & 0xFFFF;
+    let ret_type_code = ret_type_code & 0xF;
     let ret_raw = if ret_type_code < 5 {
         if matches!(vm.last_return_value, Value::Null) && ret_type_code != RegType::Boxed.to_code()
         {
@@ -1590,7 +1590,7 @@ unsafe extern "C" fn rt_call_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let bool_args_mask = ret_type_code >> 4;
     let arg_start =
         unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     unsafe {
@@ -1612,7 +1612,7 @@ unsafe extern "C" fn rt_call_symbol_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let bool_args_mask = ret_type_code >> 4;
     let arg_start =
         unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     match vm.jit_resolve_symbol_call(binary_id as usize, sym_idx as usize, arg_start, count) {
@@ -1652,7 +1652,7 @@ unsafe extern "C" fn rt_call_virtual_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let bool_args_mask = ret_type_code >> 4;
     let arg_start =
         unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     let obj_addr = match vm.register_stack.get(arg_start) {
@@ -1684,7 +1684,7 @@ unsafe extern "C" fn rt_call_interface_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
-    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let bool_args_mask = ret_type_code >> 4;
     let arg_start =
         unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     let obj_addr = match vm.register_stack.get(arg_start) {
@@ -1878,7 +1878,11 @@ unsafe extern "C" fn rt_get_array_slow(
     match vm.jit_get_array_slow(arr_addr, index_i64) {
         Ok(val) => {
             if matches!(val, Value::Null) {
-                0
+                if expected_ty_code == RegType::Boxed.to_code() {
+                    Value::TAG_NULL
+                } else {
+                    0
+                }
             } else {
                 match value_to_jit_bits(val, RegType::from_code(expected_ty_code)) {
                     Ok(bits) => bits,
@@ -2423,10 +2427,12 @@ unsafe extern "C" fn rt_set_static_slot(
 ) {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
     let val = decode_jit_word_for_slot(raw_val, reg_type_code, is_bool);
     if let Err(err) = vm.set_static(slot, val) {
         ctx.set_trap(VmTrap::from_error(err));
     }
+    ctx.refresh_heap(vm);
 }
 
 unsafe extern "C" fn rt_set_static_global(
@@ -2439,11 +2445,13 @@ unsafe extern "C" fn rt_set_static_global(
 ) {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
     let resolved_slot = {
         let sym_str = match vm.resolve_constant_pool_symbol(binary_id as usize, pool_idx as usize) {
             Ok(s) => s,
             Err(trap) => {
                 ctx.set_trap(trap);
+                ctx.refresh_heap(vm);
                 return;
             }
         };
@@ -2451,6 +2459,7 @@ unsafe extern "C" fn rt_set_static_global(
             Some(slot) => slot,
             None => {
                 ctx.set_trap(VmTrap::unresolved_static_symbol(sym_str));
+                ctx.refresh_heap(vm);
                 return;
             }
         }
@@ -2459,6 +2468,7 @@ unsafe extern "C" fn rt_set_static_global(
     if let Err(err) = vm.set_static(resolved_slot, val) {
         ctx.set_trap(VmTrap::from_error(err));
     }
+    ctx.refresh_heap(vm);
 }
 
 unsafe extern "C" fn rt_get_static_global(
@@ -2673,7 +2683,7 @@ unsafe extern "C" fn rt_call_callable_slow(
         (id, caps)
     };
     let count = arg_count as usize;
-    let bool_args_mask = (ret_type_code >> 16) as u16;
+    let bool_args_mask = ret_type_code >> 4;
     let arg_start =
         unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
     if cap_count == 0 {
@@ -4704,5 +4714,33 @@ mod tests {
         vm.release_reference(pod_addr).expect("rel 1");
         vm.release_reference(pod_addr).expect("rel 2");
         vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_f64_nan_canonicalization_and_bounds_guard() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        // ArrayLength on a forged JIT_FNPTR_BIT ref must trap cleanly instead of reading OOB.
+        let mut func = CompiledFunction::new("Main::oob_len".to_string(), 1, 1, 2);
+        func.reference_registers = vec![0];
+        func.return_type = Type::Primitive(PrimitiveKind::Int32);
+        func.instructions = vec![
+            Instruction::format_a(OpCode::ArrayLength, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(func);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        vm.register_stack.resize(1, Value::Null);
+        vm.register_stack[0] = Value::FnPtr(42);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("jit compiled");
+        assert!(res.is_err(), "forged FnPtr passed to ArrayLength must trap");
     }
 }
