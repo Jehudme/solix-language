@@ -448,7 +448,9 @@ pub struct ThreadManager {
     stw_start_gate: RwLock<()>,
     stw_lock: Mutex<bool>,
     stw_condvar: Condvar,
-    stw_paused_count: AtomicUsize,
+    pub stw_paused_count: AtomicUsize,
+    pub stw_pause_count: AtomicU64,
+    pub peak_active_threads: AtomicUsize,
     pub shared_static_slots: Arc<Vec<AtomicU64>>,
     pub shared_stdout_lock: Mutex<()>,
     pub shared_stdout: Mutex<Vec<String>>,
@@ -519,6 +521,8 @@ impl ThreadManager {
             stw_lock: Mutex::new(false),
             stw_condvar: Condvar::new(),
             stw_paused_count: AtomicUsize::new(0),
+            stw_pause_count: AtomicU64::new(0),
+            peak_active_threads: AtomicUsize::new(1),
             shared_static_slots: Arc::new(static_atomics),
             shared_stdout_lock: Mutex::new(()),
             shared_stdout: Mutex::new(Vec::new()),
@@ -529,6 +533,24 @@ impl ThreadManager {
             next_wait_queue_id: AtomicU64::new(1),
             wait_queues: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Total number of worker threads created by this VM (excluding main thread 1).
+    #[must_use]
+    pub fn threads_spawned(&self) -> u64 {
+        self.next_thread_id.load(Ordering::Relaxed).saturating_sub(2)
+    }
+
+    /// Peak concurrent active threads observed during this VM's lifetime.
+    #[must_use]
+    pub fn peak_active_threads(&self) -> usize {
+        self.peak_active_threads.load(Ordering::Relaxed)
+    }
+
+    /// Total number of Stop-The-World pauses completed by the cycle collector.
+    #[must_use]
+    pub fn stw_pauses(&self) -> u64 {
+        self.stw_pause_count.load(Ordering::Relaxed)
     }
 
     /// Allocates a new [`VmSyncWaitQueue`] and returns its non-zero handle ID.
@@ -753,19 +775,23 @@ impl ThreadManager {
             });
         }
         let limit = self.max_threads.load(Ordering::Relaxed);
-        if self
-            .active_count
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current_active| {
-                (current_active < limit).then_some(current_active + 1)
-            })
-            .is_err()
-        {
-            return Err(RuntimeError::ThreadSpawnFailed {
-                reason: format!(
-                    "Active thread limit ({limit}) reached; cannot start thread '{}'",
-                    handle.get_name()
-                ),
-            });
+        match self.active_count.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |current_active| (current_active < limit).then_some(current_active + 1),
+        ) {
+            Ok(prev_active) => {
+                self.peak_active_threads
+                    .fetch_max(prev_active + 1, Ordering::Relaxed);
+            }
+            Err(_) => {
+                return Err(RuntimeError::ThreadSpawnFailed {
+                    reason: format!(
+                        "Active thread limit ({limit}) reached; cannot start thread '{}'",
+                        handle.get_name()
+                    ),
+                });
+            }
         }
         if handle
             .state
@@ -1297,6 +1323,7 @@ impl ThreadManager {
             self.end_stw_pause();
             return None;
         }
+        self.stw_pause_count.fetch_add(1, Ordering::Relaxed);
         Some(start_gate)
     }
 

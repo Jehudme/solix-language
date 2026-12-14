@@ -394,3 +394,87 @@ fn test_vm_run_releases_static_slots_before_leak_check() {
         );
     }
 }
+
+#[test]
+fn test_verify_clean_memory_reports_type_aware_leak_summary() {
+    use solix_common::bytecode::CompiledClass;
+    use solix_runtime::exceptions::RuntimeError;
+
+    let mut program = BinaryProgram::new();
+    program.classes.push(CompiledClass::new("Widget", 0, None, 16));
+    let helper_fn = CompiledFunction::new("Widget::callback", 0, 0, 1);
+    let main_fn = CompiledFunction::new("Main::main", 0, 0, 1);
+    program.functions.push(helper_fn);
+    program.functions.push(main_fn);
+
+    let options = RuntimeOptions::new().with_binary(program);
+    let context = RuntimeContext::new(options).expect("RuntimeContext should succeed");
+    let mut vm = VirtualMachine::new(context);
+
+    // Allocate an Object (vtable 0), a Closure (func 0), and a String, and leave them live.
+    let obj_addr = vm
+        .heap
+        .allocate(16, BlockTag::Object)
+        .expect("object alloc should succeed");
+    vm.heap.write_u32(obj_addr, 0).unwrap();
+
+    let closure_addr = vm
+        .heap
+        .allocate(16, BlockTag::Closure)
+        .expect("closure alloc should succeed");
+    vm.heap.write_u32(closure_addr, 0).unwrap();
+
+    let str_bytes = b"leaked_hello";
+    let str_addr = vm
+        .heap
+        .allocate(str_bytes.len(), BlockTag::String)
+        .expect("string alloc should succeed");
+    vm.heap.write_bytes(str_addr, str_bytes).unwrap();
+
+    let err = vm
+        .verify_clean_memory()
+        .expect_err("live allocations should trigger MemoryLeak");
+    match err {
+        RuntimeError::MemoryLeak {
+            unallocated_count,
+            report,
+        } => {
+            assert_eq!(unallocated_count, 3);
+            assert!(report.contains("Summary by type:"), "{report}");
+            assert!(report.contains("Widget"), "{report}");
+            assert!(report.contains("Closure(Widget::callback)"), "{report}");
+            assert!(report.contains("String(\"leaked_hello\")"), "{report}");
+        }
+        other => panic!("expected MemoryLeak, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_telemetry_jit_report_and_extended_metrics() {
+    let mut program = BinaryProgram::new();
+    let mut main_fn = CompiledFunction::new("Main::main", 0, 0, 2);
+    main_fn.instructions = vec![
+        Instruction::format_b(OpCode::LoadI32, 0, 0, 7),
+        Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+    ];
+    program.functions.push(main_fn);
+    program.entry_point_id = Some(0);
+
+    let options = RuntimeOptions::new()
+        .with_binary(program)
+        .with_jit_mode(JitMode::Eager);
+    let context = RuntimeContext::new(options).expect("RuntimeContext should succeed");
+    let mut vm = VirtualMachine::new(context);
+    assert_eq!(vm.run().expect("VM run should succeed"), Value::I32(7));
+
+    let telemetry = vm.telemetry();
+    assert_eq!(vm.get_metric_by_id(60), telemetry.stw_pauses);
+    assert_eq!(vm.get_metric_by_id(61), telemetry.jit_slow_calls);
+    assert_eq!(vm.get_metric_by_id(62), telemetry.jit_slow_allocs);
+    assert_eq!(vm.get_metric_by_id(63), telemetry.threads_spawned);
+    assert_eq!(vm.get_metric_by_id(64), telemetry.peak_active_threads as u64);
+
+    let report = vm.format_jit_report(10);
+    assert!(report.contains("Solix JIT & Hotspot Report"), "{report}");
+    assert!(report.contains("Main::main"), "{report}");
+}

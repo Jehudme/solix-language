@@ -708,6 +708,10 @@ pub struct RunPackageArgs {
     #[arg(long)]
     pub jit_strict: bool,
 
+    /// Print a post-run JIT compilation and top-hotspot function report
+    #[arg(long, alias = "hotspot-report")]
+    pub jit_report: bool,
+
     /// Print execution telemetry and memory statistics
     #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "text", value_parser = ["text", "json"])]
     pub metrics: Option<String>,
@@ -830,6 +834,10 @@ pub struct RunSourceArgs {
     #[arg(long)]
     pub jit_strict: bool,
 
+    /// Print a post-run JIT compilation and top-hotspot function report
+    #[arg(long, alias = "hotspot-report")]
+    pub jit_report: bool,
+
     /// Print execution telemetry
     #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "text", value_parser = ["text", "json"])]
     pub metrics: Option<String>,
@@ -948,6 +956,10 @@ pub struct RunArgs {
     /// Fail immediately if any non-native Solix function fails JIT compilation (testing/diagnostics)
     #[arg(long)]
     pub jit_strict: bool,
+
+    /// Print a post-run JIT compilation and top-hotspot function report
+    #[arg(long, alias = "hotspot-report")]
+    pub jit_report: bool,
 
     /// Print execution telemetry and memory statistics
     #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "text", value_parser = ["text", "json"])]

@@ -46,11 +46,12 @@ Positional arguments:
 | `--cycle-collector` | `<on\|off\|true\|false\|1\|0>` | `on` | `all` | Enable or disable the Bacon & Rajan (2001) ARC cycle collector. |
 | `--cycle-threshold` | `<COUNT>` | `1024` | `all` | Candidate buffer size threshold triggering cycle collection (`0` is rejected with `[E0341]`). |
 | `--cycle-budget-us` | `<MICROSEC>` | `None` | `all` | Per-pass execution budget in microseconds before deferring remaining cycle roots. |
-| `-v`, `--verbose` (`--gc-stats`) | flag | `false` | `all` | Print post-run exit code, `last_return_value`, and `verify_clean_memory()` leak report. |
+| `-v`, `--verbose` (`--gc-stats`) | flag | `false` | `all` | Print post-run exit code, `last_return_value`, and type-aware `verify_clean_memory()` leak report. |
 | `--safe` | flag | `false` | `all` | Enable bounds-checked safe execution mode with defensive invariant validation. |
 | `--jit` | `<off\|tiered\|eager>` | Per-function metadata | `all` | Global Cranelift JIT mode override across all loaded functions. |
 | `--jit-strict` | flag | `false` | `all` | Trap immediately if any non-native Solix function fails JIT compilation (also via `SOLIX_JIT_STRICT=1`). |
-| `--metrics` | `[text\|json]` | `None` (`text` if flag has no value) | `all` | Emit execution telemetry, timing, memory, and JIT statistics. |
+| `--jit-report` (`--hotspot-report`) | flag | `false` | `all` | Print post-run JIT compilation status, unsupported reasons, and top hotspot functions to `stderr`. |
+| `--metrics` | `[text\|json]` | `None` (`text` if flag has no value) | `all` | Emit execution telemetry, timing, memory, cycle-collector, thread, and JIT statistics. |
 | `--no-verify` (`--ignore-checksum`) | flag | `false` | `all` | Bypass SHA-256 checksum verification for dependencies and native libraries (warns on `stderr`). |
 | `--thread-stop-timeout-ms` | `<MILLIS>` | `5000` | `all` | Wall-clock grace period in milliseconds before Stage 1 thread cancellation escalates to Stage 2 `ThreadAbortError` (`0` disables wall-clock escalation). |
 | `--thread-stop-budget` | `<TICKS>` | `10000` | `all` | Safepoint opcode budget before Stage 1 thread cancellation escalates to Stage 2 `ThreadAbortError` (`0` disables budget escalation). |

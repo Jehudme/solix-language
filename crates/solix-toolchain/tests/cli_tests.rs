@@ -1276,6 +1276,10 @@ fn test_execution_telemetry_serde_includes_jit_unsupported_functions() {
         jit_compiled_functions: 3,
         jit_compile_time_ns: 50_000,
         jit_unsupported_functions: 1,
+        jit_slow_calls: 4,
+        jit_slow_allocs: 2,
+        threads_spawned: 1,
+        peak_active_threads: 2,
     };
     let json = serde_json::to_string(&exec).expect("serialize ExecutionTelemetry");
     assert!(json.contains("\"jit_unsupported_functions\":1"));

@@ -36,6 +36,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         safe: false,
         jit: None,
         jit_strict: false,
+        jit_report: false,
         metrics: None,
         metrics_json: false,
         args: Vec::new(),

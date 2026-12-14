@@ -38,6 +38,45 @@ pub struct VmTelemetry {
     pub jit_compile_time_ns: u64,
     /// Total count of functions that transitioned to `Unsupported` in Cranelift JIT.
     pub jit_unsupported_functions: u64,
+    /// Total count of slow-path VM calls dispatched from JIT-compiled code.
+    #[serde(default)]
+    pub jit_slow_calls: u64,
+    /// Total count of slow-path heap allocations dispatched from JIT-compiled code.
+    #[serde(default)]
+    pub jit_slow_allocs: u64,
+    /// Total cycle collector sweeps executed.
+    #[serde(default)]
+    pub cycle_collector_runs: u64,
+    /// Total suspected cyclic root candidates queued.
+    #[serde(default)]
+    pub cycle_collector_candidates: u64,
+    /// Total cyclic heap blocks collected and freed.
+    #[serde(default)]
+    pub cycles_collected: u64,
+    /// Cumulative microseconds spent in cycle collection.
+    #[serde(default)]
+    pub cycle_collector_time_us: u64,
+    /// Total Stop-The-World pauses completed by the cycle collector.
+    #[serde(default)]
+    pub stw_pauses: u64,
+    /// Total worker threads spawned by the VM (excluding main thread).
+    #[serde(default)]
+    pub threads_spawned: u64,
+    /// Peak concurrent active threads observed.
+    #[serde(default)]
+    pub peak_active_threads: usize,
+    /// Live `String` blocks on the heap at snapshot time.
+    #[serde(default)]
+    pub live_strings: usize,
+    /// Live array blocks (`ArrayRef` / `ArrayPrimitive`) on the heap at snapshot time.
+    #[serde(default)]
+    pub live_arrays: usize,
+    /// Live object blocks (`Object` / `ObjectPod`) on the heap at snapshot time.
+    #[serde(default)]
+    pub live_objects: usize,
+    /// Live `Closure` blocks on the heap at snapshot time.
+    #[serde(default)]
+    pub live_closures: usize,
 }
 
 /// Compact 32-byte cached instruction slice and frame metadata header (`shl $5` indexing).
@@ -145,6 +184,10 @@ pub struct VirtualMachine {
     pub arc_cycle_collector_time_micros: u64,
     /// Count of elided ARC operations from optimizer.
     pub arc_elided_ops_count: u64,
+    /// Slow-path VM calls dispatched from JIT code.
+    pub jit_slow_calls: u64,
+    /// Slow-path heap allocations dispatched from JIT code.
+    pub jit_slow_allocs: u64,
     /// Monomorphic call site inline caches mapping (function_id, pc) to expected vtable and target.
     pub monomorphic_call_caches: Vec<Vec<Option<MonomorphicCallSite>>>,
     /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
@@ -374,6 +417,8 @@ impl VirtualMachine {
             arc_cycles_collected: 0,
             arc_cycle_collector_time_micros: 0,
             arc_elided_ops_count: 0,
+            jit_slow_calls: 0,
+            jit_slow_allocs: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode,
             jit_strict,
@@ -449,6 +494,8 @@ impl VirtualMachine {
             arc_cycles_collected: 0,
             arc_cycle_collector_time_micros: 0,
             arc_elided_ops_count: 0,
+            jit_slow_calls: 0,
+            jit_slow_allocs: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode: self.jit_mode,
             jit_strict: self.jit_strict,
@@ -928,6 +975,12 @@ impl VirtualMachine {
             agg.native_calls_count += self.native_calls_count;
             agg.quickened_instructions_count += self.quickened_instructions_count;
             agg.peak_call_stack_depth = agg.peak_call_stack_depth.max(self.peak_call_stack_depth);
+            agg.jit_slow_calls += self.jit_slow_calls;
+            agg.jit_slow_allocs += self.jit_slow_allocs;
+            agg.cycle_collector_runs += self.arc_cycle_collector_runs;
+            agg.cycle_collector_candidates += self.arc_cycle_collector_candidates;
+            agg.cycles_collected += self.arc_cycles_collected;
+            agg.cycle_collector_time_us += self.arc_cycle_collector_time_micros;
         }
         let retained = std::mem::take(
             &mut *self
@@ -2115,7 +2168,59 @@ impl VirtualMachine {
         for addr in shared_interned {
             let _ = self.heap.force_deallocate(addr);
         }
-        self.heap.verify_clean_memory()
+        let context = &self.context;
+        self.heap
+            .verify_clean_memory_detailed(|heap, payload_addr, tag, payload_size| match tag {
+                BlockTag::Object | BlockTag::ObjectPod => {
+                    let vtable_id = heap.read_u32(payload_addr).ok()?;
+                    Some(
+                        context
+                            .get_class_by_vtable_id(vtable_id)
+                            .map(|c| c.symbol.clone())
+                            .unwrap_or_else(|| format!("Object(vtable #{vtable_id})")),
+                    )
+                }
+                BlockTag::Closure => {
+                    let func_id = heap.read_u32(payload_addr).ok()?;
+                    Some(
+                        context
+                            .get_function(func_id)
+                            .map(|f| format!("Closure({})", f.symbol))
+                            .unwrap_or_else(|| format!("Closure(func #{func_id})")),
+                    )
+                }
+                BlockTag::String => {
+                    let preview_len = (payload_size as usize).min(32);
+                    if let Ok(bytes) = heap.read_bytes(payload_addr, preview_len) {
+                        let lossy = String::from_utf8_lossy(bytes);
+                        let escaped: String = lossy
+                            .chars()
+                            .map(|ch| match ch {
+                                '\n' => ' ',
+                                '\r' => ' ',
+                                '"' => '\'',
+                                c => c,
+                            })
+                            .collect();
+                        let suffix = if payload_size as usize > preview_len {
+                            "..."
+                        } else {
+                            ""
+                        };
+                        Some(format!("String(\"{escaped}{suffix}\")"))
+                    } else {
+                        Some("String".to_string())
+                    }
+                }
+                BlockTag::ArrayRef | BlockTag::ArrayPrimitive => {
+                    let len = heap.read_u32(payload_addr).ok();
+                    Some(match len {
+                        Some(l) => format!("{tag:?}[len={l}]"),
+                        None => format!("{tag:?}"),
+                    })
+                }
+                _ => None,
+            })
     }
 
     /// Returns the number of live guest-allocated heap objects, excluding immortal
@@ -2160,6 +2265,9 @@ impl VirtualMachine {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+        let (live_strings, live_arrays, live_objects, live_closures) =
+            self.heap.count_blocks_by_tag();
+
         VmTelemetry {
             pure_execution_time_ns: self.pure_execution_time_ns,
             instructions_dispatched: self.instructions_dispatched + agg.instructions_dispatched,
@@ -2170,7 +2278,88 @@ impl VirtualMachine {
             jit_compiled_functions,
             jit_compile_time_ns,
             jit_unsupported_functions,
+            jit_slow_calls: self.jit_slow_calls + agg.jit_slow_calls,
+            jit_slow_allocs: self.jit_slow_allocs + agg.jit_slow_allocs,
+            cycle_collector_runs: self.arc_cycle_collector_runs + agg.cycle_collector_runs,
+            cycle_collector_candidates: self.arc_cycle_collector_candidates
+                + agg.cycle_collector_candidates,
+            cycles_collected: self.arc_cycles_collected + agg.cycles_collected,
+            cycle_collector_time_us: self.arc_cycle_collector_time_micros
+                + agg.cycle_collector_time_us,
+            stw_pauses: self.thread_manager.stw_pauses(),
+            threads_spawned: self.thread_manager.threads_spawned(),
+            peak_active_threads: self.thread_manager.peak_active_threads(),
+            live_strings,
+            live_arrays,
+            live_objects,
+            live_closures,
         }
+    }
+
+    /// Formats a human-readable JIT compilation and hotspot report for `--jit-report`.
+    #[must_use]
+    pub fn format_jit_report(&self, top_n: usize) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let telemetry = self.telemetry();
+        let _ = writeln!(out, "=== Solix JIT & Hotspot Report ===");
+        let _ = writeln!(
+            out,
+            "Compiled: {} | Unsupported: {} | Compile Time: {:.3} ms | Slow Calls: {} | Slow Allocs: {}",
+            telemetry.jit_compiled_functions,
+            telemetry.jit_unsupported_functions,
+            telemetry.jit_compile_time_ns as f64 / 1_000_000.0,
+            telemetry.jit_slow_calls,
+            telemetry.jit_slow_allocs,
+        );
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(target_family = "wasm")
+        ))]
+        {
+            let guard = self
+                .jit_engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(jit) = guard.as_ref() {
+                let mut entries = jit.report_entries(&self.context);
+                let unsupported: Vec<_> = entries
+                    .iter()
+                    .filter(|(_, _, state, _, _, _)| *state == "Unsupported")
+                    .cloned()
+                    .collect();
+                if !unsupported.is_empty() {
+                    let _ = writeln!(out, "\nUnsupported Functions ({}):", unsupported.len());
+                    for (fid, name, _, _, insts, reason) in unsupported.iter().take(top_n) {
+                        let reason_str = reason.as_deref().unwrap_or("unspecified");
+                        let _ = writeln!(
+                            out,
+                            "  - #{fid} {name} ({insts} insts): {reason_str}"
+                        );
+                    }
+                }
+                entries.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| b.4.cmp(&a.4)));
+                let _ = writeln!(out, "\nTop Functions (by call count / size):");
+                for (fid, name, state, calls, insts, _) in entries.iter().take(top_n) {
+                    let _ = writeln!(
+                        out,
+                        "  - #{fid:<4} [{state:<11}] calls={calls:<6} insts={insts:<5} {name}"
+                    );
+                }
+            } else {
+                let _ = writeln!(out, "JIT engine was not initialized (JitMode::Off).");
+            }
+        }
+        #[cfg(not(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(target_family = "wasm")
+        )))]
+        {
+            let _ = writeln!(out, "JIT feature is disabled in this build.");
+        }
+        out
     }
 
     /// Evaluates and returns a runtime metric value by its 0-indexed identifier (0..=55).
@@ -2388,6 +2577,11 @@ impl VirtualMachine {
             57 => self.telemetry().jit_compiled_functions as u64,
             58 => self.telemetry().jit_compile_time_ns / 1_000,
             59 => self.telemetry().jit_unsupported_functions as u64,
+            60 => self.thread_manager.stw_pauses(),
+            61 => self.telemetry().jit_slow_calls,
+            62 => self.telemetry().jit_slow_allocs,
+            63 => self.thread_manager.threads_spawned(),
+            64 => self.thread_manager.peak_active_threads() as u64,
             _ => 0,
         }
     }

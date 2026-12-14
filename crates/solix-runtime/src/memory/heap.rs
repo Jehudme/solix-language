@@ -1261,6 +1261,19 @@ impl VirtualHeap {
     /// Returns `RuntimeError::MemoryLeak` detailing leaked addresses and block tags
     /// if any allocations remain active or if the heap is fragmented.
     pub fn verify_clean_memory(&mut self) -> Result<(), RuntimeError> {
+        self.verify_clean_memory_detailed(|_, _, _, _| None)
+    }
+
+    /// Verifies that all allocated heap blocks have been cleanly freed and coalesced,
+    /// using `describe` to resolve human-readable type/symbol labels for any leaked blocks.
+    ///
+    /// # Errors
+    /// Returns `RuntimeError::MemoryLeak` with a grouped summary and per-block details
+    /// if any allocations remain active or if the heap is fragmented.
+    pub fn verify_clean_memory_detailed<F>(&mut self, mut describe: F) -> Result<(), RuntimeError>
+    where
+        F: FnMut(&Self, u32, BlockTag, u32) -> Option<String>,
+    {
         self.flush_thread_local_state();
         let mut meta = self.lock_meta();
         let unallocated_count = meta.active_live_objects.max(0) as usize;
@@ -1271,6 +1284,10 @@ impl VirtualHeap {
                 report,
                 "Found {unallocated_count} live uncollected heap allocations:"
             );
+
+            let mut leaked_entries: Vec<(u32, BlockTag, u32, usize, String)> = Vec::new();
+            let mut summary_by_type: std::collections::BTreeMap<String, (usize, usize)> =
+                std::collections::BTreeMap::new();
 
             let mut current_offset = 0;
             while current_offset < meta.global_bump_cursor {
@@ -1295,16 +1312,55 @@ impl VirtualHeap {
                         break;
                     }
                     if header.ref_count > 0 {
-                        let _ = writeln!(
-                            report,
-                            "  - Address 0x{payload_addr:08X}: Tag={:?}, PayloadSize={}B, TotalBlockSize={}B",
-                            header.tag, header.size, total_block_size
-                        );
+                        let label = describe(self, payload_addr, header.tag, header.size)
+                            .unwrap_or_else(|| format!("{:?}", header.tag));
+                        let entry = summary_by_type.entry(label.clone()).or_insert((0, 0));
+                        entry.0 += 1;
+                        entry.1 += total_block_size;
+                        leaked_entries.push((
+                            payload_addr,
+                            header.tag,
+                            header.size,
+                            total_block_size,
+                            label,
+                        ));
                     }
                     current_offset += total_block_size;
                 } else {
                     break;
                 }
+            }
+
+            if !summary_by_type.is_empty() {
+                let mut grouped: Vec<(String, usize, usize)> = summary_by_type
+                    .into_iter()
+                    .map(|(label, (count, bytes))| (label, count, bytes))
+                    .collect();
+                grouped.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+                let _ = writeln!(report, "Summary by type:");
+                for (label, count, bytes) in grouped.iter().take(15) {
+                    let _ = writeln!(report, "  - {label}: {count} block(s), {bytes}B total");
+                }
+                if grouped.len() > 15 {
+                    let _ = writeln!(report, "  ... and {} more type(s)", grouped.len() - 15);
+                }
+            }
+
+            const MAX_INDIVIDUAL_LEAKS: usize = 50;
+            for (payload_addr, tag, payload_size, total_block_size, label) in
+                leaked_entries.iter().take(MAX_INDIVIDUAL_LEAKS)
+            {
+                let _ = writeln!(
+                    report,
+                    "  - Address 0x{payload_addr:08X}: {label} (Tag={tag:?}, PayloadSize={payload_size}B, TotalBlockSize={total_block_size}B)"
+                );
+            }
+            if leaked_entries.len() > MAX_INDIVIDUAL_LEAKS {
+                let _ = writeln!(
+                    report,
+                    "  ... and {} more live block(s)",
+                    leaked_entries.len() - MAX_INDIVIDUAL_LEAKS
+                );
             }
 
             return Err(RuntimeError::MemoryLeak {

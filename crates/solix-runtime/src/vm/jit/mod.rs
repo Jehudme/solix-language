@@ -535,6 +535,38 @@ impl JitEngine {
             self.unsupported_count,
         )
     }
+
+    /// Returns per-function JIT status entries: `(func_id, name, state, call_count, inst_count, unsupported_reason)`.
+    #[must_use]
+    pub(crate) fn report_entries(
+        &self,
+        context: &crate::context::RuntimeContext,
+    ) -> Vec<(usize, String, &'static str, u32, usize, Option<String>)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                let func = context.all_functions.get(idx)?;
+                let state = match slot.state {
+                    JitCompileState::Compiled => "Compiled",
+                    JitCompileState::Unsupported => "Unsupported",
+                    JitCompileState::Pending => "Interpreted",
+                };
+                if slot.state == JitCompileState::Pending && slot.call_count == 0 {
+                    return None;
+                }
+                let reason = self.unsupported_reasons.get(&idx).cloned();
+                Some((
+                    idx,
+                    func.symbol.clone(),
+                    state,
+                    slot.call_count,
+                    func.instructions.len(),
+                    reason,
+                ))
+            })
+            .collect()
+    }
 }
 
 fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, ()> {
@@ -1285,6 +1317,7 @@ unsafe extern "C" fn rt_alloc_object(
     // SAFETY: `ctx.vm_ptr` points to the active `VirtualMachine` for the duration of JIT execution.
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
+    vm.jit_slow_allocs += 1;
     let tag = if is_pod != 0 {
         BlockTag::ObjectPod
     } else {
@@ -1312,6 +1345,7 @@ unsafe extern "C" fn rt_alloc_array(
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
+    vm.jit_slow_allocs += 1;
     if array_len < 0 {
         ctx.set_trap(VmTrap::index_out_of_bounds(i64::from(array_len), 0));
         return 0;
@@ -1543,6 +1577,7 @@ unsafe fn dispatch_func_from_jit_slow(
     out_ptr: *mut u64,
     ret_type_code: u32,
 ) -> u8 {
+    vm.jit_slow_calls += 1;
     if vm.effective_jit_mode(func_id) != JitMode::Off
         && count <= MAX_JIT_CALL_ARGS
         && let Some(jit_res) = try_invoke_jit(vm, func_id, u16::MAX, arg_start, count)
