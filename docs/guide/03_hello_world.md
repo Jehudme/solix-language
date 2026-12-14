@@ -16,6 +16,18 @@ cd hello_solix
 
 This creates `manifest.yaml` (your package name, version, dependencies, and build targets) alongside a starter `src/main.slx` file. See the [New Command Spec](../spec/toolchain/commands/new.md) for scaffolding options.
 
+To add official packages such as the [Solix Standard Library](https://github.com/Jehudme/solix-standart) or [Solix Raylib](https://github.com/Jehudme/solix-raylib), declare `github:` dependencies in `manifest.yaml`:
+
+```yaml
+dependencies:
+  solix:
+    github: Jehudme/solix-standart
+    tag: v4.0.0
+  raylib:
+    github: Jehudme/solix-raylib
+    tag: v6.3.0
+```
+
 ## Step 2: Edit `src/main.slx`
 
 Open `src/main.slx` and replace its contents with the following program:

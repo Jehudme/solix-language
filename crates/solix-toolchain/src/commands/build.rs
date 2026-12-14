@@ -48,6 +48,7 @@ struct ResolvedNativeEntry {
     target_triples: Vec<String>,
     flags: Vec<String>,
     has_solix_native_feature: bool,
+    use_docker: bool,
     docker_image: Option<String>,
 }
 
@@ -668,6 +669,7 @@ fn discover_native_entries(
             target_triples,
             flags: native_cfg.flags,
             has_solix_native_feature,
+            use_docker: native_cfg.docker.unwrap_or(true),
             docker_image: native_cfg.docker_image,
         });
     }
@@ -1661,29 +1663,137 @@ fn compile_cmake_native(
     let is_release = entry.native_profile.eq_ignore_ascii_case("release");
     let cmake_build_type = if is_release { "Release" } else { "Debug" };
     let ffi_c_source_dir = resolve_ffi_c_source_dir(project_root);
-    let docker_executable = find_executable("docker").ok_or_else(|| {
-        anyhow::anyhow!(
-            "[verify] Required build tool 'docker' was not found on PATH. Containerized native compilation mandates Docker."
-        )
-    })?;
+    let host_triple = host_target_triple();
+
+    let needs_docker = entry
+        .target_triples
+        .iter()
+        .any(|triple| entry.use_docker || triple != host_triple);
+    let docker_executable = if needs_docker {
+        Some(find_executable("docker").ok_or_else(|| {
+            anyhow::anyhow!(
+                "[verify] Required build tool 'docker' was not found on PATH. Containerized native compilation mandates Docker."
+            )
+        })?)
+    } else {
+        None
+    };
 
     for triple in &entry.target_triples {
-        if apple_darwin_uses_canonical_image(entry, None, triple) {
-            ensure_apple_darwin_docker_image(&docker_executable)?;
-        }
-
+        let use_host_cmake = !entry.use_docker && triple == host_triple;
         let cmake_build_dir = resolve_cmake_target_cache_dir(
             cache_dir,
             &entry.name,
             &entry.native_profile,
             triple,
-            true,
+            !use_host_cmake,
         );
         let stage_triple_dir = stage_bin_dir.join(triple);
         let archive_cache_dir = cache_dir.join("archives").join(&entry.name).join(triple);
         fs::create_dir_all(&cmake_build_dir)?;
         fs::create_dir_all(&stage_triple_dir)?;
         fs::create_dir_all(&archive_cache_dir)?;
+
+        if use_host_cmake {
+            println!(
+                "  [cmake] Building '{}' ({cmake_build_type}, target: {triple} on host)...",
+                entry.name
+            );
+            let cmake_executable = find_executable("cmake").ok_or_else(|| {
+                anyhow::anyhow!(
+                    "[verify] Required build tool 'cmake' was not found on PATH for host CMake native compilation."
+                )
+            })?;
+            let stage_triple_cmake = cmake_path_string(&stage_triple_dir);
+            let archive_cache_cmake = cmake_path_string(&archive_cache_dir);
+            let mut configure_command = crate::process::create_process_command(&cmake_executable);
+            configure_command.args(["-S"]);
+            configure_command.arg(cmake_path_string(&entry.directory));
+            configure_command.args(["-B"]);
+            configure_command.arg(cmake_path_string(&cmake_build_dir));
+            configure_command.arg(format!("-DCMAKE_BUILD_TYPE={cmake_build_type}"));
+            configure_command.arg("-DSOLIX_NATIVE_BUILD=ON");
+            configure_command.arg("-DBUILD_SHARED_LIBS=ON");
+            configure_command.arg("-DCMAKE_POSITION_INDEPENDENT_CODE=ON");
+            configure_command.arg("-DBUILD_TESTING=OFF");
+            configure_command.arg(format!(
+                "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY={stage_triple_cmake}"
+            ));
+            configure_command.arg(format!(
+                "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_RELEASE={stage_triple_cmake}"
+            ));
+            configure_command.arg(format!(
+                "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_DEBUG={stage_triple_cmake}"
+            ));
+            configure_command.arg(format!(
+                "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY={stage_triple_cmake}"
+            ));
+            configure_command.arg(format!(
+                "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE={stage_triple_cmake}"
+            ));
+            configure_command.arg(format!(
+                "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG={stage_triple_cmake}"
+            ));
+            configure_command.arg(format!(
+                "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY={archive_cache_cmake}"
+            ));
+            for flag in &entry.flags {
+                configure_command.arg(flag);
+            }
+            if let Some(ref local_ffi_dir) = ffi_c_source_dir {
+                configure_command.env("SOLIX_FFI_SOURCE_DIR", local_ffi_dir);
+            }
+            let configure_status = configure_command.status().with_context(|| {
+                format!("failed to configure host CMake project '{}'", entry.name)
+            })?;
+            if !configure_status.success() {
+                bail!(
+                    "Host CMake configure failed for '{}' (target: '{triple}')",
+                    entry.name
+                );
+            }
+
+            let mut build_command = crate::process::create_process_command(&cmake_executable);
+            build_command.args([
+                "--build",
+                &cmake_path_string(&cmake_build_dir),
+                "--config",
+                cmake_build_type,
+                "--parallel",
+            ]);
+            if let Some(ref local_ffi_dir) = ffi_c_source_dir {
+                build_command.env("SOLIX_FFI_SOURCE_DIR", local_ffi_dir);
+            }
+            let build_status = build_command
+                .status()
+                .with_context(|| format!("failed to build host CMake project '{}'", entry.name))?;
+            if !build_status.success() {
+                bail!(
+                    "Host CMake build failed for '{}' (target: '{triple}')",
+                    entry.name
+                );
+            }
+
+            copy_shared_libs_recursive(&cmake_build_dir, &stage_triple_dir)?;
+            let staged_count = count_shared_libs_in_dir(&stage_triple_dir);
+            if staged_count == 0 {
+                bail!(
+                    "Host CMake build succeeded for '{}' ({triple}) but emitted no shared library (.so/.dll/.dylib)",
+                    entry.name
+                );
+            }
+            continue;
+        }
+
+        let docker_executable = docker_executable.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Docker executable missing for containerized CMake build")
+        })?;
+        if apple_darwin_uses_canonical_image(entry, None, triple) {
+            ensure_apple_darwin_docker_image(docker_executable)?;
+        }
+
+        let stage_triple_dir = stage_bin_dir.join(triple);
+        let archive_cache_dir = cache_dir.join("archives").join(&entry.name).join(triple);
 
         println!(
             "  [cmake] Building '{}' ({cmake_build_type}, target: {triple} via Docker container)...",
@@ -1721,7 +1831,7 @@ fn compile_cmake_native(
         let stage_triple_cmake = cmake_path_string(&stage_triple_in_container);
         let archive_cache_cmake = cmake_path_string(&archive_cache_in_container);
         let mut configure_command = build_cmake_docker_command(
-            &docker_executable,
+            docker_executable,
             project_root,
             entry,
             ffi_c_source_dir.as_deref(),
@@ -1791,7 +1901,7 @@ fn compile_cmake_native(
         }
 
         let mut build_command = build_cmake_docker_command(
-            &docker_executable,
+            docker_executable,
             project_root,
             entry,
             ffi_c_source_dir.as_deref(),
