@@ -253,7 +253,7 @@ fn test_dynamic_string_concatenation_does_not_leak_interned_strings() {
 #[test]
 fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
     let mut program = BinaryProgram::new();
-    let str_idx = program
+    let _str_idx = program
         .constant_pool
         .add_string("polymorphic")
         .expect("Constant pool add string should succeed");

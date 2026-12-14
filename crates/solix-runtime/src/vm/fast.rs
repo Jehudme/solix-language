@@ -2549,7 +2549,7 @@ impl VirtualMachine {
         if elem_offset + 16 > self.heap.buffer.len() {
             return Err(VmTrap::null_reference());
         }
-        let old_tag = u64::from_le_bytes(
+        let _old_tag = u64::from_le_bytes(
             self.heap.buffer[elem_offset..elem_offset + 8]
                 .try_into()
                 .unwrap_or([0; 8]),
@@ -6667,54 +6667,37 @@ impl VirtualMachine {
                                     let bits = read_f64_fast(val_ref)?.to_bits();
                                     write_heap_u64_fast(&mut self.heap.buffer, field_addr, bits);
                                 }
-                                12 => {
-                                    if !self.heap.is_multithreaded() && {
-                                        let old_raw =
-                                            read_heap_u64_or_zero(&self.heap.buffer, field_addr);
-                                        old_raw == 0 || old_raw == Value::TAG_NULL
-                                    } {
-                                        let new_val = *val_ref;
-                                        if is_move {
-                                            unsafe {
-                                                *reg_base.add(val_idx) = Value::Null;
-                                            }
-                                            write_heap_u64_fast(
-                                                &mut self.heap.buffer,
-                                                field_addr,
-                                                new_val.to_raw_u64(),
-                                            );
-                                        } else {
-                                            if let Value::Ref(child_addr) = new_val
-                                                && child_addr > 0
-                                            {
-                                                inc_ref_inline(
-                                                    &mut self.heap,
-                                                    child_addr,
-                                                    self.cycle_collector_enabled,
-                                                )?;
-                                            }
-                                            write_heap_u64_fast(
-                                                &mut self.heap.buffer,
-                                                field_addr,
-                                                new_val.to_raw_u64(),
-                                            );
+                                12 if !self.heap.is_multithreaded() && {
+                                    let old_raw =
+                                        read_heap_u64_or_zero(&self.heap.buffer, field_addr);
+                                    old_raw == 0 || old_raw == Value::TAG_NULL
+                                } =>
+                                {
+                                    let new_val = *val_ref;
+                                    if is_move {
+                                        unsafe {
+                                            *reg_base.add(val_idx) = Value::Null;
                                         }
+                                        write_heap_u64_fast(
+                                            &mut self.heap.buffer,
+                                            field_addr,
+                                            new_val.to_raw_u64(),
+                                        );
                                     } else {
-                                        let new_val = *val_ref;
-                                        if is_move {
-                                            unsafe {
-                                                *reg_base.add(val_idx) = Value::Null;
-                                            }
+                                        if let Value::Ref(child_addr) = new_val
+                                            && child_addr > 0
+                                        {
+                                            inc_ref_inline(
+                                                &mut self.heap,
+                                                child_addr,
+                                                self.cycle_collector_enabled,
+                                            )?;
                                         }
-                                        if self.execute_set_field_slow(
-                                            obj_addr,
-                                            offset,
-                                            raw_flags,
-                                            new_val,
-                                            Some(pc),
-                                        )? {
-                                            reload_frame!();
-                                        }
+                                        write_heap_u64_fast(
+                                            &mut self.heap.buffer,
+                                            field_addr,
+                                            new_val.to_raw_u64(),
+                                        );
                                     }
                                 }
                                 _ => {

@@ -209,10 +209,9 @@ impl RegisterAllocator {
             .iter_mut()
             .rev()
             .find(|scope| scope.allocated.contains(&reg))
+            && owner_scope.ref_allocated.insert(reg)
         {
-            if owner_scope.ref_allocated.insert(reg) {
-                self.local_ref_alloc_history.push(reg);
-            }
+            self.local_ref_alloc_history.push(reg);
         }
     }
 

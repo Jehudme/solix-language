@@ -142,8 +142,10 @@ pub(crate) struct JitCallCacheEntry {
     pub param_types: [Option<RegType>; MAX_JIT_CALL_ARGS],
     pub return_type: Option<RegType>,
     pub returns_bool: bool,
+    #[allow(dead_code)]
     pub has_loop: bool,
     pub metadata_initialized: bool,
+    #[allow(dead_code)]
     pub call_count: u8,
 }
 
@@ -208,6 +210,7 @@ pub(crate) struct JitFunctionSlot {
     pub clif_id: Option<FuncId>,
     pub sig: Option<JitFuncSig>,
     pub call_count: u32,
+    #[allow(dead_code)]
     pub has_loop: bool,
     pub state: JitCompileState,
 }
@@ -551,6 +554,7 @@ impl JitEngine {
     }
 
     /// Returns per-function JIT status entries: `(func_id, name, state, call_count, inst_count, unsupported_reason)`.
+    #[allow(clippy::type_complexity)]
     #[must_use]
     pub(crate) fn report_entries(
         &self,
@@ -1641,6 +1645,7 @@ unsafe fn finish_jit_slow_return(
     0
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 unsafe fn invoke_native_callback_from_jit(
     ctx: &mut JitContext,
@@ -1666,9 +1671,9 @@ unsafe fn invoke_native_callback_from_jit(
     let bool_args_mask = ret_type_code >> 4;
     let invoke_res = if count <= 16 {
         let mut stack_args = [Value::Null; 16];
-        for arg_idx in 0..count {
+        for (arg_idx, slot) in stack_args.iter_mut().enumerate().take(count) {
             let raw_word = unsafe { *args_ptr.add(arg_idx) };
-            stack_args[arg_idx] = decode_jit_arg(raw_word, arg_idx, arg_types_mask, bool_args_mask);
+            *slot = decode_jit_arg(raw_word, arg_idx, arg_types_mask, bool_args_mask);
         }
         native_callback.invoke(vm, &stack_args[..count])
     } else {
@@ -3121,8 +3126,7 @@ mod tests {
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0)
             .expect("function without loops or exceptions must still compile");
         let trap_err = res
-            .err()
-            .expect("expected ThreadAborted trap")
+            .expect_err("expected ThreadAborted trap")
             .into_runtime_error();
         assert!(
             matches!(
@@ -3294,8 +3298,7 @@ mod tests {
         stopper.join().expect("stopper join");
 
         let trap_err = res
-            .err()
-            .expect("self-TailCallDirect loop must observe abort")
+            .expect_err("self-TailCallDirect loop must observe abort")
             .into_runtime_error();
         assert!(
             matches!(
@@ -3368,8 +3371,7 @@ mod tests {
         stopper2.join().expect("stopper2 join");
 
         let trap_err2 = res2
-            .err()
-            .expect("GetArrayJumpIfTrue loop must observe abort")
+            .expect_err("GetArrayJumpIfTrue loop must observe abort")
             .into_runtime_error();
         assert!(
             matches!(
@@ -3455,10 +3457,7 @@ mod tests {
         let mut vm = VirtualMachine::new(ctx);
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
-        let trap_err = res
-            .err()
-            .expect("expected DivideByZero")
-            .into_runtime_error();
+        let trap_err = res.expect_err("expected DivideByZero").into_runtime_error();
         assert!(
             matches!(trap_err, crate::exceptions::RuntimeError::DivideByZero),
             "expected DivideByZero, got: {trap_err:?}"
@@ -3832,14 +3831,10 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 2).expect("must compile");
         let err = res
-            .err()
-            .expect("expected NullReferenceAccess trap")
+            .expect_err("expected NullReferenceAccess trap")
             .into_runtime_error();
         assert!(
-            matches!(
-                err,
-                crate::exceptions::RuntimeError::NullReferenceAccess { .. }
-            ),
+            matches!(err, crate::exceptions::RuntimeError::NullReferenceAccess),
             "expected NullReferenceAccess trap after FLAG_MOVE, got {err:?}"
         );
 
@@ -4139,8 +4134,7 @@ mod tests {
 
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("must compile");
         let err = res
-            .err()
-            .expect("reader overflow must trap")
+            .expect_err("reader overflow must trap")
             .into_runtime_error();
         assert!(
             matches!(err, crate::exceptions::RuntimeError::LockStateError { .. }),
@@ -5034,7 +5028,7 @@ mod tests {
         let mut wrapper_fn = CompiledFunction::new("Main::native_wrapper".to_string(), 1, 1, 2);
         wrapper_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
         wrapper_fn.instructions = vec![
-            Instruction::format_call(OpCode::CallExtern, 1, native_idx as u16, 0, 1),
+            Instruction::format_call(OpCode::CallExtern, 1, native_idx, 0, 1),
             Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
         ];
         program.functions.push(wrapper_fn);

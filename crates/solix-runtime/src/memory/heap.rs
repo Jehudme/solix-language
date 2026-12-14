@@ -719,14 +719,13 @@ impl VirtualHeap {
         let block_abs_addr = self.static_size + block_offset;
         let payload_abs_addr = (block_abs_addr + HEADER_SIZE) as u32;
 
-        if allocated_block_size != required_block_size {
-            if meta
+        if allocated_block_size != required_block_size
+            && meta
                 .unsplit_block_sizes
                 .insert(payload_abs_addr, allocated_block_size)
                 .is_none()
-            {
-                self.weak_or_unsplit_count.fetch_add(1, Ordering::Release);
-            }
+        {
+            self.weak_or_unsplit_count.fetch_add(1, Ordering::Release);
         }
         drop(meta);
 

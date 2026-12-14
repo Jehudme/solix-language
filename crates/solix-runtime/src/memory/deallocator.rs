@@ -109,7 +109,7 @@ impl FreeListManager {
         }
 
         // 2. Otherwise jump directly to the smallest non-empty larger size class up to `max_bin`.
-        if chosen.is_none() && start_bin + 1 <= max_bin {
+        if chosen.is_none() && start_bin < max_bin {
             let max_mask = if max_bin >= NUM_SIZE_BINS - 1 {
                 !0u32
             } else {

@@ -484,7 +484,7 @@ fn collect_identifiers_stmt(
                     if let Some(ie) = &var_decl.initializer {
                         collect_identifiers_expr(
                             ie,
-                            &mut for_scope,
+                            &for_scope,
                             outer_allocator,
                             sources,
                             captured,
@@ -503,7 +503,7 @@ fn collect_identifiers_stmt(
                 Some(Statement::Expression(expr_stmt)) => {
                     collect_identifiers_expr(
                         &expr_stmt.expression,
-                        &mut for_scope,
+                        &for_scope,
                         outer_allocator,
                         sources,
                         captured,
