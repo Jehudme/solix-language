@@ -35,7 +35,7 @@ pub use lsp::execute_lsp;
 pub use new::{execute_new, execute_new_native, execute_new_package};
 pub use pkg::{
     execute_install, execute_install_binaries, execute_install_package, execute_list,
-    execute_uninstall, execute_uninstall_binaries, execute_uninstall_package,
+    execute_uninstall, execute_uninstall_binaries, execute_uninstall_package, execute_update,
     install_package_artifact, resolve_bin_store_dir,
 };
 pub use run::{execute_run, execute_run_package, execute_run_source};

@@ -29,6 +29,7 @@ fn test_solix_new_default_application() {
         no_native: false,
         no_std: false,
         deps: vec![],
+        ci: false,
         force: false,
     };
 
@@ -147,6 +148,7 @@ fn test_solix_new_default_application() {
         no_native: false,
         no_std: true,
         deps: Vec::new(),
+        ci: false,
         force: false,
     })
     .expect("scaffold freestanding");
@@ -242,6 +244,7 @@ fn test_solix_new_library_no_native_and_deps() {
         no_native: true,
         no_std: false,
         deps: vec!["solix@2.0.0".to_string(), "extra_helpers:0.5.1".to_string()],
+        ci: false,
         force: false,
     };
 
@@ -318,6 +321,7 @@ fn test_solix_new_existing_directory_force_flag() {
         no_native: true,
         no_std: false,
         deps: vec![],
+        ci: false,
         force: false,
     };
 
@@ -350,6 +354,7 @@ fn test_solix_new_existing_directory_force_flag() {
         no_native: true,
         no_std: false,
         deps: vec![],
+        ci: false,
         force: true,
     };
 
@@ -386,6 +391,7 @@ fn test_solix_new_explicit_native_flag() {
         no_native: false,
         no_std: false,
         deps: vec![],
+        ci: false,
         force: false,
     };
 

@@ -5,15 +5,17 @@
 
 use crate::cli::{BuildArgs, CompileSourceArgs};
 use crate::commands::compile::collect_slx_sources_recursively;
-use crate::solver::{ClientModuleSolver, resolve_package_store_dir};
+use crate::github::{install_from_github, parse_owner_repo};
+use crate::solver::{ClientModuleSolver, ModuleSolver, resolve_package_store_dir};
 use anyhow::{Context, Result, bail};
 use solix_common::hash::sha256_file;
 use solix_common::project::{
-    NativeTargetConfig, ProjectManifest, ResolvedProfile, expand_platform_list,
-    expand_platforms_to_triples, find_manifest_path, host_platform_id, host_target_triple,
-    normalize_platform_token, triple_to_platform_id, validate_archive_relative_path,
+    LockedPackageEntry, NativeTargetConfig, ProjectManifest, ResolvedProfile, SolixLockfile,
+    expand_platform_list, expand_platforms_to_triples, find_manifest_path, host_platform_id,
+    host_target_triple, normalize_platform_token, triple_to_platform_id,
+    validate_archive_relative_path,
 };
-use solix_common::solver::DependencyRequirement;
+use solix_common::solver::{DependencyRequirement, PackageVersion};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -284,6 +286,11 @@ fn execute_declarative_build(
     copy_project_tree_filtered(&project_root.join("resources"), &stage_resources_dir, false)?;
 
     let mut resolved_profile = resolved_profile.clone();
+    let path_package_archives = resolve_and_lock_project_dependencies(
+        project_root,
+        &resolved_profile,
+        args.pkg_dir.as_deref(),
+    )?;
     let required_platforms = resolve_required_platform_ids(
         &resolved_profile,
         args.target.as_deref(),
@@ -293,6 +300,7 @@ fn execute_declarative_build(
     stage_dependency_native_libraries(
         &mut resolved_profile,
         args.pkg_dir.as_deref(),
+        &path_package_archives,
         &stage_bin_dir,
         &required_platforms,
         has_explicit_cli_target,
@@ -323,6 +331,10 @@ fn execute_declarative_build(
         resolved_profile.emit_disassembly = true;
     }
 
+    let path_archives_only: Vec<PathBuf> = path_package_archives
+        .iter()
+        .map(|(_, _, archive_path)| archive_path.clone())
+        .collect();
     let out_slxb = stage_dir.join("binaries.slxb");
     compile_solix_project_sources(
         project_root,
@@ -331,6 +343,7 @@ fn execute_declarative_build(
         &stage_bin_dir,
         &out_slxb,
         args.pkg_dir.as_deref(),
+        &path_archives_only,
     )?;
 
     let staged_slxasm = stage_dir.join("binaries.slxasm");
@@ -1878,43 +1891,250 @@ fn resolve_required_platform_ids(
     platform_ids
 }
 
+fn resolve_and_lock_project_dependencies(
+    project_root: &Path,
+    resolved_profile: &ResolvedProfile,
+    pkg_dir_override: Option<&Path>,
+) -> Result<Vec<(String, String, PathBuf)>> {
+    if resolved_profile.dependencies.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut lockfile =
+        SolixLockfile::load_from_project_root(project_root)?.unwrap_or_else(SolixLockfile::new);
+    let mut lockfile_dirty = false;
+    let mut path_package_archives = Vec::new();
+    let store_dir = resolve_package_store_dir(pkg_dir_override);
+
+    for (dep_name, dep_spec) in &resolved_profile.dependencies {
+        if let Some(ref local_path) = dep_spec.path {
+            let raw_dep = Path::new(local_path);
+            let dep_root = if raw_dep.is_absolute() {
+                raw_dep.to_path_buf()
+            } else {
+                project_root.join(raw_dep)
+            };
+            let dep_root = solix_common::canonicalize_host_path(&dep_root).with_context(|| {
+                format!(
+                    "Failed to resolve path dependency '{dep_name}' at '{}'",
+                    dep_root.display()
+                )
+            })?;
+            let dep_manifest_path = find_manifest_path(&dep_root).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Path dependency '{dep_name}' at '{}' does not contain manifest.yaml or manifest.toml",
+                    dep_root.display()
+                )
+            })?;
+            let dep_manifest = ProjectManifest::from_file(&dep_manifest_path)
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            if dep_manifest.configuration.name != *dep_name {
+                bail!(
+                    "Path dependency '{dep_name}' at '{}' declares configuration.name '{}', expected '{dep_name}'",
+                    dep_root.display(),
+                    dep_manifest.configuration.name
+                );
+            }
+
+            execute_build(BuildArgs {
+                path: dep_root.clone(),
+                platform: None,
+                profile: Some(dep_spec.profile.clone()),
+                debug: false,
+                release: false,
+                test: false,
+                pkg_dir: pkg_dir_override.map(Path::to_path_buf),
+                install: false,
+                force: false,
+                check_env: false,
+                target: None,
+                jit: None,
+                kind: None,
+                embed_ast: false,
+                no_embed_ast: false,
+                strip_dead_code: false,
+                no_strip_dead_code: false,
+                disasm: false,
+            })?;
+
+            let built_slxp = dep_root
+                .join("build")
+                .join(&dep_spec.profile)
+                .join(format!("{}.slxp", dep_manifest.configuration.name));
+            let built_slxarc = dep_root
+                .join("build")
+                .join(&dep_spec.profile)
+                .join(format!("{}.slxarc", dep_manifest.configuration.name));
+            let archive_path = if built_slxp.exists() {
+                built_slxp
+            } else if built_slxarc.exists() {
+                built_slxarc
+            } else {
+                bail!(
+                    "Path dependency '{dep_name}' built without producing '{}'",
+                    built_slxp.display()
+                );
+            };
+            let actual_sha256 = sha256_file(&archive_path)?;
+            let next_entry = LockedPackageEntry {
+                name: dep_manifest.configuration.name.clone(),
+                version: dep_manifest.configuration.version.clone(),
+                github: None,
+                path: Some(local_path.clone()),
+                profile: dep_spec.profile.clone(),
+                sha256: actual_sha256,
+            };
+            if lockfile.packages.get(dep_name) != Some(&next_entry) {
+                lockfile.packages.insert(dep_name.clone(), next_entry);
+                lockfile_dirty = true;
+            }
+            path_package_archives.push((dep_name.clone(), dep_spec.profile.clone(), archive_path));
+            continue;
+        }
+
+        let solver = ClientModuleSolver::with_store_dir(store_dir.clone());
+        let effective_ver = match lockfile.packages.get(dep_name) {
+            Some(locked)
+                if locked.profile == dep_spec.profile
+                    && locked.github == dep_spec.github
+                    && dep_spec.version == "*" =>
+            {
+                locked.version.as_str()
+            }
+            _ => dep_spec.version.as_str(),
+        };
+        let lookup_spec = if dep_spec.profile.is_empty() {
+            format!("{dep_name}@{effective_ver}")
+        } else {
+            format!("{dep_name}@{effective_ver}#{}", dep_spec.profile)
+        };
+        let req =
+            DependencyRequirement::parse(&lookup_spec).map_err(|err| anyhow::anyhow!("{err}"))?;
+
+        let lookup_name = if dep_spec.profile.is_empty() {
+            dep_name.clone()
+        } else {
+            format!("{dep_name}-{}", dep_spec.profile)
+        };
+        let (resolved_version, artifact_path) = match (
+            solver.resolve_compatible(&req.name, req.version),
+            solver.resolve_container_path(&lookup_name, req.version),
+        ) {
+            (Ok(solved), Ok(container_path)) => (solved.version.to_string(), container_path),
+            _ => {
+                if let Some(ref github_repo) = dep_spec.github {
+                    let (owner, repo) = parse_owner_repo(github_repo)?;
+                    let record = install_from_github(
+                        owner,
+                        repo,
+                        effective_ver,
+                        &dep_spec.profile,
+                        Some(dep_name),
+                        false,
+                        pkg_dir_override,
+                    )?;
+                    let resolved_ver = PackageVersion::parse(&record.version)
+                        .map_or_else(|_| record.version.clone(), |ver| ver.to_string());
+                    (resolved_ver, record.artifact_path)
+                } else {
+                    continue;
+                }
+            }
+        };
+
+        let actual_sha256 = sha256_file(&artifact_path)?;
+        if let Some(locked) = lockfile.packages.get(dep_name)
+            && locked.version == resolved_version
+            && locked.profile == dep_spec.profile
+            && locked.sha256 != actual_sha256
+        {
+            bail!(
+                "SHA-256 checksum mismatch for locked dependency '{dep_name}@{resolved_version}' in solix.lock: expected {}, got {}. Run 'solix update {dep_name}' if this change was intentional.",
+                locked.sha256,
+                actual_sha256
+            );
+        }
+
+        let next_entry = LockedPackageEntry {
+            name: dep_name.clone(),
+            version: resolved_version,
+            github: dep_spec.github.clone(),
+            path: None,
+            profile: dep_spec.profile.clone(),
+            sha256: actual_sha256,
+        };
+        if lockfile.packages.get(dep_name) != Some(&next_entry) {
+            lockfile.packages.insert(dep_name.clone(), next_entry);
+            lockfile_dirty = true;
+        }
+    }
+
+    if lockfile_dirty {
+        lockfile.save_to_project_root(project_root)?;
+    }
+
+    Ok(path_package_archives)
+}
+
 fn stage_dependency_native_libraries(
     resolved_profile: &mut ResolvedProfile,
     pkg_dir_override: Option<&Path>,
+    extra_archives: &[(String, String, PathBuf)],
     stage_bin_dir: &Path,
     required_platforms: &[String],
     has_explicit_cli_target: bool,
 ) -> Result<()> {
-    if resolved_profile.dependencies.is_empty() {
+    if resolved_profile.dependencies.is_empty() && extra_archives.is_empty() {
         return Ok(());
     }
 
     let store_dir = resolve_package_store_dir(pkg_dir_override);
-    if !store_dir.is_dir() {
-        return Ok(());
-    }
-
-    let solver = ClientModuleSolver::with_store_dir(store_dir);
+    let solver = ClientModuleSolver::with_store_dir(store_dir.clone());
     let mut pending: Vec<DependencyRequirement> = Vec::new();
     for resolved_dep in resolved_profile.resolved_dependencies() {
+        if resolved_dep.path.is_some() {
+            continue;
+        }
         if let Ok(req) = resolved_dep.to_requirement() {
             pending.push(req);
         }
     }
 
     let mut visited_archives: HashSet<PathBuf> = HashSet::new();
+    let mut extra_index = 0usize;
     let mut index = 0usize;
-    while index < pending.len() {
-        let req = pending[index].clone();
-        index += 1;
-
-        let lookup_name = match &req.profile {
-            Some(prof) => format!("{}-{prof}", req.name),
-            None => req.name.clone(),
-        };
-        let Ok(archive_path) = solver.resolve_container_path(&lookup_name, req.version) else {
-            continue;
-        };
+    while extra_index < extra_archives.len() || index < pending.len() {
+        let (req_name, req_version_display, req_profile, archive_path) =
+            if extra_index < extra_archives.len() {
+                let (dep_name, dep_profile, path) = &extra_archives[extra_index];
+                extra_index += 1;
+                (
+                    dep_name.clone(),
+                    "path".to_string(),
+                    dep_profile.clone(),
+                    path.clone(),
+                )
+            } else {
+                let req = pending[index].clone();
+                index += 1;
+                if !store_dir.is_dir() {
+                    continue;
+                }
+                let lookup_name = match &req.profile {
+                    Some(prof) => format!("{}-{prof}", req.name),
+                    None => req.name.clone(),
+                };
+                let Ok(resolved_archive) = solver.resolve_container_path(&lookup_name, req.version)
+                else {
+                    continue;
+                };
+                (
+                    req.name.clone(),
+                    req.version.to_string(),
+                    req.profile.clone().unwrap_or_else(|| "release".to_string()),
+                    resolved_archive,
+                )
+            };
         let is_container = archive_path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -2001,8 +2221,8 @@ fn stage_dependency_native_libraries(
                 if is_universal_all_requested && host_covered {
                     println!(
                         "  [platforms] Note: Dependency '{}@{}' covers [{}] (omitting unavailable targets: [{}])",
-                        req.name,
-                        req.version,
+                        req_name,
+                        req_version_display,
                         packaged_platforms
                             .iter()
                             .cloned()
@@ -2022,9 +2242,9 @@ fn stage_dependency_native_libraries(
                     };
                     bail!(
                         "Dependency '{}@{}' (profile '{}') does not support requested target platform(s) [{}]: missing native shared library (.so/.dll/.dylib) (packaged platforms: [{}]). Rebuild the dependency with matching 'platforms'.",
-                        req.name,
-                        req.version,
-                        req.profile.as_deref().unwrap_or("release"),
+                        req_name,
+                        req_version_display,
+                        req_profile,
                         missing_platforms.join(", "),
                         packaged_display
                     );
@@ -2076,7 +2296,7 @@ fn stage_dependency_native_libraries(
                     resolved_profile.dynamic_libraries.push(dep_lib.clone());
                 }
             }
-            let target_prof = req.profile.as_deref().unwrap_or("release");
+            let target_prof = req_profile.as_str();
             if let Ok(dep_resolved) = manifest.resolve_profile(target_prof) {
                 for dep_lib in &dep_resolved.dynamic_libraries {
                     if !resolved_profile.dynamic_libraries.contains(dep_lib) {
@@ -2107,6 +2327,7 @@ fn compile_solix_project_sources(
     stage_bin_dir: &Path,
     output_slxb: &Path,
     pkg_dir_override: Option<&Path>,
+    path_package_archives: &[PathBuf],
 ) -> Result<()> {
     let mut source_roots = Vec::new();
     for rel_src in &resolved_profile.sources {
@@ -2145,8 +2366,14 @@ fn compile_solix_project_sources(
     let mut libs = Vec::new();
     collect_slxb_libs_recursively(stage_bin_dir, &mut libs);
 
-    let dep_specs =
-        crate::commands::compile::format_manifest_dependency_specs(&resolved_profile.dependencies);
+    let store_dependencies: BTreeMap<String, solix_common::project::DependencySpec> =
+        resolved_profile
+            .dependencies
+            .iter()
+            .filter(|(_, spec)| spec.path.is_none())
+            .map(|(name, spec)| (name.clone(), spec.clone()))
+            .collect();
+    let dep_specs = crate::commands::compile::format_manifest_dependency_specs(&store_dependencies);
 
     let compiler_profile = if resolved_profile.name == "test" {
         "test".to_string()
@@ -2166,7 +2393,7 @@ fn compile_solix_project_sources(
             sources: discovered_files,
             output: Some(output_slxb.to_path_buf()),
             deps_source: Vec::new(),
-            deps_package: Vec::new(),
+            deps_package: path_package_archives.to_vec(),
             deps_binaries: Vec::new(),
             deps: dep_specs,
             libs,

@@ -5,19 +5,24 @@
 use crate::cache::FilesystemPackageCache;
 use crate::cli::{
     BuildArgs, InstallArgs, InstallBinariesArgs, InstallPackageArgs, InstallSubcommand, ListArgs,
-    UninstallArgs, UninstallBinariesArgs, UninstallPackageArgs, UninstallSubcommand,
+    UninstallArgs, UninstallBinariesArgs, UninstallPackageArgs, UninstallSubcommand, UpdateArgs,
 };
 use crate::commands::execute_build;
+use crate::github::{install_from_github, parse_github_install_spec, parse_owner_repo};
 use crate::registry::{
     PackageRecord, PackageRegistry, format_iso8601_timestamp, parse_package_spec,
 };
-use crate::solver::{resolve_native_cache_dir, resolve_package_store_dir};
+use crate::solver::{
+    ClientModuleSolver, ModuleSolver, resolve_native_cache_dir, resolve_package_store_dir,
+};
 use anyhow::{Context, Result, bail};
 use solix_common::bytecode::BinaryProgram;
 use solix_common::cache::PackageCache;
 use solix_common::hash::{sha256_file, sha256_hex};
-use solix_common::project::ProjectManifest;
-use solix_common::solver::PackageVersion;
+use solix_common::project::{
+    LockedPackageEntry, ProjectManifest, SolixLockfile, find_manifest_path,
+};
+use solix_common::solver::{DependencyRequirement, PackageVersion};
 use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -641,8 +646,25 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
     }
 
     let input_path = args.path.as_ref().ok_or_else(|| {
-        anyhow::anyhow!("Missing package path to install. Use 'solix install <path>'")
+        anyhow::anyhow!("Missing package path or github:<owner>/<repo>[@ver] to install. Use 'solix install <target>'")
     })?;
+
+    let input_str = input_path.to_string_lossy();
+    if input_str.starts_with("github:") {
+        let gh_spec = parse_github_install_spec(&input_str)?;
+        let profile = args.resolved_profile();
+        let version_req = gh_spec.version.as_deref().unwrap_or("*");
+        install_from_github(
+            &gh_spec.owner,
+            &gh_spec.repo,
+            version_req,
+            profile,
+            None,
+            args.force,
+            args.pkg_dir.as_deref(),
+        )?;
+        return Ok(());
+    }
 
     let resolved_path = solix_common::canonicalize_host_path(input_path).with_context(|| {
         format!(
@@ -1265,5 +1287,196 @@ pub fn execute_list(args: ListArgs) -> Result<()> {
         print!("{output_content}");
     }
 
+    Ok(())
+}
+
+/// Updates dependencies declared in `manifest.yaml` and refreshes `solix.lock`.
+///
+/// # Errors
+/// Returns an error if the manifest is missing, a target package is undeclared,
+/// or fetching/resolving/building any dependency fails.
+pub fn execute_update(args: UpdateArgs) -> Result<()> {
+    let project_root = solix_common::canonicalize_host_path(&args.path).with_context(|| {
+        format!(
+            "Failed to resolve project path at '{}'",
+            args.path.display()
+        )
+    })?;
+    let manifest_path = find_manifest_path(&project_root).ok_or_else(|| {
+        anyhow::anyhow!(
+            "manifest.yaml (or manifest.toml) not found in '{}'",
+            project_root.display()
+        )
+    })?;
+    let manifest =
+        ProjectManifest::from_file(&manifest_path).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let resolved_profile = manifest
+        .resolve_profile(&args.profile)
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+
+    if let Some(ref target_pkg) = args.package
+        && !resolved_profile.dependencies.contains_key(target_pkg)
+    {
+        bail!(
+            "Package '{target_pkg}' is not declared in profile '{}' dependencies of '{}'",
+            resolved_profile.name,
+            manifest_path.display()
+        );
+    }
+
+    let mut lockfile =
+        SolixLockfile::load_from_project_root(&project_root)?.unwrap_or_else(SolixLockfile::new);
+    let store_dir = resolve_package_store_dir(args.pkg_dir.as_deref());
+
+    for (dep_name, dep_spec) in &resolved_profile.dependencies {
+        if let Some(ref target_pkg) = args.package
+            && target_pkg != dep_name
+        {
+            continue;
+        }
+
+        if let Some(ref github_repo) = dep_spec.github {
+            let (owner, repo) = parse_owner_repo(github_repo)?;
+            let record = install_from_github(
+                owner,
+                repo,
+                &dep_spec.version,
+                &dep_spec.profile,
+                Some(dep_name),
+                true,
+                args.pkg_dir.as_deref(),
+            )?;
+            println!(
+                "  [update] {} -> {}@{} ({})",
+                dep_name, record.version, record.build_profile, github_repo
+            );
+            lockfile.packages.insert(
+                dep_name.clone(),
+                LockedPackageEntry {
+                    name: record.name,
+                    version: record.version,
+                    github: Some(github_repo.clone()),
+                    path: None,
+                    profile: record.build_profile,
+                    sha256: record.sha256,
+                },
+            );
+        } else if let Some(ref local_path) = dep_spec.path {
+            let dep_root_raw = Path::new(local_path);
+            let dep_root = if dep_root_raw.is_absolute() {
+                dep_root_raw.to_path_buf()
+            } else {
+                project_root.join(dep_root_raw)
+            };
+            let dep_root = solix_common::canonicalize_host_path(&dep_root).with_context(|| {
+                format!(
+                    "Failed to resolve path dependency '{dep_name}' at '{}'",
+                    dep_root.display()
+                )
+            })?;
+            let dep_manifest_path = find_manifest_path(&dep_root).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Path dependency '{dep_name}' at '{}' has no manifest.yaml",
+                    dep_root.display()
+                )
+            })?;
+            let dep_manifest = ProjectManifest::from_file(&dep_manifest_path)
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            execute_build(BuildArgs {
+                path: dep_root.clone(),
+                platform: None,
+                profile: Some(dep_spec.profile.clone()),
+                debug: false,
+                release: false,
+                test: false,
+                pkg_dir: args.pkg_dir.clone(),
+                install: false,
+                force: true,
+                check_env: false,
+                target: None,
+                jit: None,
+                kind: None,
+                embed_ast: false,
+                no_embed_ast: false,
+                strip_dead_code: false,
+                no_strip_dead_code: false,
+                disasm: false,
+            })?;
+            let built_slxp = dep_root
+                .join("build")
+                .join(&dep_spec.profile)
+                .join(format!("{}.slxp", dep_manifest.configuration.name));
+            let digest = sha256_file(&built_slxp).with_context(|| {
+                format!(
+                    "Failed to hash built path dependency '{}'",
+                    built_slxp.display()
+                )
+            })?;
+            println!(
+                "  [update] {} -> {} (path: {})",
+                dep_name, dep_manifest.configuration.version, local_path
+            );
+            lockfile.packages.insert(
+                dep_name.clone(),
+                LockedPackageEntry {
+                    name: dep_manifest.configuration.name,
+                    version: dep_manifest.configuration.version,
+                    github: None,
+                    path: Some(local_path.clone()),
+                    profile: dep_spec.profile.clone(),
+                    sha256: digest,
+                },
+            );
+        } else {
+            let solver = ClientModuleSolver::with_store_dir(store_dir.clone());
+            let spec_str = if dep_spec.profile.is_empty() {
+                format!("{dep_name}@{}", dep_spec.version)
+            } else {
+                format!("{dep_name}@{}#{}", dep_spec.version, dep_spec.profile)
+            };
+            let req =
+                DependencyRequirement::parse(&spec_str).map_err(|err| anyhow::anyhow!("{err}"))?;
+            let solved = solver
+                .resolve_compatible(&req.name, req.version)
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            let lookup_name = if dep_spec.profile.is_empty() {
+                dep_name.clone()
+            } else {
+                format!("{dep_name}-{}", dep_spec.profile)
+            };
+            let container_path = solver
+                .resolve_container_path(&lookup_name, req.version)
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            let digest = sha256_file(&container_path).with_context(|| {
+                format!(
+                    "Failed to hash store package '{}'",
+                    container_path.display()
+                )
+            })?;
+            println!(
+                "  [update] {} -> {} ({})",
+                dep_name, solved.version, dep_spec.profile
+            );
+            lockfile.packages.insert(
+                dep_name.clone(),
+                LockedPackageEntry {
+                    name: dep_name.clone(),
+                    version: solved.version.to_string(),
+                    github: None,
+                    path: None,
+                    profile: dep_spec.profile.clone(),
+                    sha256: digest,
+                },
+            );
+        }
+    }
+
+    lockfile.save_to_project_root(&project_root)?;
+    println!(
+        "Updated {}",
+        project_root
+            .join(solix_common::project::SOLIX_LOCK_FILENAME)
+            .display()
+    );
     Ok(())
 }

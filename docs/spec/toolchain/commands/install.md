@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `solix install` command populates the local Solix environment by installing `.slxp` (or `.slxarc`) package archives, building and installing project directories, or placing standalone `.slxb` executables into `~/.solix/bin/`.
+The `solix install` command populates the local Solix environment by installing `.slxp` (or `.slxarc`) package archives, building and installing project directories, fetching `github:<owner>/<repo>[@<version>]` packages, or placing standalone `.slxb` executables into `~/.solix/bin/`.
 
 ## Synopsis
 
@@ -23,7 +23,7 @@ solix install binaries <PATH> [OPTIONS]
 ## Options & Flags
 
 Positional arguments:
-- `[PATH]` (`install`): Path to a `.slxb` binary, `.slxp`/`.slxarc` archive, or project directory.
+- `[PATH]` (`install`): Path to a `.slxb` binary, `.slxp`/`.slxarc` archive, project directory, or `github:<owner>/<repo>[@<version>]` specifier.
 - `<PATH>` (`install package`): Required path to a `.slxp`/`.slxarc` archive or project directory containing `manifest.yaml`.
 - `<PATH>` (`install binaries`): Required path to a standalone compiled `.slxb` binary container.
 
@@ -36,6 +36,7 @@ Positional arguments:
 ## Behavioral Workflow
 
 1. **Mode Dispatch:**
+   - **`install github:<owner>/<repo>[@<version>]`:** Resolves the requested version (or latest GitHub release when `@<version>` is omitted), downloads prebuilt `<name>-<version>-<profile>.slxp` release assets first, or falls back to downloading the source tarball into `~/.solix/cache/src/`, building locally, and installing into the local package store.
    - **`install package <PATH>` (and direct `install <PATH>` for archives/directories):** If `<PATH>` is a directory, invokes `solix build` for `--profile` (default `release`) and locates `build/<profile>/<name>.slxp`. Validates host platform compatibility via `validate_archive_host_compatibility`, computes SHA-256 digests, installs into `~/.solix/packages/<name>-<profile>@<version>/` (keeping dual `.slxp`/`.slxarc` compatibility), warms `FilesystemPackageCache`, and registers the record in `registry.json`. For archives where `--profile` is omitted, defaults to `"release"` unless the manifest defines exactly one non-`release` profile.
    - **`install binaries <PATH>`:** Copies `<binary_name>.slxb` (name derived from `program.package_name`, falling back to file stem) into `~/.solix/bin/` (or `$SOLIX_BIN_DIR`, `$SOLIX_HOME/bin`, or derived from `--pkg-dir`) and records a `binaries` entry in `registry.json`.
 2. **Collision Protection & Exit Codes:** Aborts with a non-zero exit code if an identical `<name>-<profile>@<version>` or `<binary_name>.slxb` already exists without `-f`/`--force`, if an archive targets an incompatible host platform, or if `<PATH>` is missing. Exits `0` on successful installation.
