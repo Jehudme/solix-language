@@ -78,6 +78,22 @@ pub enum ManifestError {
         help("Check that the manifest file exists and has read permissions.")
     )]
     IoError { path: String, reason: String },
+
+    #[error(
+        "Unsupported manifest schema version {found} in '{filename}': active toolchain supports manifest_version <= {supported}"
+    )]
+    #[diagnostic(
+        code(solix::manifest::unsupported_manifest_version),
+        help("Upgrade your Solix toolchain or set 'manifest_version: {supported}'.")
+    )]
+    UnsupportedManifestVersion {
+        filename: String,
+        found: u32,
+        supported: u32,
+        line: Option<usize>,
+        column: Option<usize>,
+        snippet: String,
+    },
 }
 
 impl ManifestError {
@@ -90,6 +106,7 @@ impl ManifestError {
             Self::MissingReleaseProfile { .. } => "E0403",
             Self::UnknownRootField { .. } => "E0404",
             Self::IoError { .. } => "E0405",
+            Self::UnsupportedManifestVersion { .. } => "E0406",
         }
     }
 
@@ -100,7 +117,8 @@ impl ManifestError {
             Self::ParseFailed { line, .. }
             | Self::DeprecatedInherits { line, .. }
             | Self::MissingReleaseProfile { line, .. }
-            | Self::UnknownRootField { line, .. } => *line,
+            | Self::UnknownRootField { line, .. }
+            | Self::UnsupportedManifestVersion { line, .. } => *line,
             Self::IoError { .. } => None,
         }
     }
@@ -112,7 +130,8 @@ impl ManifestError {
             Self::ParseFailed { column, .. }
             | Self::DeprecatedInherits { column, .. }
             | Self::MissingReleaseProfile { column, .. }
-            | Self::UnknownRootField { column, .. } => *column,
+            | Self::UnknownRootField { column, .. }
+            | Self::UnsupportedManifestVersion { column, .. } => *column,
             Self::IoError { .. } => None,
         }
     }

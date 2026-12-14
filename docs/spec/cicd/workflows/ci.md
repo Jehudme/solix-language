@@ -75,6 +75,7 @@ flowchart LR
 | `codeql` | `ubuntu-latest` (`actions`, `python`) | `pr-risk-audit` | `!cancelled()` and (`schedule`, `workflow_dispatch`, or `has_codeql_changes == 'true'`) | SARIF upload (`security-events: write`) |
 | `lint-and-docs` | `ubuntu-latest` | `pr-risk-audit` | `workflow_dispatch` or `pull_request` targeting `dev` | Uploads `staged-offline-docs`; `contents: read` |
 | `test-matrix` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pr-risk-audit`, `lint-and-docs` | `lint-and-docs == 'success'` and (`workflow_dispatch` or `docs_only != 'true'`) | Downloads `staged-offline-docs`; restores `solix-bundled` cache |
+| `solixlib-compat` | `ubuntu-latest` | `pr-risk-audit`, `lint-and-docs`, `test-matrix` | `lint-and-docs == 'success'`, `test-matrix == 'success'`, and not `docs_only` | Downloads `solix-bin-ubuntu-latest`; runs historical `solix-*-test.slxp` releases (`--jit off`, `--jit tiered`) |
 | `coverage` | `ubuntu-latest` | `pr-risk-audit`, `lint-and-docs` | `lint-and-docs == 'success'` and (`workflow_dispatch` or `docs_only != 'true'`) | Downloads `staged-offline-docs`; uploads `pr-coverage-report`; `github.token` |
 | `pr-benchmark` | `ubuntu-latest` | `pr-risk-audit`, `lint-and-docs` | `lint-and-docs == 'success'`, `pull_request` to `dev`, and `benchmarks_needed == 'true'` | Downloads `staged-offline-docs`; caches `origin/dev` binary; uploads `pr-benchmark-report` |
 
@@ -103,6 +104,10 @@ It then validates documentation and editor tooling: [Doc Sync Gate](../verificat
 ### `test-matrix` (`Test Matrix (${{ matrix.os }})`)
 
 Executes across `[ubuntu-latest, macos-latest, windows-latest]` (`fail-fast: false`) whenever a run is not `docs_only`. It enables `core.longpaths` on Windows, restores `solix-setup` with `restore-bundled-libs: "true"`, installs OS packages (`cmake`, OpenGL/X11 headers, `lua5.4`, `luajit`, `gcc` on Linux; `cmake`, `lua` on macOS), downloads `staged-offline-docs`, and builds `solix`.
+
+### `solixlib-compat` (`Multi-Version solixlib:test VM Compatibility Gate`)
+
+Downloads `solix-bin-ubuntu-latest` from `test-matrix`, queries `Jehudme/solix-standart` releases for published `solix-*-test.slxp` test-profile packages, and executes each historical release on the PR's newly built VM under both `--jit off` and `--jit tiered`. Standalone package repositories (`solix-standart`, `solix-raylib`) reuse `.github/workflows/reusable-package-release.yml`, which provisions `cross` and optional `apt_packages` / `platform` overrides before running `solix build`.
 
 All OSes run `cargo test --workspace --all-targets`, the C/C++ FFI CTest suite (`ffi/c`), standalone embedded `solix wiki` verification, `scripts/bench/solix_bench.py verify`, [FFI Runner](../verification/ffi_runner.md) (`--standalone-only` on non-Linux), [CLI Lifecycle Runner](../verification/cli_lifecycle_runner.md) (`--pure-solix-only` on non-Linux), and headless VS Code LSP/DAP tests (`npm test`, plus `xvfb-run -a npm run test:e2e` on Linux).
 

@@ -241,6 +241,11 @@ impl RuntimeOptions {
             BinaryProgram::from_bytes(bytes).map_err(|err| RuntimeError::BinaryLoadError {
                 reason: format!("{err}"),
             })?;
+        binary
+            .check_compiler_compatibility()
+            .map_err(|err| RuntimeError::BinaryLoadError {
+                reason: format!("{err}"),
+            })?;
         self.binaries.push(binary);
         Ok(self)
     }

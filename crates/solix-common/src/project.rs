@@ -108,6 +108,13 @@ pub fn triple_to_platform_id(triple: &str) -> Option<&'static str> {
 /// Canonical manifest filenames searched in priority order (`manifest.yaml` first).
 pub const MANIFEST_FILENAMES: [&str; 3] = ["manifest.yaml", "manifest.yml", "manifest.toml"];
 
+/// Maximum manifest schema version supported by this Solix toolchain.
+pub const SUPPORTED_MANIFEST_VERSION: u32 = 1;
+
+const fn default_manifest_version() -> u32 {
+    SUPPORTED_MANIFEST_VERSION
+}
+
 /// Searches `project_root` for a manifest file in canonical priority order (`manifest.yaml`, `manifest.yml`, `manifest.toml`).
 #[must_use]
 pub fn find_manifest_path(project_root: &Path) -> Option<PathBuf> {
@@ -820,6 +827,9 @@ impl ResolvedDependency {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectManifest {
     /// Unified project identity and metadata.
+    /// Manifest schema version (defaults to `1`; frozen for v4.0.0+ compatibility).
+    #[serde(default = "default_manifest_version")]
+    pub manifest_version: u32,
     pub configuration: ProjectConfiguration,
     /// First-class profiles table mapped as `profiles.<name>`.
     #[serde(default, deserialize_with = "deserialize_manifest_profiles")]
@@ -971,6 +981,30 @@ impl ProjectManifest {
             }
         };
 
+        if manifest.manifest_version == 0 || manifest.manifest_version > SUPPORTED_MANIFEST_VERSION
+        {
+            let (line_num, col_num) = find_key_location(yaml_content, "manifest_version");
+            let snippet = render_source_snippet(
+                yaml_content,
+                filename,
+                line_num,
+                col_num,
+                &format!(
+                    "unsupported manifest_version {}; supported <= {}",
+                    manifest.manifest_version, SUPPORTED_MANIFEST_VERSION
+                ),
+            );
+            return Err(ManifestError::UnsupportedManifestVersion {
+                filename: filename.to_string(),
+                found: manifest.manifest_version,
+                supported: SUPPORTED_MANIFEST_VERSION,
+                line: Some(line_num),
+                column: Some(col_num),
+                snippet,
+            }
+            .into());
+        }
+
         // Validate extra root fields (only x-* vendor extensions and vars allowed)
         for extra_key in manifest.extra_fields.keys() {
             if !extra_key.starts_with("x-") && extra_key != "vars" {
@@ -1119,6 +1153,19 @@ impl ProjectManifest {
                     message: parse_error.to_string(),
                     snippet: String::new(),
                 })?;
+
+        if manifest.manifest_version == 0 || manifest.manifest_version > SUPPORTED_MANIFEST_VERSION
+        {
+            return Err(ManifestError::UnsupportedManifestVersion {
+                filename: "manifest.toml".to_string(),
+                found: manifest.manifest_version,
+                supported: SUPPORTED_MANIFEST_VERSION,
+                line: None,
+                column: None,
+                snippet: String::new(),
+            }
+            .into());
+        }
 
         if !manifest.profiles.contains_key("release") {
             return Err(ManifestError::MissingReleaseProfile {

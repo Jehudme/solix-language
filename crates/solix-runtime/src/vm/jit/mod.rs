@@ -2585,7 +2585,7 @@ unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
-    if is_entry != 0 && !vm.active_destructors.is_empty() {
+    if is_entry != 0 {
         let flags = vm
             .thread_handle
             .safepoint_flags
@@ -2594,8 +2594,18 @@ unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -
             vm.thread_manager
                 .wait_if_stw_paused_for(Some(&vm.thread_handle));
         }
-        ctx.refresh_heap(vm);
-        return 0;
+        let global_abort = vm
+            .thread_manager
+            .global_shutdown_stage
+            .load(std::sync::atomic::Ordering::Acquire)
+            == crate::vm::thread::VmShutdownStage::Aborting as u8;
+        if !(vm.pending_abort
+            || ((global_abort || (flags & crate::vm::thread::BIT_STOP_ABORT) != 0)
+                && vm.active_destructors.is_empty()))
+        {
+            ctx.refresh_heap(vm);
+            return 0;
+        }
     }
     match vm.handle_safepoint_slow(0, 1) {
         Ok(()) => {

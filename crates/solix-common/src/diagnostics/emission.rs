@@ -146,6 +146,24 @@ pub enum EmissionError {
     )]
     ContainerSerializationFailed { reason: String },
 
+    #[error(
+        "Binary was compiled with newer Solix compiler v{found_major}.{found_minor}.{found_patch}, which exceeds the active toolchain v{current_major}.{current_minor}.{current_patch}"
+    )]
+    #[diagnostic(
+        code(solix::emitter::incompatible_compiler_version),
+        help(
+            "Upgrade your Solix toolchain to v{found_major}.{found_minor}.{found_patch} or newer."
+        )
+    )]
+    IncompatibleCompilerVersion {
+        found_major: u16,
+        found_minor: u16,
+        found_patch: u16,
+        current_major: u16,
+        current_minor: u16,
+        current_patch: u16,
+    },
+
     #[error("{0}")]
     #[diagnostic(transparent)]
     Manifest(Box<crate::diagnostics::manifest::ManifestError>),
@@ -176,6 +194,7 @@ impl EmissionError {
             Self::SymbolNotFound { .. } => "E0312",
             Self::MalformedExportManifest { .. } => "E0313",
             Self::ContainerSerializationFailed { .. } => "E0314",
+            Self::IncompatibleCompilerVersion { .. } => "E0335",
             Self::Manifest(manifest_error) => manifest_error.error_code(),
         }
     }

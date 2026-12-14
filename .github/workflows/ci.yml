@@ -475,6 +475,58 @@ jobs:
             python3 scripts/tests/test_cli_lifecycle_matrix.py --solix-binary "$SOLIX_EXE" --pure-solix-only
           fi
 
+  solixlib-compat:
+    name: Multi-Version solixlib:test VM Compatibility Gate
+    needs:
+      - pr-risk-audit
+      - lint-and-docs
+      - test-matrix
+    if: >-
+      (!cancelled())
+      && (needs.lint-and-docs.result == 'success')
+      && (needs.test-matrix.result == 'success')
+      && (
+        github.event_name == 'workflow_dispatch'
+        || (
+          github.event_name == 'pull_request'
+          && github.base_ref == 'dev'
+          && needs.pr-risk-audit.outputs.docs_only != 'true'
+        )
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download compiled Linux solix binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: solix-bin-ubuntu-latest
+          path: ./solix-bin
+
+      - name: Run historical solixlib test-profile releases on current VM (interpreter + JIT)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x ./solix-bin/solix
+          mkdir -p /tmp/solixlib-compat
+          ASSET_URLS=$(gh api "repos/Jehudme/solix-standart/releases" \
+            --jq '.[].assets[] | select(.name | test("^solix-.*-test\\.slxp$")) | .browser_download_url' || true)
+          if [ -z "$ASSET_URLS" ]; then
+            echo "::notice::No historical solix-*-test.slxp release assets published yet in Jehudme/solix-standart."
+            exit 0
+          fi
+          for url in $ASSET_URLS; do
+            fname=$(basename "$url")
+            echo "=== Testing historical release: $fname ==="
+            curl -fsSL "$url" -o "/tmp/solixlib-compat/$fname"
+            ./solix-bin/solix run "/tmp/solixlib-compat/$fname" --jit off
+            ./solix-bin/solix run "/tmp/solixlib-compat/$fname" --jit tiered
+          done
+
   coverage:
     name: Workspace Code Coverage Gate
     needs:

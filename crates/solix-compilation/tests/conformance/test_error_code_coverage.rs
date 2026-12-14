@@ -436,8 +436,8 @@ fn test_e0308_invalid_opcode_byte() {
 #[test]
 fn test_e0309_corrupt_binary_container_magic() {
     let mut bytes = solix_common::bytecode::BinaryProgram::new().to_bytes();
-    // Byte 12 is `has_entry_point_id` boolean flag (after 4B magic + 2B major + 2B minor + 4B flags).
-    bytes[12] = 0x42;
+    // Byte 18 is `has_entry_point_id` boolean flag (after 4B magic + 2B major + 2B minor + 4B flags + 6B compiler_version).
+    bytes[18] = 0x42;
     let err = solix_common::bytecode::BinaryProgram::from_bytes(&bytes)
         .expect_err("corrupt boolean flag in binary header must fail with E0309");
     assert_eq!(err.error_code(), "E0309");

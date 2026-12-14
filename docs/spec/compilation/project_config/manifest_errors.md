@@ -47,6 +47,10 @@ That breadcrumb slice is then passed to `enrich_manifest_error_message`. If the 
 
 `E0405` (`solix::manifest::io_error`) is emitted by `ProjectManifest::from_file` when reading the manifest file from disk fails due to an operating system I/O error (such as a missing file, broken symlink, or insufficient read permissions). Because no file contents were read, `line()`, `column()`, and `field_path()` return `None`, and the diagnostic reports the target `path` and underlying OS `reason`. To resolve `E0405`, verify that `manifest.yaml` exists at the expected path and has readable file permissions.
 
+### E0406 — `UnsupportedManifestVersion`
+
+`E0406` (`solix::manifest::unsupported_manifest_version`) is emitted by `ProjectManifest` when `manifest_version` is `0` or exceeds `SUPPORTED_MANIFEST_VERSION` (`1`). To resolve `E0406`, upgrade your Solix toolchain or set `manifest_version: 1`.
+
 ---
 
 ## References

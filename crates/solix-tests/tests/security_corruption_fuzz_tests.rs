@@ -367,9 +367,9 @@ fn test_slxb_rejects_invalid_flag_bytes_malformed_type_json_and_huge_instance_si
         .try_to_bytes()
         .expect("Valid BinaryProgram must serialize cleanly");
 
-    // 1. Corrupt option/bool flag byte at Header entry_point_id tag (offset 12) to > 1
+    // 1. Corrupt option/bool flag byte at Header entry_point_id tag (offset 18 in SLXB 1.2) to > 1
     let mut bad_flag = valid_bytes.clone();
-    bad_flag[12] = 2;
+    bad_flag[18] = 2;
     assert!(
         matches!(
             BinaryProgram::from_bytes(&bad_flag),
