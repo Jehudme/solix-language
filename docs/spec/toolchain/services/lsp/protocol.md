@@ -63,4 +63,3 @@ Three handlers perform additional protocol adaptation in `server.rs` before retu
 ### Used By / Referenced From
 - [LSP Index](README.md) — References this specification as the primary entry point for `solix-lsp` protocol and lifecycle behavior.
 - [LSP Command](../../commands/lsp.md) — Invokes `run_stdio_server` from the `solix lsp` CLI subcommand.
-- [VS Code Extension](../vscode/extension.md) — Connects to `SolixLanguageServer` over stdio using the negotiated `ServerCapabilities`.

@@ -714,42 +714,6 @@ fn test_export_package_and_binaries_subcommands() {
     );
 }
 
-#[test]
-fn test_install_vscode_flag_parsing_and_resolution() {
-    let install_vscode_cli = Cli::try_parse_from(["solix", "install", "--vscode"])
-        .expect("Must parse 'solix install --vscode' cleanly");
-    if let solix_toolchain::Commands::Install(args) = install_vscode_cli.command {
-        assert!(args.vscode);
-        assert!(args.path.is_none());
-    } else {
-        panic!("Expected Install command");
-    }
-
-    let resolved_vsix = solix_toolchain::assets::resolve_bundled_vscode_extension_path();
-    assert!(
-        resolved_vsix.is_some(),
-        "Must discover staged or embedded .vsix extension file"
-    );
-    let extension_path = resolved_vsix.expect("resolved vsix path");
-    assert!(
-        extension_path.is_file(),
-        "Resolved extension must be an existing file"
-    );
-}
-
-#[test]
-fn test_install_vscode_with_force_flag_parsing() {
-    let install_vscode_cli = Cli::try_parse_from(["solix", "install", "--vscode", "--force"])
-        .expect("Must parse 'solix install --vscode --force' cleanly");
-    if let solix_toolchain::Commands::Install(args) = install_vscode_cli.command {
-        assert!(args.vscode);
-        assert!(args.force);
-        assert!(args.path.is_none());
-    } else {
-        panic!("Expected Install command");
-    }
-}
-
 fn create_isolated_solix_command(
     solix_home: &std::path::Path,
     working_dir: &std::path::Path,
@@ -763,61 +727,10 @@ fn create_isolated_solix_command(
         .env_remove("SOLIX_PKG_DIR")
         .env_remove("SOLIX_CACHE_DIR")
         .env_remove("SOLIX_BUNDLED_PACKAGES_DIR")
-        .env_remove("SOLIX_VSCODE_VSIX_PATH")
         .env_remove("SOLIX_NO_AUTO_BOOTSTRAP")
         .env_remove("SOLIX_FORCE_AUTO_BOOTSTRAP")
         .env_remove("SOLIX_FORCE_EMBEDDED_ASSETS");
     command
-}
-
-#[test]
-fn test_standalone_embedded_vscode_extension_materialization() {
-    assert!(
-        solix_toolchain::assets::has_embedded_vscode_extension(),
-        "solix binary must embed solix-language.vsix"
-    );
-
-    let workspace = HermeticCliWorkspace::create().expect("create workspace");
-    let solix_home = workspace.root_path().join("solix_home");
-    let isolated_cwd = workspace.root_path().join("empty_cwd");
-    let empty_path_dir = workspace.root_path().join("empty_bin");
-    fs::create_dir_all(&isolated_cwd).expect("create isolated cwd");
-    fs::create_dir_all(&empty_path_dir).expect("create empty path dir");
-
-    let mut vscode_cmd = create_isolated_solix_command(&solix_home, &isolated_cwd, &empty_path_dir);
-    vscode_cmd
-        .args(["install", "--vscode"])
-        .env("SOLIX_FORCE_EMBEDDED_ASSETS", "1");
-    let vscode_output = vscode_cmd.output().expect("execute solix install --vscode");
-    assert!(
-        vscode_output.status.success(),
-        "solix install --vscode failed: stderr={}",
-        String::from_utf8_lossy(&vscode_output.stderr)
-    );
-
-    let materialized_vsix = solix_home
-        .join("cache")
-        .join("vscode")
-        .join("solix-language.vsix");
-    assert!(
-        materialized_vsix.is_file(),
-        "Embedded solix-language.vsix must materialize into cache at '{}'",
-        materialized_vsix.display()
-    );
-    assert!(
-        fs::metadata(&materialized_vsix)
-            .expect("vsix metadata")
-            .len()
-            > 1024,
-        "Materialized .vsix must contain extension payload bytes"
-    );
-
-    let vscode_stdout = String::from_utf8_lossy(&vscode_output.stdout);
-    let expected_path_str = materialized_vsix.to_string_lossy();
-    assert!(
-        vscode_stdout.contains(expected_path_str.as_ref()),
-        "Expected stdout to report materialized extension path '{expected_path_str}', got:\n{vscode_stdout}"
-    );
 }
 
 #[test]

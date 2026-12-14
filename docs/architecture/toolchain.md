@@ -262,13 +262,12 @@ Cross-file navigation and safe refactoring unify [`navigation.rs`](../../crates/
 
 ---
 
-## Debug Adapter Protocol (`solix-dap`) and VS Code Integration (`editors/vscode/`)
+## Debug Adapter Protocol (`solix-dap`)
 
 ```mermaid
 flowchart LR
-    VS["editors/vscode Extension"] -->|"LanguageClient (stdio)"| LSP["solix lsp Server"]
-    VS -->|"DebugAdapterDescriptorFactory"| DAP["solix dap Server (server.rs)"]
-    VS -->|"Tasks & VirtualContentProvider"| CLI["solix build / test / info"]
+    IDE["IDE / DAP Client"] -->|"LanguageClient (stdio)"| LSP["solix lsp Server"]
+    IDE -->|"DAP (stdio / TCP)"| DAP["solix dap Server (server.rs)"]
     DAP -->|"Compile debug_symbols=true, JitMode::Off"| Img["Target Container (.slx / .slxb / .slxp)"]
     Img --> Hook["DapController (VmDebugHook)"]
     Hook -->|"before_instruction & Exception Callbacks"| VM["Runtime VirtualMachine"]
@@ -284,38 +283,6 @@ Execution stepping coordinates [`DapController`](../../crates/solix-dap/src/cont
 Upon pausing, `Command::StackTrace` and `Command::Scopes` materialize runtime state across three deterministic frame containers (`VariableScopeType::FrameLocals`, `VariableScopeType::GlobalStatics`, and `VariableScopeType::VmRegisters`) backed by VM inspectors `inspect_frame_locals`, `inspect_object_fields`, and `inspect_array_elements`. Heap structures (`ObjectFields` and `ArrayElements`) receive lazily allocated handle IDs >= `1000` inside [`VariableReferenceManager`](../../crates/solix-dap/src/state.rs), which clears transient IDs via `reset_transient_references` on resume to avoid stale reference leaks across stepping; `setVariable` mutates locals, VM registers, and object fields directly in place ([DAP State Spec](../spec/toolchain/services/dap/state.md)).
 
 Watch and Debug Console queries execute inside [`evaluate_expression_in_frame`](../../crates/solix-dap/src/evaluator.rs), a recursive descent evaluator scanning depth-zero operators (`strip_enclosing_parentheses`, `find_operator_at_zero_depth`, `find_matching_open_bracket`) across logical (`||`, `&&`), equality (`==`, `!=`), relational (`<=`, `>=`, `<`, `>`), additive (`+`, `-`), multiplicative (`*`, `/`, `%`), unary, field, and array-index chains against paused scopes. Because `DapController` evaluates conditions and watch expressions strictly against immutable paused VM memory frames without mutating program instruction counters, interactive debugging introduces zero speculative side effects, complemented cleanly by `modules` and live `disassemble` responses ([Expression Evaluator Spec](../spec/toolchain/services/dap/evaluator.md)).
-
-### Official VS Code Extension Architecture (`editors/vscode/`)
-
-The official extension in [`editors/vscode/`](../../editors/vscode/) (`version: 3.4.0`, engine `vscode ^1.146.0` in [`package.json`](../../editors/vscode/package.json)) ties CLI tasks, LSP analysis, TextMate syntax grammars, and DAP debugging directly into Visual Studio Code. Synchronous editor syntax rendering loads immediately without waiting on compiler warmup via [`solix.tmLanguage.json`](../../editors/vscode/syntaxes/solix.tmLanguage.json) (`source.solix`), organizing lexical patterns cleanly across 15 TextMate repository groups (`comments`, `strings`, `numbers`, `destructors`, `scope-resolution`, `keywords-declaration`, `modifiers`, `keywords-control`, `keywords-operator`, `constants-language`, `types-primitive`, `types-custom`, `function-call`, `operators`, and `punctuation`). Disassembly listings opened as `.slxdasm` files or virtual views apply [`solix-disasm.tmLanguage.json`](../../editors/vscode/syntaxes/solix-disasm.tmLanguage.json) (`source.solix-disasm`), while [`language-configuration.json`](../../editors/vscode/language-configuration.json) bracket/comment pairs and code snippets furnish auto-closing and block indentation ([Grammars Spec](../spec/toolchain/services/vscode/grammars.md)).
-
-On extension startup, [`extension.ts`](../../editors/vscode/src/extension.ts) locates the host `solix` CLI binary, validates protocol compatibility via `parseToolchainVersionOutput` and `checkToolchainCompatibility`, spawns `solix lsp` over `vscode-languageclient`, and monitors `manifest.yaml` edits across multi-root workspaces ([Extension Entrypoint Spec](../spec/toolchain/services/vscode/extension.md)). Workspace discovery helpers inside [`manifest.ts`](../../editors/vscode/src/manifest.ts) climb enclosing directories (`findProjectRoot`, `resolveManifestFile`) to parse custom build profiles (`parseManifestProfiles`), resolve active `.slxp`/`.slxb` container paths (`resolveArtifactPath`), and collect `.slx` source trees (`collectSolixSourcesRecursive`) cleanly across multi-root workspaces ([Manifest Discovery Spec](../spec/toolchain/services/vscode/manifest_discovery.md)).
-
-```mermaid
-sequenceDiagram
-    participant User as VS Code User
-    participant Cmd as commands.ts & VirtualContentProvider
-    participant Cli as solix info / run / build
-    participant Dbg as debug.ts -> solix dap
-    User->>Cmd: Click CodeLens (Run / Debug) or Command Palette
-    alt Run or Build Task
-        Cmd->>Cli: Execute profile-aware shell command (detectTerminalShellKind)
-        Cli-->>User: Terminal output and exit status
-    else Debug Main or Test
-        Cmd->>Dbg: Resolve SolixDebugConfigurationProvider
-        Dbg->>Dbg: SolixDebugAdapterDescriptorFactory launches solix dap
-        Dbg-->>User: Live stepping, Scopes, and SolixInlineValuesProvider
-    else Virtual Disassembly or API View
-        Cmd->>Cli: Invoke solix info (--disasm / --api)
-        Cli-->>Cmd: Readonly disassembly or API stream
-        Cmd-->>User: Open solix-disasm or solix-api virtual tab
-    end
-```
-
-Consuming these manifest utilities, [`SolixTaskProvider`](../../editors/vscode/src/tasks.ts) synthesizes build and test tasks while [`commands.ts`](../../editors/vscode/src/commands.ts) exposes ten user and CodeLens commands (`solix.runMain`, `solix.debugMain`, `solix.runTest`, `solix.debugTest`, `solix.buildProject`, `solix.syncPackages`, `solix.showDisassembly`, `solix.showSynthesizedApi`, `solix.selectProfile`, and `solix.restartServer`). Command builders normalize command chaining across PowerShell and POSIX terminals (`detectTerminalShellKind`, `formatShellChainedCommands`) and back read-only virtual `solix-disasm:` and `solix-api:` document views via `VirtualContentProvider` calling `solix info`. Completing interactive IDE execution, [`debug.ts`](../../editors/vscode/src/debug.ts) integrates `SolixDebugAdapterDescriptorFactory` (launching `solix dap`), `SolixDebugConfigurationProvider` (auto-resolving launch artifacts and profiles), and `SolixInlineValuesProvider` ([Commands Spec](../spec/toolchain/services/vscode/commands.md), [Debug Client Spec](../spec/toolchain/services/vscode/debug_client.md), [Tasks Spec](../spec/toolchain/services/vscode/tasks.md)).
-
-> [!TIP]
-> Developers and end users can install the exact toolchain-matched VS Code extension offline at any time via `solix install --vscode`, extracting `EMBEDDED_VSCODE_VSIX` directly into the detected `code`, `codium`, or `code-insiders` installation without separate marketplace downloads ([`solix install` Spec](../spec/toolchain/commands/install.md)).
 
 ---
 

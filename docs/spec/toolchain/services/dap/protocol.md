@@ -54,4 +54,3 @@ When `Command::Disassemble` arrives, the server inspects the topmost active fram
 ### Used By / Referenced From
 - [DAP Index](README.md) — Lists `protocol.md` as the transport and command-dispatch specification.
 - [DAP Command](../../commands/dap.md) — CLI subcommand that parses `--stdio` and `--port` and calls `run_dap_server_blocking`.
-- [VS Code Debug Client](../vscode/debug_client.md) — IDE client that communicates with `solix-dap` over this transport.

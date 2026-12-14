@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `solix-dap` crate implements a Debug Adapter Protocol (DAP) server that provides interactive, source-level debugging for Solix programs. Built with `#![forbid(unsafe_code)]`, it acts as the protocol bridge between IDE debug clients—such as the [VS Code Debug Client](../vscode/debug_client.md)—and the Solix virtual machine's [`VmDebugHook`](../../../runtime/embedding/virtual_machine.md) execution-interception interface. Rather than embedding debugger-specific logic inside the runtime interpreter, `solix-dap` attaches an external controller to a paused or stepping `VirtualMachine` instance, keeping release execution free of debugger overhead.
+The `solix-dap` crate implements a Debug Adapter Protocol (DAP) server that provides interactive, source-level debugging for Solix programs. Built with `#![forbid(unsafe_code)]`, it acts as the protocol bridge between IDE debug clients and the Solix virtual machine's [`VmDebugHook`](../../../runtime/embedding/virtual_machine.md) execution-interception interface. Rather than embedding debugger-specific logic inside the runtime interpreter, `solix-dap` attaches an external controller to a paused or stepping `VirtualMachine` instance, keeping release execution free of debugger overhead.
 
 A debugging session begins when the [DAP Command](../../commands/dap.md) invokes `run_dap_server_blocking`, which establishes a JSON-RPC `Content-Length`-framed transport over `--stdio` or a local TCP `--port` as specified in [DAP Server & Message Transport](protocol.md). Upon receiving a `launch` request, the adapter prepares the debuggee from a `.slx` source file, a `.slxb` compiled bytecode binary, or a `.slxp`/`.slxarc` package archive as detailed in [Debuggee Compilation & Launch Pipeline](launch.md), enforcing `JitMode::Off` and `BuildProfile::Debug` so that `SourceMapEntry` tables and local variable metadata remain intact.
 
@@ -44,6 +44,5 @@ Once execution is underway, `DapController` intercepts instruction dispatch and 
 - [Virtual Machine](../../../runtime/embedding/virtual_machine.md) — Defines the `VirtualMachine` runtime, `VmDebugHook` callbacks, and frame/heap inspection APIs consumed by `solix-dap`.
 
 ### Used By / Referenced From
-- [Services Index](../README.md) — Parent toolchain services category indexing `lsp`, `dap`, and `vscode`.
+- [Services Index](../README.md) — Parent toolchain services category indexing `lsp` and `dap`.
 - [DAP Command](../../commands/dap.md) — CLI entrypoint (`solix dap`) that parses `--stdio` and `--port` flags and launches `run_dap_server_blocking`.
-- [VS Code Debug Client](../vscode/debug_client.md) — IDE client that spawns `solix dap` and consumes its DAP protocol responses and events.

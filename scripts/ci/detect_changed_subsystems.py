@@ -52,8 +52,8 @@ def analyze_changed_subsystems(changed_files: List[str]) -> dict:
         # If no files detected (or schedule/manual dispatch), default to building everything
         return {
             "has_crates": True,
-            "has_libraries": True,
-            "has_vscode": True,
+            "has_libraries": False,
+            "has_vscode": False,
             "has_docs": True,
             "benchmarks_needed": True,
             "docs_only": False,
@@ -64,8 +64,6 @@ def analyze_changed_subsystems(changed_files: List[str]) -> dict:
         f.startswith("crates/") or f in ("Cargo.toml", "Cargo.lock") or f.startswith("ffi/")
         for f in changed_files
     )
-    has_libraries = any(f.startswith("libraries/") for f in changed_files)
-    has_vscode = any(f.startswith("editors/vscode/") for f in changed_files)
     has_docs = any(
         f.startswith("docs/") or f.endswith(".md") or f.startswith(".github/ISSUE_TEMPLATE/")
         for f in changed_files
@@ -77,16 +75,16 @@ def analyze_changed_subsystems(changed_files: List[str]) -> dict:
         for f in changed_files
     )
 
-    # Docs only is true if docs changed AND no crates, libraries, vscode, or build scripts changed
-    is_docs_only = has_docs and not (has_crates or has_libraries or has_vscode or has_other_code)
+    # Docs only is true if docs changed AND no crates or build scripts changed
+    is_docs_only = has_docs and not (has_crates or has_other_code)
 
     # Benchmarks are strictly required ONLY when crates/ or Cargo dependencies change
     benchmarks_needed = has_crates
 
     return {
         "has_crates": has_crates or has_other_code,
-        "has_libraries": has_libraries or has_other_code,
-        "has_vscode": has_vscode or has_other_code,
+        "has_libraries": False,
+        "has_vscode": False,
         "has_docs": has_docs,
         "benchmarks_needed": benchmarks_needed,
         "docs_only": is_docs_only,

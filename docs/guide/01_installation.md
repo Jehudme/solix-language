@@ -58,7 +58,7 @@ solix --version
 ```
 
 > [!NOTE]
-> For details on how the CLI routes subcommands, see the [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md). To install optional VS Code editor support, run `solix install --vscode` as documented in the [Install Command Spec](../spec/toolchain/commands/install.md).
+> For details on how the CLI routes subcommands, see the [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) and the [Install Command Spec](../spec/toolchain/commands/install.md).
 
 ---
 

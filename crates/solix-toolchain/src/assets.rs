@@ -161,11 +161,6 @@ fn resolve_scripts_cache_dir() -> PathBuf {
     resolve_solix_cache_subdir("scripts", "solix_cache_scripts")
 }
 
-/// Resolves the cache directory where the materialized VS Code extension `.vsix` resides.
-fn resolve_vscode_cache_dir() -> PathBuf {
-    resolve_solix_cache_subdir("vscode", "solix_cache_vscode")
-}
-
 /// Resolves the version-isolated cache directory where materialized offline wiki docs reside.
 fn resolve_wiki_cache_dir() -> PathBuf {
     let version_folder = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -239,32 +234,10 @@ fn decode_packed_assets(pack_bytes: &'static [u8]) -> Result<Vec<(&'static str, 
     Ok(entries)
 }
 
-/// Returns `true` when `EMBEDDED_VSCODE_VSIX` contains an embedded VS Code extension archive.
-#[must_use]
-pub const fn has_embedded_vscode_extension() -> bool {
-    EMBEDDED_VSCODE_VSIX.is_some()
-}
-
 /// Returns `true` when `EMBEDDED_WIKI_DOCS_PACK` contains embedded offline documentation pages.
 #[must_use]
 pub const fn has_embedded_wiki_docs() -> bool {
     !EMBEDDED_WIKI_DOCS_PACK.is_empty()
-}
-
-/// Materializes the compile-time embedded Solix VS Code extension `.vsix` into cache.
-///
-/// # Errors
-/// Returns an error if cache directory creation or file writing fails.
-pub fn materialize_embedded_vscode_extension() -> Result<Option<PathBuf>> {
-    let Some((extension_name, extension_bytes)) = EMBEDDED_VSCODE_VSIX else {
-        return Ok(None);
-    };
-
-    let cache_directory = resolve_vscode_cache_dir();
-    let target_path = cache_directory.join(extension_name);
-    write_bytes_if_changed(&target_path, extension_bytes)?;
-
-    Ok(Some(target_path))
 }
 
 /// Materializes the compile-time embedded offline documentation portal into versioned cache.
@@ -473,106 +446,4 @@ fn copy_directory_recursive(source: &Path, destination: &Path) -> Result<usize> 
 #[must_use]
 pub fn default_bundled_solix_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
-}
-
-/// Resolves the filesystem path to the bundled Solix Visual Studio Code extension (`.vsix`).
-///
-/// Priority:
-/// 1. `SOLIX_VSCODE_VSIX_PATH` environment variable override.
-/// 2. Sibling `<exe_dir>/assets/vscode/solix-language.vsix` or `<exe_dir>/assets/vscode/*.vsix`.
-/// 3. Sibling `<exe_dir>/../assets/vscode/*.vsix`.
-/// 4. Compile-time `CARGO_MANIFEST_DIR/assets/vscode/*.vsix`.
-/// 5. Repository fallback: `<workspace_root>/editors/vscode/*.vsix`.
-/// 6. Materialized fallback from the compile-time embedded `.vsix` into cache.
-#[must_use]
-pub fn resolve_bundled_vscode_extension_path() -> Option<PathBuf> {
-    if let Ok(custom_path) = std::env::var("SOLIX_VSCODE_VSIX_PATH") {
-        let trimmed_path = custom_path.trim();
-        if !trimmed_path.is_empty() {
-            let candidate = PathBuf::from(trimmed_path);
-            if candidate.exists() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    if !should_force_embedded_assets() {
-        if let Some(executable_directory) = std::env::current_exe()
-            .ok()
-            .and_then(|current_executable| current_executable.parent().map(Path::to_path_buf))
-        {
-            let candidate_directory = executable_directory.join("assets").join("vscode");
-            if let Some(extension_path) = find_vsix_in_directory(&candidate_directory) {
-                return Some(extension_path);
-            }
-
-            if let Some(parent_directory) = executable_directory.parent() {
-                let alternative_directory = parent_directory.join("assets").join("vscode");
-                if let Some(extension_path) = find_vsix_in_directory(&alternative_directory) {
-                    return Some(extension_path);
-                }
-            }
-        }
-
-        let manifest_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets")
-            .join("vscode");
-        if let Some(extension_path) = find_vsix_in_directory(&manifest_directory) {
-            return Some(extension_path);
-        }
-
-        if let Ok(current_dir) = std::env::current_dir() {
-            let editors_build_directory = current_dir.join("editors").join("vscode").join("build");
-            if let Some(extension_path) = find_vsix_in_directory(&editors_build_directory) {
-                return Some(extension_path);
-            }
-            let editors_directory = current_dir.join("editors").join("vscode");
-            if let Some(extension_path) = find_vsix_in_directory(&editors_directory) {
-                return Some(extension_path);
-            }
-            let workspace_toolchain_directory = current_dir
-                .join("crates")
-                .join("solix-toolchain")
-                .join("assets")
-                .join("vscode");
-            if let Some(extension_path) = find_vsix_in_directory(&workspace_toolchain_directory) {
-                return Some(extension_path);
-            }
-        }
-    }
-
-    materialize_embedded_vscode_extension().ok().flatten()
-}
-
-/// Discovers a `.vsix` file in the specified directory.
-fn find_vsix_in_directory(directory: &Path) -> Option<PathBuf> {
-    if !directory.is_dir() {
-        return None;
-    }
-
-    let canonical_file = directory.join("solix-language.vsix");
-    if canonical_file.is_file() {
-        return Some(canonical_file);
-    }
-
-    if let Ok(entries) = fs::read_dir(directory) {
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            if entry_path.is_file()
-                && entry_path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext_str| ext_str.eq_ignore_ascii_case("vsix"))
-            {
-                candidates.push(entry_path);
-            }
-        }
-        candidates.sort();
-        if let Some(latest_file) = candidates.pop() {
-            return Some(latest_file);
-        }
-    }
-
-    None
 }

@@ -108,14 +108,6 @@ TRIGGER_MATRIX = [
         ],
     },
     {
-        "name": "VS Code Extension & Grammars",
-        "pattern": r"^editors/vscode/(src/|syntaxes/|package\.json|README\.md)",
-        "required_docs": [
-            "docs/spec/toolchain/services/vscode/",
-            "editors/vscode/README.md",
-        ],
-    },
-    {
         "name": "LSP & Formatting Subsystem",
         "pattern": r"^(crates/solix-lsp/src/|crates/solix-toolchain/src/commands/(lsp|fmt)\.rs)",
         "required_docs": [

@@ -495,40 +495,6 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             self.assertIn("#define SOLIX_FFI_VERSION_MINOR 5", updated_header)
             self.assertIn('#define SOLIX_FFI_VERSION "1.5.0"', updated_header)
 
-    def test_vscode_extension_version_synchronized_during_release(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            repo_root_temp = Path(temporary_directory)
-            vscode_temp_dir = repo_root_temp / "editors" / "vscode"
-            vscode_temp_dir.mkdir(parents=True, exist_ok=True)
-            package_json_temp = vscode_temp_dir / "package.json"
-            package_lock_temp = vscode_temp_dir / "package-lock.json"
-
-            package_json_temp.write_text(
-                json.dumps({"name": "solix", "version": "1.3.1"}, indent=4) + "\n",
-                encoding="utf-8",
-            )
-            package_lock_temp.write_text(
-                json.dumps(
-                    {
-                        "name": "solix",
-                        "version": "1.3.1",
-                        "packages": {"": {"name": "solix", "version": "1.3.1"}},
-                    },
-                    indent=4,
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            prepare_release_train.update_vscode_extension_version(repo_root_temp, "2.0.1")
-
-            updated_package_data = json.loads(package_json_temp.read_text(encoding="utf-8"))
-            self.assertEqual(updated_package_data["version"], "2.0.1")
-
-            updated_lock_data = json.loads(package_lock_temp.read_text(encoding="utf-8"))
-            self.assertEqual(updated_lock_data["version"], "2.0.1")
-            self.assertEqual(updated_lock_data["packages"][""]["version"], "2.0.1")
-
     def test_doc_sync_ignores_lsp_cargo_toml_and_scripts_are_emoji_free(self) -> None:
         self.assertEqual(doc_sync_check.check_trigger_matrix(["crates/solix-lsp/Cargo.toml"]), [])
         lsp_src_violations = doc_sync_check.check_trigger_matrix(["crates/solix-lsp/src/server.rs"])
@@ -584,7 +550,6 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
         dependabot_cfg = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         self.assertIn("cranelift:", dependabot_cfg)
         self.assertIn("codeql-action:", dependabot_cfg)
-        self.assertIn("vscode-lsp-client:", dependabot_cfg)
 
         automerge_cfg = (
             REPO_ROOT / ".github" / "workflows" / "dependabot-auto-merge.yml"
@@ -718,15 +683,11 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             self.assertTrue(any("solix_vm_get_field" in msg for msg in term_errs))
             self.assertTrue(any("Solix v2.0" in msg for msg in term_errs))
 
-        # New Trigger Matrix rules detect unsynced diagnostic/extension changes
+        # New Trigger Matrix rules detect unsynced diagnostic changes
         diag_violations = doc_sync_check.check_trigger_matrix(
             ["crates/solix-compilation/src/diagnostics/binding.rs"]
         )
         self.assertTrue(any("Diagnostics & Error Codes" in msg for msg in diag_violations))
-        vscode_violations = doc_sync_check.check_trigger_matrix(
-            ["editors/vscode/src/extension.ts"]
-        )
-        self.assertTrue(any("VS Code Extension" in msg for msg in vscode_violations))
 
     def test_verify_docs_calibrated_structure_rules(self) -> None:
         """Tests GL-0010/GL-0005 calibrated leaf summaries, optional Used By, and 90-line monograph floor."""
@@ -919,7 +880,6 @@ class SolixBenchCliTests(unittest.TestCase):
                                 "solix_fast": {"median_ms": 100.0, "rss_kb": 10000},
                                 "python3": {"median_ms": 400.0, "rss_kb": 20000},
                                 "lua": {"median_ms": 120.0, "rss_kb": 4000},
-                                "java": {"median_ms": 80.0, "rss_kb": 35000},
                             }
                         },
                     }
@@ -954,10 +914,9 @@ class SolixBenchCliTests(unittest.TestCase):
             self.assertIn("### Multi-Baseline Benchmark Comparison", rendered_md)
             self.assertIn("### Cross-Language Comparison", rendered_md)
             self.assertIn(
-                "| Workload | Solix VM (ms) | Python 3 (ms) | Lua (ms) | LuaJIT (ms) | C -O3 (ms) | Java (ms) |",
+                "| Workload | Solix VM (ms) | Python 3 (ms) | Lua (ms) | LuaJIT (ms) | C -O3 (ms) |",
                 rendered_md,
             )
-            self.assertIn("80.00", rendered_md)
             self.assertNotIn("vs Python", rendered_md)
 
             parsed_json = json.loads(json_out.read_text(encoding="utf-8"))
@@ -1031,30 +990,6 @@ class SolixBenchCliTests(unittest.TestCase):
             self.assertIn("compile_ms", solix_stats)
             self.assertIn("cold_start_ms", solix_stats)
             self.assertGreater(solix_stats["compile_ms"], 0.0)
-
-    def test_solix_bench_java_engine_resolution_and_compilation(self) -> None:
-        """Tests that solix_bench resolves javac/java and compiles Java workloads."""
-        benchmark_runner = solix_bench.BenchmarkRunner(REPO_ROOT)
-        resolved_javac = benchmark_runner.resolve_engine("javac")
-        resolved_java = benchmark_runner.resolve_engine("java")
-        if not resolved_javac or not resolved_java:
-            self.skipTest("javac or java not available on host system")
-
-        fibonacci_workload_dir = REPO_ROOT / "benchmarks" / "workloads" / "01_fib_recursive"
-        java_files = list(fibonacci_workload_dir.glob("*.java"))
-        self.assertTrue(java_files, "Expected Fib.java to exist in 01_fib_recursive")
-
-        compiled_target = benchmark_runner.compile_java_workload(java_files[0])
-        self.assertIsNotNone(compiled_target)
-        output_directory, main_class_name = compiled_target
-        self.assertEqual(main_class_name, "Fib")
-        self.assertTrue((output_directory / "Fib.class").is_file())
-
-        exit_code, standard_output, _, _ = benchmark_runner.execute_command(
-            [resolved_java, "-cp", str(output_directory), main_class_name]
-        )
-        self.assertEqual(exit_code, 0)
-        self.assertIn("RESULT: 2178309", standard_output)
 
     def test_solix_bench_lua_engine_resolution_and_luac_compilation(self) -> None:
         """Tests that solix_bench resolves luac and precompiles Lua workloads to .luac."""

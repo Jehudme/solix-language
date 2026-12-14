@@ -1124,10 +1124,6 @@ pub struct InstallArgs {
     #[arg(value_name = "PATH")]
     pub path: Option<PathBuf>,
 
-    /// Install the official Solix Visual Studio Code / VSCodium / Cursor extension
-    #[arg(long, conflicts_with = "path")]
-    pub vscode: bool,
-
     /// Force overwrite if package is already installed
     #[arg(short, long)]
     pub force: bool,

@@ -320,18 +320,6 @@ jobs:
       - name: Run Python governance, wiki & security unit tests
         run: python3 -m unittest discover -s scripts/tests -v
 
-      - name: Validate, compile, and run static VS Code extension checks
-        working-directory: editors/vscode
-        run: |
-          node -e "JSON.parse(require('fs').readFileSync('package.json', 'utf8'))"
-          npm ci
-          npm run compile
-          npm run test:unit
-          npm run test:contract
-          npm run test:grammar
-          npm run package
-          test -f build/solix-language.vsix
-
       - name: Upload staged offline wiki docs for downstream jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -491,22 +479,6 @@ jobs:
           else
             python3 scripts/tests/test_cli_lifecycle_matrix.py --solix-binary "$SOLIX_EXE" --pure-solix-only
           fi
-
-      - name: Run headless VS Code LSP & DAP JSON-RPC harness
-        working-directory: editors/vscode
-        shell: bash
-        run: |
-          npm ci
-          npm run compile
-          npm test
-
-      - name: Run headless VS Code Extension Host E2E suite
-        if: runner.os == 'Linux'
-        working-directory: editors/vscode
-        shell: bash
-        env:
-          SOLIX_BIN: ${{ github.workspace }}/target/debug/solix
-        run: xvfb-run -a npm run test:e2e
 
   coverage:
     name: Workspace Code Coverage Gate
