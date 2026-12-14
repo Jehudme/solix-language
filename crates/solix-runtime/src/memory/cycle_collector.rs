@@ -57,17 +57,20 @@ pub fn get_outgoing_references_into(
             let element_count = heap.read_u32(address).unwrap_or(0);
             let element_type_tag = heap.read_u8(address + 7).unwrap_or(0);
             let element_byte_size = heap.read_u8(address + 4).unwrap_or(8) as usize;
-            if element_byte_size == 8 {
-                if element_type_tag >= 13 {
-                    for element_index in 0..element_count {
-                        let element_slot_address =
-                            address + 8 + (element_index as usize * element_byte_size) as u32;
-                        let child_address = heap.read_u64(element_slot_address).unwrap_or(0) as u32;
-                        if child_address > 0 {
-                            children.push(child_address);
+                if element_byte_size == 8 {
+                    if element_type_tag >= 13 {
+                        for element_index in 0..element_count {
+                            let element_slot_address =
+                                address + 8 + (element_index as usize * element_byte_size) as u32;
+                            let raw_word = heap.read_u64(element_slot_address).unwrap_or(0);
+                            if raw_word != Value::TAG_NULL && (raw_word >> 48) != 0x7FFB {
+                                let child_address = raw_word as u32;
+                                if child_address > 0 {
+                                    children.push(child_address);
+                                }
+                            }
                         }
-                    }
-                } else if element_type_tag == 0 {
+                    } else if element_type_tag == 0 {
                     for element_index in 0..element_count {
                         let element_slot_address =
                             address + 8 + (element_index as usize * element_byte_size) as u32;

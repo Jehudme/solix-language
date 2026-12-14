@@ -80,7 +80,7 @@ impl SharedHeapBuffer {
         let bit_idx = (payload_addr as usize) >> 3;
         let word_idx = bit_idx >> 6;
         if let Some(word) = self.storage.freed_bits.get(word_idx) {
-            word.fetch_or(1u64 << (bit_idx & 63), Ordering::Relaxed);
+            word.fetch_or(1u64 << (bit_idx & 63), Ordering::Release);
         }
     }
 
@@ -90,7 +90,7 @@ impl SharedHeapBuffer {
         let bit_idx = (payload_addr as usize) >> 3;
         let word_idx = bit_idx >> 6;
         if let Some(word) = self.storage.freed_bits.get(word_idx) {
-            word.fetch_and(!(1u64 << (bit_idx & 63)), Ordering::Relaxed);
+            word.fetch_and(!(1u64 << (bit_idx & 63)), Ordering::Release);
         }
     }
 
@@ -121,7 +121,7 @@ impl SharedHeapBuffer {
                 ((1u64 << hi) - 1) & (u64::MAX << lo)
             };
             if mask != 0 {
-                word.fetch_and(!mask, Ordering::Relaxed);
+                word.fetch_and(!mask, Ordering::Release);
             }
         }
     }
@@ -135,7 +135,7 @@ impl SharedHeapBuffer {
         self.storage
             .freed_bits
             .get(word_idx)
-            .is_some_and(|word| (word.load(Ordering::Relaxed) & (1u64 << (bit_idx & 63))) != 0)
+            .is_some_and(|word| (word.load(Ordering::Acquire) & (1u64 << (bit_idx & 63))) != 0)
     }
 
     /// Returns a stable pointer to the lock-free `freed_bits` word array for JIT inline clearing.
@@ -358,6 +358,30 @@ impl SharedHeapBuffer {
     /// # Errors
     /// Returns [`RuntimeError::HeapMemoryCorruption`] if `payload_addr` is out of bounds or
     /// unaligned, or [`RuntimeError::InvalidOperand`] if the reference count overflows.
+    /// Atomically swaps an 8-byte aligned `u64` slot in the shared heap buffer, returning the previous value.
+    #[inline(always)]
+    pub fn atomic_swap_u64(&self, byte_offset: usize, new_val: u64) -> Result<u64, RuntimeError> {
+        if byte_offset + 8 > self.length {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        if !byte_offset.is_multiple_of(8) {
+            return Err(RuntimeError::InvalidOperand {
+                operation: "atomic_swap_u64",
+                reason: format!("unaligned 64-bit slot at {byte_offset}"),
+            });
+        }
+        // SAFETY: `byte_offset..byte_offset + 8` is within `0..self.length` and 8-byte aligned.
+        let atomic_slot = unsafe {
+            &*(self
+                .as_ptr()
+                .add(byte_offset)
+                .cast::<std::sync::atomic::AtomicU64>())
+        };
+        Ok(u64::from_le(
+            atomic_slot.swap(new_val.to_le(), Ordering::AcqRel),
+        ))
+    }
+
     #[inline]
     pub fn atomic_inc_ref(&self, payload_addr: u32) -> Result<u32, RuntimeError> {
         let addr_usize = payload_addr as usize;

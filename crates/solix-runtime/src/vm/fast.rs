@@ -2544,29 +2544,52 @@ impl VirtualMachine {
                 .try_into()
                 .unwrap_or([0; 8]),
         );
-        let old_payload = u64::from_le_bytes(
-            self.heap.buffer[elem_offset + 8..elem_offset + 16]
-                .try_into()
-                .unwrap_or([0; 8]),
-        );
-        let old_val = Value::from_tagged_parts(old_tag, old_payload);
-
-        let (new_tag, new_payload) = val.to_tagged_parts();
-        self.heap
-            .buffer
-            .write_at(elem_offset, &new_tag.to_le_bytes())
-            .map_err(VmTrap::from_error)?;
-        self.heap
-            .buffer
-            .write_at(elem_offset + 8, &new_payload.to_le_bytes())
-            .map_err(VmTrap::from_error)?;
-
         if !is_move
             && let Value::Ref(child_addr) = val
             && child_addr > 0
         {
             crate::memory::arc::inc_ref(&mut self.heap, child_addr)?;
         }
+
+        let (new_tag, new_payload) = val.to_tagged_parts();
+        let old_val = if self.heap.is_multithreaded() {
+            let old_tag = u64::from_le_bytes(
+                self.heap.buffer[elem_offset..elem_offset + 8]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            self.heap
+                .buffer
+                .write_at(elem_offset, &new_tag.to_le_bytes())
+                .map_err(VmTrap::from_error)?;
+            let old_payload = self
+                .heap
+                .buffer
+                .atomic_swap_u64(elem_offset + 8, new_payload)
+                .map_err(VmTrap::from_error)?;
+            Value::from_tagged_parts(old_tag, old_payload)
+        } else {
+            let old_tag = u64::from_le_bytes(
+                self.heap.buffer[elem_offset..elem_offset + 8]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            let old_payload = u64::from_le_bytes(
+                self.heap.buffer[elem_offset + 8..elem_offset + 16]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            self.heap
+                .buffer
+                .write_at(elem_offset, &new_tag.to_le_bytes())
+                .map_err(VmTrap::from_error)?;
+            self.heap
+                .buffer
+                .write_at(elem_offset + 8, &new_payload.to_le_bytes())
+                .map_err(VmTrap::from_error)?;
+            Value::from_tagged_parts(old_tag, old_payload)
+        };
+
         if let Value::Ref(old_child) = old_val
             && old_child > 0
         {
@@ -2711,20 +2734,27 @@ impl VirtualMachine {
                     .write_u8(field_addr, if read_bool_fast(&val)? { 1 } else { 0 })?;
             }
             _ => {
-                let old_raw = self.heap.read_u64(field_addr).unwrap_or(0);
-                let old_val = Value::from_raw_u64(old_raw);
-                self.heap.write_u64(field_addr, val.to_raw_u64())?;
-                if is_weak {
-                    let target_addr = if let Value::Ref(addr) = val { addr } else { 0 };
-                    self.heap
-                        .record_weak_slot(obj_addr, field_addr, target_addr);
-                }
                 if let Value::Ref(child_addr) = val
                     && !is_weak
                     && !is_move
                     && child_addr > 0
                 {
                     crate::memory::arc::inc_ref(&mut self.heap, child_addr)?;
+                }
+                let old_raw = if self.heap.is_multithreaded() {
+                    self.heap
+                        .buffer
+                        .atomic_swap_u64(field_addr as usize, val.to_raw_u64())?
+                } else {
+                    let prev = self.heap.read_u64(field_addr).unwrap_or(0);
+                    self.heap.write_u64(field_addr, val.to_raw_u64())?;
+                    prev
+                };
+                let old_val = Value::from_raw_u64(old_raw);
+                if is_weak {
+                    let target_addr = if let Value::Ref(addr) = val { addr } else { 0 };
+                    self.heap
+                        .record_weak_slot(obj_addr, field_addr, target_addr);
                 }
                 if let Value::Ref(old_child) = old_val
                     && !is_weak
@@ -2774,6 +2804,7 @@ impl VirtualMachine {
             return Err(VmTrap::null_reference());
         }
 
+        let is_boxed_element = elem_type_tag == 0;
         let is_reference_element = elem_type_tag == 13 || elem_type_tag >= 0x80;
         if is_reference_element
             && (elem_type_tag & 0x80) != 0
@@ -2812,6 +2843,9 @@ impl VirtualMachine {
                         }));
                     }
                 } else {
+                    if is_move && assigned_address > 0 {
+                        let _ = self.release_reference(assigned_address);
+                    }
                     return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
                         assigned_class: 0,
                         array_element_class: target_vtable_id,
@@ -2819,62 +2853,96 @@ impl VirtualMachine {
                 }
             }
         }
-        // SAFETY: elem_offset + elem_size <= heap_len verified above.
-        let elem_ptr = unsafe { buf_ptr.add(elem_offset) };
-        let old_child = if is_reference_element {
-            unsafe { u32::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u32>())) }
-        } else {
-            0
-        };
-
-        if elem_type_tag == 0 {
-            let encoded_word = val.to_raw_u64().to_le();
-            unsafe {
-                std::ptr::write_unaligned(elem_ptr.cast::<u64>(), encoded_word);
-            }
-        } else if elem_type_tag == 9 && elem_size == 4 {
-            let bits = (read_f64_fast(&val)? as f32).to_bits();
-            unsafe {
-                std::ptr::write_unaligned(elem_ptr.cast::<u32>(), bits.to_le());
-            }
-        } else {
-            let primitive_val = val.to_primitive_u64();
-            match elem_size {
-                1 => unsafe {
-                    *elem_ptr = primitive_val as u8;
-                },
-                2 => unsafe {
-                    std::ptr::write_unaligned(
-                        elem_ptr.cast::<u16>(),
-                        (primitive_val as u16).to_le(),
-                    );
-                },
-                4 => unsafe {
-                    std::ptr::write_unaligned(
-                        elem_ptr.cast::<u32>(),
-                        (primitive_val as u32).to_le(),
-                    );
-                },
-                _ => unsafe {
-                    std::ptr::write_unaligned(elem_ptr.cast::<u64>(), primitive_val.to_le());
-                },
-            }
+        if (is_reference_element || is_boxed_element)
+            && !is_move
+            && let Value::Ref(child_addr) = val
+            && child_addr > 0
+        {
+            crate::memory::arc::inc_ref(&mut self.heap, child_addr)
+                .map_err(VmTrap::from_error)?;
         }
 
-        if is_reference_element {
-            if !is_move
-                && let Value::Ref(child_addr) = val
-                && child_addr > 0
-            {
-                crate::memory::arc::inc_ref(&mut self.heap, child_addr)
-                    .map_err(VmTrap::from_error)?;
+        let old_child = if is_boxed_element && elem_size == 8 {
+            let new_word = val.to_raw_u64();
+            let old_raw = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_offset, new_word)
+                    .map_err(VmTrap::from_error)?
+            } else {
+                let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
+                let prev = unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
+                unsafe { std::ptr::write_unaligned(elem_ptr.cast::<u64>(), new_word.to_le()) };
+                prev
+            };
+            if let Value::Ref(addr) = Value::from_raw_u64(old_raw) {
+                addr
+            } else {
+                0
             }
-            if old_child > 0 {
-                let caller_frame = self.current_frame_mut_fast()?;
-                caller_frame.pc = pc as u32;
-                self.release_reference_cold(old_child)?;
-                return Ok(true);
+        } else if is_reference_element && elem_size == 8 {
+            let new_word = val.to_primitive_u64();
+            let old_raw = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_offset, new_word)
+                    .map_err(VmTrap::from_error)?
+            } else {
+                let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
+                let prev = unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
+                unsafe { std::ptr::write_unaligned(elem_ptr.cast::<u64>(), new_word.to_le()) };
+                prev
+            };
+            if old_raw != Value::TAG_NULL && (old_raw >> 48) != 0x7FFB {
+                old_raw as u32
+            } else {
+                0
             }
+        } else {
+            let buf_ptr = self.heap.buffer.as_mut_ptr();
+            // SAFETY: elem_offset + elem_size <= heap_len verified above.
+            let elem_ptr = unsafe { buf_ptr.add(elem_offset) };
+            let prev_child = if is_reference_element {
+                unsafe { u32::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u32>())) }
+            } else {
+                0
+            };
+            if elem_type_tag == 9 && elem_size == 4 {
+                let bits = (read_f64_fast(&val)? as f32).to_bits();
+                unsafe {
+                    std::ptr::write_unaligned(elem_ptr.cast::<u32>(), bits.to_le());
+                }
+            } else {
+                let primitive_val = val.to_primitive_u64();
+                match elem_size {
+                    1 => unsafe {
+                        *elem_ptr = primitive_val as u8;
+                    },
+                    2 => unsafe {
+                        std::ptr::write_unaligned(
+                            elem_ptr.cast::<u16>(),
+                            (primitive_val as u16).to_le(),
+                        );
+                    },
+                    4 => unsafe {
+                        std::ptr::write_unaligned(
+                            elem_ptr.cast::<u32>(),
+                            (primitive_val as u32).to_le(),
+                        );
+                    },
+                    _ => unsafe {
+                        std::ptr::write_unaligned(elem_ptr.cast::<u64>(), primitive_val.to_le());
+                    },
+                }
+            }
+            prev_child
+        };
+
+        if (is_reference_element || is_boxed_element) && old_child > 0 {
+            let caller_frame = self.current_frame_mut_fast()?;
+            caller_frame.pc = pc as u32;
+            self.release_reference_cold(old_child)?;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -6557,9 +6625,15 @@ impl VirtualMachine {
                                     write_heap_u64_fast(&mut self.heap.buffer, field_addr, bits);
                                 }
                                 12 => {
-                                    let old_raw =
-                                        read_heap_u64_or_zero(&self.heap.buffer, field_addr);
-                                    if old_raw == 0 || old_raw == Value::TAG_NULL {
+                                    if !self.heap.is_multithreaded()
+                                        && {
+                                            let old_raw = read_heap_u64_or_zero(
+                                                &self.heap.buffer,
+                                                field_addr,
+                                            );
+                                            old_raw == 0 || old_raw == Value::TAG_NULL
+                                        }
+                                    {
                                         let new_val = *val_ref;
                                         if is_move {
                                             unsafe {
@@ -6571,11 +6645,6 @@ impl VirtualMachine {
                                                 new_val.to_raw_u64(),
                                             );
                                         } else {
-                                            write_heap_u64_fast(
-                                                &mut self.heap.buffer,
-                                                field_addr,
-                                                new_val.to_raw_u64(),
-                                            );
                                             if let Value::Ref(child_addr) = new_val
                                                 && child_addr > 0
                                             {
@@ -6585,6 +6654,11 @@ impl VirtualMachine {
                                                     self.cycle_collector_enabled,
                                                 )?;
                                             }
+                                            write_heap_u64_fast(
+                                                &mut self.heap.buffer,
+                                                field_addr,
+                                                new_val.to_raw_u64(),
+                                            );
                                         }
                                     } else {
                                         let new_val = *val_ref;

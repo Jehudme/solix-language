@@ -1258,7 +1258,14 @@ impl VirtualMachine {
                     }
                     // If the guest destructor resurrected `this` (e.g. stored it in a global),
                     // decrement the destructor's own ref and keep the object alive.
-                    if let Ok(mut post_header) = self.heap.read_header(current_addr)
+                    if self.heap.is_multithreaded() {
+                        if let Ok((new_rc, _, _, _)) =
+                            self.heap.buffer.atomic_dec_ref(current_addr, false)
+                            && new_rc > 0
+                        {
+                            continue;
+                        }
+                    } else if let Ok(mut post_header) = self.heap.read_header(current_addr)
                         && post_header.ref_count > 1
                     {
                         if post_header.ref_count != crate::memory::layout::MAX_REF_COUNT {
@@ -1313,12 +1320,22 @@ impl VirtualMachine {
                     for index in 0..len {
                         let elem_addr = current_addr + 8 + (index as usize * elem_size) as u32;
                         let raw_elem = self.heap.read_u64(elem_addr).unwrap_or(0);
-                        // Skip NaN-boxed Value::FnPtr (0x7FFB) elements; they have no heap refcount.
-                        if (raw_elem >> 48) != 0x7FFB {
+                        // Skip NaN-boxed Value::FnPtr (0x7FFB) and TAG_NULL elements; they have no heap refcount.
+                        if raw_elem != Value::TAG_NULL && (raw_elem >> 48) != 0x7FFB {
                             let child_addr = raw_elem as u32;
                             if child_addr > 0 {
                                 worklist.push(child_addr);
                             }
+                        }
+                    }
+                } else if elem_size == 8 && elem_type_tag == 0 {
+                    for index in 0..len {
+                        let elem_addr = current_addr + 8 + (index as usize * elem_size) as u32;
+                        let raw_elem = self.heap.read_u64(elem_addr).unwrap_or(0);
+                        if let Value::Ref(child_addr) = Value::from_raw_u64(raw_elem)
+                            && child_addr > 0
+                        {
+                            worklist.push(child_addr);
                         }
                     }
                 }
@@ -2560,5 +2577,54 @@ mod tests {
         }
         assert!(vm.purple_buffer.is_empty());
         assert_eq!(vm.arc_cycle_collector_runs, 0);
+    }
+
+    #[test]
+    fn array_of_fnptrs_and_boxed_arrays_cycle_collect() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+
+        // Boxed array (type_tag = 0) holding a heap string + FnPtr + Null
+        let arr = crate::vm::fast::alloc_array_trap(&mut vm.heap, 3, 8, 0, 0)
+            .unwrap_or_else(|_| panic!("alloc boxed arr"));
+        let str_addr = vm.heap.allocate(8, BlockTag::String).expect("alloc str");
+        vm.heap
+            .write_u64(arr + 8, Value::Ref(str_addr).to_raw_u64())
+            .expect("write str");
+        vm.heap
+            .write_u64(arr + 16, Value::FnPtr(42).to_raw_u64())
+            .expect("write fnptr");
+        vm.heap
+            .write_u64(arr + 24, Value::Null.to_raw_u64())
+            .expect("write null");
+
+        let outgoing =
+            crate::memory::cycle_collector::get_outgoing_references(&vm.heap, &vm.context, arr);
+        assert_eq!(outgoing, vec![str_addr]);
+
+        vm.release_reference(arr).expect("release boxed arr");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn mt_atomic_swap_u64_slot_preserves_old_value() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        let obj = vm.heap.allocate(16, BlockTag::ObjectPod).expect("alloc obj");
+        let prev = vm
+            .heap
+            .buffer
+            .atomic_swap_u64(obj as usize + 8, Value::I32(123).to_raw_u64())
+            .expect("swap 1");
+        assert_eq!(prev, 0);
+        let prev2 = vm
+            .heap
+            .buffer
+            .atomic_swap_u64(obj as usize + 8, Value::I32(456).to_raw_u64())
+            .expect("swap 2");
+        assert_eq!(Value::from_raw_u64(prev2), Value::I32(123));
+        vm.release_reference(obj).expect("release obj");
+        vm.verify_clean_memory().expect("clean memory");
     }
 }
