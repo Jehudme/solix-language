@@ -1107,6 +1107,7 @@ impl<'program> StaticLinker<'program> {
                 let raw_op = instruction.raw_opcode();
                 if raw_op == OpCode::CallDirect as u8
                     || raw_op == OpCode::TailCallDirect as u8
+                    || raw_op == OpCode::CallVirtualDirect as u8
                     || raw_op == OpCode::PackClosure as u8
                 {
                     self.enqueue_function_index(instruction.call_target() as usize);
@@ -1361,6 +1362,7 @@ impl<'program> StaticLinker<'program> {
                 let raw_op = instruction.raw_opcode();
                 if (raw_op == OpCode::CallDirect as u8
                     || raw_op == OpCode::TailCallDirect as u8
+                    || raw_op == OpCode::CallVirtualDirect as u8
                     || raw_op == OpCode::PackClosure as u8)
                     && let Ok(call_op) = instruction.opcode(0)
                 {

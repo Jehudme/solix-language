@@ -3541,7 +3541,6 @@ fn optimize_peephole_passes(
                         | OpCode::ReturnValue
                         | OpCode::Throw
                         | OpCode::Jump
-                        | OpCode::TailCallDirect
                         | OpCode::Exit
                 )
             ) {
