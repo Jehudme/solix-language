@@ -599,7 +599,13 @@ impl LightAstBuilder {
                 "<=" => TokenKind::OperatorLessEqual,
                 ">" => TokenKind::OperatorGreaterThan,
                 ">=" => TokenKind::OperatorGreaterEqual,
-                "[]" => TokenKind::PunctuationOpenBracket,
+                "[]" => TokenKind::PunctuationArrayBrackets,
+                "~" => TokenKind::OperatorBitwiseNot,
+                "!" => TokenKind::OperatorLogicalNot,
+                "++" => TokenKind::OperatorIncrement,
+                "--" => TokenKind::OperatorDecrement,
+                "|" => TokenKind::OperatorBitwiseOr,
+                "^" => TokenKind::OperatorBitwiseXor,
                 _ => TokenKind::OperatorPlus,
             };
             let parameters = self.build_params(&method.params);

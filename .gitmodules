@@ -1,0 +1,6 @@
+[submodule "libraries/solixlib"]
+	path = libraries/solixlib
+	url = https://github.com/Jehudme/solix-standart.git
+[submodule "libraries/raylib"]
+	path = libraries/raylib
+	url = https://github.com/Jehudme/solix-raylib.git

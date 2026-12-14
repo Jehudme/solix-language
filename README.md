@@ -102,6 +102,25 @@ See [CLI Overview Guide](docs/guide/02_cli_overview.md) for everyday CLI workflo
 
 ---
 
+## Official Libraries
+
+Official packages are developed in standalone repositories (linked as reference-only submodules under `libraries/`) and added to projects via `manifest.yaml` `github:` dependencies:
+
+* [**Solix Standard Library (`solix-standart`)**](https://github.com/Jehudme/solix-standart) — Collections, IO, networking, JSON, compression, cryptography, sync primitives, and system APIs.
+* [**Solix Raylib (`solix-raylib`)**](https://github.com/Jehudme/solix-raylib) — 1-to-1 C11 FFI bindings for Raylib (`raylib`, `rlgl`, `raymath`).
+
+```yaml
+dependencies:
+  solix:
+    github: Jehudme/solix-standart
+    tag: v4.0.0
+  raylib:
+    github: Jehudme/solix-raylib
+    tag: v6.3.0
+```
+
+---
+
 ## Documentation Map
 
 * [**Master Documentation Hub**](docs/README.md) — Central index of guides, architectures, specs, and guidelines.
