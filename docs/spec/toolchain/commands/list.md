@@ -77,7 +77,6 @@ Wrote package list to 'inventory.json'
 - [CLI Dispatcher](../cli/dispatcher.md) — Documents global CLI argument parsing and subcommand dispatch.
 - [Package Store](../store/package_store.md) — Specifies the local `~/.solix/packages/` store directory scanned by `solix list`.
 - [Local Registry](../store/registry.md) — Documents `registry.json` and the `PackageRecord` structure serialized by `--json`.
-- [Bundled Bootstrap](../store/bundled_bootstrap.md) — Explains automatic first-party package installation triggered before listing.
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix list` as the local store inventory and inspection command.

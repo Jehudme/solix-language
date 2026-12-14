@@ -34,14 +34,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Set up Rust with llvm-tools, Cargo cache, Python, and bundled package cache
+      - name: Set up Rust with llvm-tools, Cargo cache, and Python
         id: setup
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-components: llvm-tools-preview
           rust-cache-shared-key: ci-linux
-          restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled-dev-all
 
       - name: Cache prebuilt cargo-llvm-cov binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -74,16 +72,10 @@ jobs:
             curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
           fi
 
-      - name: Build release and debug Solix binaries and stage default packages
-        env:
-          BUNDLED_CACHE_HIT: ${{ steps.setup.outputs.bundled-libs-cache-hit }}
+      - name: Build release and debug Solix binaries
         run: |
           python3 scripts/docs/build_docs_site.py
           cargo build --release --bin solix
-          if [ "$BUNDLED_CACHE_HIT" != "true" ]; then
-            python3 scripts/release/build_default_libraries.py --profiles release,debug --target host --solix-binary target/release/solix
-            cargo build --release --bin solix
-          fi
           cargo build --bin solix
 
       - name: Package standalone binary archives and distribution artifacts
@@ -269,12 +261,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Rust, Cargo cache, Python, and bundled package cache
+      - name: Set up Rust, Cargo cache, and Python
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-cache-shared-key: ci-windows
-          restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled-dev-all
 
       - name: Build offline docs portal and Windows release binary
         shell: pwsh

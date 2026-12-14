@@ -162,7 +162,7 @@ fn test_solix_new_default_application() {
     );
     assert_eq!(
         solix_toolchain::execute_test(solix_toolchain::TestArgs {
-            path: freestanding_dir,
+            path: freestanding_dir.clone(),
             profile: "test".to_string(),
             filter: None,
             pkg_dir: None,
@@ -182,7 +182,7 @@ fn test_solix_new_default_application() {
     }
 
     let build_arguments = BuildArgs {
-        path: target_project_directory.clone(),
+        path: freestanding_dir.clone(),
         platform: None,
         profile: Some("debug".to_string()),
         debug: true,
@@ -207,10 +207,10 @@ fn test_solix_new_default_application() {
         "Failed to build newly generated project: {build_result:?}"
     );
 
-    let output_archive = target_project_directory
+    let output_archive = freestanding_dir
         .join("build")
         .join("debug")
-        .join("sample_application.slxarc");
+        .join("freestanding_check.slxarc");
     assert!(
         output_archive.exists(),
         "Expected output archive at {output_archive:?}"
@@ -420,6 +420,7 @@ fn test_solix_new_native_subcommand_c_cpp_and_rust_dual_mode() {
         "new",
         project_root.to_str().expect("valid path"),
         "--no-native",
+        "--no-std",
     ])
     .expect("parse solix new --no-native");
     assert_eq!(run(init_cli).expect("solix new --no-native"), 0);

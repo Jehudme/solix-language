@@ -116,7 +116,6 @@ public class Main {
 - [Finally Clause](finally.md) — Details guaranteed cleanup across normal exit, `return`, `break`, `continue`, and unwinding.
 - [Throw Statement](throw.md) — Explains exception raising, type constraints, and runtime unwinding initiation.
 - [Block Statement](block.md) — Defines the mandatory braced scope grammar required by `try`, `catch`, and `finally`.
-- [Solixlib Exceptions](../../../solixlib/core/exceptions.md) — Documents `solix.core.Exception` and the standard exception hierarchy.
 - [Exception Tables Emitter](../../../compilation/pipeline/emitter/exception_tables.md) — Explains `ExceptionHandlerEntry` emission and `try_ref_regs` reservation.
 - [Runtime Unwinding](../../../runtime/memory/unwinding.md) — Covers `execute_throw`, span resolution, and ARC frame cleanup.
 

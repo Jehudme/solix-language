@@ -124,7 +124,6 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         .ok_or_else(|| anyhow::anyhow!("Test archive contains no primary bytecode binary"))?;
 
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-    let _ = crate::assets::ensure_bundled_packages_installed(&store_directory);
     let solver = Arc::new(ClientModuleSolver::with_store_dir(store_directory));
 
     // Discover zero-arg test_* functions or fall back to configured test entrypoint
@@ -309,7 +308,6 @@ pub fn execute_add(args: AddArgs) -> Result<()> {
 
     let (package_name, requested_profile, requested_ver) = parse_package_spec(&args.package);
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-    let _ = crate::assets::ensure_bundled_packages_installed(&store_directory);
     let solver = ClientModuleSolver::with_store_dir(store_directory);
 
     let resolved_version = if let Some(explicit_ver) = requested_ver {

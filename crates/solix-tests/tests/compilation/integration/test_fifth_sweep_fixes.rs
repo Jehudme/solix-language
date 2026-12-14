@@ -522,24 +522,6 @@ class Main {
 // ============================================================================
 
 #[test]
-fn test_string_builder_source_contains_overflow_guards() {
-    let string_builder_source =
-        include_str!("../../../../../libraries/solixlib/src/core/StringBuilder.slx");
-    assert!(
-        string_builder_source.contains("minimum_capacity > 1073741824"),
-        "ensure_capacity must guard against huge capacity overflow"
-    );
-    assert!(
-        string_builder_source.contains("new_capacity > 1073741824"),
-        "ensure_capacity must guard against doubling overflow"
-    );
-    assert!(
-        string_builder_source.contains("this.count > 1073741824 - text_length"),
-        "append must guard against index overflow"
-    );
-}
-
-#[test]
 fn test_string_builder_capacity_guards_against_negative_overflow() {
     let source_code = r#"
 class SafeStringBuilder {

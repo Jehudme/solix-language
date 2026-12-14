@@ -108,11 +108,9 @@ Checks out `dev` (`fetch-depth: 0`) and configures [Composite Setup Action (`sol
 
 Next, it verifies `origin/master..origin/dev` has commits ahead and runs [Release Train](../publishing/release_train.md) (`prepare_release_train.py --write`) to emit `version`, `tag`, `dist_tag`, and `previous_tag` plus `staging-release-notes/release_changelog.md`. After staging `staged-offline-docs`, running `cargo test --workspace --locked`, verifying crate version parity, and dry-running `cargo package` for `solix-common` and `solix-ffi`, the `promote` step (skipped on `dry_run`) commits as `solix-release-bot`, tags `vX.Y.Z`, pushes to `master` via `RELEASE_TOKEN`, publishes `solix-common` and `solix-ffi`, polls the crates.io index (up to 12 attempts x 10s), publishes `solix-compilation` and `solix-runtime`, and uploads `artifacts-release-notes`.
 
-### `build-vscode-extension` & `build-bundled-libs`
+### `build-vscode-extension`
 
 `build-vscode-extension` checks out `master` (or the dispatch branch on `dry_run`), sets up Node.js 22 via `solix-setup`, runs `npm ci && npm run compile && npm run package`, and uploads `artifacts-vscode-extension` (`solix-language.vsix`).
-
-`build-bundled-libs` restores `solix-bundled-release-universal-*` or installs all five desktop Rust targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-gnu`, `x86_64-apple-darwin`, `aarch64-apple-darwin`), `cross` v0.2.5, and `cmake`. It runs `scripts/release/build_default_libraries.py --profiles release --no-install` (see [Library Builder](../publishing/library_builder.md)), verifies every `raylib-*` `.slxarc` contains binaries for all five triples, and uploads `bundled-packages-universal`.
 
 ### `plan` & `benchmark-release`
 
@@ -150,8 +148,6 @@ Because `sync-wiki` sets `continue-on-error: true` and exits cleanly when the `.
 - [Composite Setup Action (`solix-setup`)](solix_setup.md) — Provisions Rust, Cargo caches, Python, Node.js, and bundled library caches across release jobs.
 - [Continuous Integration Workflow (`ci.yml`)](ci.md) — Supplies the required `origin/dev` check runs verified by `prepare-release`.
 - [Release Train](../publishing/release_train.md) — Specifies `prepare_release_train.py` version bumping and changelog staging.
-- [Version Bump](../publishing/version_bump.md) — Specifies synchronized workspace version mutation rules.
-- [Library Builder](../publishing/library_builder.md) — Builds universal five-target `.slxarc` standard library archives.
 - [Docs Site Builder](../publishing/docs_site_builder.md) — Generates the embedded offline HTML portal packaged into release binaries.
 - [Wiki Sync](../publishing/wiki_sync.md) — Mirrors versioned documentation to the GitHub Wiki in `sync-wiki`.
 - [Benchmark Comparison](../benchmarks/comparison.md) — Produces same-host A/B release comparison Markdown for `host`.

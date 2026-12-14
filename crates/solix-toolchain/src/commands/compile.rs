@@ -259,7 +259,6 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     // 4. Initialize compilation options and attach package store solver
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-    let _ = crate::assets::ensure_bundled_packages_installed(&store_directory);
     let solver = Arc::new(ClientModuleSolver::with_store_dir(store_directory));
 
     let package_version = if args.version == "0.1.0"

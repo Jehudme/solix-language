@@ -6,7 +6,7 @@ Verifies:
 2. No deprecated terms or stale FFI/version patterns appear in active documentation.
 3. All relative and local file Markdown links across docs/ and README.md resolve to existing files.
 4. All top-level manifest.yaml (and legacy manifest.toml) sections are documented in manifest.md.
-5. Complete error-code parity between crates/ / libraries/ diagnostics and docs/spec/{compilation,runtime,solixlib} error catalogs.
+5. Complete error-code parity between crates/ diagnostics and docs/spec/{compilation,runtime} error catalogs.
 6. Zero Rust Debug (`{:?}`) formatting leaks or stale `manifest.toml` wording in diagnostics.
 7. FFI `solix_vm_*` runtime helper parity between ffi/ + solix-runtime and docs/spec/runtime/ffi/c_sdk.md.
 """
@@ -346,15 +346,9 @@ def extract_codebase_error_codes(repo_root: Path) -> tuple[dict[str, list[str]],
             codes.setdefault(code, []).append(f"RuntimeErrorCode::{variant_name}")
 
     bracket_re = re.compile(r"\[([E]\d{4})\]")
-    for scan_dir in (
-        repo_root / "crates" / "solix-toolchain" / "src",
-        repo_root / "libraries" / "solixlib",
-    ):
-        if not scan_dir.is_dir():
-            continue
-        for file_path in sorted(scan_dir.rglob("*")):
-            if file_path.suffix not in (".rs", ".slx"):
-                continue
+    scan_dir = repo_root / "crates" / "solix-toolchain" / "src"
+    if scan_dir.is_dir():
+        for file_path in sorted(scan_dir.rglob("*.rs")):
             for match in bracket_re.finditer(file_path.read_text(encoding="utf-8")):
                 codes.setdefault(match.group(1), []).append(str(file_path))
 
@@ -400,7 +394,6 @@ def _error_spec_sources(docs_directory: Path) -> list[Path]:
         docs_directory / "spec" / "compilation" / "diagnostics",
         docs_directory / "spec" / "compilation" / "project_config" / "manifest_errors.md",
         docs_directory / "spec" / "runtime" / "errors",
-        docs_directory / "spec" / "solixlib" / "errors",
     ]
 
 
@@ -412,7 +405,7 @@ def check_error_code_parity(repo_root: Path, docs_directory: Path) -> list[str]:
 
     missing_docs = sorted(set(active_codes) - documented_codes)
     stale_docs = sorted(documented_codes - set(active_codes))
-    errors_scope = "docs/spec/{compilation,runtime,solixlib} error catalogs"
+    errors_scope = "docs/spec/{compilation,runtime} error catalogs"
     for code in missing_docs:
         errors.append(
             f"Active diagnostic code '{code}' ({', '.join(active_codes[code][:2])}) is missing from '{errors_scope}'"

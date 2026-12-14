@@ -52,10 +52,10 @@ int32 truncated = cast(measured, int32);
 ```
 
 > [!NOTE]
-> Complete rules for widening, narrowing, and type-checking live in the [Static Type System](../spec/language/types.md) specification, while runtime primitive methods are documented in [Solixlib Core Primitives](../spec/solixlib/core/primitives.md).
+> Complete rules for widening, narrowing, and type-checking live in the [Static Type System](../spec/language/types.md) specification.
 
 ---
 
 ## Next & Further Reading
 - Next Tutorial: [Control Flow](05_control_flow.md)
-- Deep Reference: [Static Type System](../spec/language/types.md) · [Primitives Index](../spec/language/primitives/README.md) · [Variable Declaration](../spec/language/statements/declarations/variable.md) · [Solixlib Core Primitives](../spec/solixlib/core/primitives.md)
+- Deep Reference: [Static Type System](../spec/language/types.md) · [Primitives Index](../spec/language/primitives/README.md) · [Variable Declaration](../spec/language/statements/declarations/variable.md)

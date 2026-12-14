@@ -17,7 +17,7 @@ Solix enforces strict separation between managed Solix logic and host FFI bindin
 From source to execution, `native` follows a dedicated lowering path: the parser checks `is_abstract_or_native` to prohibit bodies (`E0138`), [Binder Type Hierarchy](../../compilation/pipeline/binder/type_hierarchy.md) forbids combining `native` with generics or virtual dispatch (`E0274`) and forbids `native` on non-callable declarations (`E0278`), [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md) emits a stub executing `OpCode::CallSymbol` with the mangled symbol name, and the [Register VM Interpreter](../../runtime/execution/interpreter.md) resolves the symbol in `NativeRegistry` and quickens repeat calls in-place to `OpCode::CallNativeDirect`.
 
 > [!NOTE]
-> For C and Rust native library authoring, symbol export conventions, and `manifest.yaml` `natives:` configuration, inspect [FFI Index](../../runtime/ffi/README.md) and [Solixlib Native Companion](../../solixlib/packaging/native_companion.md).
+> For C and Rust native library authoring, symbol export conventions, and `manifest.yaml` `natives:` configuration, inspect [FFI Index](../../runtime/ffi/README.md).
 
 ---
 
@@ -134,6 +134,5 @@ Every invalid `native` declaration is caught during parsing or binder type hiera
 ### Used By / Referenced From
 - [Modifiers Index](README.md) — Indexes `native` under FFI Bridge for free functions and bodyless class methods.
 - [Method Declaration](../statements/declarations/method.md) — Documents `native` method declarations for host FFI calls.
-- [Solixlib Native Companion](../../solixlib/packaging/native_companion.md) — Describes how standard library packages pair Solix classes with `private static native` host bindings.
 - [Native Rust Guide](../../../guide/11_native_rust.md) — Tutorial demonstrating `native` bindings backed by Rust `cdylib` crates.
 - [Native C Guide](../../../guide/12_native_c.md) — Tutorial demonstrating `native` bindings backed by C shared libraries.

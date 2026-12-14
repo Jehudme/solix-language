@@ -12,7 +12,7 @@
 
 The Release Train Automator (`scripts/release/prepare_release_train.py`) computes synchronized release versions and changelogs for Solix's on-demand `dev -> master` release workflow ([`release.yml`](../../../../.github/workflows/release.yml)). It inspects all non-merge Conventional Commits between a production base reference (`origin/master` by default) and the integration head (`--head-ref`, passed as `origin/dev` in `release.yml`), determines the next Semantic Version (`X.Y.Z`), and emits structured JSON metadata alongside a standalone release-notes changelog section (and an optional PR preview body when `--pr-body-out` is passed).
 
-When invoked with `--write` and at least one queued commit, the script atomically synchronizes the computed version across every versioned artifact in the repository: the root Cargo workspace manifest, internal workspace crate dependencies, C and Rust FFI SDK headers and manifests, the VS Code extension manifests and packaged `.vsix` asset, `Cargo.lock`, and six Keep-a-Changelog files. It then delegates to [Solix Package Version Bumper (`bump_solix_projects.py`)](version_bump.md) so first-party packages under `libraries/` and `examples/` advance in parallel according to their own path-scoped commit histories.
+When invoked with `--write` and at least one queued commit, the script atomically synchronizes the computed version across every versioned artifact in the repository: the root Cargo workspace manifest, internal workspace crate dependencies, C and Rust FFI SDK headers and manifests, the VS Code extension manifests and packaged `.vsix` asset, `Cargo.lock`, and six Keep-a-Changelog files.
 
 > [!NOTE]
 > The on-demand `workflow_dispatch` [Production Release Workflow](../workflows/production_release.md) invokes `prepare_release_train.py --base-ref origin/master --head-ref origin/dev --override "$OVERRIDE" --write --json-out ... --changelog-out ...` inside its `prepare-release` job before verifying and promoting `master`. The script also retains optional `--pr-labels` and `--pr-body-out` CLI flags for manual preview runs.
@@ -84,7 +84,6 @@ Workflows consume the script's outputs through three optional file flags: `--jso
 
 ### Uses / Redirects To
 - [Publishing Index](README.md) — Parent category overview organizing all release and documentation publishing tools.
-- [Solix Package Version Bumper (`bump_solix_projects.py`)](version_bump.md) — Subprocess invoked by `prepare_release_train.py --write` to bump `libraries/*` and `examples/*` independently.
 
 ### Used By / Referenced From
 - [Publishing Index](README.md) — Indexes `prepare_release_train.py` as the release-train coordinator.

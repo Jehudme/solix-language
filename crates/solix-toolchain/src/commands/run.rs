@@ -326,13 +326,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     let heap_size = parse_byte_size(&args.heap_size)?;
 
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-    let mut bundled_bootstrapped = false;
-    let mut ensure_bundled = || {
-        if !bundled_bootstrapped {
-            let _ = crate::assets::ensure_bundled_packages_installed(&store_directory);
-            bundled_bootstrapped = true;
-        }
-    };
     let solver = Arc::new(ClientModuleSolver::with_store_dir(store_directory.clone()));
 
     let cycle_collector_enabled = !matches!(
@@ -458,7 +451,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 }));
 
         if looks_like_package_spec {
-            ensure_bundled();
             let (package_name, spec_profile, spec_version) = parse_package_spec(&spec_string);
             let effective_profile = spec_profile
                 .as_deref()
@@ -618,7 +610,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             loaded_binary_programs.extend(loaded_archive.secondary_binaries);
         } else {
             if extension.eq_ignore_ascii_case("slxb") {
-                ensure_bundled();
                 runtime_options = runtime_options.with_container_kind("slxb");
             }
             binary_paths.push(target_path);
@@ -732,9 +723,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 .as_ref()
                 .map(|profile_cfg| profile_cfg.resolved_dependencies())
                 .unwrap_or_else(|| manifest.resolved_dependencies());
-            if !deps.is_empty() {
-                ensure_bundled();
-            }
             for resolved_dependency in deps {
                 if let Ok(requirement) = resolved_dependency.to_requirement() {
                     compilation_options = compilation_options.with_dependency_spec(requirement);
@@ -752,7 +740,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 }
             }
         } else if needs_packages_or_manifest {
-            ensure_bundled();
         }
 
         let selected_build_profile = match effective_profile_arg.as_deref() {

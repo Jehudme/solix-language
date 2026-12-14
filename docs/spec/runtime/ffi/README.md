@@ -41,7 +41,6 @@ At load time, the runtime discovers platform-matched shared libraries packaged u
 ### Used By / Referenced From
 - [Runtime Index](../README.md) — Parent runtime specification directory organizing loader, execution, memory, FFI, embedding, and error contracts.
 - [Native Modifier](../../language/modifiers/native.md) — Language-level `native` method modifier syntax and compile-time binding rules that lower to FFI calls.
-- [Solixlib Native Companion](../../solixlib/packaging/native_companion.md) — Standard library native companion module (`__native_solixlib`) built against these FFI contracts.
 - [Native Builders](../../compilation/bundling/native_builders.md) — Toolchain and bundler rules for compiling and packaging native shared libraries into `.slxp` archives.
 - [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Continuous integration workflow validating C11, C++17, and Rust FFI parity and ABI invariants.
 - [Native Rust Guide](../../../guide/11_native_rust.md) — Step-by-step developer tutorial for authoring a Rust `cdylib` plugin with `solix-ffi`.

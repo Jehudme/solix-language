@@ -36,7 +36,6 @@ When `solix` starts, the [CLI Argument Dispatcher](dispatcher.md) first attempts
 - [Compile & Run Telemetry Reporter](telemetry.md) — Specifies `ProcessTelemetry`, `capture_process_telemetry`, `CompileMetricsReport`, and `RunMetricsReport`.
 - [Compile-Time Embedded Assets](embedded_assets.md) — Specifies `build.rs` asset packing, `SOLIX_FORCE_EMBEDDED_ASSETS`, cache materialization, and first-run bootstrap triggers.
 - [Commands Index](../commands/README.md) — Documents the 19 subcommands routed by the dispatcher.
-- [Bundled Bootstrap](../store/bundled_bootstrap.md) — Details how embedded standard library packages are installed into `~/.solix/packages/`.
 - [Wiki Generator](../tools/wiki_generator.md) — Explains how static HTML documentation is staged for embedding and served by `solix wiki`.
 
 ### Used By / Referenced From

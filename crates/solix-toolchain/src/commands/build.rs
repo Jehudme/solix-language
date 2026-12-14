@@ -202,9 +202,6 @@ fn execute_declarative_build(
         return Ok(());
     }
 
-    let store_dir = resolve_package_store_dir(args.pkg_dir.as_deref());
-    let _ = crate::assets::ensure_bundled_packages_installed(&store_dir);
-
     let build_root = project_root.join("build");
     let cache_dir = build_root.join(".cache");
     let profile_dir = build_root.join(&resolved_profile.name);
@@ -1897,7 +1894,6 @@ fn stage_dependency_native_libraries(
     }
 
     let store_dir = resolve_package_store_dir(pkg_dir_override);
-    let _ = crate::assets::ensure_bundled_packages_installed(&store_dir);
     if !store_dir.is_dir() {
         return Ok(());
     }
@@ -2031,7 +2027,7 @@ fn stage_dependency_native_libraries(
                             .join(", ")
                     };
                     bail!(
-                        "Dependency '{}@{}' (profile '{}') does not support requested target platform(s) [{}]: missing native shared library (.so/.dll/.dylib) (packaged platforms: [{}]). Run 'solix install --bundled --force' for universal bundled libraries or rebuild the dependency with matching 'platforms'.",
+                        "Dependency '{}@{}' (profile '{}') does not support requested target platform(s) [{}]: missing native shared library (.so/.dll/.dylib) (packaged platforms: [{}]). Rebuild the dependency with matching 'platforms'.",
                         req.name,
                         req.version,
                         req.profile.as_deref().unwrap_or("release"),

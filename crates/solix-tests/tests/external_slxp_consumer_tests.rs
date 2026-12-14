@@ -1,29 +1,13 @@
-//! End-to-end integration tests for consuming external `.slxp` packages (`solixlib` and `raylib`)
+//! End-to-end integration tests for consuming external `.slxp` packages
 //! from a real multi-file Solix consumer project via `solix` CLI workflows (`build`, `install`, `new`, `add`, `run`).
 //! Covers Deliverable 4 of GitHub issue #456 with strict `GL-0011` identifier hygiene.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use clap::Parser;
 use solix_toolchain::Cli;
-
-struct PackagedLibraryPaths {
-    solixlib_release: PathBuf,
-    solixlib_debug: PathBuf,
-    raylib_release: PathBuf,
-}
-
-fn workspace_root() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(|parent_dir| parent_dir.parent())
-        .expect("solix-tests must live under crates/solix-tests")
-        .to_path_buf()
-}
 
 fn run_solix_cli(args: &[&str]) -> i32 {
     let parsed_cli = Cli::try_parse_from(args)
@@ -32,21 +16,52 @@ fn run_solix_cli(args: &[&str]) -> i32 {
         .unwrap_or_else(|exec_error| panic!("Failed to execute CLI args {args:?}: {exec_error:?}"))
 }
 
-fn ensure_library_slxp(
-    project_dir: &Path,
+fn build_synthetic_library(
+    workspace_dir: &Path,
+    package_name: &str,
     profile_name: &str,
-    artifact_name: &str,
-) -> Option<PathBuf> {
-    let slxp_path = project_dir
-        .join("build")
-        .join(profile_name)
-        .join(format!("{artifact_name}.slxp"));
-    if !slxp_path.exists() {
-        if !cfg!(target_os = "linux") {
-            return None;
+    source_files: &[(&str, &str)],
+) -> PathBuf {
+    let project_dir = workspace_dir.join(format!("{package_name}_{profile_name}"));
+    let project_str = project_dir.to_str().expect("valid UTF-8 library path");
+
+    assert_eq!(
+        run_solix_cli(&[
+            "solix",
+            "new",
+            "package",
+            project_str,
+            "--name",
+            package_name,
+            "--no-std",
+            "--no-native",
+        ]),
+        0
+    );
+
+    let manifest_path = project_dir.join("manifest.yaml");
+    let manifest_text = std::fs::read_to_string(&manifest_path).expect("read manifest.yaml");
+    std::fs::write(
+        &manifest_path,
+        manifest_text.replace("entrypoint: \"Main::main\"", "kind: library"),
+    )
+    .expect("set kind: library in manifest.yaml");
+
+    let main_slx = project_dir.join("src").join("main.slx");
+    if main_slx.exists() {
+        std::fs::remove_file(&main_slx).expect("remove default template main.slx");
+    }
+
+    for (rel_path, content) in source_files {
+        let target_path = project_dir.join("src").join(rel_path);
+        if let Some(parent_dir) = target_path.parent() {
+            std::fs::create_dir_all(parent_dir).expect("create library source parent dir");
         }
-        let project_str = project_dir.to_str().expect("valid UTF-8 library path");
-        let exit_code = run_solix_cli(&[
+        std::fs::write(&target_path, content).expect("write library source file");
+    }
+
+    assert_eq!(
+        run_solix_cli(&[
             "solix",
             "build",
             project_str,
@@ -54,41 +69,20 @@ fn ensure_library_slxp(
             profile_name,
             "--target",
             "host",
-        ]);
-        assert_eq!(
-            exit_code,
-            0,
-            "solix build failed for {} ({profile_name})",
-            project_dir.display()
-        );
-    }
+        ]),
+        0
+    );
+
+    let slxp_path = project_dir
+        .join("build")
+        .join(profile_name)
+        .join(format!("{package_name}.slxp"));
     assert!(
         slxp_path.exists(),
         "Expected .slxp artifact at '{}'",
         slxp_path.display()
     );
-    Some(slxp_path)
-}
-
-fn packaged_libraries() -> Option<&'static PackagedLibraryPaths> {
-    static PACKAGED_OPT: OnceLock<Option<PackagedLibraryPaths>> = OnceLock::new();
-    PACKAGED_OPT
-        .get_or_init(|| {
-            let root_dir = workspace_root();
-            let solixlib_dir = root_dir.join("libraries").join("solixlib");
-            let raylib_dir = root_dir.join("libraries").join("raylib");
-
-            let solixlib_release = ensure_library_slxp(&solixlib_dir, "release", "solix")?;
-            let solixlib_debug = ensure_library_slxp(&solixlib_dir, "debug", "solix")?;
-            let raylib_release = ensure_library_slxp(&raylib_dir, "release", "raylib")?;
-
-            Some(PackagedLibraryPaths {
-                solixlib_release,
-                solixlib_debug,
-                raylib_release,
-            })
-        })
-        .as_ref()
+    slxp_path
 }
 
 fn install_into_store(slxp_path: &Path, profile_name: &str, pkg_store_dir: &Path) {
@@ -108,224 +102,148 @@ fn install_into_store(slxp_path: &Path, profile_name: &str, pkg_store_dir: &Path
     assert_eq!(exit_code, 0, "solix install failed for {slxp_str}");
 }
 
-fn write_consumer_sources(consumer_dir: &Path, scratch_file_path: &Path) {
+fn build_and_install_synthetic_libs(
+    workspace_dir: &Path,
+    pkg_store_dir: &Path,
+    profile_name: &str,
+) {
+    let core_math_slxp = build_synthetic_library(
+        workspace_dir,
+        "core_math",
+        profile_name,
+        &[(
+            "vector3.slx",
+            r#"
+package core_math;
+
+public class Vector3 {
+    public int32 x;
+    public int32 y;
+    public int32 z;
+
+    public Vector3(int32 initial_x, int32 initial_y, int32 initial_z) {
+        this.x = initial_x;
+        this.y = initial_y;
+        this.z = initial_z;
+    }
+
+    public int32 manhattan_sum() {
+        return this.x + this.y + this.z;
+    }
+}
+"#,
+        )],
+    );
+
+    let scene_kit_slxp = build_synthetic_library(
+        workspace_dir,
+        "scene_kit",
+        profile_name,
+        &[(
+            "box_list.slx",
+            r#"
+package scene_kit;
+
+public class IntPair<FirstType, SecondType> {
+    public FirstType first;
+    public SecondType second;
+
+    public IntPair(FirstType first_val, SecondType second_val) {
+        this.first = first_val;
+        this.second = second_val;
+    }
+}
+
+public class SceneNode {
+    public int32 id;
+
+    public SceneNode(int32 node_id) {
+        this.id = node_id;
+    }
+
+    public virtual int32 score() {
+        return this.id;
+    }
+}
+"#,
+        )],
+    );
+
+    install_into_store(&core_math_slxp, profile_name, pkg_store_dir);
+    install_into_store(&scene_kit_slxp, profile_name, pkg_store_dir);
+}
+
+fn write_consumer_sources(consumer_dir: &Path) {
     let models_dir = consumer_dir.join("src").join("models");
     let services_dir = consumer_dir.join("src").join("services");
     std::fs::create_dir_all(&models_dir).expect("create src/models");
     std::fs::create_dir_all(&services_dir).expect("create src/services");
-
-    let scratch_path_escaped = scratch_file_path
-        .to_str()
-        .expect("valid UTF-8 scratch path")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
 
     std::fs::write(
         models_dir.join("scene_entity.slx"),
         r#"
 package consumer_app.models;
 
-import solix.core.String;
-import raylib.Vector3;
-import raylib.Color;
-import raylib.Rectangle;
+import core_math.Vector3;
 
 public class SceneEntity {
     public int32 entity_id;
-    public String entity_name;
     public Vector3 world_position;
-    public Color tint_color;
-    public Rectangle screen_bounds;
 
-    public SceneEntity(
-        int32 initial_id,
-        String initial_name,
-        Vector3 initial_pos,
-        Color initial_tint,
-        Rectangle initial_bounds
-    ) {
+    public SceneEntity(int32 initial_id, Vector3 initial_pos) {
         this.entity_id = initial_id;
-        this.entity_name = initial_name;
         this.world_position = initial_pos;
-        this.tint_color = initial_tint;
-        this.screen_bounds = initial_bounds;
     }
 
     public int32 weighted_score() {
-        return this.entity_id * 10 + (int32)this.world_position.x;
+        return this.entity_id * 10 + this.world_position.manhattan_sum();
     }
 }
 "#,
     )
     .expect("write scene_entity.slx");
 
-    let service_source = format!(
+    std::fs::write(
+        services_dir.join("pipeline_service.slx"),
         r#"
 package consumer_app.services;
 
-import solix.core.String;
-import solix.core.Optional;
-import solix.core.Result;
-import solix.core.InvalidOperationException;
-import solix.collections.List;
-import solix.collections.HashMap;
-import solix.json.JsonValue;
-import solix.io.File;
-import solix.compress.Gzip;
-import raylib.Vector2;
-import raylib.Vector3;
-import raylib.Color;
-import raylib.Rectangle;
-import raylib.Camera3D;
+import core_math.Vector3;
+import scene_kit.IntPair;
+import scene_kit.SceneNode;
 import consumer_app.models.SceneEntity;
 
-public class PipelineService {{
-    public static int32 accumulated_sum = 0;
+public class CustomNode extends SceneNode {
+    public CustomNode(int32 node_id) : super(node_id) {}
 
-    public static int32 run_all() {{
-        PipelineService::accumulated_sum = 0;
-        Vector2 origin_2d = new Vector2((float32)12.0, (float32)34.0);
-        if ((int32)origin_2d.x != 12 || (int32)origin_2d.y != 34) {{
+    public override int32 score() {
+        return this.id * 3;
+    }
+}
+
+public class PipelineService {
+    public static int32 run_all() {
+        SceneEntity entity = new SceneEntity(3, new Vector3(2, 4, 6));
+        if (entity.weighted_score() != 42) {
             return 10;
-        }}
+        }
 
-        Vector3 cam_pos = new Vector3((float32)5.0, (float32)10.0, (float32)15.0);
-        Vector3 cam_target = new Vector3((float32)0.0, (float32)0.0, (float32)0.0);
-        Vector3 cam_up = new Vector3((float32)0.0, (float32)1.0, (float32)0.0);
-        Camera3D main_cam = new Camera3D(cam_pos, cam_target, cam_up, (float32)45.0, 0);
-        if ((int32)main_cam.position.x != 5 || (int32)main_cam.fovy != 45) {{
+        IntPair<int32, string> pair = new IntPair<int32, string>(99, "ok");
+        if (pair.first != 99 || pair.second != "ok") {
             return 11;
-        }}
+        }
 
-        Color primary_tint = new Color((uint8)255, (uint8)128, (uint8)64, (uint8)255);
-        Rectangle hud_rect = new Rectangle((float32)10.0, (float32)20.0, (float32)100.0, (float32)50.0);
-
-        List<SceneEntity> entity_list = new List<SceneEntity>();
-        entity_list.add(new SceneEntity(1, new String("Alpha"), new Vector3((float32)2.0, (float32)0.0, (float32)0.0), primary_tint, hud_rect));
-        entity_list.add(new SceneEntity(2, new String("Beta"), new Vector3((float32)4.0, (float32)0.0, (float32)0.0), Color::GOLD, hud_rect));
-        entity_list.add(new SceneEntity(3, new String("Gamma"), new Vector3((float32)6.0, (float32)0.0, (float32)0.0), Color::ORANGE, hud_rect));
-
-        if (entity_list.size() != 3) {{
+        SceneNode node = new CustomNode(7);
+        if (node.score() != 21) {
             return 12;
-        }}
-
-        SceneEntity second_entity = entity_list.get(1);
-        if (second_entity.entity_id != 2) {{
-            return 13;
-        }}
-
-        SceneEntity replacement_entity = new SceneEntity(
-            4,
-            new String("Delta"),
-            new Vector3((float32)8.0, (float32)0.0, (float32)0.0),
-            Color::PINK,
-            hud_rect
-        );
-        entity_list.set(1, replacement_entity);
-        if (entity_list.get(1).entity_id != 4) {{
-            return 14;
-        }}
-
-        SceneEntity[] entity_array = entity_list.to_array();
-        if (entity_array[1].entity_id != 4) {{
-            return 15;
-        }}
-
-        entity_list.for_each((SceneEntity item) => {{
-            PipelineService::accumulated_sum = PipelineService::accumulated_sum + item.entity_id;
-        }});
-        if (PipelineService::accumulated_sum != 8) {{
-            return 16;
-        }}
-
-        List<SceneEntity> filtered_entities = entity_list.filter((SceneEntity item) => {{
-            return item.entity_id >= 3;
-        }});
-        if (filtered_entities.size() != 2) {{
-            return 17;
-        }}
-
-        List<int32> mapped_ids = entity_list.map<int32>((SceneEntity item) => {{
-            return item.entity_id * 10;
-        }});
-        if (mapped_ids.size() != 3 || mapped_ids.get(0) != 10) {{
-            return 18;
-        }}
-
-        HashMap<string, int32> score_map = new HashMap<string, int32>();
-        score_map.put("Alpha", 10);
-        score_map.put("Beta", 25);
-        if (!score_map.contains_key("Alpha") || score_map.get("Beta") != 25) {{
-            return 19;
-        }}
-
-        String greeting = new String("solix-external-slxp");
-        String upper_greeting = greeting.to_upper();
-        if (upper_greeting.length() != 19 || !upper_greeting.contains("EXTERNAL")) {{
-            return 21;
-        }}
-
-        JsonValue parsed_json = JsonValue::parse("{{\"status\":\"ok\",\"count\":3}}");
-        JsonValue count_node = parsed_json.query("/count");
-        if (!parsed_json.stringify().contains("ok") || count_node == null) {{
-            return 22;
-        }}
-
-        string target_file = "{scratch_path_escaped}";
-        File::write_all_text(target_file, "persisted-slxp-payload");
-        if (!File::exists(target_file)) {{
-            return 23;
-        }}
-        String loaded_text = File::read_all_text(target_file);
-        if (!loaded_text.contains("persisted-slxp-payload")) {{
-            return 24;
-        }}
-        File::delete(target_file);
-
-        int8[] compressed_bytes = Gzip::compress_string("roundtrip-gzip-data");
-        String decompressed_text = Gzip::decompress_to_string(compressed_bytes);
-        if (!decompressed_text.contains("roundtrip-gzip-data")) {{
-            return 25;
-        }}
-
-        Optional<SceneEntity> present_opt = Optional::of<SceneEntity>(entity_list.get(0));
-        Optional<SceneEntity> empty_opt = new Optional<SceneEntity>();
-        if (!present_opt.is_present() || empty_opt.is_present()) {{
-            return 26;
-        }}
-        SceneEntity fallback_entity = empty_opt.or_else(entity_list.get(1));
-        if (fallback_entity.entity_id != 4) {{
-            return 27;
-        }}
-
-        Result<int32, string> ok_res = Result::ok<int32, string>(99);
-        Result<int32, string> err_res = Result::err<int32, string>("bad-input");
-        if (!ok_res.is_ok() || ok_res.unwrap() != 99 || !err_res.is_err()) {{
-            return 28;
-        }}
-        String err_str = new String(err_res.unwrap_err());
-        if (!err_str.contains("bad-input")) {{
-            return 29;
-        }}
-
-        bool caught_expected = false;
-        try {{
-            throw new InvalidOperationException("intentional-test-trap");
-        }} catch (InvalidOperationException caught_error) {{
-            caught_expected = true;
-        }}
-        if (!caught_expected) {{
-            return 30;
-        }}
+        }
 
         return 0;
-    }}
-}}
-"#
-    );
-
-    std::fs::write(services_dir.join("pipeline_service.slx"), service_source)
-        .expect("write pipeline_service.slx");
+    }
+}
+"#,
+    )
+    .expect("write pipeline_service.slx");
 
     std::fs::write(
         consumer_dir.join("src").join("main.slx"),
@@ -344,20 +262,17 @@ public class Main {
     .expect("write main.slx");
 }
 
-#[test]
-fn test_external_slxp_consumer_release_solixlib_and_raylib() {
-    let Some(libs) = packaged_libraries() else {
-        return;
-    };
+fn run_consumer_profile_e2e(profile_name: &str) {
     let temp_workspace = tempfile::tempdir().expect("create temp workspace");
+    let libs_dir = temp_workspace.path().join("libs");
     let pkg_store_dir = temp_workspace.path().join("pkg_store");
-    let consumer_dir = temp_workspace.path().join("consumer_release");
-    let scratch_file = temp_workspace.path().join("io_roundtrip.txt");
+    let consumer_dir = temp_workspace
+        .path()
+        .join(format!("consumer_{profile_name}"));
     let pkg_dir_str = pkg_store_dir.to_str().expect("valid UTF-8 pkg_dir");
     let consumer_dir_str = consumer_dir.to_str().expect("valid UTF-8 consumer_dir");
 
-    install_into_store(&libs.solixlib_release, "release", &pkg_store_dir);
-    install_into_store(&libs.raylib_release, "release", &pkg_store_dir);
+    build_and_install_synthetic_libs(&libs_dir, &pkg_store_dir, profile_name);
 
     assert_eq!(
         run_solix_cli(&[
@@ -377,11 +292,11 @@ fn test_external_slxp_consumer_release_solixlib_and_raylib() {
         run_solix_cli(&[
             "solix",
             "add",
-            "solix",
+            "core_math",
             "--path",
             consumer_dir_str,
             "--dep-profile",
-            "release",
+            profile_name,
             "--pkg-dir",
             pkg_dir_str,
         ]),
@@ -391,18 +306,18 @@ fn test_external_slxp_consumer_release_solixlib_and_raylib() {
         run_solix_cli(&[
             "solix",
             "add",
-            "raylib",
+            "scene_kit",
             "--path",
             consumer_dir_str,
             "--dep-profile",
-            "release",
+            profile_name,
             "--pkg-dir",
             pkg_dir_str,
         ]),
         0
     );
 
-    write_consumer_sources(&consumer_dir, &scratch_file);
+    write_consumer_sources(&consumer_dir);
 
     assert_eq!(
         run_solix_cli(&[
@@ -410,7 +325,7 @@ fn test_external_slxp_consumer_release_solixlib_and_raylib() {
             "build",
             consumer_dir_str,
             "--profile",
-            "release",
+            profile_name,
             "--pkg-dir",
             pkg_dir_str,
         ]),
@@ -419,11 +334,11 @@ fn test_external_slxp_consumer_release_solixlib_and_raylib() {
 
     let built_slxp = consumer_dir
         .join("build")
-        .join("release")
+        .join(profile_name)
         .join("consumer_app.slxp");
     assert!(
         built_slxp.exists(),
-        "Built consumer .slxp missing at '{}'",
+        "Built {profile_name} consumer .slxp missing at '{}'",
         built_slxp.display()
     );
 
@@ -438,94 +353,11 @@ fn test_external_slxp_consumer_release_solixlib_and_raylib() {
 }
 
 #[test]
-fn test_external_slxp_consumer_debug_solixlib_and_raylib() {
-    let Some(libs) = packaged_libraries() else {
-        return;
-    };
-    let temp_workspace = tempfile::tempdir().expect("create temp workspace");
-    let pkg_store_dir = temp_workspace.path().join("pkg_store_debug");
-    let consumer_dir = temp_workspace.path().join("consumer_debug");
-    let scratch_file = temp_workspace.path().join("io_roundtrip_debug.txt");
-    let pkg_dir_str = pkg_store_dir.to_str().expect("valid UTF-8 pkg_dir");
-    let consumer_dir_str = consumer_dir.to_str().expect("valid UTF-8 consumer_dir");
+fn test_external_slxp_consumer_release() {
+    run_consumer_profile_e2e("release");
+}
 
-    install_into_store(&libs.solixlib_debug, "debug", &pkg_store_dir);
-    install_into_store(&libs.raylib_release, "release", &pkg_store_dir);
-
-    assert_eq!(
-        run_solix_cli(&[
-            "solix",
-            "new",
-            "package",
-            consumer_dir_str,
-            "--name",
-            "consumer_app",
-            "--no-std",
-            "--no-native",
-        ]),
-        0
-    );
-
-    assert_eq!(
-        run_solix_cli(&[
-            "solix",
-            "add",
-            "solix",
-            "--path",
-            consumer_dir_str,
-            "--dep-profile",
-            "debug",
-            "--pkg-dir",
-            pkg_dir_str,
-        ]),
-        0
-    );
-    assert_eq!(
-        run_solix_cli(&[
-            "solix",
-            "add",
-            "raylib",
-            "--path",
-            consumer_dir_str,
-            "--dep-profile",
-            "release",
-            "--pkg-dir",
-            pkg_dir_str,
-        ]),
-        0
-    );
-
-    write_consumer_sources(&consumer_dir, &scratch_file);
-
-    assert_eq!(
-        run_solix_cli(&[
-            "solix",
-            "build",
-            consumer_dir_str,
-            "--profile",
-            "debug",
-            "--pkg-dir",
-            pkg_dir_str,
-        ]),
-        0
-    );
-
-    let built_slxp = consumer_dir
-        .join("build")
-        .join("debug")
-        .join("consumer_app.slxp");
-    assert!(
-        built_slxp.exists(),
-        "Built debug consumer .slxp missing at '{}'",
-        built_slxp.display()
-    );
-
-    let run_exit_code = run_solix_cli(&[
-        "solix",
-        "run",
-        built_slxp.to_str().expect("valid UTF-8 built .slxp"),
-        "--pkg-dir",
-        pkg_dir_str,
-    ]);
-    assert_eq!(run_exit_code, 0);
+#[test]
+fn test_external_slxp_consumer_debug() {
+    run_consumer_profile_e2e("debug");
 }

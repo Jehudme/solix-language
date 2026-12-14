@@ -449,24 +449,6 @@ public class TestRunner {
             environment_variables=execution_environment,
         )
 
-        # Test building solixlib standard library under test profile when Docker native builds are enabled
-        solixlib_directory = repository_root / "libraries" / "solixlib"
-        if not pure_solix_only and solixlib_directory.is_dir():
-            execute_step(
-                [
-                    solix_executable_string,
-                    "build",
-                    str(solixlib_directory),
-                    "--profile",
-                    "test",
-                    "--pkg-dir",
-                    package_store_argument,
-                ],
-                working_directory=solixlib_directory,
-                step_description="Build solixlib under test profile via 'solix build libraries/solixlib --profile test'",
-                environment_variables=execution_environment,
-            )
-
         # ---------------------------------------------------------------------
         # Phase 5: Virtual Machine Execution Matrix (`solix run`)
         # ---------------------------------------------------------------------

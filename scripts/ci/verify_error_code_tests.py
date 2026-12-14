@@ -47,17 +47,11 @@ def collect_formal_codes(repo_root: Path) -> list[tuple[str, str, Path]]:
 
 
 def collect_inline_codes(repo_root: Path) -> dict[str, list[Path]]:
-    """Collects inline [E0xxx] codes emitted in toolchain and solixlib sources."""
+    """Collects inline [E0xxx] codes emitted in toolchain sources."""
     inline_codes: dict[str, list[Path]] = {}
-    for scan_dir in (
-        repo_root / "crates" / "solix-toolchain" / "src",
-        repo_root / "libraries" / "solixlib",
-    ):
-        if not scan_dir.is_dir():
-            continue
-        for file_path in sorted(scan_dir.rglob("*")):
-            if file_path.suffix not in (".rs", ".slx"):
-                continue
+    scan_dir = repo_root / "crates" / "solix-toolchain" / "src"
+    if scan_dir.is_dir():
+        for file_path in sorted(scan_dir.rglob("*.rs")):
             if "tests" in file_path.parts:
                 continue
             text = file_path.read_text(encoding="utf-8")
@@ -97,7 +91,6 @@ def collect_test_codes(repo_root: Path) -> set[str]:
     found_codes: set[str] = set()
     test_roots = [
         repo_root / "crates",
-        repo_root / "libraries" / "solixlib",
     ]
     for root in test_roots:
         if not root.is_dir():

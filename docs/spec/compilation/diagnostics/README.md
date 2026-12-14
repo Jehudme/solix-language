@@ -27,7 +27,6 @@ Because the compilation pipeline is modular and supports both standard builds an
 | **`E0201`–`E0300`, `E0315`–`E0328`** | Semantic Binder (`BindingError`) | [Binder Errors](binder_errors.md) |
 | **`E0301`–`E0314`, `E9001`** | Bytecode Emission & Custom Phases (`EmissionError`) | [Emission Errors](emission_errors.md) |
 | **`E0401`–`E0405`** | Manifest YAML Schema (`ManifestError`) | [Manifest Errors](../project_config/manifest_errors.md) |
-| **`E0330`–`E0334`** | Solixlib Standard Library | [Stdlib Errors](../../solixlib/errors/stdlib_errors.md) |
 | **`E0341`, `R0000`–`R0027`** | Runtime VM Traps & Cycle Collector | [Runtime Errors Index](../../runtime/errors/README.md) |
 
 ---

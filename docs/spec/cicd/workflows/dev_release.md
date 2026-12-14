@@ -67,7 +67,6 @@ If `LATEST_STABLE_TAG` has no downloadable Linux archive (for example, before th
 - [Workflows Index](README.md) — Parent category index for all GitHub Actions workflows.
 - [Composite Setup Action (`solix-setup`)](solix_setup.md) — Provisions Rust with `llvm-tools-preview`, `ci-linux` Cargo cache, Python 3.12, and `solix-bundled-dev-all`.
 - [Docs Site Builder](../publishing/docs_site_builder.md) — Builds embedded offline HTML documentation before binary compilation.
-- [Library Builder](../publishing/library_builder.md) — Rebuilds host release/debug bundled packages on cache miss.
 - [Benchmark Harness](../benchmarks/harness.md) — Executes cross-language and stable-vs-dev A/B benchmarks.
 - [Coverage Gate](../verification/coverage_gate.md) — Enforces the 55% line coverage floor and renders `coverage_report.md`.
 - [PR Risk Audit](../verification/pr_risk_audit.md) — Audits sensitive path changes since the latest stable tag.

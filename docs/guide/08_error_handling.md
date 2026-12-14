@@ -42,9 +42,6 @@ public class Main {
 }
 ```
 
-> [!NOTE]
-> Standard library exception types such as `IllegalArgumentException`, `NullPointerException`, and `IndexOutOfBoundsException` are cataloged in [Solixlib Exceptions](../spec/solixlib/core/exceptions.md).
-
 ## Next & Further Reading
 - Next Tutorial: [Functions & Lambdas](09_functions_and_lambdas.md)
-- Deep Reference: [`try` Statement](../spec/language/statements/control_flow/try.md) · [Runtime Unwinding](../spec/runtime/memory/unwinding.md) · [Solixlib Exceptions](../spec/solixlib/core/exceptions.md)
+- Deep Reference: [`try` Statement](../spec/language/statements/control_flow/try.md) · [Runtime Unwinding](../spec/runtime/memory/unwinding.md)

@@ -35,7 +35,6 @@ Every translated diagnostic receives a `CodeDescription { href }` built against 
 | `E01xx` | [`compilation/diagnostics/parser_errors.md`](../../../compilation/diagnostics/parser_errors.md) | Syntax and parser errors |
 | `E02xx`, `E0315`–`E0328` | [`compilation/diagnostics/binder_errors.md`](../../../compilation/diagnostics/binder_errors.md) | Semantic binding, type, and import errors |
 | `E0301`–`E0314`, `E9001` | [`compilation/diagnostics/emission_errors.md`](../../../compilation/diagnostics/emission_errors.md) | Bytecode emission and linking errors |
-| `E0330`–`E0334` | [`solixlib/errors/stdlib_errors.md`](../../../solixlib/errors/stdlib_errors.md) | Standard library diagnostics |
 | `E0341` | [`runtime/errors/cycle_config.md`](../../../runtime/errors/cycle_config.md) | Cycle collector configuration errors |
 | `E04xx` | [`compilation/project_config/manifest_errors.md`](../../../compilation/project_config/manifest_errors.md) | `manifest.yaml` schema and dependency errors |
 | `R00xx` | [`runtime/errors/runtime_traps.md`](../../../runtime/errors/runtime_traps.md) | VM runtime trap specifications |
@@ -63,7 +62,6 @@ After parsing and binding complete in `WorkspaceManager::analyze_document`, two 
 - [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Anchor target for `E02xx` and `E0315`–`E0328` semantic diagnostics.
 - [Emission Errors](../../../compilation/diagnostics/emission_errors.md) — Anchor target for `E0301`–`E0314` and `E9001` codegen diagnostics.
 - [Manifest Errors](../../../compilation/project_config/manifest_errors.md) — Anchor target for `E04xx` manifest diagnostics.
-- [Stdlib Errors](../../../solixlib/errors/stdlib_errors.md) — Anchor target for `E0330`–`E0334` standard library diagnostics.
 - [Cycle Config](../../../runtime/errors/cycle_config.md) — Anchor target for `E0341` cycle-collector configuration diagnostics.
 - [Runtime Traps](../../../runtime/errors/runtime_traps.md) — Anchor target for `R00xx` runtime trap codes.
 

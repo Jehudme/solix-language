@@ -283,16 +283,6 @@ class Main {
 // ============================================================================
 
 #[test]
-fn test_primitives_source_contains_power_of_two_clamping_guard() {
-    let primitives_source =
-        include_str!("../../../../../libraries/solixlib/src/core/Primitives.slx");
-    assert!(
-        primitives_source.contains("if (value >= 1073741824)"),
-        "next_power_of_two32 must guard against inputs >= 1073741824 to prevent signed negative overflow"
-    );
-}
-
-#[test]
 fn test_primitives_next_power_of_two32_computes_valid_powers() {
     let source_code = r#"
 class PrimitivesLogic {

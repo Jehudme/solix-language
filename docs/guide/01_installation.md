@@ -55,14 +55,13 @@ Once installation completes, run `solix --version` to confirm the binary is avai
 
 ```bash
 solix --version
-solix install --bundled --force
 ```
 
 > [!NOTE]
-> For details on how the CLI routes subcommands and how `solixlib` is unpacked into your local package store, see the [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) and the [Bundled Bootstrap Spec](../spec/toolchain/store/bundled_bootstrap.md). To install optional VS Code editor support, run `solix install --vscode` as documented in the [Install Command Spec](../spec/toolchain/commands/install.md).
+> For details on how the CLI routes subcommands, see the [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md). To install optional VS Code editor support, run `solix install --vscode` as documented in the [Install Command Spec](../spec/toolchain/commands/install.md).
 
 ---
 
 ## Next & Further Reading
 - Next Tutorial: [CLI Overview](02_cli_overview.md)
-- Deep Reference: [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) · [Bundled Bootstrap Spec](../spec/toolchain/store/bundled_bootstrap.md) · [Install Command Spec](../spec/toolchain/commands/install.md)
+- Deep Reference: [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) · [Install Command Spec](../spec/toolchain/commands/install.md)

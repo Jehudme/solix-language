@@ -110,8 +110,6 @@ Import `solix.sync.*` for structured concurrency helpers built on top of `Thread
 - **`ThreadPool`**: Fixed worker pool (`submit`, `set_on_task_error`, `shutdown`, `shutdown_now`, `await_termination`). Task exceptions are isolated per task and routed to `set_on_task_error` (or `Console::error` by default), worker exit always updates `active_workers` so `await_termination` never hangs, and `await_termination(timeout_ms)` bounds total wait time against a monotonic deadline.
 - **`Semaphore`**, **`Barrier`**, **`Once`**, and **`OnceLock<T>`**: Counting permits, reusable multi-thread barriers, and one-time lazy initialization.
 
-See [Standard Library Synchronization](../spec/solixlib/sync.md) for the full API reference.
-
 ---
 
 - [Guide Index](README.md) — Returns to the Solix User Guide chapter table.

@@ -643,21 +643,8 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
         return execute_install_vscode(args.force);
     }
 
-    if args.bundled {
-        let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-        let installed_count =
-            crate::assets::install_bundled_packages(&store_directory, args.force)?;
-        println!(
-            "Installed {installed_count} bundled default package(s) into '{}'",
-            store_directory.display()
-        );
-        return Ok(());
-    }
-
     let input_path = args.path.as_ref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Missing package path to install. Use 'solix install <path>' or 'solix install --bundled'"
-        )
+        anyhow::anyhow!("Missing package path to install. Use 'solix install <path>'")
     })?;
 
     let resolved_path = solix_common::canonicalize_host_path(input_path).with_context(|| {
@@ -1108,10 +1095,6 @@ fn format_human_size(size_in_bytes: u64) -> String {
 /// Returns an error if reading store directory entries fails.
 pub fn execute_list(args: ListArgs) -> Result<()> {
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
-    if let Err(bootstrap_error) = crate::assets::ensure_bundled_packages_installed(&store_directory)
-    {
-        eprintln!("Warning: Failed to auto-bootstrap bundled packages: {bootstrap_error}");
-    }
     let registry = PackageRegistry::load_or_sync(&store_directory)?;
 
     let mut filtered_packages: Vec<PackageRecord> = registry.packages;

@@ -12,7 +12,7 @@
 
 The local package registry (`$SOLIX_PKG_DIR/registry.json`, defaulting to `~/.solix/packages/registry.json`) maintains an authoritative JSON inventory of every package and executable installed in the local store. Rather than forcing CLI inspection commands such as `solix list` or `solix uninstall` to scan and decompress every `.slxarc`, `.slxp`, and `.slxb` artifact on disk, `PackageRegistry` caches package names, semantic versions, build profiles, SHA-256 digests, timestamps, native library checksums, and platform metadata in a single indexed manifest.
 
-Because users or external scripts may copy, delete, or manually place package directories into `~/.solix/packages/` outside CLI commands, `PackageRegistry::load_or_sync` implements automatic self-healing on load. Before returning the registry, it ensures [First-Run Bundled Standard Library Bootstrap](bundled_bootstrap.md) has run, backfills platform metadata on legacy records, scans the store directory for any unregistered `<name>-<profile>@<version>` or legacy `<name>/<version>/` folders, and atomically persists the reconciled `registry.json` back to disk.
+Because users or external scripts may copy, delete, or manually place package directories into `~/.solix/packages/` outside CLI commands, `PackageRegistry::load_or_sync` implements automatic self-healing on load. Before returning the registry, it backfills platform metadata on legacy records, scans the store directory for any unregistered `<name>-<profile>@<version>` or legacy `<name>/<version>/` folders, and atomically persists the reconciled `registry.json` back to disk.
 
 > [!IMPORTANT]
 > All writes to `registry.json` use an atomic write-flush-rename sequence (`registry.json.tmp.<pid>` -> `fs::rename`), guaranteeing that interrupted CLI invocations never leave a truncated or unparseable registry manifest.
@@ -61,7 +61,6 @@ Mutations preserve uniqueness per `(name, build_profile, version)` triple. `Pack
 ### Uses / Redirects To
 - [Package Store Index](README.md) — Parent category overview for the local storage subsystem.
 - [Local Package & Binary Store Layout](package_store.md) — Defines the `~/.solix/packages/` directory structure scanned by `load_or_sync`.
-- [First-Run Bundled Standard Library Bootstrap](bundled_bootstrap.md) — Invoked automatically at the start of `PackageRegistry::load_or_sync`.
 - [Store & Registry SHA-256 Utilities](sha256_utils.md) — Supplies `sha256_file` and `sha256_hex` for backfill digest calculation.
 - [Checksum Verification](../../compilation/dependency_system/checksum_verification.md) — Specifies how recorded artifact and native library digests are enforced.
 

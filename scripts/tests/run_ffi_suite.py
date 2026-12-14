@@ -198,48 +198,7 @@ def main() -> None:
             label="ffi/rust: cargo test",
         )
 
-        # 3. Dual-backend example standalone native unit tests
-        dual_example_dir = repo_root / "examples" / "ffi_dual_backend"
-        run_cmake_ctest(
-            dual_example_dir / "natives" / "cmake_backend",
-            scratch / "example_cmake_standalone",
-            "example cmake_backend standalone",
-        )
-        run_step(
-            [
-                "cargo",
-                "test",
-                "--manifest-path",
-                str(dual_example_dir / "natives" / "rust_backend" / "Cargo.toml"),
-            ],
-            cwd=repo_root,
-            label="example rust_backend standalone: cargo test",
-        )
-
-        # 4. Dual-backend example Solix build & execution for all profiles (Docker hosts)
-        if not args.standalone_only:
-            for profile in ("cmake_backend", "rust_backend", "release"):
-                run_step(
-                    [
-                        *solix_cmd,
-                        "build",
-                        str(dual_example_dir),
-                        "--profile",
-                        profile,
-                        "--target",
-                        "host",
-                    ],
-                    cwd=repo_root,
-                    label=f"examples/ffi_dual_backend: build [{profile}]",
-                )
-                archive_path = dual_example_dir / "build" / profile / "ffi_dual_backend.slxarc"
-                run_step(
-                    [*solix_cmd, "run", str(archive_path)],
-                    cwd=repo_root,
-                    label=f"examples/ffi_dual_backend: run [{profile}]",
-                )
-
-        # 5. `solix new` + `solix new native` cross-language dual-mode smoke test
+        # 3. `solix new` + `solix new native` cross-language dual-mode smoke test
         verify_new_native_smoke(repo_root, solix_cmd, scratch, standalone_only=args.standalone_only)
 
     print("\nALL FFI C/C++/Rust AND DUAL-BACKEND VERIFICATION CHECKS PASSED.")

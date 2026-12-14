@@ -91,13 +91,6 @@ TRIGGER_MATRIX = [
         ],
     },
     {
-        "name": "Standard Library",
-        "pattern": r"^libraries/solixlib/src/",
-        "required_docs": [
-            "docs/spec/solixlib/",
-        ],
-    },
-    {
         "name": "Project Manifest & Scaffolding",
         "pattern": r"^(crates/solix-toolchain/assets/scripts/(solix_scaffold|solix_build)\.py|crates/solix-toolchain/src/commands/new\.rs|crates/solix-common/src/project\.rs)$",
         "required_docs": [
@@ -112,7 +105,6 @@ TRIGGER_MATRIX = [
         "required_docs": [
             "docs/spec/compilation/diagnostics/",
             "docs/spec/runtime/errors/",
-            "docs/spec/solixlib/errors/",
         ],
     },
     {

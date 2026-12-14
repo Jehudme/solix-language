@@ -54,7 +54,7 @@ The function `analyze_changed_subsystems` evaluates path prefixes and extensions
 | Output Key | Triggering Paths | Notes |
 | :--- | :--- | :--- |
 | `has_crates` | `crates/`, `Cargo.toml`, `Cargo.lock`, `ffi/`, or `has_other_code` | Also enabled when `scripts/` or `.github/` changes (`has_other_code`). |
-| `has_libraries` | `libraries/`, or `has_other_code` | Triggers standard library verification in [library_test_runner.md](library_test_runner.md). |
+| `has_libraries` | `libraries/`, or `has_other_code` | Legacy library-scope flag retained in subsystem output. |
 | `has_vscode` | `editors/vscode/`, or `has_other_code` | Triggers VS Code extension build and lint checks. |
 | `has_docs` | `docs/`, `*.md`, or `.github/ISSUE_TEMPLATE/` | Indicates documentation or issue-template modifications. |
 | `benchmarks_needed` | `crates/`, `Cargo.toml`, `Cargo.lock`, or `ffi/` | Strictly requires Rust/FFI source or Cargo manifest changes; `scripts/` or `.github/` alone do not set `benchmarks_needed`. |
@@ -74,7 +74,6 @@ Notice the intentional distinction between `has_crates` and `benchmarks_needed`:
 - [Verification Index](README.md) — Parent verification category overview indexing all CI gates.
 - [Code-to-Doc Sync & `GL-0011` Gate](doc_sync_gate.md) — Companion diff-inspection gate that validates `GL-0013` Trigger Matrix synchronization rather than job skipping.
 - [Non-Blocking CODEOWNERS Risk Auditor](pr_risk_audit.md) — Companion diff-inspection script that classifies sensitive paths and applies the `sensitive` label.
-- [Standard Library Test Runner](library_test_runner.md) — Downstream library test gate triggered when `has_libraries` is `true`.
 
 ### Used By / Referenced From
 - [Verification Index](README.md) — Lists the subsystem detector as the initial path-gating stage of CI verification.

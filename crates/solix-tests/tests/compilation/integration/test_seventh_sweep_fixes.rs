@@ -318,19 +318,6 @@ profiles:
 // ============================================================================
 
 #[test]
-fn test_random_source_contains_64bit_span_arithmetic() {
-    let random_source = include_str!("../../../../../libraries/solixlib/src/math/Random.slx");
-    assert!(
-        random_source.contains("int64 range_span = (int64)upper_bound - (int64)lower_bound;"),
-        "Random.next_int32 must calculate range_span using 64-bit arithmetic to prevent signed overflow"
-    );
-    assert!(
-        random_source.contains("if (range_span <= 2147483647L)"),
-        "Random.next_int32 must check range_span against 32-bit maximum"
-    );
-}
-
-#[test]
 fn test_random_large_range_span_execution() {
     let source_code = r#"
 class RandomLogic {
@@ -359,19 +346,6 @@ class Main {
 // ============================================================================
 // Issue #215: Stdlib Math.factorial Input Bounds & Overflow
 // ============================================================================
-
-#[test]
-fn test_math_source_contains_factorial_overflow_guards() {
-    let math_source = include_str!("../../../../../libraries/solixlib/src/math/Math.slx");
-    assert!(
-        math_source.contains("if (target_number < 0)"),
-        "Math.factorial must guard against negative inputs"
-    );
-    assert!(
-        math_source.contains("if (target_number > 20)"),
-        "Math.factorial must guard against 64-bit integer overflow for target_number > 20"
-    );
-}
 
 #[test]
 fn test_math_factorial_computes_expected_values() {
