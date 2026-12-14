@@ -72,7 +72,9 @@ fn test_vm_telemetry_instruction_and_stack_tracking() {
     program.functions.push(main_func);
     program.entry_point_id = Some(1);
 
-    let options = RuntimeOptions::new().with_binary(program);
+    let options = RuntimeOptions::new()
+        .with_metrics_tracking(true)
+        .with_binary(program);
     let context =
         RuntimeContext::new(options).expect("Runtime context construction should succeed");
     let mut machine = VirtualMachine::new(context);
@@ -118,7 +120,9 @@ fn test_vm_telemetry_native_call_tracking() {
     program.functions.push(main_func);
     program.entry_point_id = Some(0);
 
-    let options = RuntimeOptions::new().with_binary(program);
+    let options = RuntimeOptions::new()
+        .with_metrics_tracking(true)
+        .with_binary(program);
     let context =
         RuntimeContext::new(options).expect("Runtime context construction should succeed");
     let mut machine = VirtualMachine::new(context);

@@ -317,7 +317,8 @@ fn test_mixed_profile_per_function_jit_mode_and_runtime_override() {
     };
 
     // 1. Default RuntimeOptions (jit_mode == None): Call #1 quickens CallExtern -> CallDirect;
-    // Call #2 executes rel_lib::hot_compute via JIT (1) while debug Off caller + helper stay in interpreter.
+    // Call #2 warms the Tiered call count; Call #3 hits the Tiered loop threshold (2) and executes
+    // rel_lib::hot_compute via JIT (1) while debug Off caller + helper stay in interpreter.
     let (lib_bin, app_bin) = build_mixed_binaries();
     let per_fn_ctx = RuntimeContext::new(
         RuntimeOptions::new()
@@ -332,6 +333,12 @@ fn test_mixed_profile_per_function_jit_mode_and_runtime_override() {
         per_fn_vm
             .invoke_entry("Main::main", &[])
             .expect("run mixed jit #2"),
+        Value::I32(50)
+    );
+    assert_eq!(
+        per_fn_vm
+            .invoke_entry("Main::main", &[])
+            .expect("run mixed jit #3"),
         Value::I32(50)
     );
     if cfg!(feature = "jit") && (cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64")) {

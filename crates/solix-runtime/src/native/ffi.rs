@@ -288,8 +288,17 @@ pub fn invoke_c_native(
     vm: &mut VirtualMachine,
     arguments: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let converted_arguments: Vec<SolixCValue> =
-        arguments.iter().map(SolixCValue::from_value).collect();
+    let mut stack_args = [SolixCValue::null(); 16];
+    let heap_args: Vec<SolixCValue>;
+    let converted_arguments: &[SolixCValue] = if arguments.len() <= 16 {
+        for (idx, val) in arguments.iter().enumerate() {
+            stack_args[idx] = SolixCValue::from_value(val);
+        }
+        &stack_args[..arguments.len()]
+    } else {
+        heap_args = arguments.iter().map(SolixCValue::from_value).collect();
+        &heap_args
+    };
     let mut out_error = SolixCValue::null();
     let mut vm_handle = SolixVmHandle {
         magic: SOLIX_VM_HANDLE_MAGIC,
@@ -633,6 +642,16 @@ fn resolve_field_by_index(
     if let Some(class_descriptor) = lookup_class_descriptor(vm_instance, object_address)
         && !class_descriptor.field_types.is_empty()
     {
+        if class_descriptor
+            .field_types
+            .windows(2)
+            .all(|pair| pair[0].0 <= pair[1].0)
+        {
+            return class_descriptor
+                .field_types
+                .get(field_index as usize)
+                .map(|&(field_offset, resolved_tag)| (field_offset as u32, resolved_tag));
+        }
         let mut sorted_field_list = class_descriptor.field_types.clone();
         sorted_field_list.sort_by_key(|&(field_offset, _)| field_offset);
         return sorted_field_list
@@ -1936,25 +1955,23 @@ pub unsafe extern "C" fn solix_vm_get_class_vtable_id(
         .current_frame()
         .ok()
         .map(|frame| frame.binary_id as usize);
+    let symbol_matches_class_name = |symbol: &str, target: &str| {
+        symbol == target
+            || symbol
+                .strip_suffix(target)
+                .is_some_and(|prefix| prefix.ends_with("::"))
+    };
     if let Some(binary_id) = active_binary_id
         && let Some(loaded_binary) = vm_instance.context.loaded_binaries.get(binary_id)
     {
         for class_descriptor in &loaded_binary.classes {
-            if class_descriptor.symbol == class_name
-                || class_descriptor
-                    .symbol
-                    .ends_with(&format!("::{class_name}"))
-            {
+            if symbol_matches_class_name(&class_descriptor.symbol, class_name) {
                 return class_descriptor.vtable_id;
             }
         }
     }
     for class_descriptor in &vm_instance.context.all_classes {
-        if class_descriptor.symbol == class_name
-            || class_descriptor
-                .symbol
-                .ends_with(&format!("::{class_name}"))
-        {
+        if symbol_matches_class_name(&class_descriptor.symbol, class_name) {
             return class_descriptor.vtable_id;
         }
     }

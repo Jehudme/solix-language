@@ -2281,11 +2281,20 @@ impl VirtualMachine {
             }));
         }
         self.record_native_call();
-        let call_args =
-            self.register_stack[caller_arg_start..caller_arg_start + arg_count].to_vec();
-        native_callback
-            .invoke(self, &call_args)
-            .map_err(VmTrap::from_error)
+        if arg_count <= 16 {
+            let mut stack_args = [Value::Null; 16];
+            stack_args[..arg_count]
+                .copy_from_slice(&self.register_stack[caller_arg_start..caller_arg_start + arg_count]);
+            native_callback
+                .invoke(self, &stack_args[..arg_count])
+                .map_err(VmTrap::from_error)
+        } else {
+            let call_args =
+                self.register_stack[caller_arg_start..caller_arg_start + arg_count].to_vec();
+            native_callback
+                .invoke(self, &call_args)
+                .map_err(VmTrap::from_error)
+        }
     }
 
     #[inline(never)]
@@ -3005,6 +3014,17 @@ impl VirtualMachine {
         let caller_pc = pc.saturating_sub(1);
         let binary_id = self.current_frame_fast()?.binary_id as usize;
 
+        if let Some(&native_fn) = self.extern_call_cache.get(&(binary_id, const_idx)) {
+            let caller_frame = self.current_frame_mut()?;
+            caller_frame.pc = pc as u32;
+            let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
+            let call_result =
+                self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
+            let target_base = self.current_frame()?.register_base as usize;
+            self.register_stack[target_base + caller_dst as usize] = call_result;
+            return Ok(());
+        }
+
         let sym_str = self
             .resolve_constant_pool_symbol(binary_id, const_idx)?
             .to_owned();
@@ -3098,6 +3118,17 @@ impl VirtualMachine {
         let caller_pc = pc.saturating_sub(1);
         let binary_id = self.current_frame_fast()?.binary_id as usize;
 
+        if let Some(&native_fn) = self.extern_call_cache.get(&(binary_id, const_idx)) {
+            let caller_frame = self.current_frame_mut()?;
+            caller_frame.pc = pc as u32;
+            let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
+            let call_result =
+                self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
+            let target_base = self.current_frame()?.register_base as usize;
+            self.register_stack[target_base + caller_dst as usize] = call_result;
+            return Ok(());
+        }
+
         let sym_str = self
             .resolve_constant_pool_symbol(binary_id, const_idx)?
             .to_owned();
@@ -3115,6 +3146,8 @@ impl VirtualMachine {
                     action: format!("calling external host symbol '{sym_str}'"),
                 }));
             }
+            self.extern_call_cache
+                .insert((binary_id, const_idx), native_fn);
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
             let target_base = self.current_frame()?.register_base as usize;

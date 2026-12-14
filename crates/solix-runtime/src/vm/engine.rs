@@ -154,6 +154,8 @@ pub struct VirtualMachine {
     pub(crate) pending_jit_exception: Option<Value>,
     /// Shared VM thread registry and cancellation coordinator.
     pub thread_manager: Arc<ThreadManager>,
+    /// Per-VM cache mapping `(binary_id, const_idx)` to resolved `NativeCallback` for `CallExtern`.
+    pub(crate) extern_call_cache: std::collections::HashMap<(usize, usize), crate::native::NativeCallback>,
     /// Control block for the VM thread currently executing on this `VirtualMachine` instance.
     pub thread_handle: Arc<VmThreadHandle>,
     /// Hot local safepoint polling countdown (polls atomics only when reaching 0).
@@ -337,6 +339,7 @@ impl VirtualMachine {
             func_code: Arc::new(func_code),
             heap,
             native_registry: Arc::new(native_registry),
+            extern_call_cache: std::collections::HashMap::new(),
             active_destructors: HashSet::new(),
             release_worklist: Vec::with_capacity(64),
             static_slots,
@@ -411,6 +414,7 @@ impl VirtualMachine {
             func_code: Arc::clone(&self.func_code),
             heap: self.heap.clone_for_thread(),
             native_registry: Arc::clone(&self.native_registry),
+            extern_call_cache: std::collections::HashMap::new(),
             active_destructors: HashSet::new(),
             release_worklist: Vec::with_capacity(64),
             static_slots: Vec::new(),
