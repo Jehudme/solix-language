@@ -8,7 +8,7 @@ use crate::commands::compile::collect_slx_sources_recursively;
 use crate::github::{install_from_github, parse_owner_repo};
 use crate::solver::{ClientModuleSolver, ModuleSolver, resolve_package_store_dir};
 use anyhow::{Context, Result, bail};
-use solix_common::hash::sha256_file;
+use solix_common::hash::{sha256_file, sha256_hex};
 use solix_common::project::{
     LockedPackageEntry, NativeTargetConfig, ProjectManifest, ResolvedProfile, SolixLockfile,
     expand_platform_list, expand_platforms_to_triples, find_manifest_path, host_platform_id,
@@ -207,6 +207,38 @@ fn execute_declarative_build(
     let build_root = project_root.join("build");
     let cache_dir = build_root.join(".cache");
     let profile_dir = build_root.join(&resolved_profile.name);
+    let output_slxp = profile_dir.join(format!("{}.slxp", manifest_data.configuration.name));
+
+    if !args.force {
+        let current_fp = compute_build_fingerprint(
+            args,
+            project_root,
+            manifest_path,
+            resolved_profile,
+            &output_slxp,
+        )?;
+        let fp_path = profile_dir.join(".build_fingerprint.json");
+        if current_fp.output_slxp_stamp.is_some()
+            && let Some(saved_fp) = load_json_fingerprint::<BuildFingerprint>(&fp_path)
+            && saved_fp == current_fp
+        {
+            println!(
+                "Up to date: '{}' ({})",
+                manifest_data.configuration.name, resolved_profile.name
+            );
+            if args.install {
+                crate::commands::pkg::install_package_artifact(
+                    &output_slxp,
+                    Some(project_root.to_path_buf()),
+                    args.force,
+                    Some(&resolved_profile.name),
+                    args.pkg_dir.as_deref(),
+                )?;
+            }
+            return Ok(());
+        }
+    }
+
     let stage_dir = profile_dir.join("stage");
     let stage_bin_dir = stage_dir.join("bin");
     let stage_resources_dir = stage_dir.join("resources");
@@ -272,6 +304,26 @@ fn execute_declarative_build(
     );
 
     for entry in &native_entries {
+        let native_fp_path = entry.directory.join(".native_fingerprint.json");
+        let native_stage_cache = cache_dir
+            .join("native_stage")
+            .join(&entry.name)
+            .join(&entry.native_profile);
+        let current_native_fp = compute_native_fingerprint(entry)?;
+        let cache_hit = !args.force
+            && native_stage_cache.is_dir()
+            && load_json_fingerprint::<NativeFingerprint>(&native_fp_path)
+                .is_some_and(|saved| saved == current_native_fp)
+            && copy_cached_native_outputs(&native_stage_cache, &stage_bin_dir)?;
+
+        if cache_hit {
+            println!(
+                "  [native] Up to date: '{}' ({})",
+                entry.name, entry.native_profile
+            );
+            continue;
+        }
+
         match entry.backend {
             NativeBackend::Cargo => {
                 compile_cargo_native(entry, project_root, &cache_dir, &stage_bin_dir)?;
@@ -280,6 +332,8 @@ fn execute_declarative_build(
                 compile_cmake_native(entry, project_root, &cache_dir, &stage_bin_dir)?;
             }
         }
+        snapshot_native_stage_outputs(&stage_bin_dir, &native_stage_cache)?;
+        save_json_fingerprint(&native_fp_path, &current_native_fp)?;
     }
 
     copy_project_tree_filtered(&project_root.join("bin"), &stage_bin_dir, true)?;
@@ -412,6 +466,16 @@ fn execute_declarative_build(
     )
     .map_err(|error| anyhow::anyhow!("{error}"))?;
     let _ = fs::copy(&output_slxp, &output_slxarc);
+
+    if let Ok(final_fp) = compute_build_fingerprint(
+        args,
+        project_root,
+        manifest_path,
+        &resolved_profile,
+        &output_slxp,
+    ) {
+        let _ = save_json_fingerprint(&profile_dir.join(".build_fingerprint.json"), &final_fp);
+    }
 
     println!("  [package] Emitted package: {}", output_slxp.display());
 
@@ -2740,5 +2804,251 @@ fn execute_legacy_python_build(
         )?;
     }
 
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FileStatStamp {
+    rel_path: String,
+    size: u64,
+    mtime_ns: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct BuildFingerprint {
+    solix_version: String,
+    profile_name: String,
+    profile_hash: String,
+    manifest_sha256: String,
+    lockfile_sha256: Option<String>,
+    source_files: Vec<FileStatStamp>,
+    bin_files: Vec<FileStatStamp>,
+    native_files: Vec<FileStatStamp>,
+    output_slxp_stamp: Option<FileStatStamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct NativeFingerprint {
+    solix_version: String,
+    name: String,
+    backend: String,
+    native_profile: String,
+    target_triples: Vec<String>,
+    flags: Vec<String>,
+    docker_image: Option<String>,
+    input_files: Vec<FileStatStamp>,
+}
+
+fn stat_single_file(path: &Path, rel_path: String) -> Option<FileStatStamp> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |dur| dur.as_nanos());
+    Some(FileStatStamp {
+        rel_path,
+        size: meta.len(),
+        mtime_ns,
+    })
+}
+
+fn collect_tree_stamps(
+    base_root: &Path,
+    dir: &Path,
+    skip_dirs: &[&str],
+    out: &mut Vec<FileStatStamp>,
+) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if dir.is_file() {
+        let rel = dir
+            .strip_prefix(base_root)
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Some(stamp) = stat_single_file(dir, rel) {
+            out.push(stamp);
+        }
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if path.is_dir() {
+            if skip_dirs.iter().any(|skip| *skip == name_str) {
+                continue;
+            }
+            collect_tree_stamps(base_root, &path, skip_dirs, out)?;
+        } else if path.is_file() && name_str != ".native_fingerprint.json" {
+            let rel = path
+                .strip_prefix(base_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Some(stamp) = stat_single_file(&path, rel) {
+                out.push(stamp);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compute_build_fingerprint(
+    args: &BuildArgs,
+    project_root: &Path,
+    manifest_path: &Path,
+    resolved_profile: &ResolvedProfile,
+    output_slxp: &Path,
+) -> Result<BuildFingerprint> {
+    let manifest_sha256 = sha256_file(manifest_path)?;
+    let lock_path = project_root.join(solix_common::project::SOLIX_LOCK_FILENAME);
+    let lockfile_sha256 = if lock_path.is_file() {
+        Some(sha256_file(&lock_path)?)
+    } else {
+        None
+    };
+
+    let profile_payload = serde_json::json!({
+        "profile": resolved_profile,
+        "target": args.target,
+        "platform": args.platform,
+        "kind": args.kind,
+        "jit": args.jit,
+        "embed_ast": args.embed_ast,
+        "no_embed_ast": args.no_embed_ast,
+        "strip_dead_code": args.strip_dead_code,
+        "no_strip_dead_code": args.no_strip_dead_code,
+        "disasm": args.disasm,
+    });
+    let profile_hash = sha256_hex(profile_payload.to_string().as_bytes());
+
+    let mut source_files = Vec::new();
+    for rel_src in &resolved_profile.sources {
+        let candidate = if Path::new(rel_src).is_absolute() {
+            PathBuf::from(rel_src)
+        } else {
+            project_root.join(rel_src)
+        };
+        collect_tree_stamps(
+            project_root,
+            &candidate,
+            &["target", "build", ".git"],
+            &mut source_files,
+        )?;
+    }
+    source_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    source_files.dedup();
+
+    let mut bin_files = Vec::new();
+    collect_tree_stamps(
+        project_root,
+        &project_root.join("bin"),
+        &[".git"],
+        &mut bin_files,
+    )?;
+    bin_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+
+    let mut native_files = Vec::new();
+    collect_tree_stamps(
+        project_root,
+        &project_root.join("natives"),
+        &["target", "build", ".git"],
+        &mut native_files,
+    )?;
+    native_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+
+    let output_slxp_stamp = stat_single_file(
+        output_slxp,
+        output_slxp
+            .file_name()
+            .and_then(|val| val.to_str())
+            .unwrap_or("output.slxp")
+            .to_string(),
+    );
+
+    Ok(BuildFingerprint {
+        solix_version: env!("CARGO_PKG_VERSION").to_string(),
+        profile_name: resolved_profile.name.clone(),
+        profile_hash,
+        manifest_sha256,
+        lockfile_sha256,
+        source_files,
+        bin_files,
+        native_files,
+        output_slxp_stamp,
+    })
+}
+
+fn compute_native_fingerprint(entry: &ResolvedNativeEntry) -> Result<NativeFingerprint> {
+    let mut input_files = Vec::new();
+    collect_tree_stamps(
+        &entry.directory,
+        &entry.directory,
+        &["target", "build", ".git"],
+        &mut input_files,
+    )?;
+    input_files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    Ok(NativeFingerprint {
+        solix_version: env!("CARGO_PKG_VERSION").to_string(),
+        name: entry.name.clone(),
+        backend: entry.backend.label().to_string(),
+        native_profile: entry.native_profile.clone(),
+        target_triples: entry.target_triples.clone(),
+        flags: entry.flags.clone(),
+        docker_image: entry.docker_image.clone(),
+        input_files,
+    })
+}
+
+fn load_json_fingerprint<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_json_fingerprint<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(value)?;
+    fs::write(path, json)?;
+    Ok(())
+}
+
+fn copy_cached_native_outputs(cache_dir: &Path, stage_bin_dir: &Path) -> Result<bool> {
+    let mut copied_any = false;
+    let mut stack = vec![cache_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                let rel = path.strip_prefix(cache_dir).unwrap_or(&path);
+                let dst = stage_bin_dir.join(rel);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(&path, &dst)?;
+                copied_any = true;
+            }
+        }
+    }
+    Ok(copied_any)
+}
+
+fn snapshot_native_stage_outputs(stage_bin_dir: &Path, cache_dir: &Path) -> Result<()> {
+    if cache_dir.exists() {
+        fs::remove_dir_all(cache_dir)?;
+    }
+    fs::create_dir_all(cache_dir)?;
+    let _ = copy_cached_native_outputs(stage_bin_dir, cache_dir)?;
     Ok(())
 }

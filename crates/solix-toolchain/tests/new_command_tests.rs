@@ -82,7 +82,7 @@ fn test_solix_new_default_application() {
     let release_profile = parsed_manifest
         .resolve_profile("release")
         .expect("release profile");
-    assert_eq!(release_profile.platforms, vec!["all"]);
+    assert_eq!(release_profile.platforms, vec!["universal"]);
     let debug_profile = parsed_manifest
         .resolve_profile("debug")
         .expect("debug profile");
