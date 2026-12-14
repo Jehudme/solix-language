@@ -796,7 +796,7 @@ impl GenericBlueprintRegistry {
             }
         }
 
-        // Register implemented interfaces
+        // Register implemented interfaces (and their super-interface chain) in exact interface slot order.
         for iface_annotation in &monomorphized_ast.interfaces {
             let resolved_iface = resolve_type_annotation_with_subs(
                 blueprint.source_id,
@@ -809,16 +809,73 @@ impl GenericBlueprintRegistry {
                 ref symbol_name, ..
             } = resolved_iface
             {
-                let simple = symbol_name
+                let simple_root = symbol_name
                     .rsplit(['.', ':'])
                     .next()
                     .unwrap_or(symbol_name)
                     .to_string();
-                let iface_methods = class_layout.vtable_methods.clone();
-                class_layout
-                    .itable_methods
-                    .insert(symbol_name.clone(), iface_methods.clone());
-                class_layout.itable_methods.insert(simple, iface_methods);
+                let mut cur_iface_opt = symbol_table
+                    .resolve_symbol(blueprint.source_id, symbol_name)
+                    .or_else(|| symbol_table.resolve_symbol(blueprint.source_id, &simple_root));
+                let mut visited_iface_ids = HashSet::new();
+                while let Some(iface_sym_id) = cur_iface_opt {
+                    if !visited_iface_ids.insert(iface_sym_id) {
+                        break;
+                    }
+                    let iface_full_name = symbol_table
+                        .get_symbol(iface_sym_id)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| symbol_name.clone());
+                    let iface_simple = iface_full_name
+                        .rsplit(['.', ':'])
+                        .next()
+                        .unwrap_or(&iface_full_name)
+                        .to_string();
+                    let iface_methods = if let Some(iface_layout) = layouts.get(&iface_sym_id) {
+                        let slot_count = iface_layout
+                            .method_slots
+                            .values()
+                            .copied()
+                            .max()
+                            .map_or(0, |m| m + 1);
+                        let mut ordered = Vec::with_capacity(slot_count);
+                        for slot_idx in 0..slot_count {
+                            let mut keys_for_slot: Vec<&String> = iface_layout
+                                .method_slots
+                                .iter()
+                                .filter_map(|(k, &v)| (v == slot_idx).then_some(k))
+                                .collect();
+                            // Prefer signature keys `(params)` over `/arity` over bare name.
+                            keys_for_slot.sort_by_key(|k| {
+                                if k.contains('(') {
+                                    0
+                                } else if k.contains('/') {
+                                    1
+                                } else {
+                                    2
+                                }
+                            });
+                            let resolved_cls_sym = keys_for_slot
+                                .iter()
+                                .find_map(|k| class_layout.method_slots.get(*k).copied())
+                                .and_then(|cls_slot| class_layout.vtable_methods.get(cls_slot).copied())
+                                .unwrap_or(SymbolId(0));
+                            ordered.push(resolved_cls_sym);
+                        }
+                        ordered
+                    } else {
+                        class_layout.vtable_methods.clone()
+                    };
+                    class_layout
+                        .itable_methods
+                        .insert(iface_full_name, iface_methods.clone());
+                    class_layout
+                        .itable_methods
+                        .insert(iface_simple, iface_methods);
+                    cur_iface_opt = symbol_table
+                        .get_symbol(iface_sym_id)
+                        .and_then(|s| s.parent_symbol);
+                }
             }
         }
 
