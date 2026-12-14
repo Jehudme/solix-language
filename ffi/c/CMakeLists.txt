@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(solix_ffi VERSION 3.9.0 LANGUAGES C CXX)
+project(solix_ffi VERSION 4.0.0 LANGUAGES C CXX)
 
 add_library(solix_ffi INTERFACE)
 add_library(solix::ffi ALIAS solix_ffi)

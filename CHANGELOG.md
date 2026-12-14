@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [4.0.0] - 2026-12-14
+
+### Features
+
+- *(libraries)* Standalone solix-standart & solix-raylib submodules + Light-AST/CMake fixes (#523) (#534)
+- *(phase3)* Canonical versioned C FFI, crates/solix-ffi & C embedding library (#532)
+- *(phase2)* Compiler public API, PackageResolver, platform UX, GitHub ecosystem & incremental builds (#529)
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump rustc-hash from 2.1.3 to 2.1.4 (#531)
+- *(deps)* Bump serde-saphyr from 2.2.0 to 3.0.0 in the serde group (#530)
+
+### Refactoring
+
+- *(phase-1)* Repo cleanup, test reorganization, and 3-stage CI/CD (#505) (#528)
+
+### Testing
+
+- *(phase4)* ISA/runtime audit, exception traces, Cartesian matrix & 4-way differential fuzz suite (#533)
+
 ## [3.9.0] - 2026-12-14
 
 ### Bug Fixes
