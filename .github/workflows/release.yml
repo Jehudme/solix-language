@@ -351,10 +351,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Rust, Cargo cache, and Python
+      - name: Set up Rust and Python
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
-          rust-cache-prefix-key: release-bench
+          enable-rust-cache: "false"
 
       - name: Download staged offline solix wiki portal
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -452,11 +452,11 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Set up Rust, Cargo cache, and Python
+      - name: Set up Rust and Python
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-targets: ${{ join(matrix.targets, ',') }}
-          rust-cache-prefix-key: release-dist-${{ matrix.runner }}-${{ join(matrix.targets, '-') }}
+          enable-rust-cache: "false"
 
       - name: Install dist
         if: runner.os != 'Windows'
