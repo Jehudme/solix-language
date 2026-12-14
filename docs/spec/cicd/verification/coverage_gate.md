@@ -15,7 +15,7 @@ The code coverage gate transforms raw `cargo-llvm-cov --summary-only` workspace 
 Mechanically, the renderer parses each line of the `llvm-cov` summary table, classifies source files into canonical workspace subsystems, computes per-subsystem line and function coverage percentages, and evaluates the workspace total against a configurable minimum coverage floor defaulting to `55.0%`. When invoked for pull requests with a base-branch coverage report and a changed-files list, it also computes per-subsystem coverage deltas against `dev` and stamps the output with the sticky comment marker `<!-- solix-pr-coverage -->` so downstream workflow automation can update a single pull request comment in place.
 
 > [!NOTE]
-> For the workflow orchestration that invokes `cargo llvm-cov`, uploads base-branch artifacts, and posts or updates pull request discussion comments, see [CI Workflow](../workflows/ci.md) and [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md).
+> For the workflow orchestration that invokes `cargo llvm-cov` and posts or updates pull request discussion comments, see [CI Workflow](../workflows/ci.md).
 
 This gate enforces a deterministic quality floor across the compiler, runtime, toolchain, LSP/DAP daemons, and native FFI crates while keeping pull request feedback focused on the subsystems actually touched by a change. By decoupling raw coverage collection from Markdown rendering and JSON emission, the same formatter serves both interactive GitHub Step Summaries and automated pull request synchronization without duplicating parsing logic.
 
@@ -74,7 +74,6 @@ If `--base-input` cannot be read or parsed, the script prints a warning to `stde
 ### Uses / Redirects To
 - [Verification Index](README.md) — Indexes all verification and governance specifications, including the coverage gate.
 - [CI Workflow](../workflows/ci.md) — Executes workspace `cargo llvm-cov` collection and passes summary outputs to this renderer.
-- [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md) — Consumes rendered coverage artifacts and updates sticky `<!-- solix-pr-coverage -->` pull request comments.
 - [Changed Subsystem Detector (`detect_changed_subsystems.py`)](subsystem_detection.md) — Determines which repository subsystems changed so pull request coverage deltas can focus on affected crates.
 
 ### Used By / Referenced From

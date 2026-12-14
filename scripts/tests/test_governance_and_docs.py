@@ -1102,39 +1102,22 @@ class SolixBenchCliTests(unittest.TestCase):
         )
         self.assertIn("key: solix-ci-llvm-cov-0.9.1", dev_release_text)
 
-    def test_pr_discussion_sync_workflow_handles_artifacts_and_comments(self) -> None:
+    def test_ci_workflow_updates_sticky_pr_comments_directly(self) -> None:
         ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("name: pr-risk-audit", ci_text)
-        self.assertIn("name: pr-benchmark-report", ci_text)
-        self.assertIn("name: pr-coverage-report", ci_text)
+        self.assertIn("<!-- solix-pr-risk-audit -->", ci_text)
+        self.assertIn("<!-- solix-pr-benchmark -->", ci_text)
+        self.assertIn("<!-- solix-pr-coverage -->", ci_text)
+        self.assertFalse((REPO_ROOT / ".github" / "workflows" / "pr-discussion-sync.yml").exists())
 
-        sync_workflow_path = REPO_ROOT / ".github" / "workflows" / "pr-discussion-sync.yml"
-        self.assertTrue(sync_workflow_path.is_file())
-        sync_text = sync_workflow_path.read_text(encoding="utf-8")
-        self.assertIn("workflow_run:", sync_text)
-        self.assertIn("Solix Continuous Integration", sync_text)
-        self.assertIn("gh run download", sync_text)
-        self.assertIn("<!-- solix-pr-risk-audit -->", sync_text)
-        self.assertIn("<!-- solix-pr-benchmark -->", sync_text)
-        self.assertIn("<!-- solix-pr-coverage -->", sync_text)
-
-    def test_release_workflow_uses_single_runner_universal_docker_builds(self) -> None:
+    def test_release_workflow_stages_draft_release_before_promoting_master(self) -> None:
         release_text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("Build Universal Bundled Libraries (Docker Containerized)", release_text)
-        self.assertNotIn("merge-universal-bundled-packages:", release_text)
-        self.assertNotIn("merge_bundled_packages.py", release_text)
-        self.assertNotIn("runner: macos-latest", release_text)
-        self.assertIn("name: bundled-packages-universal", release_text)
-        for required_triple in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-pc-windows-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-        ):
-            self.assertIn(required_triple, release_text)
+        self.assertIn("stage-draft-release:", release_text)
+        self.assertIn("promote-and-publish:", release_text)
+        self.assertIn("release/${TAG_NAME}", release_text)
+        self.assertNotIn("build-bundled-libs:", release_text)
+        self.assertNotIn("build-vscode-extension:", release_text)
 
         for crate_manifest in (
             "crates/solix-common/Cargo.toml",

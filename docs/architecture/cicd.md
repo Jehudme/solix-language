@@ -12,7 +12,7 @@
 
 The CICD Architecture governs Solix's automated verification, security auditing, documentation parity enforcement, cross-language performance benchmarking, dependency automation, and multi-platform release engineering. Rather than coupling daily code integration with package publishing or trusting unverified branch merges, the architecture enforces a dual-trunk Git topology separating the protected integration trunk (`dev`) from the immutable production release trunk (`master`), anchored by rulesets codified in [PR and Release Governance](../guidelines/pr-and-release-governance.md) and [Branching Conventions](../guidelines/branching-conventions.md). Every contributor topic branch and Dependabot update targets `dev` via pull request under strict up-to-date status checks, whereas promotion from `dev` to `master` executes exclusively through explicit maintainer-dispatched release automation.
 
-At the security and trust boundary, the continuous integration pipeline pairs path-gated job scheduling with fail-closed supply-chain controls and single-pass pull request execution. Because `dev` enforces `pull_request`-only merges (blocking direct `git push origin dev` even for administrators) and requires branches to be current with `origin/dev` before merging, [ci.yml](../../.github/workflows/ci.yml) executes its full lint, security, test, coverage, and benchmark stages on `pull_request` events without re-running duplicate test suites on post-merge `push` events to `dev`. Third-party GitHub Actions are pinned to immutable 40-character commit SHAs accompanied by exact version comments audited by `zizmor`, workflows declare top-level `permissions: contents: read`, and untrusted fork pull requests never execute inside privileged `pull_request_target` workflows; instead, fork discussion comments and `sensitive` labels synchronize asynchronously across a read-only artifact boundary via `workflow_run` in [pr-discussion-sync.yml](../../.github/workflows/pr-discussion-sync.yml).
+At the security and trust boundary, the continuous integration pipeline pairs path-gated job scheduling with fail-closed supply-chain controls and single-pass pull request execution. Because `dev` enforces `pull_request`-only merges (blocking direct `git push origin dev` even for administrators) and requires branches to be current with `origin/dev` before merging, [ci.yml](../../.github/workflows/ci.yml) executes its full lint, security, test, coverage, and benchmark stages on `pull_request` events without re-running duplicate test suites on post-merge `push` events to `dev`. Third-party GitHub Actions are pinned to immutable 40-character commit SHAs accompanied by exact version comments audited by `zizmor`, workflows declare top-level `permissions: contents: read`, and untrusted fork pull requests never execute inside privileged `pull_request_target` workflows.
 
 Across code, documentation, and runtime verification layers, dedicated Python orchestrators inside [scripts/](../../scripts/) coordinate Cargo workspace tooling, C/C++ CMake FFI SDKs, standard library packages, Node.js VS Code extensions, and comparative language runtimes. Subsystem detection in [detect_changed_subsystems.py](../../scripts/ci/detect_changed_subsystems.py) skips multi-OS build matrices, coverage gates, and benchmarks when a pull request edits exclusively documentation, while [doc_sync_check.py](../../scripts/ci/doc_sync_check.py), [verify_docs.py](../../scripts/ci/verify_docs.py), [verify_doc_links.py](../../scripts/ci/verify_doc_links.py), and [build_docs_site.py](../../scripts/docs/build_docs_site.py) guarantee zero semantic drift across CLI commands, flags, diagnostic codes, FFI exports, and embedded offline documentation portals. Execution gates across Linux, macOS, and Windows then exercise workspace unit/property tests, C/C++ CTest suites, self-healing stdlib test runners, 14-phase CLI lifecycle matrices, headless VS Code LSP/DAP protocol tests, a 55% LLVM line coverage floor, and CPU-pinned same-host regression benchmarks.
 
@@ -32,7 +32,6 @@ flowchart TD
     TopicPR["Contributor PR targeting dev"] -->|"pull_request (opened/sync/reopened/ready)"| CI["ci.yml: Solix Continuous Integration"]
     ScheduleDispatch["Weekly Cron / workflow_dispatch"] --> CI
     CI -->|"Same-Repo PR: direct gh api upsert"| PRComments["Sticky Risk, Coverage & Benchmark Comments"]
-    CI -->|"Fork PR artifacts + workflow_run completed"| ForkSync["pr-discussion-sync.yml: Sync Comments & Labels"]
     DependabotPR["Dependabot PR targeting dev"] --> CI
     CI -->|"workflow_run success / push dev"| AutoMerge["dependabot-auto-merge.yml: Approve, Update Branch & Squash"]
     MergeToDev["Merged PR / push to dev"] --> DevRelease["dev-release.yml: Rolling dev Tag, Tarballs & Telemetry"]
@@ -59,22 +58,16 @@ External fork pull requests create a classic CI security dilemma: contributors n
 
 ```mermaid
 sequenceDiagram
-    participant Fork as Fork PR Author
-    participant CI as ci.yml (Read-Only Token)
-    participant Artifacts as Workflow Artifacts (1-Day Retention)
-    participant Sync as pr-discussion-sync.yml (workflow_run)
+    participant PRAuthor as PR Author
+    participant CI as ci.yml
     participant PR as Pull Request Thread
 
-    Fork->>CI: Open or synchronize PR targeting dev
+    PRAuthor->>CI: Open or synchronize PR targeting dev
     Note over CI: pr-risk-audit checks out base_ref and queries GitHub API files
-    CI->>Artifacts: Upload pr-risk-audit, pr-coverage-report, pr-benchmark-report
-    CI-->>Sync: Solix Continuous Integration completes
-    Sync->>Sync: Verify event == pull_request and head_repository != repository
-    Sync->>Artifacts: gh run download run_id
-    Sync->>PR: Add/remove sensitive label and upsert/delete sticky Markdown comments
+    CI->>PR: Add/remove sensitive label and upsert/delete sticky Markdown comments (same-repo PRs)
 ```
 
-Within `ci.yml`, `pr-risk-audit`, `coverage`, and `pr-benchmark` conditionally execute direct `gh api` comment mutations only when `github.event.pull_request.head.repo.fork == false`, while unconditionally staging their Markdown payloads, JSON reports, and `pr_number.txt` into short-lived workflow artifacts (`retention-days: 1`). Once `Solix Continuous Integration` completes, [pr-discussion-sync.yml](../../.github/workflows/pr-discussion-sync.yml) triggers on `workflow_run` (`types: [completed]`), filters strictly to external fork PRs (`github.event.workflow_run.head_repository.full_name != github.repository`), downloads the run artifacts via `gh run download`, reads `pr_number.txt` (falling back to `github.event.workflow_run.pull_requests[0].number`), and executes idempotent `PATCH`/`POST`/`DELETE` operations against `repos/${REPO_NAME}/issues/comments` for `<!-- solix-pr-risk-audit -->`, `<!-- solix-pr-benchmark -->`, and `<!-- solix-pr-coverage -->` alongside `sensitive` label synchronization.
+Within `ci.yml`, `pr-risk-audit`, `coverage`, and `pr-benchmark` conditionally execute direct `gh api` comment mutations only when `github.event.pull_request.head.repo.fork == false` for `<!-- solix-pr-risk-audit -->`, `<!-- solix-pr-benchmark -->`, and `<!-- solix-pr-coverage -->` alongside `sensitive` label synchronization.
 
 ### Composite Runner Setup and Tool Binary Caching
 
@@ -83,7 +76,7 @@ Shared environment provisioning across `ci.yml`, `dev-release.yml`, and `release
 When `restore-bundled-libs` is `"true"`, `solix-setup` restores `crates/solix-toolchain/assets/packages` via `actions/cache` keyed by `${{ inputs.bundled-libs-key-prefix }}-${{ runner.os }}-${{ hashFiles('libraries/**', 'crates/solix-common/src/**', 'crates/solix-compilation/src/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}` and surfaces `bundled-libs-cache-hit` as an action output. By hashing compiler source crates alongside library sources and build scripts, any change to `.slxb` bytecode encoding or `.slxp` packaging invalidates cached bundled libraries automatically while allowing unrelated PRs to reuse pre-compiled archives. Prebuilt Linux verification binaries (`actionlint` `1.7.12`, `cargo-audit` `0.23.0`, `cargo-deny` `0.19.0`, and `cargo-llvm-cov` `0.9.1`) reside in dedicated `~/.cache/solix-ci-tools` caches; on cache misses, workflows fetch release tarballs strictly over `--proto '=https' --tlsv1.2` and verify hardcoded SHA-256 digests with `sha256sum -c` before extracting executables.
 
 > [!NOTE]
-> Exact job matrices, environment variables, input defaults, and step permissions for every workflow and composite action are specified under [Workflows Index](../spec/cicd/workflows/README.md), including [ci.md](../spec/cicd/workflows/ci.md), [solix_setup.md](../spec/cicd/workflows/solix_setup.md), [pr_discussion_sync.md](../spec/cicd/workflows/pr_discussion_sync.md), [dev_release.md](../spec/cicd/workflows/dev_release.md), [production_release.md](../spec/cicd/workflows/production_release.md), and [dependabot_auto_merge.md](../spec/cicd/workflows/dependabot_auto_merge.md).
+> Exact job matrices, environment variables, input defaults, and step permissions for every workflow and composite action are specified under [Workflows Index](../spec/cicd/workflows/README.md), including [ci.md](../spec/cicd/workflows/ci.md), [solix_setup.md](../spec/cicd/workflows/solix_setup.md), [dev_release.md](../spec/cicd/workflows/dev_release.md), [production_release.md](../spec/cicd/workflows/production_release.md), and [dependabot_auto_merge.md](../spec/cicd/workflows/dependabot_auto_merge.md).
 
 ---
 
@@ -102,7 +95,6 @@ flowchart LR
     LintDocs -->|"docs_only != true"| Coverage["coverage (>= 55% lines)"]
     LintDocs -->|"benchmarks_needed == true"| Bench["pr-benchmark (vs origin/dev)"]
     Risk -->|"Same-Repo PR"| DirectSticky["Sticky Risk Notice + sensitive Label"]
-    Risk -->|"Fork PR Artifact"| SyncWorkflow["pr-discussion-sync.yml"]
 ```
 
 ### Phase 1 Subsystem Detection and Docs-Only Short-Circuiting
@@ -115,7 +107,7 @@ Two derived invariants govern cost and safety trade-offs across the pipeline. Fi
 
 Protected-path governance bridges [.github/CODEOWNERS](../../.github/CODEOWNERS) with the non-blocking classifier in [pr_risk_audit.py](../../scripts/ci/pr_risk_audit.py). Because contributors are encouraged to submit improvements to CI workflows, engineering guidelines, build scripts, and FFI layers, `pr_risk_audit.py` is invariant-bound to exit `0` across all inputs and only writes to `$GITHUB_STEP_SUMMARY` when passed `--step-summary`, preventing local unit tests from mutating workflow summaries. `audit_paths` normalizes POSIX paths and matches them against four regex-backed `RiskTier` definitions: `ci-workflow` (`.github/`), `guidelines` (`docs/guidelines/`, `CONTRIBUTING.md`, `scripts/(ci|docs|release|bench)/.*\.py`), `supply-chain` (`Cargo.toml`, `Cargo.lock`, `deny.toml`, `release-plz.toml`, `cliff.toml`, `scripts/`, `**/build.rs`, `libraries/*/scripts/`, `crates/solix-toolchain/assets/`), and `runtime-security` (`crates/solix-common/src/(project|hash)\.rs`, `crates/solix-runtime/src/native/`, `ffi/`).
 
-When one or more tiers match, `pr_risk_audit.py` emits non-blocking `::warning` annotations per file, renders a concise `## Sensitive Paths Modified` Markdown table tagged with `<!-- solix-pr-risk-audit -->`, and outputs JSON listing the unified `sensitive` label (triggering mandatory `@Jehudme` CODEOWNER approval). If subsequent PR commits revert every sensitive edit so `has_sensitive_changes` flips back to `false`, the job (or `pr-discussion-sync.yml` for forks) automatically strips the `sensitive` label via `gh pr edit --remove-label sensitive` and deletes the stale sticky advisory comment.
+When one or more tiers match, `pr_risk_audit.py` emits non-blocking `::warning` annotations per file, renders a concise `## Sensitive Paths Modified` Markdown table tagged with `<!-- solix-pr-risk-audit -->`, and outputs JSON listing the unified `sensitive` label (triggering mandatory `@Jehudme` CODEOWNER approval). If subsequent PR commits revert every sensitive edit so `has_sensitive_changes` flips back to `false`, the job automatically strips the `sensitive` label via `gh pr edit --remove-label sensitive` and deletes the stale sticky advisory comment on same-repo PRs.
 
 > [!CAUTION]
 > Every workflow checkout explicitly sets `persist-credentials: false` unless pushing tags or sync commits with an explicit token, and untrusted fork PR code never runs inside privileged `pull_request_target` triggers or `pr-risk-audit` checkout steps.
@@ -198,7 +190,7 @@ User-facing CLI behavior and editor protocol integration are verified through [t
 
 ### LLVM Line Coverage Floor and Delta Telemetry
 
-On Linux (`coverage` job), `ci.yml` configures `llvm-tools-preview`, caches `cargo-llvm-cov` `0.9.1`, restores bundled packages and `staged-offline-docs`, ensures `solix` and host bundled libraries are built, and runs `cargo llvm-cov --workspace --all-targets --ignore-filename-regex '(/rustc/|/tests/)' --fail-under-lines 55 --summary-only`. Any drop below 55% workspace line coverage fails the gate immediately. The captured summary text is passed to [render_coverage_summary.py](../../scripts/ci/render_coverage_summary.py) together with comma-separated changed paths from `git diff --name-only origin/dev...HEAD`. `render_coverage_summary.py` maps file rows into crate subsystems (`crates/solix-common`, `crates/solix-compilation`, `crates/solix-runtime`, `crates/solix-toolchain`, `crates/solix-lsp`, `crates/solix-dap`, `crates/solix-tests`, `ffi/rust`, `ffi`), calculates line and function percentages, compares changed subsystems against base summaries when supplied (`IMPROVED` when delta `> +0.05%`, `REGRESSED` when `< -0.05%`, else `UNCHANGED`), renders a Markdown summary tagged `<!-- solix-pr-coverage -->` with a collapsible raw `<details>` block, writes JSON telemetry, and posts directly on same-repo PRs or stages `pr-coverage-report` for `pr-discussion-sync.yml`. Consult [ffi_runner.md](../spec/cicd/verification/ffi_runner.md), [cli_lifecycle_runner.md](../spec/cicd/verification/cli_lifecycle_runner.md), and [coverage_gate.md](../spec/cicd/verification/coverage_gate.md) for full flag contracts.
+On Linux (`coverage` job), `ci.yml` configures `llvm-tools-preview`, caches `cargo-llvm-cov` `0.9.1`, restores `staged-offline-docs`, ensures `solix` is built, and runs `cargo llvm-cov --workspace --all-targets --ignore-filename-regex '(/rustc/|/tests/)' --fail-under-lines 55 --summary-only`. Any drop below 55% workspace line coverage fails the gate immediately. The captured summary text is passed to [render_coverage_summary.py](../../scripts/ci/render_coverage_summary.py) together with comma-separated changed paths from `git diff --name-only origin/dev...HEAD`. `render_coverage_summary.py` maps file rows into crate subsystems (`crates/solix-common`, `crates/solix-compilation`, `crates/solix-runtime`, `crates/solix-toolchain`, `crates/solix-lsp`, `crates/solix-dap`, `crates/solix-tests`, `ffi/rust`, `ffi`), calculates line and function percentages, compares changed subsystems against base summaries when supplied (`IMPROVED` when delta `> +0.05%`, `REGRESSED` when `< -0.05%`, else `UNCHANGED`), renders a Markdown summary tagged `<!-- solix-pr-coverage -->` with a collapsible raw `<details>` block, writes JSON telemetry, and posts directly on same-repo PRs. Consult [ffi_runner.md](../spec/cicd/verification/ffi_runner.md), [cli_lifecycle_runner.md](../spec/cicd/verification/cli_lifecycle_runner.md), and [coverage_gate.md](../spec/cicd/verification/coverage_gate.md) for full flag contracts.
 
 ---
 
@@ -269,10 +261,10 @@ flowchart LR
     DevRel --> DevNotes["assemble_dev_release_notes.py (UTC + Merge PR + Bench + Cov + Audit)"]
     DevNotes --> DevTag["Force-Update Tag dev + Pre-Release"]
     Dispatch["workflow_dispatch (release.yml)"] --> CheckCI["Verify 5 Required Checks on origin/dev"]
-    CheckCI --> Prep["prepare_release_train.py + bump_solix_projects.py + Post-Bump Tests"]
-    Prep --> Promote["Push master + Tag vX.Y.Z + Ordered crates.io Publish"]
-    Promote --> FanOut["VSIX + Docker 5-Target Universal Libs + cargo-dist Matrix + Same-Host Bench"]
-    FanOut --> Finalize["Publish GitHub Release -> sync-wiki + sync-dev ([skip ci] PR)"]
+    CheckCI --> Prep["prepare_release_train.py on release/vX.Y.Z + Post-Bump Tests"]
+    Prep --> StageDraft["stage-draft-release (Draft GitHub Release + Assets)"]
+    StageDraft --> Promote["promote-and-publish (Push master + Tag vX.Y.Z + Ordered crates.io Publish + Publish Release)"]
+    Promote --> Sync["sync-wiki + sync-dev ([skip ci] PR)"]
 ```
 
 ### Rolling Dev Pre-Release Packaging and Telemetry Assembly
@@ -312,7 +304,7 @@ Second, `sync-dev` reconciles the version-bump commit from `master` back into `d
 
 ### Uses / Redirects To
 - [CICD Specifications Index](../spec/cicd/README.md) — Master category hub indexing every workflow, verification gate, benchmark, and publishing specification under `docs/spec/cicd/`.
-- [Workflows Index](../spec/cicd/workflows/README.md) — Normative contracts for [ci.yml](../spec/cicd/workflows/ci.md), [solix-setup](../spec/cicd/workflows/solix_setup.md), [dev-release.yml](../spec/cicd/workflows/dev_release.md), [production_release.md](../spec/cicd/workflows/production_release.md), [pr-discussion-sync.yml](../spec/cicd/workflows/pr_discussion_sync.md), and [dependabot-auto-merge.yml](../spec/cicd/workflows/dependabot_auto_merge.md).
+- [Workflows Index](../spec/cicd/workflows/README.md) — Normative contracts for [ci.yml](../spec/cicd/workflows/ci.md), [solix-setup](../spec/cicd/workflows/solix_setup.md), [dev-release.yml](../spec/cicd/workflows/dev_release.md), [production_release.md](../spec/cicd/workflows/production_release.md), and [dependabot-auto-merge.yml](../spec/cicd/workflows/dependabot_auto_merge.md).
 - [Verification Index](../spec/cicd/verification/README.md) — Specifications for [subsystem detection](../spec/cicd/verification/subsystem_detection.md), [PR risk auditing](../spec/cicd/verification/pr_risk_audit.md), [doc verification](../spec/cicd/verification/doc_verification.md), [link auditing](../spec/cicd/verification/doc_link_audit.md), [doc sync gating](../spec/cicd/verification/doc_sync_gate.md), [coverage gates](../spec/cicd/verification/coverage_gate.md), [FFI test runner](../spec/cicd/verification/ffi_runner.md), [CLI lifecycle matrix](../spec/cicd/verification/cli_lifecycle_runner.md), [governance unit tests](../spec/cicd/verification/governance_tests.md), and [Dependabot policy](../spec/cicd/verification/dependabot_config.md).
 - [Benchmarks Index](../spec/cicd/benchmarks/README.md) — Formal specifications for the [benchmark harness](../spec/cicd/benchmarks/harness.md), [standard workloads](../spec/cicd/benchmarks/workloads.md), and [cross-language and PR comparison reports](../spec/cicd/benchmarks/comparison.md).
 - [Publishing Index](../spec/cicd/publishing/README.md) — Release script specifications for [release train automation](../spec/cicd/publishing/release_train.md), [dev pre-release notes](../spec/cicd/publishing/dev_release_notes.md), [offline HTML portal building](../spec/cicd/publishing/docs_site_builder.md), and [GitHub Wiki mirroring](../spec/cicd/publishing/wiki_sync.md).

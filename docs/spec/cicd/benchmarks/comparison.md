@@ -14,7 +14,7 @@ The comparison and reporting subsystem in [`scripts/bench/solix_bench.py`](../..
 
 Under `solix_bench.py compare`, the tool supports two primary modes: a **2-way CI gate** (`--current` vs `--previous`, `--download-previous`, or local fallback) that evaluates per-workload execution deltas, compile-time deltas, and peak RSS deltas; and a **multi-baseline comparison** (`compare <b1> <b2> ...` or `--baselines`) that tracks latency progression across two or more labeled releases or branches side-by-side. When `--cross-language` is enabled, rendered Markdown reports also append a comparative table contrasting Solix VM (`solix_fast`) against Python 3, `luac`-precompiled Lua 5.4, LuaJIT, and C (`gcc -O3`).
 
-In GitHub Actions, [CI Workflow](../workflows/ci.md) (`pr-benchmark`) and [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md) publish 2-way `PR #<N>` vs `origin/dev` reports as sticky `<!-- solix-pr-benchmark -->` pull-request comments, while [Dev Release Workflow](../workflows/dev_release.md) and [Production Release Workflow](../workflows/production_release.md) (`benchmark-release`) embed same-host A/B and cross-language tables directly into release notes alongside hardware variance advisories. For how raw timings and RSS samples are collected, see [Benchmark Runner Harness (`solix_bench.py`)](harness.md).
+In GitHub Actions, [CI Workflow](../workflows/ci.md) (`pr-benchmark`) publishes 2-way `PR #<N>` vs `origin/dev` reports as sticky `<!-- solix-pr-benchmark -->` pull-request comments directly on same-repo PRs, while [Dev Release Workflow](../workflows/dev_release.md) and [Production Release Workflow](../workflows/production_release.md) (`benchmark-release`) embed same-host A/B and cross-language tables directly into release notes alongside hardware variance advisories. For how raw timings and RSS samples are collected, see [Benchmark Runner Harness (`solix_bench.py`)](harness.md).
 
 ## Cross-Language Engine Comparison
 
@@ -71,7 +71,7 @@ When two or more positional baselines (or `--baselines`) are supplied without `-
 
 In `.github/workflows/ci.yml`, `pr-benchmark` activates on PRs targeting `dev` when `benchmarks_needed == 'true'`. It builds the PR head release binary, restores or builds the `origin/dev` release binary via a temporary `git worktree`, runs `solix_bench.py run --pin-cpu --warmup 2 --iterations 5 --solix-only` on both binaries back-to-back, and invokes `compare --same-host --min-delta-ms 0.5`.
 
-The workflow appends the **CI Benchmark Hardware Variance Notice**, writes to `$GITHUB_STEP_SUMMARY`, uploads `pr-benchmark-report`, and—for same-repo PRs—upserts a sticky PR comment keyed by `<!-- solix-pr-benchmark -->` via `gh api`. For forked PRs, [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md) downloads `pr-benchmark-report` and upserts the same comment safely.
+The workflow appends the **CI Benchmark Hardware Variance Notice**, writes to `$GITHUB_STEP_SUMMARY`, and—for same-repo PRs—upserts a sticky PR comment keyed by `<!-- solix-pr-benchmark -->` via `gh api`.
 
 In `.github/workflows/release.yml`, the `benchmark-release` job downloads the previous non-draft release's Linux tarball (`solix-toolchain-x86_64-unknown-linux-gnu.tar.xz` or `.tar.gz`), runs `solix_bench.py run --pin-cpu --solix-only` on the previous binary followed by a full cross-language `run --pin-cpu` on the new release binary, and generates `staging-benchmarks/benchmark_comparison.md` using `compare --same-host --cross-language --min-delta-ms 0.5` (falling back to `--download-previous` if the previous Linux tarball is unavailable). That file is uploaded as `artifacts-benchmarks` and appended to the final GitHub Release notes alongside the hardware variance warning.
 
@@ -91,6 +91,5 @@ In `.github/workflows/release.yml`, the `benchmark-release` job downloads the pr
 - [Performance Benchmarks Index](README.md) — Indexes this specification as the reporting and regression-gate contract.
 - [CICD Architecture](../../../architecture/cicd.md) — Summarizes PR benchmark gating, sticky comments, and release comparison generation.
 - [CI Workflow](../workflows/ci.md) — Executes `pr-benchmark` and posts sticky `<!-- solix-pr-benchmark -->` pull-request comments.
-- [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md) — Upserts `<!-- solix-pr-benchmark -->` comments from `pr-benchmark-report` artifacts for forked PRs.
 - [Dev Release Workflow](../workflows/dev_release.md) — Embeds `solix_bench.py` comparison reports into rolling `dev` pre-release notes.
 - [Production Release Workflow](../workflows/production_release.md) — Executes `benchmark-release` same-host A/B comparisons and appends `benchmark_comparison.md` to release notes.

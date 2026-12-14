@@ -14,7 +14,7 @@ The Continuous Integration workflow (`.github/workflows/ci.yml`, named `Solix Co
 
 Security and least-privilege isolation shape the workflow's permission and checkout model. The top-level `permissions:` block restricts `contents` to `read`, while individual jobs elevate only the exact scopes they require (`pull-requests: write` and `issues: write` for sticky PR comments and labels, or `security-events: write` for CodeQL SARIF uploads). All third-party actions pin immutable 40-character commit SHAs alongside `# vX.Y.Z` version comments, and every checkout disables credential persistence (`persist-credentials: false`).
 
-When a pull request originates from an external fork, GitHub Actions restricts `GITHUB_TOKEN` to read-only permissions, preventing `ci.yml` from posting PR comments or applying labels directly. Instead of using `pull_request_target`, `ci.yml` uploads structured audit, coverage, and benchmark artifacts with a 1-day retention window so [Fork PR Discussion Sync Workflow (`pr-discussion-sync.yml`)](pr_discussion_sync.md) can synchronize discussion state safely in a subsequent `workflow_run`.
+When a pull request originates from an external fork, GitHub Actions restricts `GITHUB_TOKEN` to read-only permissions, preventing `ci.yml` from posting PR comments or applying labels directly without exposing `pull_request_target`.
 
 > [!IMPORTANT]
 > Third-party actions in `ci.yml` **MUST** pin full 40-character commit SHAs alongside `# vX.Y.Z` comments, enforced by `zizmor` in the `security-audit` job and by [PR & Release Governance (`GL-0014`)](../../../guidelines/pr-and-release-governance.md).
@@ -123,7 +123,7 @@ Both binaries run through `scripts/bench/solix_bench.py run --pin-cpu --warmup 2
 
 ## Artifacts & Failure Modes
 
-Short-lived artifacts (`retention-days: 1`) decouple expensive generation steps from downstream consumers and fork PR synchronization: `staged-offline-docs` passes compiled HTML documentation from `lint-and-docs` to `test-matrix`, `coverage`, and `pr-benchmark`, while `pr-risk-audit`, `pr-coverage-report`, and `pr-benchmark-report` carry Markdown/JSON payloads for `pr-discussion-sync.yml`.
+Short-lived artifacts (`retention-days: 1`) decouple expensive generation steps from downstream consumers: `staged-offline-docs` passes compiled HTML documentation from `lint-and-docs` to `test-matrix`, `coverage`, and `pr-benchmark`, and `solix-bin-<os>` shares the compiled `solix` binary per OS.
 
 Sticky comment updates on same-repo PRs wrap `gh api` calls in error-handling guards or `if: always()` upload blocks so transient GitHub API errors never mask underlying test or benchmark results. Conversely, binary integrity failures (SHA-256 mismatch on `actionlint`, `cargo-deny`, `cargo-audit`, or `cargo-llvm-cov`), coverage drops below 55% lines, or strict Clippy violations fail their respective jobs hard and block merge under `dev` branch protection.
 
@@ -134,7 +134,6 @@ Sticky comment updates on same-repo PRs wrap `gh api` calls in error-handling gu
 ### Uses / Redirects To
 - [Workflows Index](README.md) — Parent category index for all GitHub Actions workflows.
 - [Composite Setup Action (`solix-setup`)](solix_setup.md) — Shared composite action invoked by `pr-risk-audit`, `lint-and-docs`, `test-matrix`, `coverage`, and `pr-benchmark`.
-- [Fork PR Discussion Sync Workflow (`pr-discussion-sync.yml`)](pr_discussion_sync.md) — Consumes uploaded `pr-risk-audit`, `pr-coverage-report`, and `pr-benchmark-report` artifacts for external fork PRs.
 - [Verification Index](../verification/README.md) — Detailed specifications for `pr_risk_audit.py`, `detect_changed_subsystems.py`, `doc_sync_check.py`, `verify_docs.py`, `verify_doc_links.py`, `render_coverage_summary.py`, and test runners.
 - [Benchmarks Index](../benchmarks/README.md) — Detailed specifications for `solix_bench.py` verification and same-host PR comparison.
 - [Docs Site Builder](../publishing/docs_site_builder.md) — Offline HTML portal builder run in `lint-and-docs` and verified in `test-matrix`.
@@ -142,5 +141,4 @@ Sticky comment updates on same-repo PRs wrap `gh api` calls in error-handling gu
 ### Used By / Referenced From
 - [Workflows Index](README.md) — Lists `ci.yml` as the primary repository validation workflow.
 - [Dependabot Auto-Merge Workflow (`dependabot-auto-merge.yml`)](dependabot_auto_merge.md) — Triggers on `workflow_run` completion of `Solix Continuous Integration`.
-- [Fork PR Discussion Sync Workflow (`pr-discussion-sync.yml`)](pr_discussion_sync.md) — Triggers on `workflow_run` completion of `Solix Continuous Integration`.
 - [Production Release Workflow (`release.yml`)](production_release.md) — Verifies that `ci.yml` check runs succeeded on `origin/dev` before promoting to `master`.

@@ -1,7 +1,6 @@
 # Unified On-Demand Release Pipeline for Solix Toolchain & Workspace Crates
-# Handles version selection, post-bump verification, dev -> master promotion,
-# crates.io publishing, cross-platform installers, bundled packages,
-# same-host release benchmarks, GitHub Releases, and Wiki/dev sync.
+# Uses a pre-release branch (`release/vX.Y.Z`) + Draft GitHub Release gate
+# so `master` is only promoted and tagged once 100% of release builds pass.
 
 name: Release
 
@@ -39,12 +38,13 @@ on:
 
 jobs:
   prepare-release:
-    name: Prepare Release, Verify Bump & Promote master
+    name: Prepare Release Branch & Verify Bump
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
-      release_sha: ${{ steps.promote.outputs.release_sha }}
+      release_branch: ${{ steps.branch.outputs.release_branch }}
+      release_sha: ${{ steps.branch.outputs.release_sha }}
       tag: ${{ steps.bump.outputs.tag }}
       dist_tag: ${{ steps.bump.outputs.dist_tag }}
       version: ${{ steps.bump.outputs.version }}
@@ -58,13 +58,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Rust, Cargo cache, Python, and bundled package cache
-        id: setup
+      - name: Set up Rust, Cargo cache, and Python
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-cache-shared-key: ci-linux
-          restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled
 
       - name: Verify dev HEAD passed CI status checks
         env:
@@ -204,19 +201,6 @@ jobs:
             echo "previous_tag=${PREV_TAG}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install Linux system dependencies for post-bump check
-        if: steps.setup.outputs.bundled-libs-cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev gcc
-
-      - name: Install cross runner for post-bump check
-        run: |
-          rustup component add rust-src
-          if ! command -v cross >/dev/null 2>&1; then
-            curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
-          fi
-
       - name: Build offline docs portal and share artifact
         run: python3 scripts/docs/build_docs_site.py
 
@@ -229,17 +213,10 @@ jobs:
 
       - name: Run post-bump workspace verification and packaging dry-run
         env:
-          BUNDLED_CACHE_HIT: ${{ steps.setup.outputs.bundled-libs-cache-hit }}
-          # Tag vX.Y.Z is not pushed until the next step, so generated template tests
-          # must point at `dev` during this pre-tag verification step.
           SOLIX_FFI_GIT_TAG: dev
           NEXT_VER: ${{ steps.bump.outputs.version }}
         run: |
           cargo build --bin solix
-          if [ "$BUNDLED_CACHE_HIT" != "true" ]; then
-            python3 scripts/release/build_default_libraries.py --target host --solix-binary target/debug/solix
-            cargo build --bin solix
-          fi
           SOLIX_BIN="$(pwd)/target/debug/solix"
           export SOLIX_BIN
           cargo test --workspace --locked
@@ -268,11 +245,10 @@ jobs:
           cargo package -p solix-ffi --locked --allow-dirty
           git checkout -- crates/solix-toolchain/assets/docs 2>/dev/null || true
 
-      - id: promote # zizmor: ignore[use-trusted-publishing]
-        name: Promote dev to master, tag release, and publish crates
+      - id: branch
+        name: Stage pre-release branch release/vX.Y.Z (without touching master)
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run }}
           NEXT_VER: ${{ steps.bump.outputs.version }}
           TAG_NAME: ${{ steps.bump.outputs.tag }}
@@ -280,180 +256,32 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             RELEASE_SHA=$(git rev-parse origin/dev)
             echo "DRY RUN: verified bump v${NEXT_VER}, post-bump workspace tests, and crate packaging."
+            echo "release_branch=dev" >> "$GITHUB_OUTPUT"
             echo "release_sha=${RELEASE_SHA}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          RELEASE_BRANCH="release/${TAG_NAME}"
           git config user.name "solix-release-bot"
           git config user.email "release-bot@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock CHANGELOG.md crates/*/CHANGELOG.md ffi/rust/Cargo.toml ffi/rust/CHANGELOG.md ffi/c/CHANGELOG.md ffi/c/CMakeLists.txt ffi/c/include/solix_ffi.h libraries/*/manifest.yaml libraries/*/CHANGELOG.md examples/*/manifest.yaml examples/*/CHANGELOG.md crates/solix-toolchain/assets/packages editors/vscode/package.json editors/vscode/package-lock.json crates/solix-toolchain/assets/vscode/solix-language.vsix
+          git add Cargo.toml Cargo.lock CHANGELOG.md crates/*/CHANGELOG.md ffi/rust/Cargo.toml ffi/rust/CHANGELOG.md ffi/c/CHANGELOG.md ffi/c/CMakeLists.txt ffi/c/include/solix_ffi.h
           if ! git diff --cached --quiet; then
-            git commit -m "chore(release): release ${NEXT_VER}"
+            git commit -m "chore(release): prepare ${TAG_NAME}"
           fi
-          git tag -a "$TAG_NAME" -m "Solix ${TAG_NAME}"
 
           BASIC_AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}" \
-            push origin "HEAD:refs/heads/master" "refs/tags/${TAG_NAME}"
+            push -f origin "HEAD:refs/heads/${RELEASE_BRANCH}"
 
           RELEASE_SHA=$(git rev-parse HEAD)
+          echo "release_branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
           echo "release_sha=${RELEASE_SHA}" >> "$GITHUB_OUTPUT"
-
-          cargo publish -p solix-common --locked
-          cargo publish -p solix-ffi --locked
-
-          echo "Waiting for crates.io index to serve solix-common ${NEXT_VER}..."
-          for attempt in $(seq 1 12); do
-            echo "Checking crates.io index (attempt ${attempt}/12)..."
-            if cargo search solix-common --limit 1 | grep -q "solix-common = \"${NEXT_VER}\""; then
-              break
-            fi
-            sleep 10
-          done
-
-          cargo publish -p solix-compilation --locked
-          cargo publish -p solix-runtime --locked
 
       - name: Upload release changelog artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: artifacts-release-notes
           path: staging-release-notes/release_changelog.md
-
-  build-vscode-extension:
-    name: Build & Package VS Code Extension
-    needs:
-      - prepare-release
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout branch for dry-run
-        if: inputs.dry_run
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Checkout master release commit
-        if: (!inputs.dry_run)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: master
-          persist-credentials: false
-
-      - name: Set up Node.js environment
-        uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
-        with:
-          enable-rust: "false"
-          enable-rust-cache: "false"
-          enable-python: "false"
-          enable-node: "true"
-
-      - name: Install dependencies and compile extension
-        working-directory: editors/vscode
-        run: |
-          npm ci
-          npm run compile
-          npm run package
-
-      - name: Upload VS Code Extension for release
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: artifacts-vscode-extension
-          path: editors/vscode/build/solix-language.vsix
-
-  build-bundled-libs:
-    name: Build Universal Bundled Libraries (Docker Containerized)
-    needs:
-      - prepare-release
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout branch for dry-run
-        if: inputs.dry_run
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Checkout master release commit
-        if: (!inputs.dry_run)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: master
-          persist-credentials: false
-
-      - name: Restore cached bundled first-party libraries
-        id: bundled-libs-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/solix-toolchain/assets/packages
-          key: solix-bundled-release-universal-${{ hashFiles('libraries/**', 'crates/solix-toolchain/assets/scripts/**', 'scripts/release/build_default_libraries.py') }}
-
-      - name: Install Rust toolchain
-        if: steps.bundled-libs-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu,x86_64-apple-darwin,aarch64-apple-darwin
-
-      - name: Cache Cargo dependencies
-        if: steps.bundled-libs-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: release-libs-universal
-
-      - name: Set up Python environment
-        uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
-        with:
-          enable-rust: "false"
-          enable-rust-cache: "false"
-
-      - name: Install cross runner and host prerequisites
-        if: steps.bundled-libs-cache.outputs.cache-hit != 'true'
-        run: |
-          if ! command -v cross >/dev/null 2>&1; then
-            curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
-          fi
-          if ! command -v cmake >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake
-          fi
-
-      - name: Build universal bundled packages across all 5 desktop targets
-        if: steps.bundled-libs-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          cargo build --release --bin solix
-          python3 scripts/release/build_default_libraries.py --profiles release --no-install --solix-binary target/release/solix
-
-      - name: Verify universal cross-platform binaries in bundled archives
-        run: |
-          python3 - <<'PY'
-          import pathlib
-          import zipfile
-
-          required_triples = (
-              "x86_64-unknown-linux-gnu",
-              "aarch64-unknown-linux-gnu",
-              "x86_64-pc-windows-gnu",
-              "x86_64-apple-darwin",
-              "aarch64-apple-darwin",
-          )
-          archives = sorted(pathlib.Path("crates/solix-toolchain/assets/packages").glob("*/*.slxarc"))
-          if not archives:
-              raise SystemExit("ERROR: no .slxarc archives found in crates/solix-toolchain/assets/packages")
-          for archive_path in archives:
-              with zipfile.ZipFile(archive_path) as archive:
-                  names = archive.namelist()
-              if archive_path.parent.name.startswith("raylib-"):
-                  for triple in required_triples:
-                      prefix = f"bin/{triple}/"
-                      if not any(name.startswith(prefix) and not name.endswith("/") for name in names):
-                          raise SystemExit(f"ERROR: {archive_path} missing native binary under {prefix}")
-              print(f"Verified universal archive: {archive_path} ({len(names)} entries)")
-          PY
-
-      - name: Upload universal cross-platform bundled packages artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: bundled-packages-universal
-          path: crates/solix-toolchain/assets/packages/
 
   plan:
     name: Plan Multi-Platform Distribution
@@ -469,18 +297,10 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Checkout branch for dry-run
-        if: inputs.dry_run
+      - name: Checkout pre-release branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Checkout master release commit
-        if: (!inputs.dry_run)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: master
+          ref: ${{ needs.prepare-release.outputs.release_branch }}
           submodules: recursive
           persist-credentials: false
 
@@ -524,28 +344,17 @@ jobs:
       - plan
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout branch for dry-run
-        if: inputs.dry_run
+      - name: Checkout pre-release branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.prepare-release.outputs.release_branch }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Checkout master release commit
-        if: (!inputs.dry_run)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: master
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up Rust, Cargo cache, Python, and bundled package cache
-        id: setup
+      - name: Set up Rust, Cargo cache, and Python
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
           rust-cache-prefix-key: release-bench
-          restore-bundled-libs: "true"
-          bundled-libs-key-prefix: solix-bundled
 
       - name: Download staged offline solix wiki portal
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -553,34 +362,18 @@ jobs:
           name: staged-offline-docs
           path: crates/solix-toolchain/assets/docs/
 
-      - name: Install Linux system dependencies
+      - name: Install Linux benchmark dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev lua5.4 luajit gcc
+          sudo apt-get install -y lua5.4 luajit gcc
 
-      - name: Install cross runner for release benchmark
-        if: steps.setup.outputs.bundled-libs-cache-hit != 'true'
-        run: |
-          rustup component add rust-src
-          if ! command -v cross >/dev/null 2>&1; then
-            curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
-          fi
-
-      - name: Build optimized Solix release binary and stage default libraries
-        env:
-          BUNDLED_CACHE_HIT: ${{ steps.setup.outputs.bundled-libs-cache-hit }}
-        run: |
-          cargo build --release --bin solix
-          if [ "$BUNDLED_CACHE_HIT" != "true" ]; then
-            python3 scripts/release/build_default_libraries.py --profiles release --target host --solix-binary target/release/solix
-            cargo build --release --bin solix
-          fi
+      - name: Build optimized Solix release binary
+        run: cargo build --release --bin solix
 
       - name: Run same-host A/B benchmark suite against previous release binary
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CURRENT_TAG: ${{ needs.prepare-release.outputs.tag }}
-          DRY_RUN: ${{ needs.prepare-release.outputs.dry_run }}
         run: |
           mkdir -p staging-benchmarks "$RUNNER_TEMP/prev_release"
           PREV_TAG=$(gh release list --exclude-drafts --limit 10 --json tagName --jq "[.[] | select(.tagName != \"${CURRENT_TAG}\")][0].tagName // empty")
@@ -638,8 +431,6 @@ jobs:
     needs:
       - prepare-release
       - plan
-      - build-bundled-libs
-      - build-vscode-extension
     if: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix.include != null }}
     strategy:
       fail-fast: false
@@ -654,18 +445,10 @@ jobs:
         shell: bash
         run: git config --global core.longpaths true
 
-      - name: Checkout branch for dry-run
-        if: inputs.dry_run
+      - name: Checkout pre-release branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Checkout master release commit
-        if: (!inputs.dry_run)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: master
+          ref: ${{ needs.prepare-release.outputs.release_branch }}
           submodules: recursive
           persist-credentials: false
 
@@ -703,16 +486,6 @@ jobs:
         if: runner.os == 'Linux' && contains(matrix.targets, 'x86_64-unknown-linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Install Linux dependencies for bundled libraries
-        if: runner.os == 'Linux' && !contains(matrix.targets, 'aarch64-unknown-linux-gnu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev
-
-      - name: Install macOS dependencies for bundled libraries
-        if: runner.os == 'macOS'
-        run: command -v cmake >/dev/null 2>&1 || brew install cmake
-
       - name: Install dist target packages
         if: runner.os != 'Windows'
         env:
@@ -728,33 +501,6 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:PKG_INSTALL_CMD)) {
             Invoke-Expression $env:PKG_INSTALL_CMD
           }
-
-      - name: Download universal cross-platform bundled packages artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: bundled-packages-universal
-          path: crates/solix-toolchain/assets/packages/
-
-      - name: Stage non-colliding standalone bundled archives (Linux x86_64)
-        if: contains(matrix.targets, 'x86_64-unknown-linux-gnu')
-        shell: bash
-        run: |
-          mkdir -p target/distrib
-          for dir in crates/solix-toolchain/assets/packages/*@*; do
-            dir_name=$(basename "$dir")
-            pkg_id="${dir_name%%@*}"
-            for arc in "$dir"/*.slxp "$dir"/*.slxarc; do
-              if [ -f "$arc" ]; then
-                cp "$arc" "target/distrib/${pkg_id}.slxp"
-              fi
-            done
-          done
-
-      - name: Download bundled VS Code extension artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: artifacts-vscode-extension
-          path: crates/solix-toolchain/assets/vscode/
 
       - name: Download staged offline solix wiki documentation portal
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -791,7 +537,6 @@ jobs:
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
-            target/distrib/*.slxp
 
   build-global-artifacts:
     name: Build Global Release Installers
@@ -804,18 +549,10 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/global-dist-manifest.json
     steps:
-      - name: Checkout branch for dry-run
-        if: inputs.dry_run
+      - name: Checkout pre-release branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Checkout master release commit
-        if: (!inputs.dry_run)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: master
+          ref: ${{ needs.prepare-release.outputs.release_branch }}
           submodules: recursive
           persist-credentials: false
 
@@ -857,97 +594,43 @@ jobs:
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
 
-  host:
-    name: Publish GitHub Release
+  stage-draft-release:
+    name: Stage Draft GitHub Release (Gate Before master)
     needs:
       - prepare-release
-      - plan
-      - build-vscode-extension
-      - build-bundled-libs
       - build-local-artifacts
       - build-global-artifacts
       - benchmark-release
     if: >-
-      always()
-      && needs.prepare-release.outputs.dry_run != 'true'
+      needs.prepare-release.outputs.dry_run != 'true'
       && needs.prepare-release.result == 'success'
-      && needs.build-bundled-libs.result == 'success'
       && needs.build-local-artifacts.result == 'success'
       && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success')
-      && needs.build-vscode-extension.result == 'success'
       && needs.benchmark-release.result == 'success'
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: ubuntu-latest
-    outputs:
-      val: ${{ steps.host.outputs.manifest }}
     steps:
-      - name: Checkout master release commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: master
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Install cached dist
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: cargo-dist-cache
-          path: ~/.cargo/bin/
-
-      - name: Ensure dist binary is executable
-        run: chmod +x ~/.cargo/bin/dist
-
-      - name: Fetch artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: artifacts-*
-          path: target/distrib/
-          merge-multiple: true
-
-      - id: host
-        shell: bash
-        env:
-          TAG_FLAG: ${{ needs.plan.outputs.tag-flag }}
-        run: |
-          dist host "$TAG_FLAG" --steps=upload --steps=release --output-format=json > dist-manifest.json
-          echo "artifacts uploaded and released successfully"
-          echo "manifest=$(jq -c "." dist-manifest.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload dist-manifest.json
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: artifacts-dist-manifest
-          path: dist-manifest.json
-
-      - name: Download GitHub Artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: artifacts-*
           path: artifacts
           merge-multiple: true
 
-      - name: Finalize GitHub Release notes and extra assets
-        shell: bash
+      - name: Create or update Draft GitHub Release
         env:
-          PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"
-          ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
-          ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
-          RELEASE_COMMIT: "${{ needs.prepare-release.outputs.release_sha }}"
-          TAG_NAME: "${{ needs.prepare-release.outputs.tag }}"
+          TAG_NAME: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_SHA: ${{ needs.prepare-release.outputs.release_sha }}
         run: |
           rm -f artifacts/*-dist-manifest.json
           : > "$RUNNER_TEMP/notes.txt"
           if [ -f artifacts/release_changelog.md ]; then
-            if ! printf '%s\n' "$ANNOUNCEMENT_BODY" | grep -q "^## Release Notes"; then
-              cat artifacts/release_changelog.md >> "$RUNNER_TEMP/notes.txt"
-              printf '\n\n' >> "$RUNNER_TEMP/notes.txt"
-            fi
+            cat artifacts/release_changelog.md >> "$RUNNER_TEMP/notes.txt"
             rm -f artifacts/release_changelog.md
           fi
-          printf '%s\n' "$ANNOUNCEMENT_BODY" >> "$RUNNER_TEMP/notes.txt"
           if [ -f artifacts/benchmark_comparison.md ]; then
             printf '\n\n' >> "$RUNNER_TEMP/notes.txt"
             cat artifacts/benchmark_comparison.md >> "$RUNNER_TEMP/notes.txt"
@@ -955,20 +638,76 @@ jobs:
           fi
           mapfile -t release_files < <(find artifacts -maxdepth 1 -type f | sort)
           if gh release view "$TAG_NAME" > /dev/null 2>&1; then
-            gh release edit "$TAG_NAME" --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt"
+            gh release edit "$TAG_NAME" --draft --title "Solix ${TAG_NAME}" --notes-file "$RUNNER_TEMP/notes.txt"
             if [ "${#release_files[@]}" -gt 0 ]; then
               gh release upload "$TAG_NAME" "${release_files[@]}" --clobber
             fi
           else
-            gh release create "$TAG_NAME" --target "$RELEASE_COMMIT" ${PRERELEASE_FLAG:+"$PRERELEASE_FLAG"} --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" "${release_files[@]}"
+            gh release create "$TAG_NAME" --draft --target "$RELEASE_SHA" --title "Solix ${TAG_NAME}" --notes-file "$RUNNER_TEMP/notes.txt" "${release_files[@]}"
           fi
+
+  promote-and-publish: # zizmor: ignore[use-trusted-publishing]
+    name: Promote to master, Publish Release & Crates
+    needs:
+      - prepare-release
+      - stage-draft-release
+    if: needs.prepare-release.outputs.dry_run != 'true' && needs.stage-draft-release.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pre-release branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare-release.outputs.release_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Rust and Cargo cache
+        uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
+        with:
+          rust-cache-shared-key: ci-linux
+          enable-python: "false"
+
+      - name: Promote release branch to master, tag, and publish Draft Release & crates
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          NEXT_VER: ${{ needs.prepare-release.outputs.version }}
+          TAG_NAME: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          git config user.name "solix-release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git tag -a "$TAG_NAME" -m "Solix ${TAG_NAME}"
+
+          BASIC_AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}" \
+            push origin "HEAD:refs/heads/master" "refs/tags/${TAG_NAME}"
+
+          MASTER_SHA=$(git rev-parse HEAD)
+          gh release edit "$TAG_NAME" --draft=false --target "$MASTER_SHA"
+
+          cargo publish -p solix-common --locked
+          cargo publish -p solix-ffi --locked
+
+          echo "Waiting for crates.io index to serve solix-common ${NEXT_VER}..."
+          for attempt in $(seq 1 12); do
+            echo "Checking crates.io index (attempt ${attempt}/12)..."
+            if cargo search solix-common --limit 1 | grep -q "solix-common = \"${NEXT_VER}\""; then
+              break
+            fi
+            sleep 10
+          done
+
+          cargo publish -p solix-compilation --locked
+          cargo publish -p solix-runtime --locked
 
   sync-wiki:
     name: Mirror Versioned Docs to GitHub Wiki
     needs:
       - prepare-release
-      - host
-    if: needs.prepare-release.outputs.dry_run != 'true' && needs.host.result == 'success'
+      - promote-and-publish
+    if: needs.prepare-release.outputs.dry_run != 'true' && needs.promote-and-publish.result == 'success'
     continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
@@ -1013,8 +752,8 @@ jobs:
     name: Sync master Release Commit Back to dev
     needs:
       - prepare-release
-      - host
-    if: needs.prepare-release.outputs.dry_run != 'true' && needs.host.result == 'success'
+      - promote-and-publish
+    if: needs.prepare-release.outputs.dry_run != 'true' && needs.promote-and-publish.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1025,28 +764,29 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Sync master release commit back into dev
+      - name: Sync master release commit back into dev and clean up release branch
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_BRANCH: ${{ needs.prepare-release.outputs.release_branch }}
         run: |
           git config user.name "solix-release-bot"
           git config user.email "release-bot@users.noreply.github.com"
           git fetch origin +refs/heads/dev:refs/remotes/origin/dev +refs/heads/master:refs/remotes/origin/master
-          if git merge-base --is-ancestor origin/master origin/dev; then
-            echo "Branch dev already includes master commit."
-            exit 0
+          if ! git merge-base --is-ancestor origin/master origin/dev; then
+            SYNC_BRANCH="chore/sync-master-to-dev-$(git rev-parse --short origin/master)"
+            git checkout -B "$SYNC_BRANCH" origin/dev
+            git merge --no-ff origin/master -X theirs -m "chore(release): sync master release state back to dev [skip ci]"
+            BASIC_AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}" push -f origin "HEAD:${SYNC_BRANCH}"
+            PR_URL=$(gh pr list --base dev --head "$SYNC_BRANCH" --state open --json url --jq '.[0].url // empty')
+            if [ -z "$PR_URL" ]; then
+              PR_URL=$(gh pr create \
+                --base dev \
+                --head "$SYNC_BRANCH" \
+                --title "chore(release): sync master release state back to dev [skip ci]" \
+                --body "Automated post-release sync bringing release metadata from \`master\` back into \`dev\` without re-running CI.")
+            fi
+            gh pr merge "$PR_URL" --merge --delete-branch --admin --subject "chore(release): sync master release state back to dev [skip ci]"
           fi
-          SYNC_BRANCH="chore/sync-master-to-dev-$(git rev-parse --short origin/master)"
-          git checkout -B "$SYNC_BRANCH" origin/dev
-          git merge --no-ff origin/master -X theirs -m "chore(release): sync master release state back to dev [skip ci]"
           BASIC_AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}" push -f origin "HEAD:${SYNC_BRANCH}"
-          PR_URL=$(gh pr list --base dev --head "$SYNC_BRANCH" --state open --json url --jq '.[0].url // empty')
-          if [ -z "$PR_URL" ]; then
-            PR_URL=$(gh pr create \
-              --base dev \
-              --head "$SYNC_BRANCH" \
-              --title "chore(release): sync master release state back to dev [skip ci]" \
-              --body "Automated post-release sync bringing release metadata from \`master\` back into \`dev\` without re-running CI.")
-          fi
-          gh pr merge "$PR_URL" --merge --delete-branch --admin --subject "chore(release): sync master release state back to dev [skip ci]"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}" push origin --delete "$RELEASE_BRANCH" || true

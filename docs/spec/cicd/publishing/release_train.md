@@ -46,7 +46,7 @@ python3 scripts/release/prepare_release_train.py \
 | `--head-ref <ref>` | `HEAD` | Integration branch reference (`origin/dev` in `release.yml`). |
 | `--override <val>` | `auto` | Bump override: `auto`, `patch`, `minor`, `major`, or exact `X.Y.Z` (or `vX.Y.Z`). |
 | `--pr-labels <csv>` | `""` | Comma-separated PR labels checked for `release:major`, `release:minor`, `release:patch`. |
-| `--write` | `false` | Apply version bumps, lockfile sync, changelog edits, and `bump_solix_projects.py`. |
+| `--write` | `false` | Apply version bumps, lockfile sync, and changelog edits. |
 | `--no-lock-sync` | `false` | Skip `cargo update --workspace --offline` lockfile synchronization when `--write` is set. |
 | `--json-out <path>` | `None` | Write `{has_changes, current_version, next_version, reason, commit_count}` JSON. |
 | `--pr-body-out <path>` | `None` | Write optional Markdown PR preview summary. |
@@ -67,7 +67,7 @@ Release calculation begins by reading `[workspace.package].version` from `Cargo.
 
 Passing `--write` applies the calculated version across all repository surfaces whenever at least one non-excluded commit exists ahead of `--base-ref`. In root `Cargo.toml`, `update_cargo_toml_version` updates `[workspace.package].version` and rewrites internal path/version declarations for `solix-common`, `solix-compilation`, `solix-runtime`, `solix-lsp`, and `solix-dap`. Lockfile parity is preserved by running `cargo update --workspace --offline` (falling back to `cargo metadata --format-version 1` if offline update fails) unless `--no-lock-sync` is supplied.
 
-Native and editor SDKs stay locked to the same release version. `update_c_ffi_version` updates `project(solix_ffi VERSION X.Y.Z LANGUAGES ...)` in `ffi/c/CMakeLists.txt` along with `SOLIX_FFI_VERSION` and `SOLIX_FFI_VERSION_{MAJOR,MINOR,PATCH}` macros in `ffi/c/include/solix_ffi.h`. `update_rust_ffi_version` updates the standalone `ffi/rust/Cargo.toml` package version. `update_vscode_extension_version` updates `version` in `editors/vscode/package.json` and `editors/vscode/package-lock.json`, and when `editors/vscode/node_modules/` and `npm` are present, executes `npm run package` and stages `editors/vscode/build/solix-language.vsix` into `crates/solix-toolchain/assets/vscode/solix-language.vsix`. Finally, if `scripts/release/bump_solix_projects.py` exists, it is invoked as a subprocess with `--base-ref`, `--head-ref`, and `--write`.
+Native SDKs stay locked to the same release version. `update_c_ffi_version` updates `project(solix_ffi VERSION X.Y.Z LANGUAGES ...)` in `ffi/c/CMakeLists.txt` along with `SOLIX_FFI_VERSION` and `SOLIX_FFI_VERSION_{MAJOR,MINOR,PATCH}` macros in `ffi/c/include/solix_ffi.h`. `update_rust_ffi_version` updates the standalone `ffi/rust/Cargo.toml` package version.
 
 > [!IMPORTANT]
 > Because `--write` is gated on `bool(commits)`, invoking `prepare_release_train.py --write` when `origin/master..HEAD` has zero non-release commits is a safe no-op that still emits JSON metadata with `"has_changes": false`.

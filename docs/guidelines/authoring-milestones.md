@@ -22,7 +22,7 @@ This specification formalizes milestone authoring, priority taxonomy, execution 
 All milestone plans and contributors **MUST** comply with the following binding invariants:
 
 1. **GitHub Milestones & Issue Forms as Single Source of Truth:** Milestones and delivery tasks **SHALL** be authored and tracked natively as **GitHub Milestones** (e.g., `v1.6.0` / `MS-064`) backed by `.github/ISSUE_TEMPLATE/` YAML forms (`milestone_task.yml`, `bug_report.yml`, `feature_request.yml`). Multi-crate architectural design proposals belong in `docs/architecture/`.
-2. **Dev Integration & On-Demand Release (`dev` -> `master`):** All pull requests implementing milestone issues **MUST** target protected **`dev`** and link tracked issues (`Closes #<number>`). Once all `P0` and `P1` milestone items land on `dev`, a maintainer triggers [`release.yml`](../../.github/workflows/release.yml) via `workflow_dispatch` to bump versions, validate post-bump checks, advance `master`, publish crates/installers, and sync `master -> dev`.
+2. **Dev Integration & Pre-Release Branch (`dev` -> `release/vX.Y.Z` -> `master`):** All pull requests implementing milestone issues **MUST** target protected **`dev`** and link tracked issues (`Closes #<number>`). Once all `P0` and `P1` milestone items land on `dev`, a maintainer triggers [`release.yml`](../../.github/workflows/release.yml) via `workflow_dispatch` to bump versions on a `release/vX.Y.Z` pre-release branch, validate all builds and stage a Draft GitHub Release, and only once 100% of jobs pass promote `master`, tag `vX.Y.Z`, publish the release and crates, and sync `master -> dev`.
 3. **Deterministic Blocker Classification:** Every issue within a milestone **MUST** carry an explicit priority tier (`P0`, `P1`, `P2`, or `P3`).
 4. **The `P0`/`P1` Zero-Tolerance Rule:** A GitHub Milestone release **MUST NOT** ship on `master` while any `P0` or `P1` issue remains open. Open `P2` or `P3` issues **MAY** be deferred to the next GitHub Milestone.
 5. **Non-Negotiable Rust Definition of Done (DoD):** A milestone issue cannot close until all five DoD pillars pass on `dev` CI:
@@ -58,7 +58,7 @@ dev    ────●────●────●─────────�
 
 1. **Draft Issues:** Create scoped GitHub Issues using `.github/ISSUE_TEMPLATE/milestone_task.yml` and assign them to the target GitHub Milestone with priority (`P0`–`P3`) and type labels (`feature`, `bug`, `easy`, `medium`, `hard`).
 2. **Implement Against `dev`:** Branch from `origin/dev` (either per issue or on an integration topic branch such as `milestone/064-ms064`), reference `Closes #<issue>` in PRs targeting `dev`, and pass all [`ci.yml`](../../.github/workflows/ci.yml) gates.
-3. **Cut Release:** When all `P0`/`P1` issues in the milestone are closed on `dev`, run [`release.yml`](../../.github/workflows/release.yml) on demand to bump versions, validate tests, update `master`, publish artifacts, and close the GitHub Milestone.
+3. **Cut Release:** When all `P0`/`P1` issues in the milestone are closed on `dev`, run [`release.yml`](../../.github/workflows/release.yml) on demand to prepare `release/vX.Y.Z`, stage and verify all artifacts in a Draft Release, promote `master`, publish artifacts, and close the GitHub Milestone.
 
 ---
 

@@ -59,4 +59,3 @@ flowchart LR
 - [CI Workflow](../workflows/ci.md) — Runs `solix_bench.py verify` in `test-matrix` and same-host A/B comparisons in `pr-benchmark`.
 - [Dev Release Workflow](../workflows/dev_release.md) — Executes rolling `dev` benchmarks and attaches comparison tables to pre-release notes.
 - [Production Release Workflow](../workflows/production_release.md) — Runs same-host `benchmark-release` A/B comparisons against the previous release binary.
-- [PR Discussion Sync Workflow](../workflows/pr_discussion_sync.md) — Consumes `pr-benchmark-report` artifacts to upsert sticky `<!-- solix-pr-benchmark -->` comments for forked pull requests.
