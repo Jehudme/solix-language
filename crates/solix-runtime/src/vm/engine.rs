@@ -2039,6 +2039,16 @@ impl VirtualMachine {
                 }
             }
 
+            if self.heap.is_multithreaded() {
+                let mut shared_purple = self
+                    .thread_manager
+                    .shared_deferred_purple
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !shared_purple.is_empty() {
+                    self.purple_buffer.append(&mut *shared_purple);
+                }
+            }
             if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
                 let _ = self.collect_cycles();
             }
