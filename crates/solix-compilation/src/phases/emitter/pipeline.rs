@@ -1470,7 +1470,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     program.package_version = context.options.package_version.clone();
     program.package_description = context.options.package_description.clone();
 
-    let dependencies: Vec<solix_common::solver::DependencyRequirement> = if is_static_mode {
+    let mut dependencies: Vec<solix_common::solver::DependencyRequirement> = if is_static_mode {
         Vec::new()
     } else {
         let mut dynamic_dependencies: Vec<solix_common::solver::DependencyRequirement> =
@@ -1480,11 +1480,19 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         dynamic_dependencies
     };
 
-    let (api_header, exported_ast_bytes) = if context.options.emit_export_metadata {
-        crate::phases::export_api::generate_api_header_and_ast(context)
+    let (public_api_ast, exported_ast_bytes) = if context.options.emit_export_metadata {
+        crate::phases::export_api::generate_public_api_ast(context)
     } else {
-        (String::new(), Vec::new())
+        (solix_common::bytecode::PublicApiAst::default(), Vec::new())
     };
+    for public_dep in &public_api_ast.public_dependencies {
+        if !dependencies
+            .iter()
+            .any(|existing| existing.name == public_dep.name)
+        {
+            dependencies.push(public_dep.clone());
+        }
+    }
 
     program.build_profile = context.options.profile.to_string();
     program.exported_ast_bytes = exported_ast_bytes.clone();
@@ -1505,7 +1513,6 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         exported_functions,
         exported_statics,
         generic_templates,
-        api_header,
         source_files: context.source_names.clone(),
         exported_ast_bytes,
         target_kind: context.options.target_kind,

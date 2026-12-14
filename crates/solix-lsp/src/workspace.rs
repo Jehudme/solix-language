@@ -436,37 +436,12 @@ impl WorkspaceManager {
         {
             let manifest = &solved_package.program.export_manifest;
 
-            // Pre-parse API header declarations for fallback namespace mapping
+            // Read namespace mapping directly from binary Light-AST (PublicApiAst)
             let mut api_header_namespaces: HashMap<String, String> = HashMap::new();
-            if !manifest.api_header.is_empty() {
-                let mut current_package = target_package_name.to_string();
-                for raw_line in manifest.api_header.lines() {
-                    let trimmed_line = raw_line.trim();
-                    if let Some(pkg) = trimmed_line.strip_prefix("package ") {
-                        let cleaned = pkg.trim_end_matches(';').trim().replace("::", ".");
-                        current_package = cleaned;
-                    } else if trimmed_line.starts_with("public class ")
-                        || trimmed_line.starts_with("public interface ")
-                        || trimmed_line.starts_with("public enum ")
-                        || trimmed_line.starts_with("class ")
-                        || trimmed_line.starts_with("interface ")
-                        || trimmed_line.starts_with("enum ")
-                    {
-                        let words: Vec<&str> = trimmed_line.split_whitespace().collect();
-                        if let Some(name_token) = words.get(2).or_else(|| words.get(1)) {
-                            let clean_token = name_token.split('<').next().unwrap_or(name_token);
-                            let clean_token = clean_token.trim_end_matches('{').trim();
-                            if let Some(last_colons) = clean_token.rfind("::") {
-                                let namespace_part = clean_token[..last_colons].replace("::", ".");
-                                let simple_name = &clean_token[last_colons + 2..];
-                                api_header_namespaces
-                                    .insert(simple_name.to_string(), namespace_part);
-                            } else if !clean_token.is_empty() {
-                                api_header_namespaces
-                                    .insert(clean_token.to_string(), current_package.clone());
-                            }
-                        }
-                    }
+            for item in &manifest.resolve_public_api_ast().items {
+                let (ns_dot, simple_name, _) = item.identity();
+                if !ns_dot.is_empty() && !simple_name.is_empty() {
+                    api_header_namespaces.insert(simple_name.to_string(), ns_dot.to_string());
                 }
             }
 

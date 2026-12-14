@@ -1522,6 +1522,7 @@ dependencies = [
 name = "solix-common"
 version = "3.9.0"
 dependencies = [
+ "bincode",
  "miette",
  "serde",
  "serde-saphyr",

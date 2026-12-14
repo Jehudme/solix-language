@@ -3,13 +3,15 @@
 
 #![forbid(unsafe_code)]
 
-use solix_common::bytecode::BinaryProgram;
-use solix_common::bytecode::manifest::ExportManifest;
+use solix_common::bytecode::{
+    BinaryProgram, DeclarationModifier, ExportManifest, PUBLIC_API_AST_MAGIC,
+    PUBLIC_API_AST_VERSION, PublicApiAst, PublicApiItem, PublicClassDecl, PublicMethodDecl,
+    PublicTypeRef,
+};
 use solix_compilation::CompilationContext::{BuildProfile, CompilationContext, CompilationOptions};
 use solix_compilation::CompilationPipeline;
 use solix_compilation::diagnostics::BindingError;
-use solix_compilation::phases::export_api::generate_api_header_and_ast;
-use solix_compilation::phases::parser::statements::ProgramAst;
+use solix_compilation::phases::export_api::generate_public_api_ast;
 
 #[test]
 fn test_export_api_header_qualified_names_and_field_layout_preservation() {
@@ -48,57 +50,58 @@ public class Console {
         "Compilation of Console must succeed: {compilation_result:?}"
     );
 
-    let (api_header, exported_ast_bytes) = generate_api_header_and_ast(&context);
+    let (public_api, exported_ast_bytes) = generate_public_api_ast(&context);
+    let rendered = public_api.render_api_signature_summary();
 
     // 1. Check qualified class name
     assert!(
-        api_header.contains("extern public class solix::io::Console"),
-        "API header must contain namespace-qualified class declaration: {api_header}"
+        rendered.contains("public class solix::io::Console"),
+        "Rendered Light-AST summary must contain namespace-qualified class declaration: {rendered}"
     );
 
     // 2. Check that instance fields (private, protected, public) are preserved for sizeof/layout
     assert!(
-        api_header.contains("private int32 internal_descriptor;"),
-        "Private instance field must be retained for memory layout: {api_header}"
+        rendered.contains("private int32 internal_descriptor;"),
+        "Private instance field must be retained for memory layout: {rendered}"
     );
     assert!(
-        api_header.contains("protected int32 buffer_size;"),
-        "Protected instance field must be retained for memory layout: {api_header}"
+        rendered.contains("protected int32 buffer_size;"),
+        "Protected instance field must be retained for memory layout: {rendered}"
     );
     assert!(
-        api_header.contains("public string device_name;"),
-        "Public instance field must be retained for memory layout: {api_header}"
+        rendered.contains("public string device_name;"),
+        "Public instance field must be retained for memory layout: {rendered}"
     );
 
     // 3. Check public methods and constructors are emitted as bodiless extern signatures
     assert!(
-        api_header.contains("public Console(int32 descriptor);"),
-        "Public constructor signature must be emitted: {api_header}"
+        rendered.contains("public Console(int32 descriptor);"),
+        "Public constructor signature must be emitted: {rendered}"
     );
     assert!(
-        api_header.contains("public static void print(string message);"),
-        "Public static method must be emitted: {api_header}"
+        rendered.contains("public static void print(string message);"),
+        "Public static method must be emitted: {rendered}"
     );
 
     // 4. Check that private methods and destructors are stripped
     assert!(
-        !api_header.contains("internal_flush"),
-        "Private method internal_flush must NOT be in API header: {api_header}"
+        !rendered.contains("internal_flush"),
+        "Private method internal_flush must NOT be in PublicApiAst: {rendered}"
     );
     assert!(
-        !api_header.contains("~Console"),
-        "Destructor ~Console must NOT be in API header: {api_header}"
+        !rendered.contains("~Console"),
+        "Destructor ~Console must NOT be in PublicApiAst: {rendered}"
     );
 
-    // 5. Check pre-parsed AST serialization
+    // 5. Check binary SLXAPI01 Light-AST serialization
     assert!(
-        !exported_ast_bytes.is_empty(),
-        "Exported AST bytes must be populated"
+        exported_ast_bytes.starts_with(PUBLIC_API_AST_MAGIC),
+        "Exported AST bytes must start with SLXAPI01 magic"
     );
-    let deserialized_ast = bincode::deserialize::<ProgramAst>(&exported_ast_bytes);
+    let decoded_ast = PublicApiAst::decode(&exported_ast_bytes);
     assert!(
-        deserialized_ast.is_ok(),
-        "Exported AST bytes must deserialize cleanly into ProgramAst via bincode"
+        decoded_ast.is_some(),
+        "Exported AST bytes must decode cleanly into PublicApiAst"
     );
 }
 
@@ -107,6 +110,39 @@ fn test_export_manifest_local_only_invariant() {
     let mut dependency_program = BinaryProgram::new();
     dependency_program.package_name = "dep_lib".to_string();
     dependency_program.package_version = "1.0.0".to_string();
+    let dep_light_ast = PublicApiAst {
+        version: PUBLIC_API_AST_VERSION,
+        package_name: "dep_lib".to_string(),
+        package_version: "1.0.0".to_string(),
+        package_description: "External Dependency".to_string(),
+        public_dependencies: Vec::new(),
+        items: vec![PublicApiItem::Class(PublicClassDecl {
+            qualified_name: "dep_lib::DepClass".to_string(),
+            simple_name: "DepClass".to_string(),
+            namespace: "dep_lib".to_string(),
+            modifiers: vec![DeclarationModifier::Public],
+            generic_params: Vec::new(),
+            base_class: None,
+            interfaces: Vec::new(),
+            fields: Vec::new(),
+            methods: vec![PublicMethodDecl {
+                name: "dep_method".to_string(),
+                modifiers: vec![DeclarationModifier::Public],
+                generic_params: Vec::new(),
+                params: Vec::new(),
+                return_type: PublicTypeRef::Void,
+                is_constructor: false,
+                is_destructor: false,
+                is_operator: false,
+                operator_symbol: None,
+                is_native: false,
+                body_ast: None,
+            }],
+            is_extern: true,
+        })],
+    };
+    let dep_ast_bytes = dep_light_ast.encode().expect("encode dep PublicApiAst");
+
     dependency_program.export_manifest = ExportManifest {
         entry_point: None,
         package_name: "dep_lib".to_string(),
@@ -122,9 +158,7 @@ fn test_export_manifest_local_only_invariant() {
         exported_statics: Vec::new(),
         generic_templates: Vec::new(),
         source_files: Vec::new(),
-        api_header: "extern public class dep_lib::DepClass { public void dep_method(); }\n"
-            .to_string(),
-        exported_ast_bytes: Vec::new(),
+        exported_ast_bytes: dep_ast_bytes,
         target_kind: solix_common::TargetKind::Library,
     };
     dependency_program.set_target_kind(solix_common::TargetKind::Library);
@@ -174,14 +208,18 @@ public class App {
         "External dependency class 'DepClass' must NOT be re-exported (local-only invariant): {exported_class_names:?}"
     );
 
-    let output_api_header = &emission_artifacts.program.export_manifest.api_header;
+    let output_api_summary = emission_artifacts
+        .program
+        .export_manifest
+        .resolve_public_api_ast()
+        .render_api_signature_summary();
     assert!(
-        output_api_header.contains("user_app::App"),
-        "API header must contain user_app::App: {output_api_header}"
+        output_api_summary.contains("user_app::App"),
+        "PublicApiAst must contain user_app::App: {output_api_summary}"
     );
     assert!(
-        !output_api_header.contains("DepClass"),
-        "API header must NOT contain external DepClass: {output_api_header}"
+        !output_api_summary.contains("DepClass"),
+        "API header must NOT contain external DepClass: {output_api_summary}"
     );
 }
 
@@ -275,20 +313,18 @@ public native void InitWindow(int32 width, int32 height, string title);
         .emission_artifacts
         .expect("Raylib emission artifacts must exist")
         .program;
+    let raylib_summary = raylib_program
+        .export_manifest
+        .resolve_public_api_ast()
+        .render_api_signature_summary();
     assert!(
-        raylib_program
-            .export_manifest
-            .api_header
-            .contains("extern const int32 raylib::RAYLIB_VERSION_MAJOR;"),
-        "Release API header must preserve top-level const export: {}",
-        raylib_program.export_manifest.api_header
+        raylib_summary.contains("const int32 raylib::RAYLIB_VERSION_MAJOR;"),
+        "Release PublicApiAst must preserve top-level const export: {raylib_summary}"
     );
     assert!(
-        raylib_program.export_manifest.api_header.contains(
-            "extern public void raylib::InitWindow(int32 width, int32 height, string title);"
-        ),
-        "Release API header must preserve root PascalCase native export: {}",
-        raylib_program.export_manifest.api_header
+        raylib_summary
+            .contains("public void raylib::InitWindow(int32 width, int32 height, string title);"),
+        "Release PublicApiAst must preserve root PascalCase native export: {raylib_summary}"
     );
 
     // Positive: consumer importing `raylib.*` accesses both root constant and root PascalCase native function
@@ -404,8 +440,8 @@ fn test_indexed_slxast01_lazy_deserialization_prunes_unused_declarations() {
         lib_program
             .export_manifest
             .exported_ast_bytes
-            .starts_with(solix_compilation::phases::export_api::INDEXED_AST_MAGIC),
-        "Libraries with >= 16 exported declarations must emit SLXAST01 indexed AST bytes"
+            .starts_with(PUBLIC_API_AST_MAGIC),
+        "Libraries must emit SLXAPI01 binary Light-AST bytes"
     );
 
     let consumer_source = r#"
@@ -483,21 +519,25 @@ public class ChildBox<T> extends BaseCamera {
         .expect("camlib artifacts must exist")
         .program;
 
+    let lib_api = lib_program.export_manifest.resolve_public_api_ast();
+    let lib_summary = lib_api.render_api_signature_summary();
     assert!(
-        lib_program
-            .export_manifest
-            .api_header
-            .contains("int32 init_y = 45"),
-        "API header must preserve default parameter value: {}",
-        lib_program.export_manifest.api_header
+        lib_summary.contains("int32 init_y = 45"),
+        "PublicApiAst must preserve default parameter value: {lib_summary}"
     );
+    let has_super_args = lib_api.items.iter().any(|item| match item {
+        PublicApiItem::Class(cls) => cls.methods.iter().any(|method| {
+            method.is_constructor
+                && method
+                    .body_ast
+                    .as_ref()
+                    .is_some_and(|body| !body.serialized_super_args.is_empty())
+        }),
+        _ => false,
+    });
     assert!(
-        lib_program
-            .export_manifest
-            .api_header
-            .contains(": super(init_x, 45)"),
-        "API header must preserve generic constructor super() call: {}",
-        lib_program.export_manifest.api_header
+        has_super_args,
+        "PublicApiAst must preserve generic constructor super() AST arguments"
     );
 
     let consumer_source = r#"
@@ -634,5 +674,125 @@ public class Main {
     assert!(
         consumer_result.is_ok(),
         "External .slxp List<Entity> size/add/for_each/map/deduction must compile: {consumer_result:?}"
+    );
+}
+
+#[test]
+fn test_transitive_public_dependency_detection_and_resolution() {
+    use solix_common::solver::{
+        DependencyRequirement, DependencyVisibility, InMemoryModuleSolver, PackageVersion,
+        SolvedPackage,
+    };
+    use std::sync::Arc;
+
+    // 1. Base library: math_core
+    let math_src = r#"
+package math_core;
+
+public class Vec2 {
+    public float64 x;
+    public float64 y;
+    public Vec2(float64 x, float64 y) {
+        this.x = x;
+        this.y = y;
+    }
+}
+"#;
+    let math_opts = CompilationOptions::new()
+        .with_package_metadata("math_core", "1.0.0", "Math Core")
+        .with_profile(BuildProfile::Release)
+        .with_source("Vec2.slx", math_src);
+    let mut math_ctx = CompilationContext::new(math_opts);
+    let mut math_pipe = CompilationPipeline::standard();
+    assert!(math_pipe.execute(&mut math_ctx).is_ok());
+    let math_prog = math_ctx.emission_artifacts.expect("math_core").program;
+
+    // 2. Middle library: physics (publicly re-exports math_core in a signature)
+    let mut math_req = DependencyRequirement::new("math_core", PackageVersion::new(1, 0, 0));
+    math_req.visibility = DependencyVisibility::Public;
+
+    let mut solver = InMemoryModuleSolver::new();
+    solver.add_package(SolvedPackage::new(
+        "math_core",
+        PackageVersion::new(1, 0, 0),
+        math_prog,
+    ));
+    let solver_arc: Arc<dyn solix_common::solver::ModuleSolver> = Arc::new(solver.clone());
+
+    let physics_src = r#"
+package physics;
+
+import math_core.Vec2;
+
+public class Body {
+    public Vec2 pos;
+    public Body(Vec2 pos) {
+        this.pos = pos;
+    }
+    public Vec2 get_pos() {
+        return this.pos;
+    }
+}
+"#;
+    let physics_opts = CompilationOptions::new()
+        .with_package_metadata("physics", "1.0.0", "Physics")
+        .with_profile(BuildProfile::Release)
+        .with_dependency_spec(math_req)
+        .with_solver(solver_arc.clone())
+        .with_source("Body.slx", physics_src);
+    let mut physics_ctx = CompilationContext::new(physics_opts);
+    let mut physics_pipe = CompilationPipeline::standard();
+    let phys_res = physics_pipe.execute(&mut physics_ctx);
+    assert!(
+        phys_res.is_ok(),
+        "physics compilation must succeed: {phys_res:?}"
+    );
+    let physics_prog = physics_ctx.emission_artifacts.expect("physics").program;
+
+    // Verify PublicApiAst automatically recorded math_core in public_dependencies!
+    let physics_api = physics_prog.export_manifest.resolve_public_api_ast();
+    assert!(
+        physics_api
+            .public_dependencies
+            .iter()
+            .any(|dep| dep.name == "math_core" && dep.visibility == DependencyVisibility::Public),
+        "PublicApiAst must automatically record transitive public dependency 'math_core': {:?}",
+        physics_api.public_dependencies
+    );
+
+    // 3. Downstream app depends only on physics and resolves math_core::Vec2 transitively
+    solver.add_package(SolvedPackage::new(
+        "physics",
+        PackageVersion::new(1, 0, 0),
+        physics_prog,
+    ));
+    let app_solver: Arc<dyn solix_common::solver::ModuleSolver> = Arc::new(solver);
+    let physics_req = DependencyRequirement::new("physics", PackageVersion::new(1, 0, 0));
+
+    let app_src = r#"
+package game;
+
+import physics.Body;
+import math_core.Vec2;
+
+public class Main {
+    public static int32 main() {
+        Body body = new Body(new Vec2(3.0, 4.0));
+        Vec2 pos = body.get_pos();
+        return (int32)(pos.x + pos.y);
+    }
+}
+"#;
+    let app_opts = CompilationOptions::new()
+        .with_profile(BuildProfile::Release)
+        .with_dependency_spec(physics_req)
+        .with_solver(app_solver)
+        .with_source("Main.slx", app_src);
+    let mut app_ctx = CompilationContext::new(app_opts);
+    let mut app_pipe = CompilationPipeline::standard();
+    let app_res = app_pipe.execute(&mut app_ctx);
+    assert!(
+        app_res.is_ok(),
+        "Consumer app must resolve transitive public dependency math_core::Vec2: {app_res:?}"
     );
 }

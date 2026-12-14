@@ -6,6 +6,7 @@ pub mod binary;
 pub mod class;
 pub mod function;
 pub mod instruction;
+pub mod light_ast;
 pub mod manifest;
 pub mod opcodes;
 pub mod symbols;
@@ -19,6 +20,12 @@ pub use function::{
     CompiledFunction, ExceptionHandlerEntry, JitMode, LocalVariableDebugInfo, SourceMapEntry,
 };
 pub use instruction::Instruction;
+pub use light_ast::{
+    PUBLIC_API_AST_MAGIC, PUBLIC_API_AST_VERSION, PublicApiAst, PublicApiItem, PublicBodyAst,
+    PublicClassDecl, PublicEnumDecl, PublicEnumVariant, PublicFieldDecl, PublicFunctionDecl,
+    PublicGenericParam, PublicGenericTemplateDecl, PublicInterfaceDecl, PublicMethodDecl,
+    PublicParam, PublicStaticDecl, PublicTypeAliasDecl, PublicTypeRef,
+};
 pub use manifest::{
     DeclarationModifier, ExportManifest, ExportedClass, ExportedEnum, ExportedField,
     ExportedFunction, ExportedGenericTemplate, ExportedParameter, ExportedStatic, TargetKind,

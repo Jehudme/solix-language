@@ -416,7 +416,6 @@ fn test_export_manifest_json_extraction() {
         exported_statics: vec![exported_static],
         generic_templates: vec![generic_template],
         source_files: Vec::new(),
-        api_header: String::new(),
         exported_ast_bytes: Vec::new(),
         target_kind: solix_common::TargetKind::Library,
     };
@@ -467,7 +466,6 @@ fn test_binary_program_manifest_round_trip() {
         exported_statics: Vec::new(),
         generic_templates: Vec::new(),
         source_files: Vec::new(),
-        api_header: String::new(),
         exported_ast_bytes: Vec::new(),
         target_kind: solix_common::TargetKind::Library,
     };

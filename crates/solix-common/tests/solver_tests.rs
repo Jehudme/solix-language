@@ -761,7 +761,10 @@ fn test_version_constraint_parsing_and_invalid_operator_diagnostics() {
 
 #[test]
 fn test_manifest_only_decoding_and_cache_mtime_fast_path() {
-    use solix_common::bytecode::{CompiledFunction, Instruction, OpCode};
+    use solix_common::bytecode::{
+        CompiledFunction, DeclarationModifier, Instruction, OpCode, PUBLIC_API_AST_VERSION,
+        PublicApiAst, PublicApiItem, PublicFunctionDecl, PublicTypeRef,
+    };
     use solix_common::cache::{FilesystemPackageCache, PackageCache};
 
     let mut program = BinaryProgram::new();
@@ -769,7 +772,26 @@ fn test_manifest_only_decoding_and_cache_mtime_fast_path() {
     program.package_version = "1.2.3".to_string();
     program.build_profile = "release".to_string();
     program.export_manifest.build_profile = "release".to_string();
-    program.export_manifest.api_header = "public void ping();".to_string();
+    let api_ast = PublicApiAst {
+        version: PUBLIC_API_AST_VERSION,
+        package_name: "fast_pkg".to_string(),
+        package_version: "1.2.3".to_string(),
+        package_description: String::new(),
+        public_dependencies: Vec::new(),
+        items: vec![PublicApiItem::Function(PublicFunctionDecl {
+            qualified_name: "fast_pkg::ping".to_string(),
+            simple_name: "ping".to_string(),
+            namespace: "fast_pkg".to_string(),
+            modifiers: vec![DeclarationModifier::Public],
+            generic_params: Vec::new(),
+            params: Vec::new(),
+            return_type: PublicTypeRef::Void,
+            is_native: false,
+            body_ast: None,
+        })],
+    };
+    program.export_manifest.exported_ast_bytes =
+        api_ast.encode().expect("PublicApiAst encode succeeds");
     let _ = program.constant_pool.add_string("fast_const");
     let mut ping_fn = CompiledFunction::new("fast_pkg::ping", 0, 0, 2);
     ping_fn
@@ -783,8 +805,8 @@ fn test_manifest_only_decoding_and_cache_mtime_fast_path() {
     assert_eq!(manifest_only.package_name, "fast_pkg");
     assert_eq!(manifest_only.package_version, "1.2.3");
     assert_eq!(
-        manifest_only.export_manifest.api_header,
-        "public void ping();"
+        manifest_only.export_manifest.resolve_public_api_ast(),
+        api_ast
     );
     assert!(
         manifest_only.functions.is_empty(),
