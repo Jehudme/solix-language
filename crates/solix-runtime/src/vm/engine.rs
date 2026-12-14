@@ -177,6 +177,13 @@ pub struct VirtualMachine {
         not(target_family = "wasm")
     ))]
     pub(crate) jit_call_cache: Vec<crate::vm::jit::JitCallCacheEntry>,
+    /// Lock-free shared JIT dispatch & compilation state table across all VM worker threads.
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(target_family = "wasm")
+    ))]
+    pub(crate) jit_shared: Arc<crate::vm::jit::JitSharedTable>,
 }
 
 /// Inline cache record for a quickened monomorphic call site.
@@ -316,6 +323,15 @@ impl VirtualMachine {
                     reason: "Failed to initialize main VM thread handle".to_string(),
                 })?;
 
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(target_family = "wasm")
+        ))]
+        let jit_shared = Arc::new(crate::vm::jit::JitSharedTable::new(
+            context.all_functions.len(),
+        ));
+
         Ok(Self {
             context: Arc::new(context),
             func_code: Arc::new(func_code),
@@ -377,6 +393,12 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             jit_call_cache: Vec::new(),
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                not(target_family = "wasm")
+            ))]
+            jit_shared,
         })
     }
 
@@ -445,6 +467,12 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             jit_call_cache: Vec::new(),
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                not(target_family = "wasm")
+            ))]
+            jit_shared: Arc::clone(&self.jit_shared),
         }
     }
 

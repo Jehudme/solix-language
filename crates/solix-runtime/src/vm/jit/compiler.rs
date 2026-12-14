@@ -29,6 +29,44 @@ pub(crate) fn ensure_compiled(
     ensure_compiled_locked(vm, engine, func_id)
 }
 
+fn tiered_disqualification_reason(
+    compiled_fn: &CompiledFunction,
+    sig_info: &InferredFunctionTypes,
+) -> Option<String> {
+    let inst_count = compiled_fn.instructions.len();
+    let num_regs = compiled_fn.num_registers as usize;
+    if inst_count > 4096 {
+        return Some(format!("tiered cap: inst_count {inst_count} > 4096"));
+    }
+    if inst_count > 2048 && num_regs > 128 {
+        return Some(format!(
+            "tiered cap: inst_count {inst_count} > 2048 with {num_regs} regs > 128"
+        ));
+    }
+    if num_regs > 256 {
+        return Some(format!("tiered cap: num_registers {num_regs} > 256"));
+    }
+    if compiled_fn.exception_handlers.len() > 16 {
+        return Some(format!(
+            "tiered cap: {} exception handlers > 16",
+            compiled_fn.exception_handlers.len()
+        ));
+    }
+    let boxed_bit = 1u8 << RegType::Boxed.to_code();
+    let active_regs = sig_info.used_masks.iter().filter(|&&m| m != 0).count();
+    let boxed_regs = sig_info
+        .used_masks
+        .iter()
+        .filter(|&&m| (m & boxed_bit) != 0)
+        .count();
+    if active_regs > 0 && boxed_regs * 2 > active_regs {
+        return Some(format!(
+            "tiered cap: high Boxed ratio ({boxed_regs}/{active_regs})"
+        ));
+    }
+    None
+}
+
 fn ensure_compiled_locked(
     vm: &VirtualMachine,
     engine: &mut crate::vm::jit::JitEngine,
@@ -84,6 +122,14 @@ fn ensure_compiled_locked(
         return None;
     };
 
+    if !vm.jit_strict
+        && vm.effective_jit_mode(func_id) == crate::options::JitMode::Tiered
+        && let Some(reason) = tiered_disqualification_reason(&compiled_fn, &sig_info)
+    {
+        engine.mark_unsupported_with_reason(idx, reason);
+        return None;
+    }
+
     let clif_sig = {
         let ptr_ty = engine.module.target_config().pointer_type();
         let call_conv = engine.module.isa().default_call_conv();
@@ -113,47 +159,49 @@ fn ensure_compiled_locked(
         id
     };
 
-    let mut direct_callees: Vec<u32> = Vec::new();
-    for inst in &compiled_fn.instructions {
-        match OpCode::from_raw_u8(inst.raw_opcode()) {
-            Some(OpCode::CallDirect | OpCode::TailCallDirect) => {
-                let target_id = u32::from(inst.call_target());
-                if target_id != func_id && !direct_callees.contains(&target_id) {
-                    direct_callees.push(target_id);
+    if vm.effective_jit_mode(func_id) == crate::options::JitMode::Eager {
+        let mut direct_callees: Vec<u32> = Vec::new();
+        for inst in &compiled_fn.instructions {
+            match OpCode::from_raw_u8(inst.raw_opcode()) {
+                Some(OpCode::CallDirect | OpCode::TailCallDirect) => {
+                    let target_id = u32::from(inst.call_target());
+                    if target_id != func_id && !direct_callees.contains(&target_id) {
+                        direct_callees.push(target_id);
+                    }
                 }
-            }
-            Some(OpCode::CallExtern | OpCode::CallSymbol) => {
-                if let Some(sym) = resolve_const_symbol(const_pool, inst.call_target() as usize)
-                    && let Some(target_id) = vm.context.resolve_function_symbol(sym)
-                    && target_id != func_id
-                    && !direct_callees.contains(&target_id)
-                {
-                    direct_callees.push(target_id);
+                Some(OpCode::CallExtern | OpCode::CallSymbol) => {
+                    if let Some(sym) = resolve_const_symbol(const_pool, inst.call_target() as usize)
+                        && let Some(target_id) = vm.context.resolve_function_symbol(sym)
+                        && target_id != func_id
+                        && !direct_callees.contains(&target_id)
+                    {
+                        direct_callees.push(target_id);
+                    }
                 }
-            }
-            _ => {}
-        }
-    }
-    if let Some(mono_sites) = vm.monomorphic_call_caches.get(func_id as usize) {
-        for site in mono_sites.iter().flatten() {
-            if site.expected_vtable_id != u32::MAX {
-                let target_id = site.target_func_id;
-                if target_id != func_id && !direct_callees.contains(&target_id) {
-                    direct_callees.push(target_id);
-                }
+                _ => {}
             }
         }
-    }
-    for target_id in direct_callees {
-        if vm.effective_jit_mode(target_id) == crate::options::JitMode::Off {
-            continue;
+        if let Some(mono_sites) = vm.monomorphic_call_caches.get(func_id as usize) {
+            for site in mono_sites.iter().flatten() {
+                if site.expected_vtable_id != u32::MAX {
+                    let target_id = site.target_func_id;
+                    if target_id != func_id && !direct_callees.contains(&target_id) {
+                        direct_callees.push(target_id);
+                    }
+                }
+            }
         }
-        let should_precompile = engine
-            .slots
-            .get(target_id as usize)
-            .is_some_and(|slot| slot.state == JitCompileState::Pending && slot.clif_id.is_none());
-        if should_precompile {
-            let _ = ensure_compiled_locked(vm, engine, target_id);
+        for target_id in direct_callees {
+            if vm.effective_jit_mode(target_id) == crate::options::JitMode::Off {
+                continue;
+            }
+            let should_precompile = engine
+                .slots
+                .get(target_id as usize)
+                .is_some_and(|slot| slot.state == JitCompileState::Pending && slot.clif_id.is_none());
+            if should_precompile {
+                let _ = ensure_compiled_locked(vm, engine, target_id);
+            }
         }
     }
 
@@ -214,7 +262,9 @@ fn ensure_compiled_locked(
     if slot.state != JitCompileState::Compiled || slot.ptr.is_null() {
         return None;
     }
-    engine.compile_time_ns += start_time.elapsed().as_nanos() as u64;
+    let elapsed_ns = start_time.elapsed().as_nanos() as u64;
+    engine.compile_time_ns += elapsed_ns;
+    engine.shared.record_compile_time(elapsed_ns);
     Some((slot.ptr, sig_info.func_sig))
 }
 
@@ -247,6 +297,20 @@ fn finalize_pending_definitions(engine: &mut crate::vm::jit::JitEngine) {
             if slot.state != JitCompileState::Compiled {
                 slot.state = JitCompileState::Compiled;
                 engine.compiled_count += 1;
+            }
+            if let Some(sig) = slot.sig.as_ref()
+                && let Some(sig_cell) = engine.shared.sigs.get(pending_idx)
+            {
+                let _ = sig_cell.set(sig.clone());
+            }
+            if let Some(ptr_atom) = engine.shared.ptrs.get(pending_idx) {
+                ptr_atom.store(ptr as usize, std::sync::atomic::Ordering::Release);
+            }
+            if let Some(state_atom) = engine.shared.states.get(pending_idx) {
+                state_atom.store(
+                    crate::vm::jit::JitSharedTable::STATE_COMPILED,
+                    std::sync::atomic::Ordering::Release,
+                );
             }
         }
     }

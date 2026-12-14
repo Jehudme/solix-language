@@ -63,13 +63,81 @@ pub(crate) enum JitCompileState {
     Unsupported,
 }
 
+/// Maximum parameter count supported by the JIT calling convention.
+pub(crate) const MAX_JIT_CALL_ARGS: usize = 21;
+
+/// Lock-free shared JIT dispatch & compilation state table across all VM worker threads.
+#[derive(Debug)]
+pub(crate) struct JitSharedTable {
+    pub ptrs: Box<[std::sync::atomic::AtomicUsize]>,
+    pub states: Box<[std::sync::atomic::AtomicU8]>,
+    pub call_counts: Box<[std::sync::atomic::AtomicU32]>,
+    pub sigs: Box<[std::sync::OnceLock<JitFuncSig>]>,
+    pub budget_window_start_ns: std::sync::atomic::AtomicU64,
+    pub budget_window_used_ns: std::sync::atomic::AtomicU64,
+    pub epoch: std::time::Instant,
+}
+
+impl JitSharedTable {
+    pub const STATE_PENDING: u8 = 0;
+    pub const STATE_COMPILING: u8 = 1;
+    pub const STATE_COMPILED: u8 = 2;
+    pub const STATE_UNSUPPORTED: u8 = 3;
+
+    /// Rolling frame window duration (16 ms) for Tiered synchronous compile budgeting.
+    const BUDGET_WINDOW_NS: u64 = 16_000_000;
+    /// Maximum synchronous Tiered compile time (2 ms) allowed per 16 ms rolling window.
+    const BUDGET_LIMIT_NS: u64 = 2_000_000;
+
+    pub fn new(fn_count: usize) -> Self {
+        use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
+        Self {
+            ptrs: (0..fn_count).map(|_| AtomicUsize::new(0)).collect(),
+            states: (0..fn_count).map(|_| AtomicU8::new(Self::STATE_PENDING)).collect(),
+            call_counts: (0..fn_count).map(|_| AtomicU32::new(0)).collect(),
+            sigs: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
+            budget_window_start_ns: AtomicU64::new(0),
+            budget_window_used_ns: AtomicU64::new(0),
+            epoch: std::time::Instant::now(),
+        }
+    }
+
+    #[inline]
+    pub fn budget_exhausted(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let now_ns = self.epoch.elapsed().as_nanos() as u64;
+        let win_start = self.budget_window_start_ns.load(Ordering::Relaxed);
+        if now_ns.saturating_sub(win_start) >= Self::BUDGET_WINDOW_NS {
+            self.budget_window_start_ns.store(now_ns, Ordering::Relaxed);
+            self.budget_window_used_ns.store(0, Ordering::Relaxed);
+            return false;
+        }
+        self.budget_window_used_ns.load(Ordering::Relaxed) >= Self::BUDGET_LIMIT_NS
+    }
+
+    #[inline]
+    pub fn record_compile_time(&self, elapsed_ns: u64) {
+        use std::sync::atomic::Ordering;
+        let now_ns = self.epoch.elapsed().as_nanos() as u64;
+        let win_start = self.budget_window_start_ns.load(Ordering::Relaxed);
+        if now_ns.saturating_sub(win_start) >= Self::BUDGET_WINDOW_NS {
+            self.budget_window_start_ns.store(now_ns, Ordering::Relaxed);
+            self.budget_window_used_ns
+                .store(elapsed_ns, Ordering::Relaxed);
+        } else {
+            self.budget_window_used_ns
+                .fetch_add(elapsed_ns, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Per-VM, lock-free `Copy` cache entry for fast JIT call dispatch.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct JitCallCacheEntry {
     pub state: JitCompileState,
     pub ptr: *const u8,
     pub param_count: u8,
-    pub param_types: [Option<RegType>; 16],
+    pub param_types: [Option<RegType>; MAX_JIT_CALL_ARGS],
     pub return_type: Option<RegType>,
     pub returns_bool: bool,
     pub has_loop: bool,
@@ -83,7 +151,7 @@ impl Default for JitCallCacheEntry {
             state: JitCompileState::Pending,
             ptr: std::ptr::null(),
             param_count: 0,
-            param_types: [None; 16],
+            param_types: [None; MAX_JIT_CALL_ARGS],
             return_type: None,
             returns_bool: false,
             has_loop: false,
@@ -95,8 +163,8 @@ impl Default for JitCallCacheEntry {
 
 impl JitCallCacheEntry {
     fn set_compiled(&mut self, ptr: *const u8, sig: &JitFuncSig) {
-        let mut param_types = [None; 16];
-        let count = sig.param_types.len().min(16);
+        let mut param_types = [None; MAX_JIT_CALL_ARGS];
+        let count = sig.param_types.len().min(MAX_JIT_CALL_ARGS);
         param_types[..count].copy_from_slice(&sig.param_types[..count]);
         self.state = JitCompileState::Compiled;
         self.ptr = ptr;
@@ -286,6 +354,7 @@ pub(crate) struct JitEngine {
     pub slots: Vec<JitFunctionSlot>,
     pub unsupported_reasons: std::collections::HashMap<usize, String>,
     pub rt_symbols: JitRuntimeSymbols,
+    pub shared: std::sync::Arc<JitSharedTable>,
 }
 
 impl std::fmt::Debug for JitEngine {
@@ -300,10 +369,15 @@ impl std::fmt::Debug for JitEngine {
 }
 
 impl JitEngine {
-    /// Initializes a new Cranelift `JITModule` configured for the host CPU with `speed` optimization.
+    /// Initializes a new Cranelift `JITModule` configured for the host CPU.
     pub fn try_new(vm: &VirtualMachine) -> Option<Self> {
         let mut flag_builder = settings::builder();
-        flag_builder.set("opt_level", "speed").ok()?;
+        let opt_level = if vm.jit_mode == Some(JitMode::Tiered) && !vm.jit_strict {
+            "speed_and_size"
+        } else {
+            "speed"
+        };
+        flag_builder.set("opt_level", opt_level).ok()?;
         flag_builder.set("use_colocated_libcalls", "false").ok()?;
         flag_builder.set("is_pic", "false").ok()?;
         let isa_builder = cranelift_native::builder().ok()?;
@@ -419,6 +493,7 @@ impl JitEngine {
             slots,
             unsupported_reasons: std::collections::HashMap::new(),
             rt_symbols,
+            shared: std::sync::Arc::clone(&vm.jit_shared),
         })
     }
 
@@ -432,6 +507,12 @@ impl JitEngine {
             slot.clif_id = None;
             slot.sig = None;
             self.unsupported_count += 1;
+        }
+        if let Some(state_atom) = self.shared.states.get(idx) {
+            state_atom.store(
+                JitSharedTable::STATE_UNSUPPORTED,
+                std::sync::atomic::Ordering::Release,
+            );
         }
     }
 
@@ -788,6 +869,37 @@ fn jit_strict_trap(vm: &VirtualMachine, func_id: u32, reason: &str) -> VmTrap {
     })
 }
 
+#[inline]
+fn tiered_call_threshold(compiled_fn: &solix_common::bytecode::CompiledFunction, has_loop: bool) -> u32 {
+    let insts = compiled_fn.instructions.len();
+    if has_loop {
+        if insts <= 256 { 2 } else { 10 }
+    } else {
+        let slow_ops = compiled_fn
+            .instructions
+            .iter()
+            .filter(|inst| {
+                matches!(
+                    OpCode::from_raw_u8(inst.raw_opcode()),
+                    Some(
+                        OpCode::CallExtern
+                            | OpCode::PackClosure
+                            | OpCode::AllocTuple
+                            | OpCode::Instanceof
+                    )
+                )
+            })
+            .count();
+        if slow_ops * 2 > insts {
+            500
+        } else if insts > 512 {
+            200
+        } else {
+            50
+        }
+    }
+}
+
 pub(crate) fn try_invoke_jit(
     vm: &mut VirtualMachine,
     func_id: u32,
@@ -836,39 +948,118 @@ pub(crate) fn try_invoke_jit(
             }
         }
         JitCompileState::Pending => {
-            if !entry.metadata_initialized {
-                let compiled_fn = vm.context.all_functions.get(idx)?;
-                let meta = vm.context.function_meta.get(idx)?;
-                if meta.native_fn.is_some() {
-                    vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
-                    vm.jit_call_cache[idx].metadata_initialized = true;
-                    return None;
-                }
-                if compiled_fn.instructions.is_empty() {
-                    vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
-                    vm.jit_call_cache[idx].metadata_initialized = true;
-                    if vm.jit_strict {
-                        return Some(Err(jit_strict_trap(vm, func_id, "empty function body")));
+            use std::sync::atomic::Ordering;
+            if let Some(shared_state) = vm.jit_shared.states.get(idx) {
+                match shared_state.load(Ordering::Acquire) {
+                    JitSharedTable::STATE_COMPILED => {
+                        let ptr = vm.jit_shared.ptrs[idx].load(Ordering::Acquire) as *const u8;
+                        if !ptr.is_null()
+                            && let Some(sig) = vm.jit_shared.sigs[idx].get()
+                        {
+                            entry.set_compiled(ptr, sig);
+                            vm.jit_call_cache[idx] = entry;
+                        } else {
+                            return None;
+                        }
                     }
+                    JitSharedTable::STATE_UNSUPPORTED => {
+                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        if vm.jit_strict
+                            && vm
+                                .context
+                                .function_meta
+                                .get(idx)
+                                .is_some_and(|meta| meta.native_fn.is_none())
+                        {
+                            let reason = vm
+                                .jit_engine
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .as_ref()
+                                .and_then(|eng| eng.unsupported_reasons.get(&idx).cloned())
+                                .unwrap_or_else(|| "marked unsupported".to_string());
+                            return Some(Err(jit_strict_trap(vm, func_id, &reason)));
+                        }
+                        return None;
+                    }
+                    JitSharedTable::STATE_COMPILING
+                        if !vm.jit_strict && func_jit_mode != JitMode::Eager =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+            if entry.state != JitCompileState::Compiled {
+                if !entry.metadata_initialized {
+                    let compiled_fn = vm.context.all_functions.get(idx)?;
+                    let meta = vm.context.function_meta.get(idx)?;
+                    if meta.native_fn.is_some() {
+                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        vm.jit_call_cache[idx].metadata_initialized = true;
+                        if let Some(s) = vm.jit_shared.states.get(idx) {
+                            s.store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                        }
+                        return None;
+                    }
+                    if compiled_fn.instructions.is_empty() {
+                        vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
+                        vm.jit_call_cache[idx].metadata_initialized = true;
+                        if let Some(s) = vm.jit_shared.states.get(idx) {
+                            s.store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                        }
+                        if vm.jit_strict {
+                            return Some(Err(jit_strict_trap(vm, func_id, "empty function body")));
+                        }
+                        return None;
+                    }
+                    entry.has_loop = function_has_loop(compiled_fn);
+                    entry.metadata_initialized = true;
+                    vm.jit_call_cache[idx].has_loop = entry.has_loop;
+                    vm.jit_call_cache[idx].metadata_initialized = true;
+                }
+
+                let call_count = vm
+                    .jit_shared
+                    .call_counts
+                    .get(idx)
+                    .map_or(1, |c| c.fetch_add(1, Ordering::Relaxed).saturating_add(1));
+
+                let trigger = match func_jit_mode {
+                    JitMode::Off => false,
+                    JitMode::Eager => true,
+                    JitMode::Tiered => {
+                        if vm.jit_strict {
+                            entry.has_loop || call_count >= 50
+                        } else {
+                            let compiled_fn = vm.context.all_functions.get(idx)?;
+                            call_count >= tiered_call_threshold(compiled_fn, entry.has_loop)
+                        }
+                    }
+                };
+                if !trigger {
                     return None;
                 }
-                entry.has_loop = function_has_loop(compiled_fn);
-                entry.metadata_initialized = true;
-                vm.jit_call_cache[idx].has_loop = entry.has_loop;
-                vm.jit_call_cache[idx].metadata_initialized = true;
-            }
-
-            entry.call_count = entry.call_count.saturating_add(1);
-            vm.jit_call_cache[idx].call_count = entry.call_count;
-
-            let trigger = match func_jit_mode {
-                JitMode::Off => false,
-                JitMode::Eager => true,
-                JitMode::Tiered => entry.has_loop || entry.call_count >= 50,
-            };
-            if !trigger {
-                return None;
-            }
+                if func_jit_mode == JitMode::Tiered
+                    && !vm.jit_strict
+                    && vm.jit_shared.budget_exhausted()
+                {
+                    return None;
+                }
+                if func_jit_mode == JitMode::Tiered
+                    && !vm.jit_strict
+                    && let Some(shared_state) = vm.jit_shared.states.get(idx)
+                    && shared_state
+                        .compare_exchange(
+                            JitSharedTable::STATE_PENDING,
+                            JitSharedTable::STATE_COMPILING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_err()
+                {
+                    return None;
+                }
 
             let should_compile = {
                 let mut engine_guard = vm
@@ -955,6 +1146,7 @@ pub(crate) fn try_invoke_jit(
                     }
                 }
             }
+            }
         }
     }
 
@@ -962,34 +1154,13 @@ pub(crate) fn try_invoke_jit(
         return None;
     }
 
-    let overflow_param_types: Option<Vec<Option<RegType>>> = if arg_count > 16 {
-        vm.jit_engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .and_then(|eng| eng.slots.get(idx))
-            .and_then(|slot| slot.sig.as_ref())
-            .map(|sig| sig.param_types.clone())
-    } else {
-        None
-    };
-    let param_slice: &[Option<RegType>] = if let Some(ref vec) = overflow_param_types {
-        vec.as_slice()
-    } else {
-        &entry.param_types[..arg_count]
-    };
+    let param_slice: &[Option<RegType>] = &entry.param_types[..arg_count];
     if param_slice.len() != arg_count {
         return None;
     }
 
-    let mut inline_args = [0u64; 16];
-    let mut heap_args: Vec<u64> = Vec::new();
-    let raw_args: &mut [u64] = if arg_count <= 16 {
-        &mut inline_args[..arg_count.max(4)]
-    } else {
-        heap_args.resize(arg_count, 0);
-        &mut heap_args[..]
-    };
+    let mut inline_args = [0u64; MAX_JIT_CALL_ARGS];
+    let raw_args: &mut [u64] = &mut inline_args[..arg_count.max(4)];
     for (arg_idx, &reg_ty_opt) in param_slice.iter().enumerate() {
         let Some(reg_ty) = reg_ty_opt else {
             continue;
@@ -1373,7 +1544,7 @@ unsafe fn dispatch_func_from_jit_slow(
     ret_type_code: u32,
 ) -> u8 {
     if vm.effective_jit_mode(func_id) != JitMode::Off
-        && count <= 4
+        && count <= MAX_JIT_CALL_ARGS
         && let Some(jit_res) = try_invoke_jit(vm, func_id, u16::MAX, arg_start, count)
     {
         if let Err(trap) = jit_res {
@@ -1569,40 +1740,55 @@ fn resolve_jit_target_ptr(
     expected_arg_mask: u32,
     expected_ret_code: u32,
 ) -> *const u8 {
+    use std::sync::atomic::Ordering;
     let idx = func_id as usize;
-    let func_jit_mode = vm.effective_jit_mode(func_id);
-    let should_compile = {
-        let mut engine_guard = vm
-            .jit_engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(engine) = engine_guard.as_mut() else {
-            return std::ptr::null();
-        };
-        let Some(slot) = engine.slots.get_mut(idx) else {
-            return std::ptr::null();
-        };
-        if slot.state == JitCompileState::Compiled && !slot.ptr.is_null() {
-            let matches_sig = slot.sig.as_ref().is_some_and(|sig| {
+    if let Some(ptr_atom) = vm.jit_shared.ptrs.get(idx) {
+        let ptr = ptr_atom.load(Ordering::Acquire) as *const u8;
+        if !ptr.is_null() {
+            let matches_sig = vm.jit_shared.sigs[idx].get().is_some_and(|sig| {
                 sig_matches_caller(sig, arg_count, expected_arg_mask, expected_ret_code)
             });
-            return if matches_sig {
-                slot.ptr
+            return if matches_sig { ptr } else { std::ptr::null() };
+        }
+        let state = vm.jit_shared.states[idx].load(Ordering::Acquire);
+        if state == JitSharedTable::STATE_UNSUPPORTED
+            || (state == JitSharedTable::STATE_COMPILING && !vm.jit_strict)
+        {
+            return std::ptr::null();
+        }
+    }
+
+    let func_jit_mode = vm.effective_jit_mode(func_id);
+    if func_jit_mode == JitMode::Off {
+        return std::ptr::null();
+    }
+    let Some(compiled_fn) = vm.context.all_functions.get(idx) else {
+        return std::ptr::null();
+    };
+    if vm
+        .context
+        .function_meta
+        .get(idx)
+        .is_some_and(|m| m.native_fn.is_some())
+    {
+        return std::ptr::null();
+    }
+    let call_count = vm
+        .jit_shared
+        .call_counts
+        .get(idx)
+        .map_or(1, |c| c.fetch_add(1, Ordering::Relaxed).saturating_add(1));
+    let has_loop = function_has_loop(compiled_fn);
+    let should_compile = match func_jit_mode {
+        JitMode::Off => false,
+        JitMode::Eager => true,
+        JitMode::Tiered => {
+            if vm.jit_strict {
+                has_loop || call_count >= 50
             } else {
-                std::ptr::null()
-            };
-        }
-        if slot.state == JitCompileState::Unsupported {
-            return std::ptr::null();
-        }
-        if func_jit_mode == JitMode::Off {
-            return std::ptr::null();
-        }
-        slot.call_count = slot.call_count.saturating_add(1);
-        match func_jit_mode {
-            JitMode::Off => false,
-            JitMode::Eager => true,
-            JitMode::Tiered => slot.has_loop || slot.call_count >= 50,
+                !vm.jit_shared.budget_exhausted()
+                    && call_count >= tiered_call_threshold(compiled_fn, has_loop)
+            }
         }
     };
     if should_compile
@@ -4403,5 +4589,82 @@ mod tests {
             "unwind must not double-decref r0: {msg}"
         );
         vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_shared_table_lock_free_dispatch_across_workers() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 1);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 7),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let opts = crate::RuntimeOptions::new().with_binary(program);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        vm.jit_mode = Some(JitMode::Eager);
+        assert!(try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("jit ok").is_ok());
+        assert_eq!(vm.last_return_value, Value::I32(7));
+
+        // Second worker with empty local jit_call_cache must dispatch via lock-free jit_shared
+        // even while jit_engine mutex is held.
+        let worker_handle = vm.thread_manager.create_thread("jit-worker".to_string());
+        let mut worker_vm = vm.clone_for_worker(worker_handle);
+        let _held_lock = vm.jit_engine.lock().expect("lock jit_engine");
+        assert!(
+            try_invoke_jit(&mut worker_vm, 0, u16::MAX, 0, 0)
+                .expect("worker jit ok")
+                .is_ok()
+        );
+        assert_eq!(worker_vm.last_return_value, Value::I32(7));
+    }
+
+    #[test]
+    fn test_tiered_disqualification_bypassed_by_jit_strict() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut big_fn = CompiledFunction::new("Main::big_fn".to_string(), 0, 0, 300);
+        big_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        big_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 99),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+
+        let mut prog1 = BinaryProgram::new();
+        prog1.functions.push(big_fn.clone());
+        let mut tiered_vm = VirtualMachine::new(
+            crate::RuntimeContext::new(crate::RuntimeOptions::new().with_binary(prog1)).expect("ctx"),
+        );
+        tiered_vm.jit_mode = Some(JitMode::Tiered);
+        tiered_vm.jit_strict = false;
+        for _ in 0..60 {
+            let _ = try_invoke_jit(&mut tiered_vm, 0, u16::MAX, 0, 0);
+        }
+        assert_eq!(
+            tiered_vm.jit_shared.states[0].load(std::sync::atomic::Ordering::Acquire),
+            JitSharedTable::STATE_UNSUPPORTED
+        );
+
+        let mut prog2 = BinaryProgram::new();
+        prog2.functions.push(big_fn);
+        let mut strict_vm = VirtualMachine::new(
+            crate::RuntimeContext::new(crate::RuntimeOptions::new().with_binary(prog2)).expect("ctx"),
+        );
+        strict_vm.jit_mode = Some(JitMode::Tiered);
+        strict_vm.jit_strict = true;
+        for _ in 0..55 {
+            let _ = try_invoke_jit(&mut strict_vm, 0, u16::MAX, 0, 0);
+        }
+        assert_eq!(
+            strict_vm.jit_shared.states[0].load(std::sync::atomic::Ordering::Acquire),
+            JitSharedTable::STATE_COMPILED
+        );
     }
 }
