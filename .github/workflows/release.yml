@@ -637,13 +637,13 @@ jobs:
             rm -f artifacts/benchmark_comparison.md
           fi
           mapfile -t release_files < <(find artifacts -maxdepth 1 -type f | sort)
-          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
-            gh release edit "$TAG_NAME" --draft --title "Solix ${TAG_NAME}" --notes-file "$RUNNER_TEMP/notes.txt"
+          if gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG_NAME" -R "$GITHUB_REPOSITORY" --draft --title "Solix ${TAG_NAME}" --notes-file "$RUNNER_TEMP/notes.txt"
             if [ "${#release_files[@]}" -gt 0 ]; then
-              gh release upload "$TAG_NAME" "${release_files[@]}" --clobber
+              gh release upload "$TAG_NAME" "${release_files[@]}" -R "$GITHUB_REPOSITORY" --clobber
             fi
           else
-            gh release create "$TAG_NAME" --draft --target "$RELEASE_SHA" --title "Solix ${TAG_NAME}" --notes-file "$RUNNER_TEMP/notes.txt" "${release_files[@]}"
+            gh release create "$TAG_NAME" -R "$GITHUB_REPOSITORY" --draft --target "$RELEASE_SHA" --title "Solix ${TAG_NAME}" --notes-file "$RUNNER_TEMP/notes.txt" "${release_files[@]}"
           fi
 
   promote-and-publish: # zizmor: ignore[use-trusted-publishing]

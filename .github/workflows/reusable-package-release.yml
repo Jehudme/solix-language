@@ -37,16 +37,25 @@ jobs:
           mkdir -p "$HOME/.solix/bin"
           if [ "$SOLIX_VERSION" = "latest" ]; then
             ASSET_URL=$(curl -fsSL https://api.github.com/repos/Jehudme/solix-language/releases/latest \
-              | grep -Eo 'https://[^"]+solix[^"]*linux[^"]*\.tar\.gz' | head -n1 || true)
+              | grep -Eo 'https://[^"]+solix[^"]*linux[^"]*gnu\.tar\.gz' | head -n1 || true)
           else
-            ASSET_URL="https://github.com/Jehudme/solix-language/releases/download/${SOLIX_VERSION}/solix-linux-x86_64.tar.gz"
+            ASSET_URL=$(curl -fsSL "https://api.github.com/repos/Jehudme/solix-language/releases/tags/${SOLIX_VERSION}" \
+              | grep -Eo 'https://[^"]+solix[^"]*linux[^"]*gnu\.tar\.gz' | head -n1 || true)
           fi
           if [ -z "$ASSET_URL" ]; then
-            echo "Could not resolve Solix release tarball URL" >&2
+            echo "Could not resolve Solix release tarball URL for '${SOLIX_VERSION}'" >&2
             exit 1
           fi
           curl -fsSL "$ASSET_URL" -o /tmp/solix.tar.gz
-          tar -xzf /tmp/solix.tar.gz -C "$HOME/.solix/bin"
+          mkdir -p /tmp/solix-extract
+          tar -xzf /tmp/solix.tar.gz -C /tmp/solix-extract
+          SOLIX_BIN=$(find /tmp/solix-extract -type f -name solix | head -n1 || true)
+          if [ -z "$SOLIX_BIN" ]; then
+            echo "Extracted archive did not contain 'solix' binary" >&2
+            exit 1
+          fi
+          cp "$SOLIX_BIN" "$HOME/.solix/bin/solix"
+          chmod +x "$HOME/.solix/bin/solix"
           echo "$HOME/.solix/bin" >> "$GITHUB_PATH"
 
       - name: Build Solix package

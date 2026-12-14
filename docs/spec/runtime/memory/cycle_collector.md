@@ -19,7 +19,7 @@ Whenever a reference-bearing block (`BlockTag::Object`, `ArrayRef`, `Tuple`, or 
 
 ## Purple-Root Suspecting & Outgoing Reference Extraction
 
-Suspecting happens inline inside `Vm::release_reference` (and `CycleCollector::suspect_candidate` in standalone collector instances). Only blocks whose [`BlockTag`](object_layout.md) satisfies `can_contain_references(tag)` and whose `GcColor` is not already `GcColor::Purple` are buffered, preventing primitive arrays, strings, POD objects, and already-queued roots from polluting `purple_buffer`.
+Suspecting happens inline inside `Vm::release_reference` (and `CycleCollector::suspect_candidate` in standalone collector instances). Only blocks whose [`BlockTag`](object_layout.md) satisfies `can_contain_references(tag)`, whose `GcColor` is not already `GcColor::Purple`, and whose address is not already recorded in `purple_seen` are buffered, preventing primitive arrays, strings, POD objects, and repeated `IncRef`/`DecRef` cycles on hot shared objects from flooding `purple_buffer`. When a bounded run defers roots back into `purple_buffer`, `deferred_cycle_watermark` raises the auto-trigger threshold so subsequent decrements do not immediately spin on the same deferred roots.
 
 To traverse object graphs without a global type-map scanner, `get_outgoing_references(heap, context, address)` extracts child pointers per `BlockTag`:
 - **`BlockTag::Object`:** Reads `vtable_id` at `address` and iterates `class_item.reference_field_offsets`, collecting non-zero `Value::Ref` pointers.

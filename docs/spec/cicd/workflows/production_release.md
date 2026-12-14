@@ -88,7 +88,7 @@ flowchart LR
 | `benchmark-release` | `ubuntu-latest` | `prepare-release`, `plan` | Always | Downloads `staged-offline-docs`; uploads `artifacts-benchmarks`; `GITHUB_TOKEN` |
 | `build-local-artifacts` | `${{ matrix.runner }}` | `prepare-release`, `plan` | `artifacts_matrix.include != null` | Downloads docs; uploads `artifacts-build-local-*` |
 | `build-global-artifacts` | `ubuntu-latest` | `prepare-release`, `plan`, `build-local-artifacts` | Always | Downloads `cargo-dist-cache`, `artifacts-*`; uploads `artifacts-build-global` |
-| `stage-draft-release` | `ubuntu-latest` | `prepare-release`, `build-local-artifacts`, `build-global-artifacts`, `benchmark-release` | `dry_run != 'true'` and upstream `success` | Creates/updates Draft GitHub Release (`GITHUB_TOKEN`) |
+| `stage-draft-release` | `ubuntu-latest` | `prepare-release`, `build-local-artifacts`, `build-global-artifacts`, `benchmark-release` | `dry_run != 'true'` and upstream `success` | Creates/updates Draft GitHub Release via `gh release -R "$GITHUB_REPOSITORY"` (`GITHUB_TOKEN`) |
 | `promote-and-publish` | `ubuntu-latest` | `prepare-release`, `stage-draft-release` | `dry_run != 'true'` and `stage-draft-release == 'success'` | Pushes `master` + `vX.Y.Z`, publishes Draft Release, publishes crates (`RELEASE_TOKEN`, `CARGO_REGISTRY_TOKEN`) |
 | `sync-wiki` | `ubuntu-latest` | `prepare-release`, `promote-and-publish` | `dry_run != 'true'` and `promote-and-publish == 'success'` | Pushes `.wiki.git` via `RELEASE_TOKEN` |
 | `sync-dev` | `ubuntu-latest` | `prepare-release`, `promote-and-publish` | `dry_run != 'true'` and `promote-and-publish == 'success'` | Creates and `--admin` merges sync PR to `dev`, deletes `release/vX.Y.Z` |

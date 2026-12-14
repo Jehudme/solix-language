@@ -170,10 +170,14 @@ pub struct VirtualMachine {
     pub cycle_budget_us: Option<u64>,
     /// Preallocated candidate purple root buffer.
     pub purple_buffer: Vec<u32>,
+    /// Deduplication set preventing hot `IncRef`/`DecRef` objects from flooding `purple_buffer`.
+    pub(crate) purple_seen: std::collections::HashSet<u32>,
     /// Reusable scratch buffers for Bacon & Rajan cycle collection.
     cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch,
     /// Exponential backoff deadline after an STW pause timeout.
     stw_backoff_until: Option<std::time::Instant>,
+    /// High-water mark preventing immediate re-triggering when deferred roots exceed `cycle_threshold`.
+    deferred_cycle_watermark: usize,
     /// Current exponential backoff duration in milliseconds after STW timeout.
     stw_backoff_ms: u64,
     /// Total cycle collections executed.
@@ -413,8 +417,10 @@ impl VirtualMachine {
             cycle_threshold,
             cycle_budget_us,
             purple_buffer: Vec::new(),
+            purple_seen: std::collections::HashSet::new(),
             cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch::default(),
             stw_backoff_until: None,
+            deferred_cycle_watermark: 0,
             stw_backoff_ms: 0,
             arc_cycle_collector_runs: 0,
             arc_cycle_collector_candidates: 0,
@@ -491,8 +497,10 @@ impl VirtualMachine {
             cycle_threshold: self.cycle_threshold,
             cycle_budget_us: self.cycle_budget_us,
             purple_buffer: Vec::new(),
+            purple_seen: std::collections::HashSet::new(),
             cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch::default(),
             stw_backoff_until: None,
+            deferred_cycle_watermark: 0,
             stw_backoff_ms: 0,
             arc_cycle_collector_runs: 0,
             arc_cycle_collector_candidates: 0,
@@ -1264,7 +1272,7 @@ impl VirtualMachine {
                     continue;
                 }
                 if new_rc > 0 {
-                    if became_purple {
+                    if became_purple && self.purple_seen.insert(current_addr) {
                         self.purple_buffer.push(current_addr);
                         self.arc_cycle_collector_candidates += 1;
                         if self.purple_buffer.len() >= self.cycle_threshold
@@ -1292,8 +1300,10 @@ impl VirtualMachine {
                         && updated_header.color != crate::memory::layout::GcColor::Purple
                     {
                         updated_header.color = crate::memory::layout::GcColor::Purple;
-                        self.purple_buffer.push(current_addr);
-                        self.arc_cycle_collector_candidates += 1;
+                        if self.purple_seen.insert(current_addr) {
+                            self.purple_buffer.push(current_addr);
+                            self.arc_cycle_collector_candidates += 1;
+                        }
                     }
                     self.heap.write_header(current_addr, updated_header)?;
                     if self.cycle_collector_enabled
@@ -1462,13 +1472,20 @@ impl VirtualMachine {
         if let Some(err) = deferred_error {
             return Err(err);
         }
-        if should_collect_cycles
-            && self.cycle_collector_enabled
-            && self.purple_buffer.len() >= self.cycle_threshold
-        {
-            self.collect_cycles()?;
+        if should_collect_cycles {
+            self.maybe_collect_cycles()?;
         }
 
+        Ok(())
+    }
+
+    /// Triggers Bacon & Rajan cycle collection when enabled and `purple_buffer` reaches the effective watermark.
+    #[inline]
+    pub(crate) fn maybe_collect_cycles(&mut self) -> Result<(), RuntimeError> {
+        let effective_cycle_threshold = self.cycle_threshold.max(self.deferred_cycle_watermark);
+        if self.cycle_collector_enabled && self.purple_buffer.len() >= effective_cycle_threshold {
+            self.collect_cycles()?;
+        }
         Ok(())
     }
 
@@ -1524,6 +1541,7 @@ impl VirtualMachine {
         self.arc_cycle_collector_runs += 1;
 
         let candidate_roots = std::mem::take(&mut self.purple_buffer);
+        self.purple_seen.clear();
         let batch_result = crate::memory::cycle_collector::collect_cycles_deferred_with_scratch(
             &mut self.heap,
             &self.context,
@@ -1544,6 +1562,16 @@ impl VirtualMachine {
         };
 
         self.purple_buffer.extend(batch.deferred_roots);
+        for &deferred_addr in &self.purple_buffer {
+            self.purple_seen.insert(deferred_addr);
+        }
+        self.deferred_cycle_watermark = if self.purple_buffer.len() >= self.cycle_threshold {
+            self.purple_buffer
+                .len()
+                .saturating_add((self.cycle_threshold / 2).max(256))
+        } else {
+            0
+        };
         if batch.reclaimed_addresses.is_empty() {
             if stw_start_gate.is_some() {
                 self.thread_manager.end_stw_pause();
