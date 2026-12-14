@@ -266,7 +266,22 @@ impl<'ctx> Emitter<'ctx> {
         for stmt in &block.statements {
             self.emit_statement(stmt, loop_stack)?;
         }
-        self.emit_block_exit_arc_cleanup();
+        let ends_with_terminator = self.function.instructions.last().is_some_and(|inst| {
+            matches!(
+                OpCode::from_raw_u8(inst.raw_opcode()),
+                Some(
+                    OpCode::Return
+                        | OpCode::ReturnValue
+                        | OpCode::Throw
+                        | OpCode::Jump
+                        | OpCode::TailCallDirect
+                        | OpCode::Exit
+                )
+            )
+        });
+        if !ends_with_terminator {
+            self.emit_block_exit_arc_cleanup();
+        }
         self.allocator.exit_scope();
         Ok(())
     }
@@ -471,7 +486,22 @@ impl<'ctx> Emitter<'ctx> {
             self.patch_jump_offset(break_pc, offset);
         }
 
-        self.emit_block_exit_arc_cleanup();
+        let ends_with_terminator = self.function.instructions.last().is_some_and(|inst| {
+            matches!(
+                OpCode::from_raw_u8(inst.raw_opcode()),
+                Some(
+                    OpCode::Return
+                        | OpCode::ReturnValue
+                        | OpCode::Throw
+                        | OpCode::Jump
+                        | OpCode::TailCallDirect
+                        | OpCode::Exit
+                )
+            )
+        });
+        if !ends_with_terminator {
+            self.emit_block_exit_arc_cleanup();
+        }
         self.allocator.exit_scope();
         Ok(())
     }

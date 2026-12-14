@@ -304,7 +304,7 @@ fn test_non_inlining_virtual_and_override_methods() {
         }
 
         int32 main() {
-            PlayerEntity entity = new PlayerEntity();
+            BaseEntity entity = new PlayerEntity();
             return entity.calculate_score();
         }
     "#;

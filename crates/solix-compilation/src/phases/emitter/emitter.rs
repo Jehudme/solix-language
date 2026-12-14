@@ -1924,9 +1924,8 @@ impl<'ctx> Emitter<'ctx> {
                             None
                         };
 
-                        let direct_func_id = instance_generic_func_id.or_else(|| {
+                        let resolved_direct_target = instance_generic_func_id.or_else(|| {
                             if !is_interface
-                                && self.is_guaranteed_non_null(object)
                                 && let Some(vtable_id) =
                                     self.resolve_receiver_vtable_id(object.span())
                             {
@@ -1937,8 +1936,24 @@ impl<'ctx> Emitter<'ctx> {
                                 None
                             }
                         });
+                        let receiver_non_null = instance_generic_func_id.is_some()
+                            || self.is_guaranteed_non_null(object);
+                        let direct_func_id = if receiver_non_null {
+                            resolved_direct_target
+                        } else {
+                            None
+                        };
+                        let virtual_direct_func_id = if !receiver_non_null {
+                            resolved_direct_target
+                        } else {
+                            None
+                        };
 
-                        let extern_instance_sym = if direct_func_id.is_none() && !is_interface {
+                        let extern_instance_sym =
+                            if direct_func_id.is_none()
+                                && virtual_direct_func_id.is_none()
+                                && !is_interface
+                            {
                             if let Type::Class {
                                 symbol_name,
                                 type_arguments,
@@ -1993,6 +2008,17 @@ impl<'ctx> Emitter<'ctx> {
                             self.emit_instruction(
                                 Instruction::format_call(
                                     OpCode::CallDirect,
+                                    dst,
+                                    func_id as u16,
+                                    arg_base,
+                                    total_args as u8,
+                                ),
+                                Some(*span),
+                            );
+                        } else if let Some(func_id) = virtual_direct_func_id {
+                            self.emit_instruction(
+                                Instruction::format_call(
+                                    OpCode::CallVirtualDirect,
                                     dst,
                                     func_id as u16,
                                     arg_base,

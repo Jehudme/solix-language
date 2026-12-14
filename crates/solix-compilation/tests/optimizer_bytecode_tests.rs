@@ -424,11 +424,11 @@ fn test_negative_nullable_receiver_retains_call_virtual_and_traps() {
         .find(|func| func.symbol.contains("main"))
         .expect("main function must exist");
     assert!(
-        main_func
-            .instructions
-            .iter()
-            .any(|inst| inst.raw_opcode() == OpCode::CallVirtual as u8),
-        "Nullable receiver must retain CallVirtual null-check semantics"
+        main_func.instructions.iter().any(|inst| matches!(
+            inst.opcode(0),
+            Ok(OpCode::CallVirtual | OpCode::CallVirtualDirect)
+        )),
+        "Nullable receiver must retain CallVirtual/CallVirtualDirect null-check semantics"
     );
 
     let runtime_context =

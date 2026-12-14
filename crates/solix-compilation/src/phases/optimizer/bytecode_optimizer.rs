@@ -164,6 +164,7 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             &mut CompiledFunction,
         )|
          -> Result<(), EmissionError> {
+            specialize_primitive_field_accesses(compiled_function);
             rotate_bottom_tested_loops(compiled_function)?;
             optimize_peephole_passes(compiled_function, true, pool_ref)?;
             hoist_loop_invariant_constants(compiled_function)?;
@@ -196,7 +197,6 @@ impl CompilationPhase for BytecodeOptimizerPhase {
         let run_tail_passes = |compiled_function: &mut CompiledFunction| {
             mark_array_fill_loops(compiled_function);
             lower_tail_calls(compiled_function, &func_has_refs);
-            specialize_primitive_field_accesses(compiled_function);
         };
         if use_parallel {
             functions.par_iter_mut().for_each(run_tail_passes);
@@ -2457,9 +2457,19 @@ fn optimize_peephole_passes(
         pending_orphaned_pcs.clear();
         let mut cursor = 0;
 
+        let mut in_unreachable = false;
         while cursor < stream.len() {
+            if stream_critical.get(cursor).copied().unwrap_or(false) {
+                in_unreachable = false;
+            }
             let current_entry = &stream[cursor];
             let current_raw = current_entry.instruction.raw_opcode();
+            if in_unreachable {
+                pending_orphaned_pcs.extend_from_slice(&current_entry.covered_original_pcs);
+                changed = true;
+                cursor += 1;
+                continue;
+            }
 
             if current_raw == OpCode::Nop as u8 {
                 pending_orphaned_pcs.extend_from_slice(&current_entry.covered_original_pcs);
@@ -3524,6 +3534,19 @@ fn optimize_peephole_passes(
                 cloned_entry.covered_original_pcs = combined;
             }
             next_stream.push(cloned_entry);
+            if matches!(
+                OpCode::from_raw_u8(current_raw),
+                Some(
+                    OpCode::Return
+                        | OpCode::ReturnValue
+                        | OpCode::Throw
+                        | OpCode::Jump
+                        | OpCode::TailCallDirect
+                        | OpCode::Exit
+                )
+            ) {
+                in_unreachable = true;
+            }
             cursor += 1;
         }
         if !pending_orphaned_pcs.is_empty()
@@ -3804,7 +3827,27 @@ fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(),
                 || raw == OpCode::LoadI64 as u8
                 || raw == OpCode::LoadF64 as u8
                 || raw == OpCode::LoadBool as u8
-                || raw == OpCode::LoadConst as u8;
+                || raw == OpCode::LoadConst as u8
+                || (!saw_branch_in_body
+                    && allow_arith_here
+                    && (raw == OpCode::ArrayLength as u8
+                        || raw == OpCode::GetStatic as u8
+                        || raw == OpCode::GetStaticDirect as u8
+                        || raw == OpCode::GetStaticGlobal as u8)
+                    && (raw != OpCode::ArrayLength as u8
+                        || arith_inputs_loop_invariant(
+                            inst,
+                            &function.instructions,
+                            header_pc,
+                            loop_end_pc,
+                        ))
+                    && (raw == OpCode::ArrayLength as u8
+                        || !function.instructions[header_pc..=loop_end_pc].iter().any(|i| {
+                            let r = i.raw_opcode();
+                            r == OpCode::SetStatic as u8
+                                || r == OpCode::SetStaticDirect as u8
+                                || r == OpCode::SetStaticGlobal as u8
+                        })));
 
             let is_hoistable_arith = allow_arith_here
                 && !saw_branch_in_body
@@ -5031,7 +5074,7 @@ fn can_rewrite_read_register(instruction: &Instruction, target_reg: u16) -> bool
         || raw == OpCode::CallExtern as u8
         || raw == OpCode::PackClosure as u8
     {
-        return false;
+        return instruction.arg_count() == 1 && instruction.arg_base() == target_reg;
     }
     if raw == OpCode::CallCallable as u8 {
         let base = instruction.arg_base();
@@ -5056,6 +5099,50 @@ fn rewrite_instruction_read_register(
 ) -> Option<Instruction> {
     let raw = instruction.raw_opcode();
     let opcode = OpCode::from_raw_u8(raw)?;
+
+    if raw == OpCode::CallDirect as u8
+        || raw == OpCode::TailCallDirect as u8
+        || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
+        || raw == OpCode::CallInterface as u8
+        || raw == OpCode::CallNativeDirect as u8
+        || raw == OpCode::CallSymbol as u8
+        || raw == OpCode::CallExtern as u8
+        || raw == OpCode::PackClosure as u8
+    {
+        if instruction.arg_count() == 1 && instruction.arg_base() == from_reg {
+            return Some(Instruction::format_call(
+                opcode,
+                instruction.call_dst(),
+                instruction.call_target(),
+                to_reg,
+                1,
+            ));
+        }
+        return None;
+    }
+
+    if raw == OpCode::CallDirect as u8
+        || raw == OpCode::TailCallDirect as u8
+        || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
+        || raw == OpCode::CallInterface as u8
+        || raw == OpCode::CallNativeDirect as u8
+        || raw == OpCode::CallSymbol as u8
+        || raw == OpCode::CallExtern as u8
+        || raw == OpCode::PackClosure as u8
+    {
+        if instruction.arg_count() == 1 && instruction.arg_base() == from_reg {
+            return Some(Instruction::format_call(
+                opcode,
+                instruction.call_dst(),
+                instruction.call_target(),
+                to_reg,
+                1,
+            ));
+        }
+        return None;
+    }
 
     if raw == OpCode::JumpIfI32Imm as u8 {
         let new_dst = if instruction.dst() == from_reg {

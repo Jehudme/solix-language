@@ -154,10 +154,17 @@ fn test_loop_break_arc_cleanup() {
         .emit_statement(&Statement::While(while_stmt), &mut loop_stack)
         .expect("emit while with break");
 
-    // Before the break jump instruction, DEC_REF r0 (item) must be emitted
+    let item_reg = func
+        .local_variables
+        .iter()
+        .find(|v| v.name == "item")
+        .expect("item local variable")
+        .register;
+
+    // Before the break jump instruction, DEC_REF item_reg (item) must be emitted
     let mut found_break_decref = false;
     for (idx, inst) in func.instructions.iter().enumerate() {
-        if inst.opcode(idx).ok() == Some(OpCode::DecRef) && inst.dst() == 0 {
+        if inst.opcode(idx).ok() == Some(OpCode::DecRef) && inst.dst() == item_reg {
             found_break_decref = true;
             // The subsequent instruction must be JUMP (break)
             assert_eq!(

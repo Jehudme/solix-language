@@ -4276,12 +4276,16 @@ fn build_direct_method_targets(
             let Some(method_entry) = symbol_table.get_symbol(method_sym_id) else {
                 continue;
             };
-            if method_entry.modifiers.iter().any(|modifier| {
-                matches!(
-                    modifier,
-                    Modifier::Virtual | Modifier::Override | Modifier::Abstract
-                )
-            }) {
+            let is_abstract = method_entry
+                .modifiers
+                .iter()
+                .any(|m| matches!(m, Modifier::Abstract));
+            let is_virtual_with_subclasses = !descendants.is_empty()
+                && method_entry
+                    .modifiers
+                    .iter()
+                    .any(|m| matches!(m, Modifier::Virtual | Modifier::Override));
+            if is_abstract || is_virtual_with_subclasses {
                 continue;
             }
 
