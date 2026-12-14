@@ -2093,7 +2093,7 @@ impl VirtualMachine {
 
             let loop_res = match self.push_frame(entry_id, 0, &entry_args) {
                 Ok(()) => self.run_loop(0),
-                Err(e) => Err(e),
+                Err(err) => Err(err),
             };
 
             for arg in entry_args {
@@ -2177,7 +2177,7 @@ impl VirtualMachine {
                     Some(
                         context
                             .get_class_by_vtable_id(vtable_id)
-                            .map(|c| c.symbol.clone())
+                            .map(|cls| cls.symbol.clone())
                             .unwrap_or_else(|| format!("Object(vtable #{vtable_id})")),
                     )
                 }
@@ -2186,7 +2186,7 @@ impl VirtualMachine {
                     Some(
                         context
                             .get_function(func_id)
-                            .map(|f| format!("Closure({})", f.symbol))
+                            .map(|func_item| format!("Closure({})", func_item.symbol))
                             .unwrap_or_else(|| format!("Closure(func #{func_id})")),
                     )
                 }
@@ -2197,10 +2197,9 @@ impl VirtualMachine {
                         let escaped: String = lossy
                             .chars()
                             .map(|ch| match ch {
-                                '\n' => ' ',
-                                '\r' => ' ',
+                                '\n' | '\r' => ' ',
                                 '"' => '\'',
-                                c => c,
+                                other_ch => other_ch,
                             })
                             .collect();
                         let suffix = if payload_size as usize > preview_len {
@@ -2216,7 +2215,7 @@ impl VirtualMachine {
                 BlockTag::ArrayRef | BlockTag::ArrayPrimitive => {
                     let len = heap.read_u32(payload_addr).ok();
                     Some(match len {
-                        Some(l) => format!("{tag:?}[len={l}]"),
+                        Some(arr_len) => format!("{tag:?}[len={arr_len}]"),
                         None => format!("{tag:?}"),
                     })
                 }
@@ -2337,7 +2336,7 @@ impl VirtualMachine {
                         let _ = writeln!(out, "  - #{fid} {name} ({insts} insts): {reason_str}");
                     }
                 }
-                entries.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| b.4.cmp(&a.4)));
+                entries.sort_by(|lhs, rhs| rhs.3.cmp(&lhs.3).then_with(|| rhs.4.cmp(&lhs.4)));
                 let _ = writeln!(out, "\nTop Functions (by call count / size):");
                 for (fid, name, state, calls, insts, _) in entries.iter().take(top_n) {
                     let _ = writeln!(

@@ -2199,9 +2199,7 @@ fn read_heap_u64_or_zero(heap_buf: &[u8], addr: u32) -> u64 {
 fn write_heap_u32_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u32) {
     let idx = addr as usize;
     if idx + 4 <= heap_buf.len() {
-        heap_buf
-            .write_at(idx, &word_val.to_le_bytes())
-            .expect("fast u32 write was bounds checked");
+        let _ = heap_buf.write_at(idx, &word_val.to_le_bytes());
     }
 }
 
@@ -2209,9 +2207,7 @@ fn write_heap_u32_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u32
 fn write_heap_u64_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u64) {
     let idx = addr as usize;
     if idx + 8 <= heap_buf.len() {
-        heap_buf
-            .write_at(idx, &word_val.to_le_bytes())
-            .expect("fast u64 write was bounds checked");
+        let _ = heap_buf.write_at(idx, &word_val.to_le_bytes());
     }
 }
 

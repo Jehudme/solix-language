@@ -53,11 +53,15 @@ fn tiered_disqualification_reason(
         ));
     }
     let boxed_bit = 1u8 << RegType::Boxed.to_code();
-    let active_regs = sig_info.used_masks.iter().filter(|&&m| m != 0).count();
+    let active_regs = sig_info
+        .used_masks
+        .iter()
+        .filter(|&&mask| mask != 0)
+        .count();
     let boxed_regs = sig_info
         .used_masks
         .iter()
-        .filter(|&&m| (m & boxed_bit) != 0)
+        .filter(|&&mask| (mask & boxed_bit) != 0)
         .count();
     if active_regs > 0 && boxed_regs * 2 > active_regs {
         return Some(format!(
@@ -284,7 +288,7 @@ fn finalize_pending_definitions(engine: &mut crate::vm::jit::JitEngine) {
         return;
     }
     for pending_idx in pending {
-        let slot_clif_id = engine.slots.get(pending_idx).and_then(|s| s.clif_id);
+        let slot_clif_id = engine.slots.get(pending_idx).and_then(|slot| slot.clif_id);
         let ptr = slot_clif_id.map_or(std::ptr::null(), |id| {
             engine.module.get_finalized_function(id)
         });
@@ -2280,7 +2284,8 @@ fn infer_signature_and_types_inner(
                         let dst_ty = infer_next_consumer_type(&compiled_fn.instructions, pc, dst)
                             .or(inst_types[pc].dst_ty)
                             .or_else(|| {
-                                static_slot_key.and_then(|k| local_static_types.get(&k).copied())
+                                static_slot_key
+                                    .and_then(|key| local_static_types.get(&key).copied())
                             });
                         if let Some(ty) = dst_ty {
                             inst_types[pc].dst_ty = Some(ty);
@@ -2474,13 +2479,15 @@ fn infer_signature_and_types_inner(
                         if opcode == OpCode::TailCallDirect {
                             let target_ret_ty = engine_slots
                                 .get(inst.call_target() as usize)
-                                .and_then(|s| s.sig.as_ref())
+                                .and_then(|slot| slot.sig.as_ref())
                                 .and_then(|sig| sig.return_type)
                                 .or_else(|| {
                                     context
                                         .all_functions
                                         .get(inst.call_target() as usize)
-                                        .and_then(|f| reg_type_from_declared_type(&f.return_type))
+                                        .and_then(|func| {
+                                            reg_type_from_declared_type(&func.return_type)
+                                        })
                                 });
                             let declared_ret_ty =
                                 reg_type_from_declared_type(&compiled_fn.return_type);
@@ -2528,7 +2535,7 @@ fn infer_signature_and_types_inner(
                             let (sync_ret_ty, sync_ret_is_bool) = if opcode == OpCode::CallSymbol {
                                 const_pool
                                     .and_then(|pool| pool.get(inst.call_target() as usize))
-                                    .and_then(|c| match c {
+                                    .and_then(|const_val| match const_val {
                                         solix_common::bytecode::ConstantPoolValue::String(sym) => {
                                             Some((
                                                 infer_sync_call_symbol_return_type(sym),
@@ -2556,12 +2563,11 @@ fn infer_signature_and_types_inner(
                             let target_returns_bool = direct_target_id.is_some_and(|tid| {
                                 engine_slots
                                     .get(tid)
-                                    .and_then(|s| s.sig.as_ref())
+                                    .and_then(|slot| slot.sig.as_ref())
                                     .is_some_and(|sig| sig.returns_bool)
-                                    || context
-                                        .all_functions
-                                        .get(tid)
-                                        .is_some_and(|f| declared_type_is_bool(&f.return_type))
+                                    || context.all_functions.get(tid).is_some_and(|func| {
+                                        declared_type_is_bool(&func.return_type)
+                                    })
                             });
                             if let Some(is_bool) = is_bool_reg.get_mut(call_dst) {
                                 *is_bool = sync_ret_is_bool || target_returns_bool;
@@ -2591,11 +2597,11 @@ fn infer_signature_and_types_inner(
                                     direct_target_id.and_then(|tid| {
                                         engine_slots
                                             .get(tid)
-                                            .and_then(|s| s.sig.as_ref())
+                                            .and_then(|slot| slot.sig.as_ref())
                                             .and_then(|sig| sig.return_type)
                                             .or_else(|| {
-                                                context.all_functions.get(tid).and_then(|f| {
-                                                    reg_type_from_declared_type(&f.return_type)
+                                                context.all_functions.get(tid).and_then(|func| {
+                                                    reg_type_from_declared_type(&func.return_type)
                                                 })
                                             })
                                     })
@@ -3059,15 +3065,15 @@ fn infer_signature_and_types_inner(
                         OpCode::CallDirect | OpCode::CallNativeDirect => context
                             .all_functions
                             .get(inst.call_target() as usize)
-                            .is_some_and(|f| {
+                            .is_some_and(|func| {
                                 matches!(
-                                    f.return_type,
+                                    func.return_type,
                                     solix_common::Type::Primitive(
                                         solix_common::PrimitiveKind::Void
                                     )
-                                ) && !f.symbol.contains('<')
-                                    && !f.instructions.iter().any(|i| {
-                                        OpCode::from_raw_u8(i.raw_opcode())
+                                ) && !func.symbol.contains('<')
+                                    && !func.instructions.iter().any(|inst_item| {
+                                        OpCode::from_raw_u8(inst_item.raw_opcode())
                                             == Some(OpCode::ReturnValue)
                                     })
                             }),
@@ -3075,15 +3081,15 @@ fn infer_signature_and_types_inner(
                             resolve_const_symbol(const_pool, inst.call_target() as usize)
                                 .and_then(|sym| context.resolve_function_symbol(sym))
                                 .and_then(|gid| context.all_functions.get(gid as usize))
-                                .is_some_and(|f| {
+                                .is_some_and(|func| {
                                     matches!(
-                                        f.return_type,
+                                        func.return_type,
                                         solix_common::Type::Primitive(
                                             solix_common::PrimitiveKind::Void
                                         )
-                                    ) && !f.symbol.contains('<')
-                                        && !f.instructions.iter().any(|i| {
-                                            OpCode::from_raw_u8(i.raw_opcode())
+                                    ) && !func.symbol.contains('<')
+                                        && !func.instructions.iter().any(|inst_item| {
+                                            OpCode::from_raw_u8(inst_item.raw_opcode())
                                                 == Some(OpCode::ReturnValue)
                                         })
                                 })
@@ -3657,10 +3663,10 @@ fn translate_function(
     let active_pc_var = if compiled_fn.exception_handlers.is_empty() {
         None
     } else {
-        let v = builder.declare_var(types::I32);
+        let pc_var = builder.declare_var(types::I32);
         let zero_pc = builder.ins().iconst(types::I32, 0);
-        builder.def_var(v, zero_pc);
-        Some(v)
+        builder.def_var(pc_var, zero_pc);
+        Some(pc_var)
     };
     let body_entry_block = blocks_by_pc[&0];
     let entry_flags_word =
@@ -4724,7 +4730,7 @@ fn translate_function(
                     let (vt, sz) = context.resolve_vtable_info(sym).ok_or(())?;
                     let pod = context
                         .get_class_by_vtable_id(vt)
-                        .is_some_and(|c| c.is_pod());
+                        .is_some_and(|cls| cls.is_pod());
                     (vt, sz.max(8), pod)
                 } else {
                     (u32::from(inst.src1()), inst.src2() as usize, inst.is_pod())
@@ -5325,14 +5331,14 @@ fn translate_function(
                     let lhs = if vars.is_boxed(inst.src1()) {
                         vars.use_val(&mut builder, inst.src1(), RegType::Boxed)
                     } else {
-                        let r = vars.use_val(&mut builder, inst.src1(), RegType::Ref);
-                        emit_box_value(&mut builder, r, RegType::Ref, false, vars.rt_box_i64)
+                        let ref_val = vars.use_val(&mut builder, inst.src1(), RegType::Ref);
+                        emit_box_value(&mut builder, ref_val, RegType::Ref, false, vars.rt_box_i64)
                     };
                     let rhs = if vars.is_boxed(inst.src2()) {
                         vars.use_val(&mut builder, inst.src2(), RegType::Boxed)
                     } else {
-                        let r = vars.use_val(&mut builder, inst.src2(), RegType::Ref);
-                        emit_box_value(&mut builder, r, RegType::Ref, false, vars.rt_box_i64)
+                        let ref_val = vars.use_val(&mut builder, inst.src2(), RegType::Ref);
+                        emit_box_value(&mut builder, ref_val, RegType::Ref, false, vars.rt_box_i64)
                     };
                     builder.ins().icmp(cc, lhs, rhs)
                 } else {
@@ -6302,7 +6308,7 @@ fn translate_function(
                         let slow_callee = if context
                             .function_meta
                             .get(target_id as usize)
-                            .is_some_and(|m| m.native_fn.is_some())
+                            .is_some_and(|meta| meta.native_fn.is_some())
                         {
                             rt_call_native_fast_ref
                         } else {
@@ -7315,7 +7321,7 @@ fn is_reg_used_after_impl(
     let mut saw_branch = false;
     for (offset, inst) in instructions.iter().skip(call_pc + 1).enumerate() {
         let cur_pc = call_pc + 1 + offset;
-        if reachable_inst.is_some_and(|r| !r.get(cur_pc).copied().unwrap_or(true)) {
+        if reachable_inst.is_some_and(|reach_map| !reach_map.get(cur_pc).copied().unwrap_or(true)) {
             continue;
         }
         let Some(opcode) = OpCode::from_raw_u8(inst.raw_opcode()) else {

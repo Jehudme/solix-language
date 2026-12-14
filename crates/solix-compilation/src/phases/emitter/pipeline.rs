@@ -4275,12 +4275,12 @@ fn build_direct_method_targets(
             let is_abstract = method_entry
                 .modifiers
                 .iter()
-                .any(|m| matches!(m, Modifier::Abstract));
+                .any(|modifier| matches!(modifier, Modifier::Abstract));
             let is_virtual_with_subclasses = !descendants.is_empty()
                 && method_entry
                     .modifiers
                     .iter()
-                    .any(|m| matches!(m, Modifier::Virtual | Modifier::Override));
+                    .any(|modifier| matches!(modifier, Modifier::Virtual | Modifier::Override));
             if is_abstract || is_virtual_with_subclasses {
                 continue;
             }

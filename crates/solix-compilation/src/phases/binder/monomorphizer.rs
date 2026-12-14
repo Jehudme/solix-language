@@ -824,7 +824,7 @@ impl GenericBlueprintRegistry {
                     }
                     let iface_full_name = symbol_table
                         .get_symbol(iface_sym_id)
-                        .map(|s| s.name.clone())
+                        .map(|sym| sym.name.clone())
                         .unwrap_or_else(|| symbol_name.clone());
                     let iface_simple = iface_full_name
                         .rsplit(['.', ':'])
@@ -837,19 +837,21 @@ impl GenericBlueprintRegistry {
                             .values()
                             .copied()
                             .max()
-                            .map_or(0, |m| m + 1);
+                            .map_or(0, |max_slot| max_slot + 1);
                         let mut ordered = Vec::with_capacity(slot_count);
                         for slot_idx in 0..slot_count {
                             let mut keys_for_slot: Vec<&String> = iface_layout
                                 .method_slots
                                 .iter()
-                                .filter_map(|(k, &v)| (v == slot_idx).then_some(k))
+                                .filter_map(|(key, &slot_val)| {
+                                    (slot_val == slot_idx).then_some(key)
+                                })
                                 .collect();
                             // Prefer signature keys `(params)` over `/arity` over bare name.
-                            keys_for_slot.sort_by_key(|k| {
-                                if k.contains('(') {
+                            keys_for_slot.sort_by_key(|key| {
+                                if key.contains('(') {
                                     0
-                                } else if k.contains('/') {
+                                } else if key.contains('/') {
                                     1
                                 } else {
                                     2
@@ -857,7 +859,7 @@ impl GenericBlueprintRegistry {
                             });
                             let resolved_cls_sym = keys_for_slot
                                 .iter()
-                                .find_map(|k| class_layout.method_slots.get(*k).copied())
+                                .find_map(|key| class_layout.method_slots.get(*key).copied())
                                 .and_then(|cls_slot| {
                                     class_layout.vtable_methods.get(cls_slot).copied()
                                 })
@@ -876,7 +878,7 @@ impl GenericBlueprintRegistry {
                         .insert(iface_simple, iface_methods);
                     cur_iface_opt = symbol_table
                         .get_symbol(iface_sym_id)
-                        .and_then(|s| s.parent_symbol);
+                        .and_then(|sym| sym.parent_symbol);
                 }
             }
         }

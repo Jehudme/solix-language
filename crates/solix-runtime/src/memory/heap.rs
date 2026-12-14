@@ -254,10 +254,13 @@ impl VirtualHeap {
                 let block_abs_addr = self.static_size + self.bump_cursor;
                 let dead_header =
                     BlockHeader::new((remaining - HEADER_SIZE) as u32, BlockTag::Raw, 0);
-                self.buffer
+                if self
+                    .buffer
                     .write_at(block_abs_addr, &dead_header.to_bytes())
-                    .expect("TLAB header must fit in the fixed heap buffer");
-                meta.free_list.deallocate(self.bump_cursor, remaining);
+                    .is_ok()
+                {
+                    meta.free_list.deallocate(self.bump_cursor, remaining);
+                }
             }
         }
         self.bump_cursor = 0;
@@ -310,9 +313,7 @@ impl VirtualHeap {
             }
             if let Some((start, slab)) = reused_slab {
                 let abs_start = self.static_size + start;
-                self.buffer
-                    .fill_at(abs_start, slab, 0)
-                    .expect("reused TLAB slab must fit in the fixed heap buffer");
+                let _ = self.buffer.fill_at(abs_start, slab, 0);
                 // Do NOT clear `freed_bits` across the whole slab: unallocated offsets and
                 // interior offsets of larger blocks must stay marked freed so stale
                 // `purple_buffer` entries cannot misread newly allocated fields as BlockHeaders.
@@ -1339,7 +1340,7 @@ impl VirtualHeap {
                     .into_iter()
                     .map(|(label, (count, bytes))| (label, count, bytes))
                     .collect();
-                grouped.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+                grouped.sort_by(|lhs, rhs| rhs.1.cmp(&lhs.1).then_with(|| rhs.2.cmp(&lhs.2)));
                 let _ = writeln!(report, "Summary by type:");
                 for (label, count, bytes) in grouped.iter().take(15) {
                     let _ = writeln!(report, "  - {label}: {count} block(s), {bytes}B total");

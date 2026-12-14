@@ -395,7 +395,7 @@ impl RegisterAllocator {
         if self.deferred_try_frees.is_empty()
             && base as usize + arg_count == self.next_register as usize
             && (base..self.next_register)
-                .all(|r| r >= self.param_count && !self.is_active_local_or_param(r))
+                .all(|reg| reg >= self.param_count && !self.is_active_local_or_param(reg))
         {
             self.next_register = base;
             return;

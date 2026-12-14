@@ -946,7 +946,7 @@ fn jit_strict_trap(vm: &VirtualMachine, func_id: u32, reason: &str) -> VmTrap {
         .context
         .all_functions
         .get(func_id as usize)
-        .map_or("<unknown>", |f| f.symbol.as_str());
+        .map_or("<unknown>", |func_item| func_item.symbol.as_str());
     VmTrap::from_error(crate::exceptions::RuntimeError::NativeFunctionError {
         name: "JIT".to_string(),
         reason: format!("JIT strict mode failure for '{symbol}' (#{func_id}): {reason}"),
@@ -1088,16 +1088,16 @@ pub(crate) fn try_invoke_jit(
                     if meta.native_fn.is_some() {
                         vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
                         vm.jit_call_cache[idx].metadata_initialized = true;
-                        if let Some(s) = vm.jit_shared.states.get(idx) {
-                            s.store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                        if let Some(state_atom) = vm.jit_shared.states.get(idx) {
+                            state_atom.store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
                         }
                         return None;
                     }
                     if compiled_fn.instructions.is_empty() {
                         vm.jit_call_cache[idx].state = JitCompileState::Unsupported;
                         vm.jit_call_cache[idx].metadata_initialized = true;
-                        if let Some(s) = vm.jit_shared.states.get(idx) {
-                            s.store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
+                        if let Some(state_atom) = vm.jit_shared.states.get(idx) {
+                            state_atom.store(JitSharedTable::STATE_UNSUPPORTED, Ordering::Release);
                         }
                         if vm.jit_strict {
                             return Some(Err(jit_strict_trap(vm, func_id, "empty function body")));
@@ -1110,11 +1110,9 @@ pub(crate) fn try_invoke_jit(
                     vm.jit_call_cache[idx].metadata_initialized = true;
                 }
 
-                let call_count = vm
-                    .jit_shared
-                    .call_counts
-                    .get(idx)
-                    .map_or(1, |c| c.fetch_add(1, Ordering::Relaxed).saturating_add(1));
+                let call_count = vm.jit_shared.call_counts.get(idx).map_or(1, |counter| {
+                    counter.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+                });
 
                 let trigger = match func_jit_mode {
                     JitMode::Off => false,
@@ -1729,7 +1727,7 @@ unsafe extern "C" fn rt_call_native_fast(
         .context
         .function_meta
         .get(func_id as usize)
-        .and_then(|m| m.native_fn)
+        .and_then(|meta| meta.native_fn)
     {
         return unsafe {
             invoke_native_callback_from_jit(
@@ -2010,15 +2008,13 @@ fn resolve_jit_target_ptr(
         .context
         .function_meta
         .get(idx)
-        .is_some_and(|m| m.native_fn.is_some())
+        .is_some_and(|meta| meta.native_fn.is_some())
     {
         return std::ptr::null();
     }
-    let call_count = vm
-        .jit_shared
-        .call_counts
-        .get(idx)
-        .map_or(1, |c| c.fetch_add(1, Ordering::Relaxed).saturating_add(1));
+    let call_count = vm.jit_shared.call_counts.get(idx).map_or(1, |counter| {
+        counter.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+    });
     let has_loop = function_has_loop(compiled_fn);
     let should_compile = match func_jit_mode {
         JitMode::Off => false,
@@ -2346,7 +2342,7 @@ unsafe extern "C" fn rt_unpack_captures(
     let Some(closure_addr) = vm
         .call_frames
         .last()
-        .and_then(|f| f.active_closure)
+        .and_then(|frame| frame.active_closure)
         .map(std::num::NonZeroU32::get)
     else {
         ctx.set_trap(VmTrap::null_reference());
@@ -2688,7 +2684,7 @@ unsafe extern "C" fn rt_set_static_global(
     ctx.sync_to_vm(vm);
     let resolved_slot = {
         let sym_str = match vm.resolve_constant_pool_symbol(binary_id as usize, pool_idx as usize) {
-            Ok(s) => s,
+            Ok(sym) => sym,
             Err(trap) => {
                 ctx.set_trap(trap);
                 ctx.refresh_heap(vm);
@@ -2721,7 +2717,7 @@ unsafe extern "C" fn rt_get_static_global(
     let vm = unsafe { &mut *ctx.vm_ptr };
     let resolved_slot = {
         let sym_str = match vm.resolve_constant_pool_symbol(binary_id as usize, pool_idx as usize) {
-            Ok(s) => s,
+            Ok(sym) => sym,
             Err(trap) => {
                 ctx.set_trap(trap);
                 return 0;
