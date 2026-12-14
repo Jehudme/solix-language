@@ -960,7 +960,7 @@ fn tiered_call_threshold(
 ) -> u32 {
     let insts = compiled_fn.instructions.len();
     if has_loop {
-        if insts <= 256 { 2 } else { 10 }
+        1
     } else {
         let mut slow_ops = 0usize;
         let mut native_or_extern_ops = 0usize;
