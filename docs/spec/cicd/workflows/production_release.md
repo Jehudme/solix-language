@@ -97,7 +97,7 @@ flowchart LR
 
 Checks out `dev` (`fetch-depth: 0`) and configures [Composite Setup Action (`solix-setup`)](solix_setup.md). It queries GitHub check runs on the latest non-`[skip ci]` commit on `origin/dev` (falling back to its merged PR head SHA) to verify `Lint, Formatting & Documentation Gate`, `Security & Supply-Chain Audit`, and all three `Test Matrix` OSes succeeded (warning-only on `dry_run`).
 
-Next, it verifies `origin/master..origin/dev` has commits ahead and runs [Release Train](../publishing/release_train.md) (`prepare_release_train.py --write`) to emit `version`, `tag`, `dist_tag`, and `previous_tag` plus `staging-release-notes/release_changelog.md`. After staging `staged-offline-docs`, running `cargo test --workspace --locked`, verifying crate version parity, and dry-running `cargo package` for `solix-common` and `solix-ffi`, the `branch` step (skipped on `dry_run`) commits as `solix-release-bot` and pushes to `release/vX.Y.Z` via `RELEASE_TOKEN` without touching `master`.
+Next, it verifies `origin/master..origin/dev` has commits ahead and runs [Release Train](../publishing/release_train.md) (`prepare_release_train.py --write`) to emit `version`, `tag`, `dist_tag`, and `previous_tag` plus `staging-release-notes/release_changelog.md`. After staging `staged-offline-docs`, running `cargo test --workspace --locked`, verifying crate version parity (including `crates/solix-ffi/Cargo.toml` and `ffi/c`), and dry-running `cargo package` for `solix-common` and `solix-ffi`, the `branch` step (skipped on `dry_run`) commits as `solix-release-bot` and pushes to `release/vX.Y.Z` via `RELEASE_TOKEN` without touching `master`.
 
 ### `plan` & `benchmark-release`
 
