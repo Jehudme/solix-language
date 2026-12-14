@@ -92,4 +92,3 @@ If two different packages or incompatible major versions/digests become chain-vi
 ### Used By / Referenced From
 - [Dependency System Index](README.md) — Indexes this specification as the authoritative solver contract.
 - [Dependency Resolution Phase](../pipeline/dependency_resolution.md) — Compiler Phase 1 caller that drives `ModuleSolver::resolve_by_sha256` across the dependency graph.
-- [Extern Import Statement](../../language/statements/declarations/extern_import.md) — Relies on resolved external package namespaces and native libraries.

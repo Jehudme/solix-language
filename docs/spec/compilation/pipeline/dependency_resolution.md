@@ -17,14 +17,14 @@ During execution, `run_dependency_resolution` constructs a flat, per-compilation
 > [!NOTE]
 > The underlying SemVer resolution and package-store lookup mechanics are specified in [Dependency Solver](../dependency_system/solver.md). The binary format of exported API manifests and `SLXAST01` sections emitted by library builds is specified in [SLXAST Metadata](../outputs/slxast_metadata.md).
 
-## Phase Inputs, Seeding, and `extern import` Entrypoints
+## Phase Inputs, Seeding, and `PackageResolver` Entrypoints
 
 `DependencyResolutionPhase` implements `CompilationPhase::run` by delegating to `run_dependency_resolution(context)`. Before traversing the dependency graph, the phase collects two sets of direct root seeds into a `Vec<DependencyQueueItem>`. First, it scans `context.options.dependency_binaries` for preloaded `BinaryProgram` artifacts whose package names do not appear in `context.options.dependency_specs`, deriving each seed's name and `PackageVersion` from `BinaryProgram::package_name` and `package_version` (falling back to `export_manifest` fields or `lib_<index>` and `0.1.0`). These implicit preloaded seeds enter the queue with `is_direct = true`, `chain_visible = true`, and `public_reexport = false`. Second, it iterates over every `DependencyRequirement` in `context.options.dependency_specs`, matching any compatible preloaded binary via `find_matching_preloaded_binary` and setting `public_reexport` from `dependency_spec.visibility.is_public()`.
 
-In addition to pre-lexing resolution, [`ParserPhase`](parser.md) invokes `resolve_extern_import` whenever top-level parsing discovers an `extern import` statement whose root package name is not yet present in `context.visible_packages` or `context.loaded_api_packages`. When triggered, `resolve_extern_import` queries `context.solver.resolve_latest(package_name)` and runs `resolve_dependency_seeds` with a single direct seed carrying the import statement's `Span` so any resolution error points directly to the offending [Extern Import Statement](../../language/statements/declarations/extern_import.md).
+In addition to pre-lexing resolution, [`ParserPhase`](parser.md) invokes `resolve_import_package` whenever a standard `import` statement references a root package name not present in `collect_local_root_packages(context)`, `context.visible_packages`, or `context.loaded_api_packages`. `resolve_import_package` delegates to the pluggable `PackageResolver` trait (`ManifestPackageResolver` in Manifest mode, or `InstalledPackageResolver` in On-the-Fly mode) so Lexer and Parser remain completely decoupled from manifests and package stores.
 
 > [!IMPORTANT]
-> Because `ParserPhase` runs `resolve_extern_import` in a `while ast_cursor < context.ast.len()` loop after parsing user files, any external ASTs mounted by `extern import` are appended to `context.ast` and inspected in subsequent loop iterations, ensuring transitive `extern import` declarations are resolved deterministically.
+> Because `ParserPhase` runs `resolve_import_package` in a `while ast_cursor < context.ast.len()` loop after parsing user files, any external ASTs mounted by `PackageResolver` are appended to `context.ast` and inspected in subsequent loop iterations, ensuring transitive `public` dependencies are resolved deterministically.
 
 ## Breadth-First Graph Traversal and `visible_packages` Construction
 
@@ -70,12 +70,11 @@ The phase reserves an external source slot in `CompilationContext` via `add_sour
 ### Uses / Redirects To
 - [Pipeline Index](README.md) — Documents how `DependencyResolutionPhase` is ordered across compiler profiles.
 - [Dependency Solver](../dependency_system/solver.md) — Specifies `ModuleSolver`, SemVer compatibility, and package-store lookup.
-- [SLXAST Metadata](../outputs/slxast_metadata.md) — Specifies the `SLXAST01` binary layout emitted by `export_api.rs`.
-- [Import Statement](../../language/statements/declarations/import.md) — Defines `import` path syntax used to seed selective AST deserialization.
-- [Extern Import Statement](../../language/statements/declarations/extern_import.md) — Defines `extern import` declarations resolved dynamically during parsing.
+- [SLXAST Metadata](../outputs/slxast_metadata.md) — Specifies the `SLXAPI01` binary Light-AST layout emitted by `export_api.rs`.
+- [Import Statement](../../language/statements/declarations/import.md) — Defines `import` path syntax resolved via `PackageResolver` and selective AST pruning.
 - [Binder Errors](../diagnostics/binder_errors.md) — Documents `E0289`, `E0290`, `E0291`, `E0325`, and `E0327` diagnostics.
 
 ### Used By / Referenced From
 - [Pipeline Index](README.md) — Lists `DependencyResolutionPhase` as Phase 0 of standard, profile, and check pipelines.
-- [Parser Phase](parser.md) — Invokes `resolve_extern_import` when top-level parsing encounters `extern import` declarations.
+- [Parser Phase](parser.md) — Invokes `resolve_import_package` when top-level parsing encounters non-local `import` declarations.
 - [LSP Workspace](../../toolchain/services/lsp/workspace.md) — Relies on resolved dependency ASTs for cross-package completion and diagnostics.

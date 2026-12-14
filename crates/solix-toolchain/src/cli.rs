@@ -790,6 +790,10 @@ pub struct RunSourceArgs {
     #[arg(short = 'l', long = "lib")]
     pub libs: Vec<PathBuf>,
 
+    /// Package dependency overrides formatted as <name>@<version>[:profile] (On-the-Fly mode)
+    #[arg(short = 'd', long = "deps", visible_alias = "dep")]
+    pub deps: Vec<String>,
+
     /// Arguments passed to the Solix application entry point
     #[arg(last = true)]
     pub args: Vec<String>,
@@ -896,6 +900,10 @@ pub struct RunArgs {
     /// Library files to load (*.slxb, *.slxp, *.slxarc, *.so, *.dll, *.dylib)
     #[arg(short = 'l', long = "lib")]
     pub libs: Vec<PathBuf>,
+
+    /// Package dependency overrides formatted as <name>@<version>[:profile] (On-the-Fly mode)
+    #[arg(short = 'd', long = "deps", visible_alias = "dep")]
+    pub deps: Vec<String>,
 
     /// Override default entry point symbol (e.g. "Main::main")
     #[arg(short, long)]

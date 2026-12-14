@@ -39,6 +39,7 @@ Positional arguments:
 | `--release` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile release`. Conflicts with `--debug` and `--test`. |
 | `--test` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile test`. Conflicts with `--debug` and `--release`. |
 | `-l`, `--lib` | `<PATH>` (repeatable) | `[]` | `run`, `source` | Mount additional `.slxb`, `.slxp`, `.slxarc`, or native `.so`/`.dll`/`.dylib` libraries. |
+| `-d`, `--deps` (`--dep`) | `<NAME>@<VER>[:PROFILE]` (repeatable) | `[]` | `run`, `source` | Override dependency resolution in On-the-Fly script mode (`InstalledPackageResolver`). |
 | `--inline-threshold` | `<usize>` | `8` | `run`, `source` | Statement-count limit for `AstInlinerPhase` during on-the-fly `.slx` compilation. |
 | `--pkg-dir` | `<DIR>` | `~/.solix/packages` | `all` | Override the local package store root directory for dependency and package resolution. |
 | `--heap-size` | `<SIZE>` | `32MB` | `all` | Virtual heap capacity limit; accepts integer bytes or case-insensitive `B`, `KB`, `MB`, `GB` suffixes. |

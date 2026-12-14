@@ -15,7 +15,7 @@ The `import` declaration brings classes, interfaces, enums, type aliases, free f
 Solix keeps `import` strictly per-file and non-transitive at the lexical level so every compilation unit explicitly declares the unqualified names it brings into scope without polluting sibling files or creating implicit global symbol tables. At the same time, `import` integrates tightly with [`DependencyResolutionPhase`](../../../../../crates/solix-compilation/src/phases/dependency.rs) and package-visibility rules: dependencies declared as `private` in `manifest.yaml` (the default) remain accessible to the package's own `import` statements, whereas only `public` dependency edges propagate transitively into downstream consumers (`E0327`, `E0328`).
 
 > [!NOTE]
-> For imports that must resolve precompiled external library dependencies on demand without listing them upfront in `manifest.yaml`, use [`extern import`](extern_import.md). For dependency graph resolution and transitive `private`/`public` visibility rules, see [Dependency Resolution Phase](../../../compilation/pipeline/dependency_resolution.md) and [Visibility Rules](../../../compilation/project_config/visibility_rules.md).
+> For dependency graph resolution, `PackageResolver` modes (Manifest vs On-the-Fly), and transitive `private`/`public` visibility rules, see [Dependency Resolution Phase](../../../compilation/pipeline/dependency_resolution.md) and [Visibility Rules](../../../compilation/project_config/visibility_rules.md).
 
 Across compilation, `import` governs name resolution without adding runtime overhead. During parsing, `parse_import_statement` validates preamble ordering (`E0113`) and forbids modifiers (`E0185`). Before lexing, `DependencyResolutionPhase` even scans raw source `import` paths (`collect_needed_seed_symbols`) to selectively prune unused declarations when deserializing large dependency `.slxast` payloads. In Pass 1 of semantic binding, `ImportEntry` records are validated against `SymbolTable` (`E0232`, `E0201`), and in Pass 3 wildcard ambiguities (`E0224`) are caught at reference sites before bytecode emission lowers imported symbols to their fully qualified or content-addressed names.
 
@@ -33,7 +33,7 @@ Notice that unlike type annotations—which reject `.` with `E0157` and mandate 
 
 All `import` statements must appear at the top level of the compilation unit after any `package` statement and before the first top-level `class`, `interface`, `enum`, global `field`, or free `method` declaration. In `ParserState::parse_program`, any `import` encountered after `self.has_parsed_declaration` becomes `true` emits `E0113` (`ImportAfterDeclaration`) while still appending the statement to `program.imports` for error recovery. Writing `import` inside a function, method, or statement block triggers `E0113` (`ImportAfterDeclaration`) inside `parse_statement_in_block` and produces an empty block.
 
-Standard `import` statements accept **zero modifiers**. While `extern` may precede `import` to form an [`extern import`](extern_import.md), placing any other modifier—or multiple modifiers—before `import` (such as `public import solix.io.Console;` or `private import ...;`) causes `parse_top_level_element` to emit `E0185` (`ModifierOnModuleStatement`).
+Standard `import` statements accept **zero modifiers**. Placing any modifier before `import` (such as `public import solix.io.Console;`, `extern import ...;`, or `private import ...;`) causes `parse_top_level_element` to emit `E0185` (`ModifierOnModuleStatement`).
 
 During Pass 1 (`execute_pass1_symbol_discovery`) in [`pass1_symbol_discovery.rs`](../../../../../crates/solix-compilation/src/phases/binder/passes/pass1_symbol_discovery.rs), each `ImportStatement` is converted into an `ImportEntry` inside `symbol_table.file_imports[source_id]` and verified after all declarations in all sources have been cataloged:
 
@@ -103,7 +103,6 @@ public class Main {
 ### Uses / Redirects To
 - [Declarations Index](README.md) — Lists `import` among the four compilation-unit module directives.
 - [Package Declaration](package.md) — Establishes the target package namespaces consumed by `import`.
-- [Extern Import Declaration](extern_import.md) — Extends `import` with `extern` for on-demand precompiled dependency resolution.
 - [Static Type System](../../types.md) — Defines how imported nominal types are referenced inside `::`-qualified type annotations.
 - [Dependency Resolution Phase](../../../compilation/pipeline/dependency_resolution.md) — Explains how dependencies referenced by `import` are resolved and selectively pruned before lexing.
 - [Visibility Rules](../../../compilation/project_config/visibility_rules.md) — Governs `private` vs `public` transitive dependency visibility (`E0327`, `E0328`).
@@ -114,5 +113,4 @@ public class Main {
 - [Declarations Index](README.md) — Indexes `import` as a core module-level declaration.
 - [Statements Index](../README.md) — Links module declarations under Solix's statement taxonomy.
 - [Package Declaration](package.md) — Relies on `import` to bring symbols across packages into scope.
-- [Extern Import Declaration](extern_import.md) — Builds directly on `import` grammar and `ImportEntry` semantics.
 - [Dependency Resolution Phase](../../../compilation/pipeline/dependency_resolution.md) — Scans `import` statements to selectively load needed external `.slxast` symbols.

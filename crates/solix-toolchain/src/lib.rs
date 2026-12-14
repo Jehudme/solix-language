@@ -38,7 +38,10 @@ pub use diagnostics::render_diagnostics;
 pub use process::{
     create_process_command, find_executable_in_path, find_executable_in_search_paths,
 };
-pub use solver::{ClientModuleSolver, resolve_native_cache_dir, resolve_package_store_dir};
+pub use solver::{
+    ClientModuleSolver, InstalledPackageResolver, ManifestPackageResolver,
+    resolve_native_cache_dir, resolve_package_store_dir,
+};
 pub use telemetry::{
     CompileMetricsReport, ProcessTelemetry, RunMetricsReport, capture_process_telemetry,
 };

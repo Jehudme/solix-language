@@ -256,7 +256,7 @@ public class Calculator {
     let consumer_source = r#"
 package client;
 
-extern import math.core.Calculator;
+import math.core.Calculator;
 
 public class Main {
     public static int32 main() {

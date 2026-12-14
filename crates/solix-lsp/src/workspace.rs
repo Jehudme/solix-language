@@ -1150,11 +1150,13 @@ impl WorkspaceManager {
             }
         }
 
-        // Stage 2.5: Resilient extern import and standard library auto-resolution
+        // Stage 2.5: Resilient external package import auto-resolution
+        let local_roots =
+            solix_compilation::phases::dependency::collect_local_root_packages(&context);
         let mut resolved_packages = std::collections::HashSet::new();
         let mut ast_cursor = 0;
         while ast_cursor < context.ast.len() {
-            let mut new_extern_imports = Vec::new();
+            let mut new_external_imports = Vec::new();
             if let Some(ast) = &context.ast[ast_cursor] {
                 for import_statement in &ast.imports {
                     let first_segment = if let Some(first_seg_span) = import_statement.path.first()
@@ -1170,21 +1172,21 @@ impl WorkspaceManager {
                         String::new()
                     };
 
-                    let should_resolve = import_statement.is_extern
-                        && !first_segment.is_empty()
+                    let should_resolve = !first_segment.is_empty()
+                        && !local_roots.contains(first_segment.as_str())
                         && !context.loaded_api_packages.contains(&first_segment)
                         && resolved_packages.insert(first_segment.clone());
 
                     if should_resolve {
-                        new_extern_imports.push((first_segment, import_statement.span));
+                        new_external_imports.push((first_segment, import_statement.span));
                     }
                 }
             }
             ast_cursor += 1;
 
-            for (package_name, import_span) in new_extern_imports {
+            for (package_name, import_span) in new_external_imports {
                 if let Err(extern_errors) =
-                    solix_compilation::phases::dependency::resolve_extern_import(
+                    solix_compilation::phases::dependency::resolve_import_package(
                         &package_name,
                         import_span,
                         &mut context,

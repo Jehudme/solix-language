@@ -21,6 +21,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         subcommand: None,
         binaries: Vec::new(),
         libs: Vec::new(),
+        deps: Vec::new(),
         entry: None,
         profile: None,
         debug: false,

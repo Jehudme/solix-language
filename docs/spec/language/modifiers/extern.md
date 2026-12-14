@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `extern` modifier declares external module imports and externally defined symbols whose bytecode implementations reside outside the current compilation unit. It serves two complementary roles in Solix: at module header scope via [`extern import`](../statements/declarations/extern_import.md) to bind an external package or pre-compiled dependency without bundling its source AST as local definitions, and on declarations (`class`, `interface`, fields, free functions, methods, and constructors) to supply type-checked signatures for symbols supplied by linked `.slxb` or `.slxp` dependencies.
+The `extern` modifier declares externally defined symbols whose bytecode implementations reside outside the current compilation unit. It applies to declarations (`class`, `interface`, fields, free functions, methods, and constructors) to supply type-checked signatures for symbols supplied by linked `.slxb` or `.slxp` dependencies.
 
 Solix uses `extern` to preserve strict single-unit compilation boundaries while supporting both static whole-program linking (`--link static`) and dynamic cross-module linking (`--link dynamic`). Marking imported declarations `extern` prevents the emitter from generating duplicate `CompiledClass` entries, duplicate `CompiledFunction` bodies, or duplicate static storage allocations in the local binary, while giving the binder complete type, visibility, layout, and vtable signatures for static type checking.
 
@@ -136,7 +136,6 @@ Each invalid `extern` construct is caught immediately during parsing before bind
 
 ### Uses / Redirects To
 - [Modifiers Index](README.md) — Parent overview of all 14 declaration and member modifiers in Solix.
-- [Extern Import Declaration](../statements/declarations/extern_import.md) — Grammar and resolution rules for `extern import` statements.
 - [Native Modifier](native.md) — Distinct modifier for binding host Rust/C FFI functions rather than external Solix bytecode.
 - [Parser Errors](../../compilation/diagnostics/parser_errors.md) — Diagnostic reference for `E0130`, `E0137`, `E0154`–`E0156`, `E0172`, `E0173`, `E0185`, `E0198`, and `E0200`.
 - [Binder Errors](../../compilation/diagnostics/binder_errors.md) — Diagnostic reference for `E0274`, `E0275`, `E0289`–`E0291`, and `E0325`–`E0328`.
@@ -145,7 +144,6 @@ Each invalid `extern` construct is caught immediately during parsing before bind
 - [Runtime Traps](../../runtime/errors/runtime_traps.md) — Documents trap `R0007` (`FunctionNotFound`) when dynamic external symbol lookup fails.
 
 ### Used By / Referenced From
-- [Modifiers Index](README.md) — Indexes `extern` under External Linkage across imports, types, fields, methods, and constructors.
-- [Extern Import Declaration](../statements/declarations/extern_import.md) — Delegates `extern` modifier constraints to this specification.
+- [Modifiers Index](README.md) — Indexes `extern` under External Linkage across types, fields, methods, and constructors.
 - [Class Declaration](../statements/declarations/class.md) — Documents `extern class` external type declarations.
 - [Method Declaration](../statements/declarations/method.md) — Documents `extern` method signature declarations.

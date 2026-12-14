@@ -65,7 +65,6 @@ const DECLARATION_KEYWORDS: &[&str] = &[
     "operator",
     "package",
     "import",
-    "extern import",
     "alias",
 ];
 
@@ -143,7 +142,6 @@ pub fn parse_member_access_context(line_prefix: &str) -> Option<(String, AccessD
     let trimmed_line = line_prefix.trim_start();
     if trimmed_line.starts_with("//")
         || trimmed_line.starts_with("import ")
-        || trimmed_line.starts_with("extern import ")
         || trimmed_line.starts_with("package ")
     {
         return None;
@@ -291,13 +289,9 @@ pub fn completions(
     let mut items = Vec::new();
 
     let trimmed_prefix = line_prefix.trim_start();
-    let import_keyword = if let Some(stripped) = trimmed_prefix.strip_prefix("extern import ") {
-        Some(("extern import ", stripped))
-    } else {
-        trimmed_prefix
-            .strip_prefix("import ")
-            .map(|stripped| ("import ", stripped))
-    };
+    let import_keyword = trimmed_prefix
+        .strip_prefix("import ")
+        .map(|stripped| ("import ", stripped));
 
     if let Some((_, import_path_prefix)) = import_keyword {
         handle_import_completion(
@@ -1474,7 +1468,7 @@ fn handle_general_completion(
         return;
     }
 
-    if trimmed.starts_with("import ") || trimmed.starts_with("extern import ") {
+    if trimmed.starts_with("import ") {
         items.push(CompletionItem {
             label: "solix.io.Console;".to_string(),
             kind: Some(CompletionItemKind::MODULE),

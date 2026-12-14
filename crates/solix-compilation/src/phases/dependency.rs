@@ -446,10 +446,76 @@ fn ingest_package_api_source(
     Ok(())
 }
 
-/// Dynamically resolves an external package requirement during parsing (from `extern import`),
-/// validates its unbroken `public` dependency chain into the visible-package dictionary,
-/// and synthesizes the API source into the compilation context.
-pub fn resolve_extern_import(
+/// Collects all local root package names, namespace prefixes, and top-level declaration names
+/// across non-external `ProgramAst` units so external `PackageResolver` lookups skip local imports.
+#[must_use]
+pub fn collect_local_root_packages(context: &CompilationContext) -> HashSet<String> {
+    use crate::phases::parser::statements::declarations::Declaration;
+    let mut local_roots = HashSet::default();
+    if let Some(root_pkg) = context
+        .options
+        .package_name
+        .split(['.', ':'])
+        .next()
+        .filter(|segment| !segment.is_empty())
+    {
+        local_roots.insert(root_pkg.to_string());
+    }
+    for (idx, ast_opt) in context.ast.iter().enumerate() {
+        let Ok(source_id) = u16::try_from(idx) else {
+            break;
+        };
+        if context.is_external_source(source_id) {
+            continue;
+        }
+        let Some(ast) = ast_opt else {
+            continue;
+        };
+        if let Some(pkg) = &ast.package
+            && let Some(first_seg) = pkg.path.first()
+        {
+            let name = context.get_lexeme(*first_seg);
+            if !name.is_empty() {
+                local_roots.insert(name.to_string());
+            }
+        }
+        for decl in &ast.declarations {
+            let ns_first = match decl {
+                Declaration::Class(cls) => cls.namespace_path.first(),
+                Declaration::Interface(iface) => iface.namespace_path.first(),
+                Declaration::Enum(en) => en.namespace_path.first(),
+                Declaration::Method(method) => method.namespace_path.first(),
+                Declaration::Field(field) => field.namespace_path.first(),
+                _ => None,
+            };
+            if let Some(seg) = ns_first {
+                let name = context.get_lexeme(*seg);
+                if !name.is_empty() {
+                    local_roots.insert(name.to_string());
+                }
+            }
+            let decl_name_span = match decl {
+                Declaration::Class(cls) => Some(cls.name_span),
+                Declaration::Interface(iface) => Some(iface.name_span),
+                Declaration::Enum(en) => Some(en.name_span),
+                Declaration::Method(method) => Some(method.name_span),
+                Declaration::Field(field) => Some(field.name_span),
+                _ => None,
+            };
+            if let Some(span) = decl_name_span {
+                let name = context.get_lexeme(span);
+                if !name.is_empty() {
+                    local_roots.insert(name.to_string());
+                }
+            }
+        }
+    }
+    local_roots
+}
+
+/// Dynamically resolves an external package referenced by a standard `import` statement
+/// via `context.package_resolver` (or `context.solver` fallback when no resolver is set).
+pub fn resolve_import_package(
     package_name: &str,
     import_span: Span,
     context: &mut CompilationContext,
@@ -460,38 +526,38 @@ pub fn resolve_extern_import(
         return Ok(());
     }
 
-    let solver = context.solver.clone().ok_or_else(|| {
-        vec![CompilationDiagnostic::from(
-            BindingError::ExternalPackageNotFound {
-                name: package_name.to_string(),
-                reason: "No module solver configured in compilation context".to_string(),
-                span: import_span.to_source_span(),
-            },
-        )]
-    })?;
-
-    let solved_package = solver
-        .resolve_latest(package_name)
-        .map_err(|solver_error| match solver_error {
-            SolverError::PackageNotFound { .. } => vec![CompilationDiagnostic::from(
-                BindingError::ExternalPackageNotFound {
-                    name: package_name.to_string(),
-                    reason: "Package not found in package store".to_string(),
-                    span: import_span.to_source_span(),
-                },
-            )],
-            other_error => vec![CompilationDiagnostic::from(
-                BindingError::IncompatibleDependencyVersion {
-                    name: package_name.to_string(),
-                    reason: format!("Failed to resolve package '{package_name}': {other_error}"),
-                    span: import_span.to_source_span(),
-                },
-            )],
-        })?;
+    let solved_package = if let Some(resolver) = context.package_resolver.clone() {
+        match resolver.resolve_package(package_name, import_span.to_source_span())? {
+            Some(pkg) => pkg,
+            None => return Ok(()),
+        }
+    } else if context.options.dependency_specs.is_empty()
+        && let Some(solver) = context.solver.clone()
+    {
+        match solver.resolve_latest(package_name) {
+            Ok(pkg) => pkg,
+            Err(SolverError::PackageNotFound { .. }) => {
+                return Ok(());
+            }
+            Err(other_error) => {
+                return Err(vec![CompilationDiagnostic::from(
+                    BindingError::IncompatibleDependencyVersion {
+                        name: package_name.to_string(),
+                        reason: format!(
+                            "Failed to resolve package '{package_name}': {other_error}"
+                        ),
+                        span: import_span.to_source_span(),
+                    },
+                )]);
+            }
+        }
+    } else {
+        return Ok(());
+    };
 
     let seed = DependencyQueueItem {
         requirement: DependencyRequirement::new(package_name.to_string(), solved_package.version),
-        requester_name: "extern import".to_string(),
+        requester_name: "import".to_string(),
         is_direct: true,
         chain_visible: true,
         public_reexport: false,

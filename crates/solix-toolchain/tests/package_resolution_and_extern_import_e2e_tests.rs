@@ -666,13 +666,13 @@ public int32 initWindow(int32 width, int32 height) {
     .expect("install raylib");
     assert_eq!(run(install_raylib).expect("install raylib"), 0);
 
-    // User source with extern import and NO --deps flag
+    // User source with standard import and NO --deps flag (On-the-Fly mode)
     let game_source = workspace
         .write_file(
             "game.slx",
             r#"
-extern import raylib.initWindow;
-extern import raylib.*;
+import raylib.initWindow;
+import raylib.*;
 
 public class GameApp {
     public static int32 main() {
@@ -1199,4 +1199,202 @@ fn test_issue_395_cli_multi_version_private_diamond_succeeds_end_to_end() {
         320,
         "Private transitive diamond with core@1.2.0 and core@2.0.0 must cohabit and return 320"
     );
+}
+
+#[test]
+fn test_manifest_mode_rejects_undeclared_external_import() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let store_dir = workspace.root_path().join("store");
+    fs::create_dir_all(&store_dir).expect("create store");
+    let store_string = store_dir.to_str().expect("store path");
+
+    // Install a valid library 'greeter' in the store, but DO NOT declare it in manifest.yaml
+    let greeter_src = workspace
+        .write_file(
+            "greeter/src/lib.slx",
+            r#"
+package greeter;
+
+public class Greeter {
+    public static int32 ping() {
+        return 7;
+    }
+}
+"#,
+        )
+        .expect("write greeter");
+    let greeter_bin = workspace.file_path("greeter.slxb");
+    let compile_greeter = Cli::try_parse_from([
+        "solix",
+        "compile",
+        "source",
+        greeter_src.to_str().expect("path"),
+        "--kind",
+        "library",
+        "--embed-ast",
+        "--name",
+        "greeter",
+        "--version",
+        "1.0.0",
+        "-o",
+        greeter_bin.to_str().expect("path"),
+    ])
+    .expect("parse compile greeter");
+    assert_eq!(run(compile_greeter).expect("compile greeter"), 0);
+
+    let install_greeter = Cli::try_parse_from([
+        "solix",
+        "install",
+        greeter_bin.to_str().expect("path"),
+        "--pkg-dir",
+        store_string,
+    ])
+    .expect("parse install greeter");
+    assert_eq!(run(install_greeter).expect("install greeter"), 0);
+
+    // Create a manifest-backed project that imports 'greeter' WITHOUT declaring it in dependencies
+    workspace
+        .write_file(
+            "app/manifest.yaml",
+            r#"
+configuration:
+  name: strict_app
+  version: 0.1.0
+profiles:
+  release:
+    kind: executable
+    entrypoint: Main::main
+"#,
+        )
+        .expect("write manifest");
+    let app_main = workspace
+        .write_file(
+            "app/src/main.slx",
+            r#"
+import greeter.Greeter;
+
+public class Main {
+    public static int32 main() {
+        return Greeter::ping();
+    }
+}
+"#,
+        )
+        .expect("write main");
+    let app_out = workspace.file_path("strict_app.slxb");
+    let compile_app = Cli::try_parse_from([
+        "solix",
+        "compile",
+        "source",
+        app_main.to_str().expect("path"),
+        "--profile",
+        "release",
+        "--pkg-dir",
+        store_string,
+        "-o",
+        app_out.to_str().expect("path"),
+    ])
+    .expect("parse compile strict_app");
+    let compile_res = run(compile_app);
+    assert!(
+        compile_res.is_err(),
+        "Manifest mode must reject importing undeclared external package 'greeter': {compile_res:?}"
+    );
+}
+
+#[test]
+fn test_on_the_fly_mode_with_dep_override_and_installed_lookup() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let store_dir = workspace.root_path().join("store");
+    fs::create_dir_all(&store_dir).expect("create store");
+    let store_string = store_dir.to_str().expect("store path");
+
+    for (ver, ret_val) in [("1.0.0", 10), ("2.0.0", 20)] {
+        let dir_name = format!("verlib_{}", ver.replace('.', "_"));
+        let lib_src = workspace
+            .write_file(
+                &format!("{dir_name}/lib.slx"),
+                &format!(
+                    r#"
+package verlib;
+
+public class VerApi {{
+    public static int32 value() {{
+        return {ret_val};
+    }}
+}}
+"#
+                ),
+            )
+            .expect("write verlib");
+        let lib_bin = workspace.file_path(&format!("{dir_name}.slxb"));
+        let compile_lib = Cli::try_parse_from([
+            "solix",
+            "compile",
+            "source",
+            lib_src.to_str().expect("path"),
+            "--kind",
+            "library",
+            "--embed-ast",
+            "--name",
+            "verlib",
+            "--version",
+            ver,
+            "-o",
+            lib_bin.to_str().expect("path"),
+        ])
+        .expect("parse compile verlib");
+        assert_eq!(run(compile_lib).expect("compile verlib"), 0);
+
+        let install_lib = Cli::try_parse_from([
+            "solix",
+            "install",
+            lib_bin.to_str().expect("path"),
+            "--pkg-dir",
+            store_string,
+            "--force",
+        ])
+        .expect("parse install verlib");
+        assert_eq!(run(install_lib).expect("install verlib"), 0);
+    }
+
+    // Standalone script (NO manifest.yaml) using standard import
+    let script_src = workspace
+        .write_file(
+            "standalone.slx",
+            r#"
+import verlib.VerApi;
+
+public class Main {
+    public static int32 main() {
+        return VerApi::value();
+    }
+}
+"#,
+        )
+        .expect("write standalone");
+
+    // 1. Default On-the-Fly lookup resolves latest installed version (2.0.0 -> 20)
+    let run_latest = Cli::try_parse_from([
+        "solix",
+        "run",
+        script_src.to_str().expect("path"),
+        "--pkg-dir",
+        store_string,
+    ])
+    .expect("parse run latest");
+    assert_eq!(run(run_latest).expect("run latest"), 20);
+
+    // 2. Explicit --dep override pins 1.0.0 (-> 10)
+    let run_pinned = Cli::try_parse_from([
+        "solix",
+        "run",
+        script_src.to_str().expect("path"),
+        "--dep",
+        "verlib@=1.0.0",
+        "--pkg-dir",
+        store_string,
+    ])
+    .expect("parse run pinned");
+    assert_eq!(run(run_pinned).expect("run pinned"), 10);
 }
