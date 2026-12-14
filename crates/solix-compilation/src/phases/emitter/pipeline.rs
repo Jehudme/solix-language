@@ -2829,7 +2829,7 @@ fn compile_source_functions(
     Ok(())
 }
 
-fn resolve_annotation_type(
+pub(super) fn resolve_annotation_type(
     annotation: &TypeAnnotation,
     node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
     sources: &[String],
@@ -2993,30 +2993,7 @@ fn resolve_compiled_signature_type(
         }
         return resolve_annotation_type(annotation, env.node_types, env.sources);
     }
-    static EMPTY_NODE_TYPES: std::sync::OnceLock<HashMap<solix_common::span::Span, solix_common::types::Type>> =
-        std::sync::OnceLock::new();
-    let empty_map = EMPTY_NODE_TYPES.get_or_init(HashMap::new);
-    let resolved = resolve_annotation_type(annotation, empty_map, env.sources);
-    if let solix_common::types::Type::Class {
-        ref symbol_name,
-        ref type_arguments,
-    } = resolved
-        && type_arguments.is_empty()
-        && !env.class_layouts.contains_key(symbol_name)
-        && symbol_name != "std.string"
-        && symbol_name.len() <= 3
-        && !symbol_name.contains("::")
-        && symbol_name
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_uppercase())
-    {
-        return solix_common::types::Type::GenericParameter {
-            name: symbol_name.clone(),
-            index: 0,
-        };
-    }
-    resolved
+    resolve_annotation_type(annotation, env.node_types, env.sources)
 }
 
 fn extract_class_name_from_method_symbol(symbol: &str) -> &str {

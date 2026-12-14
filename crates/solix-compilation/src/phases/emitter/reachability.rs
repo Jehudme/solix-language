@@ -744,6 +744,7 @@ impl<'program> StaticLinker<'program> {
                 }
             } else if (raw_op == OpCode::CallDirect as u8
                 || raw_op == OpCode::TailCallDirect as u8
+                || raw_op == OpCode::CallVirtualDirect as u8
                 || raw_op == OpCode::PackClosure as u8)
                 && let Ok(opcode) = instruction.opcode(0)
             {
@@ -828,7 +829,10 @@ impl<'program> StaticLinker<'program> {
                         new_src2,
                     );
                 }
-            } else if (raw_op == OpCode::GetStatic as u8 || raw_op == OpCode::SetStatic as u8)
+            } else if (raw_op == OpCode::GetStatic as u8
+                || raw_op == OpCode::SetStatic as u8
+                || raw_op == OpCode::GetStaticDirect as u8
+                || raw_op == OpCode::SetStaticDirect as u8)
                 && let Some(stat_base) = dep_static_base
                 && instruction.imm32() < dep_program.static_space_size
                 && let Ok(opcode) = instruction.opcode(0)

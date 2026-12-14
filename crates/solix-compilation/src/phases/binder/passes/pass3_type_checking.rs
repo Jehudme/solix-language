@@ -3048,6 +3048,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     Self::collect_generic_params(type_arg, generic_param_order);
                 }
             }
+            Type::Alias { target_type, .. } => {
+                Self::collect_generic_params(target_type, generic_param_order);
+            }
             _ => {}
         }
     }
@@ -3212,6 +3215,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     false
                 }
             }
+            Type::Alias { target_type, .. } => {
+                Self::deduce_template_argument(target_type, concrete_type, substitutions)
+            }
             _ => pattern_type == concrete_type,
         }
     }
@@ -3273,6 +3279,13 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     .iter()
                     .map(|arg| Self::substitute_type(arg, substitutions))
                     .collect(),
+            },
+            Type::Alias {
+                alias_name,
+                target_type,
+            } => Type::Alias {
+                alias_name: alias_name.clone(),
+                target_type: Box::new(Self::substitute_type(target_type, substitutions)),
             },
             _ => target_type.clone(),
         }

@@ -738,6 +738,7 @@ pub fn synthesize_lambda_function(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -763,6 +764,7 @@ pub fn synthesize_lambda_function_with_context(
     package_prefix: Option<&str>,
     external_mangler: Option<&crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
     import_aliases: Option<&HashMap<String, String>>,
+    enclosing_class: Option<&str>,
 ) -> Result<CompiledFunction, EmissionError> {
     if let Expression::Lambda {
         span,
@@ -780,6 +782,14 @@ pub fn synthesize_lambda_function_with_context(
             );
         let param_count = parameters.len() as u16;
         let mut func = CompiledFunction::new(symbol, span.id, param_count, 0);
+        if let Some(types) = node_types
+            && let Some(Type::FunctionPointer {
+                return_type: inferred_ret,
+                ..
+            }) = types.get(span)
+        {
+            func.return_type = (**inferred_ret).clone();
+        }
         let mut allocator = RegisterAllocator::new(param_count);
 
         // Bind incoming lambda parameters
@@ -857,6 +867,9 @@ pub fn synthesize_lambda_function_with_context(
             if let Some(aliases) = import_aliases {
                 emitter = emitter.with_import_aliases(aliases);
             }
+            if let Some(cls) = enclosing_class {
+                emitter = emitter.with_enclosing_class(cls);
+            }
             let body_span = match body {
                 LambdaBody::Block(block) => {
                     emitter.populate_reassigned_locals_from_block(block);
@@ -896,6 +909,7 @@ pub fn synthesize_lambda_function_with_context(
                             Some(expr.span()),
                         );
                     }
+                    emitter.emit_return_arc_cleanup(Some(r_res));
                     emitter.emit_instruction(
                         Instruction::format_a(OpCode::ReturnValue, 0, r_res, 0, 0),
                         Some(expr.span()),

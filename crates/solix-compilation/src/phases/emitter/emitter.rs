@@ -1512,13 +1512,19 @@ impl<'ctx> Emitter<'ctx> {
 
                 let total_args = 1 + arguments.len();
                 let arg_base = self.allocator.alloc_window(total_args)?;
+                self.record_try_temp_ref(dst);
                 self.emit_instruction(
                     Instruction::format_a(OpCode::Mov, 0, arg_base, dst, 0),
                     Some(*span),
                 );
-
+                let mut temp_arg_refs = Vec::new();
                 for (idx, arg) in arguments.iter().enumerate() {
-                    self.emit_expression(arg, Some(arg_base + 1 + idx as u16))?;
+                    let arg_reg = arg_base + 1 + idx as u16;
+                    self.emit_expression(arg, Some(arg_reg))?;
+                    if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
+                        self.record_try_temp_ref(arg_reg);
+                        temp_arg_refs.push(arg_reg);
+                    }
                 }
 
                 let arity = arguments.len();
@@ -1566,18 +1572,10 @@ impl<'ctx> Emitter<'ctx> {
                 self.allocator.free_temp(dummy_dst);
                 for (idx, arg) in arguments.iter().enumerate() {
                     if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
-                        self.emit_instruction(
-                            Instruction::format_a(
-                                OpCode::DecRef,
-                                0,
-                                arg_base + 1 + idx as u16,
-                                0,
-                                0,
-                            ),
-                            Some(*span),
-                        );
+                        self.emit_try_temp_dec_ref(arg_base + 1 + idx as u16, Some(*span));
                     }
                 }
+                let _ = temp_arg_refs;
                 self.allocator.free_window(arg_base, total_args);
                 Ok(dst)
             }
@@ -2230,6 +2228,12 @@ impl<'ctx> Emitter<'ctx> {
                     (base_func_id, None)
                 };
 
+                let lambda_id_u16 =
+                    u16::try_from(lambda_id).map_err(|_| EmissionError::RegisterOverflow {
+                        register_index: lambda_id as usize,
+                        max: u16::MAX as usize,
+                    })?;
+
                 let lambda_func =
                     crate::phases::emitter::closures::synthesize_lambda_function_with_context(
                         lambda_id,
@@ -2247,6 +2251,7 @@ impl<'ctx> Emitter<'ctx> {
                         self.package_prefix.as_deref(),
                         self.external_mangler,
                         self.import_aliases,
+                        self.enclosing_class.as_deref(),
                     )?;
 
                 if let Some(ref mut funcs) = synth {
@@ -2278,7 +2283,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_call(
                             OpCode::PackClosure,
                             dst,
-                            lambda_id as u16,
+                            lambda_id_u16,
                             cap_base,
                             capture_count as u8,
                         ),
@@ -2287,7 +2292,7 @@ impl<'ctx> Emitter<'ctx> {
                     self.allocator.free_window(cap_base, capture_count);
                 } else {
                     self.emit_instruction(
-                        Instruction::format_call(OpCode::PackClosure, dst, lambda_id as u16, 0, 0),
+                        Instruction::format_call(OpCode::PackClosure, dst, lambda_id_u16, 0, 0),
                         Some(*span),
                     );
                 }

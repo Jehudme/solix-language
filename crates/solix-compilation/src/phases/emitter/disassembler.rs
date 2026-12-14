@@ -153,7 +153,13 @@ pub fn disassemble_instruction(
             )
         }
 
-        OpCode::LoadConst | OpCode::LoadI64 | OpCode::LoadF64 => {
+        OpCode::LoadI64 => {
+            let dst = instruction.dst();
+            let imm = instruction.imm32() as i32;
+            format!("{pc:04}  {:<16} r{dst}, {imm}", opcode.mnemonic())
+        }
+
+        OpCode::LoadConst | OpCode::LoadF64 => {
             let dst = instruction.dst();
             let const_idx = instruction.imm32() as usize;
             let repr = match pool.get(const_idx) {

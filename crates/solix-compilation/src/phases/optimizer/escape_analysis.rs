@@ -1724,13 +1724,21 @@ fn instruction_can_throw_arc_elision(raw: u8) -> bool {
     raw == OpCode::GetArray as u8
         || raw == OpCode::GetArrayJumpIfFalse as u8
         || raw == OpCode::GetArrayJumpIfTrue as u8
+        || raw == OpCode::ArrayLength as u8
         || raw == OpCode::GetField as u8
         || raw == OpCode::GetFieldI32 as u8
         || raw == OpCode::GetFieldF64 as u8
+        || raw == OpCode::SetFieldI32 as u8
+        || raw == OpCode::SetFieldF64 as u8
         || raw == OpCode::DivI32 as u8
         || raw == OpCode::ModI32 as u8
+        || raw == OpCode::DivU32 as u8
+        || raw == OpCode::ModU32 as u8
+        || raw == OpCode::ModI32Imm as u8
         || raw == OpCode::DivI64 as u8
         || raw == OpCode::ModI64 as u8
+        || raw == OpCode::DivU64 as u8
+        || raw == OpCode::ModU64 as u8
         || raw == OpCode::CastCheck as u8
         || raw == OpCode::AllocObject as u8
         || raw == OpCode::AllocObjectExtern as u8

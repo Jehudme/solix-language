@@ -39,6 +39,8 @@ pub struct RegisterAllocator {
     local_alloc_history: Vec<u16>,
     /// Chronological log of reference-typed local variable allocations for try-block unwind tracking.
     local_ref_alloc_history: Vec<u16>,
+    /// Stack of deferred register frees while inside `try` blocks so `try_ref_regs` are never reused.
+    deferred_try_frees: Vec<Vec<u16>>,
 }
 
 impl RegisterAllocator {
@@ -53,6 +55,7 @@ impl RegisterAllocator {
             peak_count: param_count,
             local_alloc_history: Vec::new(),
             local_ref_alloc_history: Vec::new(),
+            deferred_try_frees: Vec::new(),
         };
         allocator.scopes.reserve(8);
         allocator
@@ -89,10 +92,34 @@ impl RegisterAllocator {
             if let Some(scope) = popped_scope {
                 for reg in scope.allocated {
                     if reg >= self.param_count {
-                        self.free_registers.insert(reg);
+                        self.push_free_register(reg);
                     }
                 }
             }
+        }
+    }
+
+    /// Begins a `try` scope during which freed registers are deferred rather than recycled.
+    pub fn begin_try_scope(&mut self) {
+        self.deferred_try_frees.push(Vec::new());
+    }
+
+    /// Ends a `try` scope and returns deferred registers to the free pool (or enclosing `try`).
+    pub fn end_try_scope(&mut self) {
+        if let Some(regs) = self.deferred_try_frees.pop() {
+            for reg in regs {
+                if reg >= self.param_count && !self.is_active_local_or_param(reg) {
+                    self.push_free_register(reg);
+                }
+            }
+        }
+    }
+
+    fn push_free_register(&mut self, reg: u16) {
+        if let Some(top) = self.deferred_try_frees.last_mut() {
+            top.push(reg);
+        } else {
+            self.free_registers.insert(reg);
         }
     }
 
@@ -107,7 +134,7 @@ impl RegisterAllocator {
     pub fn return_to_free(&mut self, regs: &[u16]) {
         for &reg in regs {
             if reg >= self.param_count && !self.is_active_local_or_param(reg) {
-                self.free_registers.insert(reg);
+                self.push_free_register(reg);
             }
         }
     }
@@ -255,7 +282,7 @@ impl RegisterAllocator {
     /// Releases a temporary scratch register back to the pool for reuse.
     pub fn free_temp(&mut self, reg: u16) {
         if !self.is_active_local_or_param(reg) {
-            self.free_registers.insert(reg);
+            self.push_free_register(reg);
         }
     }
 
@@ -299,7 +326,7 @@ impl RegisterAllocator {
         for offset in 0..arg_count {
             let reg = base + offset as u16;
             if reg >= self.param_count {
-                self.free_registers.insert(reg);
+                self.push_free_register(reg);
             }
         }
     }
@@ -340,5 +367,25 @@ impl RegisterAllocator {
         if count > self.peak_count {
             self.peak_count = count;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_try_scope_defers_register_reuse() {
+        let mut alloc = RegisterAllocator::new(0);
+        alloc.begin_try_scope();
+        alloc.enter_scope();
+        let r0 = alloc.alloc_local("s").expect("alloc s");
+        alloc.exit_scope();
+        let r1 = alloc.alloc_temp().expect("alloc temp inside try");
+        assert_ne!(r0, r1, "register freed inside try must not be recycled while try is active");
+        alloc.free_temp(r1);
+        alloc.end_try_scope();
+        let r2 = alloc.alloc_temp().expect("alloc temp after try");
+        assert_eq!(r2, r0, "deferred register should be reusable once try ends");
     }
 }
