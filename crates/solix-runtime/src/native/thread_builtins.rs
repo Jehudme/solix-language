@@ -263,6 +263,14 @@ fn allocate_runtime_exception_object(
         && let Ok(str_addr) = vm.heap.allocate(message.len(), BlockTag::String)
     {
         if vm.heap.write_bytes(str_addr, message.as_bytes()).is_ok() {
+            if vm.heap.is_multithreaded() {
+                vm.shared_interned_string_addrs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(str_addr);
+            } else {
+                vm.interned_string_addrs.push(str_addr);
+            }
             let _ = vm
                 .heap
                 .write_u64(obj_addr + 8, Value::Ref(str_addr).to_raw_u64());

@@ -142,6 +142,7 @@ pub struct VmThreadHandle {
     pub retained_entry_refs: Mutex<Vec<Value>>,
     pub os_thread_handle: Mutex<Option<PlatformThreadHandle>>,
     pub parent_inline_handle: Mutex<Option<Arc<VmThreadHandle>>>,
+    pub active_sync_queue: Mutex<Option<Arc<VmSyncWaitQueue>>>,
 }
 
 impl std::fmt::Debug for VmThreadHandle {
@@ -184,6 +185,7 @@ impl VmThreadHandle {
             retained_entry_refs: Mutex::new(Vec::new()),
             os_thread_handle: Mutex::new(None),
             parent_inline_handle: Mutex::new(None),
+            active_sync_queue: Mutex::new(None),
         }
     }
 
@@ -317,12 +319,23 @@ impl VmThreadHandle {
 
     /// Wakes any waiters parked on this handle (`join()`, `sleep()`, or STW).
     pub fn notify_park(&self) {
-        let mut guard = self
-            .park_mutex
+        {
+            let mut guard = self
+                .park_mutex
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.wake_nonce = guard.wake_nonce.wrapping_add(1);
+            self.park_condvar.notify_all();
+        }
+        if let Some(queue) = self
+            .active_sync_queue
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.wake_nonce = guard.wake_nonce.wrapping_add(1);
-        self.park_condvar.notify_all();
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            queue.condvar.notify_all();
+        }
     }
 
     /// Parks the calling thread on this handle's condvar for up to `timeout`, waking immediately

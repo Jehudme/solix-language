@@ -365,10 +365,18 @@ impl SharedHeapBuffer {
             return Err(RuntimeError::NullReferenceAccess);
         }
         if !byte_offset.is_multiple_of(8) {
-            return Err(RuntimeError::InvalidOperand {
-                operation: "atomic_swap_u64",
-                reason: format!("unaligned 64-bit slot at {byte_offset}"),
-            });
+            static UNALIGNED_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = UNALIGNED_SWAP_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // SAFETY: `byte_offset + 8 <= self.length` is checked above, and `_guard`
+            // serializes concurrent unaligned 64-bit slot swaps across VM threads.
+            unsafe {
+                let ptr = self.as_ptr().add(byte_offset).cast_mut().cast::<u64>();
+                let old = u64::from_le(std::ptr::read_unaligned(ptr));
+                std::ptr::write_unaligned(ptr, new_val.to_le());
+                return Ok(old);
+            }
         }
         // SAFETY: `byte_offset..byte_offset + 8` is within `0..self.length` and 8-byte aligned.
         let atomic_slot = unsafe {

@@ -28,7 +28,7 @@ const WAITER_BIT: u32 = 0x4000_0000;
 const POISON_BIT: u32 = 0x2000_0000;
 const READER_MASK: u32 = 0x1FFF_FFFF;
 
-const WAIT_SLICE: Duration = Duration::from_millis(20);
+const WAIT_SLICE: Duration = Duration::from_millis(5);
 
 /// Registers all `Atomic`, `Mutex`, and `ConditionVariable` native built-ins.
 pub fn register_sync_builtins(registry: &mut NativeRegistry) {
@@ -671,6 +671,35 @@ fn set_thread_waiting_state(vm: &VirtualMachine, waiting: bool) {
     }
 }
 
+struct ActiveSyncQueueGuard {
+    handle: Arc<crate::vm::thread::VmThreadHandle>,
+}
+
+impl ActiveSyncQueueGuard {
+    fn register(
+        vm: &VirtualMachine,
+        queue: &Arc<crate::vm::thread::VmSyncWaitQueue>,
+    ) -> Self {
+        *vm.thread_handle
+            .active_sync_queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(queue));
+        Self {
+            handle: Arc::clone(&vm.thread_handle),
+        }
+    }
+}
+
+impl Drop for ActiveSyncQueueGuard {
+    fn drop(&mut self) {
+        *self
+            .handle
+            .active_sync_queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+}
+
 fn acquire_read_lock_impl(
     vm: &mut VirtualMachine,
     mutex_addr: u32,
@@ -750,7 +779,9 @@ fn acquire_read_lock_impl(
             None => WAIT_SLICE,
         };
         set_thread_waiting_state(vm, true);
+        let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
         let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+        drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::read_lock")?;
     }
@@ -942,7 +973,9 @@ fn acquire_write_lock_impl(
                 None => WAIT_SLICE,
             };
             set_thread_waiting_state(vm, true);
+            let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
             let _ = manager.wait_on_queue_slice(&queue, epoch, slice);
+            drop(_active_queue_guard);
         set_thread_waiting_state(vm, false);
         poll_sync_safepoint(vm, "Mutex::write_lock")?;
     }
@@ -1228,6 +1261,7 @@ fn condvar_wait_impl(
     let mut wait_err: Option<RuntimeError> = None;
 
     set_thread_waiting_state(vm, true);
+    let _active_queue_guard = ActiveSyncQueueGuard::register(vm, &queue);
     loop {
         let slice = match deadline {
             Some(limit) => {

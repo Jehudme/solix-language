@@ -163,7 +163,7 @@ fn ensure_compiled_locked(
         let mut direct_callees: Vec<u32> = Vec::new();
         for inst in &compiled_fn.instructions {
             match OpCode::from_raw_u8(inst.raw_opcode()) {
-                Some(OpCode::CallDirect | OpCode::TailCallDirect) => {
+                Some(OpCode::CallDirect | OpCode::TailCallDirect | OpCode::CallVirtualDirect) => {
                     let target_id = u32::from(inst.call_target());
                     if target_id != func_id && !direct_callees.contains(&target_id) {
                         direct_callees.push(target_id);
@@ -6374,52 +6374,120 @@ fn translate_function(
                 let mono_site = monomorphic_caches
                     .and_then(|sites| sites.get(pc).copied().flatten())
                     .filter(|site| site.expected_vtable_id != u32::MAX);
-                let effective_target =
-                    mono_site.map_or(raw_target, |site| u32::from(site.original_slot) | 0x8000);
-                let mono_clif = mono_site.and_then(|site| {
-                    let target_idx = site.target_func_id as usize;
-                    let slot = engine.slots.get(target_idx)?;
-                    let clif_id = slot.clif_id?;
-                    if clif_id != self_clif_id
-                        && slot.state != JitCompileState::Compiled
-                        && !engine.pending_finalization.contains(&target_idx)
+                if opcode == OpCode::CallVirtualDirect && mono_site.is_none() {
+                    if arg_count >= 1 {
+                        let recv = vars.use_val(&mut builder, arg_base as u16, RegType::Ref);
+                        opt_state.ensure_non_null(
+                            &mut builder,
+                            ctx_ptr,
+                            arg_base as u16,
+                            recv,
+                            rt_trap_null_ref,
+                        );
+                        emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
+                    }
+                    if let Some(target_slot) = engine.slots.get(raw_target as usize)
+                        && let Some(target_clif_id) = target_slot.clif_id
+                        && (target_clif_id == self_clif_id
+                            || target_slot.state == JitCompileState::Compiled
+                            || engine.pending_finalization.contains(&(raw_target as usize)))
+                        && target_slot.sig.as_ref().is_some_and(|target_sig| {
+                            is_direct_jit_sig_compatible(target_sig, arg_count, inst_ty, false)
+                        })
                     {
-                        return None;
-                    }
-                    let target_sig = slot.sig.as_ref()?;
-                    if !is_direct_jit_sig_compatible(target_sig, arg_count, inst_ty, false) {
-                        return None;
-                    }
-                    Some((site.expected_vtable_id, clif_id))
-                });
-                let mono_target_ref = mono_clif.map(|(expected_vt, target_clif_id)| {
-                    let func_ref = if target_clif_id == self_clif_id {
-                        self_func_ref
+                        let target_ref = if target_clif_id == self_clif_id {
+                            self_func_ref
+                        } else {
+                            engine
+                                .module
+                                .declare_func_in_func(target_clif_id, builder.func)
+                        };
+                        let call = emit_direct_jit_call(
+                            &mut builder,
+                            target_ref,
+                            ctx_ptr,
+                            ptr_ty,
+                            arg_base,
+                            arg_count,
+                            &vars,
+                            inst_ty,
+                        );
+                        let ret_raw = builder.inst_results(call)[0];
+                        emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
+                        if let Some(dst_ty) = inst_ty.dst_ty {
+                            let typed = decode_raw_word(&mut builder, ret_raw, dst_ty);
+                            vars.def(&mut builder, call_dst as u16, dst_ty, typed);
+                        } else {
+                            vars.clear_ref_if_present(&mut builder, call_dst as u16);
+                        }
                     } else {
-                        engine
-                            .module
-                            .declare_func_in_func(target_clif_id, builder.func)
-                    };
-                    (expected_vt, func_ref)
-                });
-                emit_virtual_or_interface_call(
-                    &mut builder,
-                    rt_resolve_jit_virtual_fn_ref,
-                    rt_call_virtual_slow_ref,
-                    jit_call_sig_ref,
-                    rt_trap_null_ref,
-                    ctx_ptr,
-                    ptr_ty,
-                    effective_target,
-                    arg_base,
-                    arg_count,
-                    call_dst,
-                    is_dst_used,
-                    mono_target_ref,
-                    &vars,
-                    inst_ty,
-                    &mut opt_state,
-                );
+                        emit_slow_call_dispatch(
+                            &mut builder,
+                            rt_call_slow_ref,
+                            ctx_ptr,
+                            ptr_ty,
+                            None,
+                            raw_target,
+                            None,
+                            arg_base,
+                            arg_count,
+                            call_dst,
+                            is_dst_used,
+                            false,
+                            &vars,
+                            inst_ty,
+                            unwind_blk,
+                        );
+                    }
+                    opt_state.invalidate_heap();
+                } else {
+                    let effective_target =
+                        mono_site.map_or(raw_target, |site| u32::from(site.original_slot) | 0x8000);
+                    let mono_clif = mono_site.and_then(|site| {
+                        let target_idx = site.target_func_id as usize;
+                        let slot = engine.slots.get(target_idx)?;
+                        let clif_id = slot.clif_id?;
+                        if clif_id != self_clif_id
+                            && slot.state != JitCompileState::Compiled
+                            && !engine.pending_finalization.contains(&target_idx)
+                        {
+                            return None;
+                        }
+                        let target_sig = slot.sig.as_ref()?;
+                        if !is_direct_jit_sig_compatible(target_sig, arg_count, inst_ty, false) {
+                            return None;
+                        }
+                        Some((site.expected_vtable_id, clif_id))
+                    });
+                    let mono_target_ref = mono_clif.map(|(expected_vt, target_clif_id)| {
+                        let func_ref = if target_clif_id == self_clif_id {
+                            self_func_ref
+                        } else {
+                            engine
+                                .module
+                                .declare_func_in_func(target_clif_id, builder.func)
+                        };
+                        (expected_vt, func_ref)
+                    });
+                    emit_virtual_or_interface_call(
+                        &mut builder,
+                        rt_resolve_jit_virtual_fn_ref,
+                        rt_call_virtual_slow_ref,
+                        jit_call_sig_ref,
+                        rt_trap_null_ref,
+                        ctx_ptr,
+                        ptr_ty,
+                        effective_target,
+                        arg_base,
+                        arg_count,
+                        call_dst,
+                        is_dst_used,
+                        mono_target_ref,
+                        &vars,
+                        inst_ty,
+                        &mut opt_state,
+                    );
+                }
             }
             OpCode::CallInterface => {
                 let target = inst.call_target() as u32;
