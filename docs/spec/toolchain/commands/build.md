@@ -88,6 +88,9 @@ solix build ./my_native_lib --profile release --platform linux --check-env
 [check] Pre-flight environment verification passed.
 ```
 
+> [!NOTE]
+> Native CMake bridges default to containerized Docker builds for cross-compilation, or compile directly on the host with `cmake` when `docker: false` is configured under `natives.<name>` for the host target triple.
+
 ---
 
 ## References
