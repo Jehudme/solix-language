@@ -166,7 +166,13 @@ public class TestSystem {
     public static bool test_vm_and_metrics() {
         int64 heap_alloc = Vm::get_metric(0);
         VmMetrics metrics = Vm::metrics();
-        if (heap_alloc < 0L || metrics == null || metrics.vm_instructions_executed <= 0L) {
+        if (heap_alloc < 0L || metrics == null || metrics.vm_instructions_executed < 0L) {
+            return false;
+        }
+        if (metrics.heap_capacity_bytes <= 0L || metrics.jit_compiled_functions < 0L || metrics.jit_compile_time_micros < 0L || metrics.jit_unsupported_functions < 0L) {
+            return false;
+        }
+        if (Vm::get_metric(56) != metrics.heap_capacity_bytes) {
             return false;
         }
         bool pac = Vm::is_container_slxpac();

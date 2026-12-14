@@ -223,7 +223,7 @@ impl VirtualMachine {
             return Ok(results);
         }
         let header = self.heap.read_header(array_address)?;
-        if header.tag != crate::memory::BlockTag::ArrayRef {
+        if !header.tag.is_array_header_layout() {
             return Ok(results);
         }
         let element_count = self.heap.read_u32(array_address)? as usize;

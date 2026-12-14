@@ -361,3 +361,257 @@ fn test_differential_o0_vs_o3_recursion_closures_inheritance_exceptions() {
     "#;
     assert_o0_equals_o3(source);
 }
+
+#[test]
+fn test_float_modulo_uses_ieee754_fmod_semantics() {
+    let source = r#"
+        public int32 main() {
+            float64 large = 1e20;
+            float64 large_mod = large % 3.0;
+            float64 large_assign = large;
+            large_assign %= 3.0;
+            if (large_mod != large_assign) {
+                return 1;
+            }
+
+            float64 nan_mod = 5.0 % 0.0;
+            if (nan_mod == nan_mod) {
+                return 2;
+            }
+
+            float64 neg_mod = -5.5 % 2.0;
+            float64 neg_assign = -5.5;
+            neg_assign %= 2.0;
+            if (neg_mod != -1.5 || neg_mod != neg_assign) {
+                return 3;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
+
+#[test]
+fn test_numeric_conversions_in_assignment_ternary_and_inlined_blocks() {
+    let source = r#"
+        public int64 id_i64(int64 x) {
+            return x;
+        }
+
+        public int32 main() {
+            int32 small = -7;
+            int64 wide = 0L;
+            wide = small;
+            if (wide != -7L) {
+                return 1;
+            }
+
+            uint32 u32_val = (uint32)4000000000L;
+            uint64 u64_val = (uint64)0;
+            u64_val = u32_val;
+            if (u64_val != (uint64)4000000000L) {
+                return 2;
+            }
+
+            float64 f = 0.0;
+            f = small;
+            if (f != -7.0) {
+                return 3;
+            }
+
+            bool pick_left = true;
+            int64 t1 = pick_left ? small : 100L;
+            if (t1 != -7L) {
+                return 4;
+            }
+
+            float64 t2 = pick_left ? small : 1.0;
+            if (t2 != -7.0) {
+                return 5;
+            }
+
+            int64 inl = id_i64(small);
+            if (inl != -7L) {
+                return 6;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
+
+#[test]
+fn test_break_and_continue_inside_inlined_finally_target_enclosing_loop() {
+    let source = r#"
+        public int32 run_break() {
+            int32 x = 0;
+            while (x < 10) {
+                try {
+                    return 99;
+                } finally {
+                    x = x + 42;
+                    break;
+                }
+            }
+            return x;
+        }
+
+        public int32 run_continue() {
+            int32 sum = 0;
+            int32 i = 0;
+            while (i < 4) {
+                i = i + 1;
+                try {
+                    if (i == 2) {
+                        return 77;
+                    }
+                } finally {
+                    if (i == 2) {
+                        continue;
+                    }
+                }
+                sum = sum + i;
+            }
+            return sum;
+        }
+
+        public int32 main() {
+            int32 a = run_break();
+            int32 b = run_continue();
+            if (a != 42 || b != 8) {
+                return 1;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
+
+#[test]
+fn test_early_return_inside_subclass_destructor_runs_superclass_destructor() {
+    let source = r#"
+        public class Base {
+            public static int32 base_dtor_count = 0;
+            ~Base() {
+                Base::base_dtor_count = Base::base_dtor_count + 1;
+            }
+        }
+
+        public class Derived extends Base {
+            public static int32 derived_dtor_count = 0;
+            ~Derived() {
+                Derived::derived_dtor_count = Derived::derived_dtor_count + 1;
+                if (true) {
+                    return;
+                }
+            }
+        }
+
+        public int32 main() {
+            {
+                Derived d = new Derived();
+            }
+            if (Derived::derived_dtor_count != 1 || Base::base_dtor_count != 1) {
+                return 1;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
+
+#[test]
+fn test_assignment_and_discarded_ternary_no_arc_leaks() {
+    let source = r#"
+        public class Box {
+            public static int32 dtor_count = 0;
+            public int32 v;
+            public Box(int32 v) {
+                this.v = v;
+            }
+            ~Box() {
+                Box::dtor_count = Box::dtor_count + 1;
+            }
+        }
+
+        public class Holder {
+            public Box box_field;
+            public string text_field;
+            public Holder() {
+                box_field = new Box(1);
+                box_field = new Box(2);
+                text_field = "a";
+                text_field += "b";
+            }
+        }
+
+        public Box id_box(Box b) {
+            return b;
+        }
+
+        public int32 main() {
+            {
+                string s = "hello";
+                s += " world";
+                s += ("!");
+
+                Holder h = new Holder();
+                bool cond = true;
+                Box fallback = new Box(3);
+                cond ? new Box(4) : id_box(fallback);
+                (!cond) ? new Box(5) : id_box(fallback);
+
+                if (s != "hello world!" || h.text_field != "ab" || h.box_field.v != 2) {
+                    return 1;
+                }
+                // Clear string field back to an interned literal so the dynamic "ab" string
+                // is released (verifying text_field += "b" did not leak an extra ref on "ab").
+                h.text_field = "";
+            }
+            if (Box::dtor_count != 4) {
+                return 2;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}
+
+#[test]
+fn test_inliner_shadows_catch_var_and_skips_generic_static_methods() {
+    let source = r#"
+        public class GenericBox<T> {
+            public T val;
+            public GenericBox(T v) {
+                this.val = v;
+            }
+            public static GenericBox<T> wrap(T v) {
+                return new GenericBox<T>(v);
+            }
+        }
+
+        public int32 risky_with_param(int32 e) {
+            try {
+                if (e == 0) {
+                    throw new Exception("boom");
+                }
+                return e;
+            } catch (Exception e) {
+                if (e.message == "boom") {
+                    return 42;
+                }
+                return -1;
+            }
+        }
+
+        public int32 main() {
+            int32 res = risky_with_param(0);
+            GenericBox<int32> boxed = GenericBox::wrap(res);
+            if (boxed.val != 42) {
+                return 1;
+            }
+            return 0;
+        }
+    "#;
+    assert_o0_equals_o3(source);
+}

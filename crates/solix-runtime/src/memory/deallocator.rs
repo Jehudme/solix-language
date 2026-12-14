@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Minimum remaining fragment size justifying a block split (header + 1 word).
 pub const MIN_SPLIT_FRAGMENT: usize = 16;
@@ -32,8 +32,8 @@ const fn bin_index_for_size(size: usize) -> usize {
 pub struct FreeListManager {
     /// Maps chunk offset -> chunk byte size for address-ordered adjacent coalescing.
     pub free_by_offset: BTreeMap<usize, usize>,
-    /// Segregated `(offset, size)` buckets indexed by power-of-two size class.
-    size_bins: [Vec<(usize, usize)>; NUM_SIZE_BINS],
+    /// Segregated `(size, offset)` buckets indexed by power-of-two size class for O(log N) best-fit & removal.
+    size_bins: [BTreeSet<(usize, usize)>; NUM_SIZE_BINS],
     /// Bitmask indicating which `size_bins` entries are non-empty for O(1) lookup.
     non_empty_bins: u32,
     /// Total capacity of the dynamic heap area managed.
@@ -56,7 +56,7 @@ impl FreeListManager {
     pub fn new_empty(capacity: usize) -> Self {
         Self {
             free_by_offset: BTreeMap::new(),
-            size_bins: std::array::from_fn(|_| Vec::new()),
+            size_bins: std::array::from_fn(|_| BTreeSet::new()),
             non_empty_bins: 0,
             total_capacity: capacity,
         }
@@ -73,31 +73,54 @@ impl FreeListManager {
     /// Uses O(1) bitmask size-class lookup. Splits the chunk if leftover capacity exceeds `MIN_SPLIT_FRAGMENT`.
     /// Returns `Some((offset, allocated_size))` on success, or `None` if out of memory.
     pub fn allocate(&mut self, required_size: usize) -> Option<(usize, usize)> {
-        let start_bin = bin_index_for_size(required_size);
+        self.allocate_with_max_bin(required_size, NUM_SIZE_BINS - 1)
+    }
 
-        // 1. Check the exact size-class bin first for a fitting block (best-fit within bin).
-        let mut chosen: Option<(usize, usize)> = None;
-        if (self.non_empty_bins & (1u32 << start_bin)) != 0 {
-            let mut best_fit: Option<(usize, usize)> = None;
-            for &(cand_offset, cand_size) in &self.size_bins[start_bin] {
-                if cand_size >= required_size
-                    && best_fit.is_none_or(|(_, best_sz)| cand_size < best_sz)
-                {
-                    best_fit = Some((cand_offset, cand_size));
-                    if cand_size == required_size {
-                        break;
-                    }
-                }
-            }
-            chosen = best_fit;
+    /// Allocates a contiguous chunk of at least `required_size` bytes without splitting blocks
+    /// larger than `max_extra_bins` size classes above `required_size`.
+    pub fn allocate_bounded(
+        &mut self,
+        required_size: usize,
+        max_extra_bins: usize,
+    ) -> Option<(usize, usize)> {
+        let max_bin = bin_index_for_size(required_size)
+            .saturating_add(max_extra_bins)
+            .min(NUM_SIZE_BINS - 1);
+        self.allocate_with_max_bin(required_size, max_bin)
+    }
+
+    fn allocate_with_max_bin(
+        &mut self,
+        required_size: usize,
+        max_bin: usize,
+    ) -> Option<(usize, usize)> {
+        let start_bin = bin_index_for_size(required_size);
+        if start_bin > max_bin {
+            return None;
         }
 
-        // 2. Otherwise jump directly to the smallest non-empty larger size class in O(1).
-        if chosen.is_none() && start_bin + 1 < NUM_SIZE_BINS {
-            let higher_mask = self.non_empty_bins & (!0u32 << (start_bin + 1));
+        // 1. Check the exact size-class bin first for an O(log N) best-fit block.
+        let mut chosen: Option<(usize, usize)> = None;
+        if (self.non_empty_bins & (1u32 << start_bin)) != 0
+            && let Some(&(cand_size, cand_offset)) =
+                self.size_bins[start_bin].range((required_size, 0)..).next()
+        {
+            chosen = Some((cand_offset, cand_size));
+        }
+
+        // 2. Otherwise jump directly to the smallest non-empty larger size class up to `max_bin`.
+        if chosen.is_none() && start_bin < max_bin {
+            let max_mask = if max_bin >= NUM_SIZE_BINS - 1 {
+                !0u32
+            } else {
+                (1u32 << (max_bin + 1)) - 1
+            };
+            let higher_mask = self.non_empty_bins & (!0u32 << (start_bin + 1)) & max_mask;
             if higher_mask != 0 {
                 let target_bin = higher_mask.trailing_zeros() as usize;
-                chosen = self.size_bins[target_bin].last().copied();
+                if let Some(&(cand_size, cand_offset)) = self.size_bins[target_bin].iter().next() {
+                    chosen = Some((cand_offset, cand_size));
+                }
             }
         }
 
@@ -151,27 +174,70 @@ impl FreeListManager {
         self.free_by_offset.get(&0) == Some(&self.total_capacity)
     }
 
-    /// Inserts a block into both the offset index and segregated size-class bin.
+    /// Inserts a block into the offset index, and into the segregated size-class bin if allocatable.
     fn insert_free_block(&mut self, offset: usize, size: usize) {
         self.free_by_offset.insert(offset, size);
+        // Sub-minimum fragments (< MIN_SPLIT_FRAGMENT, e.g. 8B TLAB tails) cannot satisfy any
+        // allocation, so keep them out of size_bins[0] while retaining free_by_offset for coalescing.
+        if size < MIN_SPLIT_FRAGMENT {
+            return;
+        }
         let bin_idx = bin_index_for_size(size);
-        self.size_bins[bin_idx].push((offset, size));
+        self.size_bins[bin_idx].insert((size, offset));
         self.non_empty_bins |= 1u32 << bin_idx;
     }
 
-    /// Removes a block from both the offset index and segregated size-class bin.
+    /// Removes a block from the offset index and (if >= MIN_SPLIT_FRAGMENT) its size-class bin.
     fn remove_free_block(&mut self, offset: usize, size: usize) {
         self.free_by_offset.remove(&offset);
+        if size < MIN_SPLIT_FRAGMENT {
+            return;
+        }
         let bin_idx = bin_index_for_size(size);
         let bin = &mut self.size_bins[bin_idx];
-        if let Some(pos) = bin
-            .iter()
-            .position(|&(entry_offset, _)| entry_offset == offset)
-        {
-            bin.swap_remove(pos);
-        }
+        bin.remove(&(size, offset));
         if bin.is_empty() {
             self.non_empty_bins &= !(1u32 << bin_idx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sub_minimum_fragment_omitted_from_size_bins_until_coalesced() {
+        let mut mgr = FreeListManager::new(64);
+        assert_eq!(mgr.allocate(64), Some((0, 64)));
+
+        // Retiring an 8B tail places it in free_by_offset for coalescing, NOT in size_bins[0].
+        mgr.deallocate(56, 8);
+        assert_eq!(mgr.free_by_offset.get(&56), Some(&8));
+        assert!(mgr.size_bins[0].is_empty());
+        assert_eq!(mgr.non_empty_bins, 0);
+
+        // Coalescing with an adjacent 16B chunk produces a 24B allocatable block in size_bins[0].
+        mgr.deallocate(40, 16);
+        assert_eq!(mgr.free_by_offset.get(&40), Some(&24));
+        assert_eq!(mgr.size_bins[0], BTreeSet::from([(24, 40)]));
+    }
+
+    #[test]
+    fn test_freelist_coalescing_and_large_bin_performance() {
+        let mut mgr = FreeListManager::new(1024 * 1024);
+        let mut blocks = Vec::with_capacity(4096);
+        for _ in 0..4096 {
+            blocks.push(mgr.allocate(64).expect("alloc 64B"));
+        }
+        // Free alternating blocks to fragment into 2048 distinct bins, then coalesce all.
+        for &(off, sz) in blocks.iter().step_by(2) {
+            mgr.deallocate(off, sz);
+        }
+        assert_eq!(mgr.free_block_count(), 2049);
+        for &(off, sz) in blocks.iter().skip(1).step_by(2) {
+            mgr.deallocate(off, sz);
+        }
+        assert!(mgr.is_fully_coalesced());
     }
 }

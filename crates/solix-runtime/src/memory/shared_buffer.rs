@@ -9,7 +9,7 @@
 use crate::exceptions::RuntimeError;
 use crate::memory::layout::{BlockTag, GcColor, HEADER_SIZE, MAX_REF_COUNT};
 use std::cell::UnsafeCell;
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
@@ -31,6 +31,15 @@ unsafe impl Send for SharedBufferStorage {}
 unsafe impl Sync for SharedBufferStorage {}
 
 /// Cloneable handle to a fixed-address, thread-shared virtual heap byte buffer.
+///
+/// Mutation through indexing is intentionally unavailable because cloned handles share storage:
+///
+/// ```compile_fail
+/// use solix_runtime::memory::SharedHeapBuffer;
+///
+/// let mut buffer = SharedHeapBuffer::new_zeroed(8);
+/// buffer[0] = 1;
+/// ```
 #[derive(Clone)]
 pub struct SharedHeapBuffer {
     storage: Arc<SharedBufferStorage>,
@@ -71,7 +80,7 @@ impl SharedHeapBuffer {
         let bit_idx = (payload_addr as usize) >> 3;
         let word_idx = bit_idx >> 6;
         if let Some(word) = self.storage.freed_bits.get(word_idx) {
-            word.fetch_or(1u64 << (bit_idx & 63), Ordering::Relaxed);
+            word.fetch_or(1u64 << (bit_idx & 63), Ordering::Release);
         }
     }
 
@@ -81,7 +90,39 @@ impl SharedHeapBuffer {
         let bit_idx = (payload_addr as usize) >> 3;
         let word_idx = bit_idx >> 6;
         if let Some(word) = self.storage.freed_bits.get(word_idx) {
-            word.fetch_and(!(1u64 << (bit_idx & 63)), Ordering::Relaxed);
+            word.fetch_and(!(1u64 << (bit_idx & 63)), Ordering::Release);
+        }
+    }
+
+    /// Clears all freed bits for 8-byte-aligned addresses in `[start, start + len)` when a
+    /// coalesced free-list slab is reclaimed as a fresh TLAB bump region.
+    pub fn clear_freed_range(&self, start: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let end = start.saturating_add(len).min(self.length);
+        if start >= end {
+            return;
+        }
+        let first_bit = start >> 3;
+        let last_bit = end.saturating_add(7) >> 3;
+        let first_word = first_bit >> 6;
+        let last_word = last_bit.saturating_sub(1) >> 6;
+        for word_idx in first_word..=last_word {
+            let Some(word) = self.storage.freed_bits.get(word_idx) else {
+                break;
+            };
+            let word_bit_start = word_idx << 6;
+            let lo = first_bit.saturating_sub(word_bit_start).min(64);
+            let hi = last_bit.saturating_sub(word_bit_start).min(64);
+            let mask = if hi >= 64 {
+                u64::MAX << lo
+            } else {
+                ((1u64 << hi) - 1) & (u64::MAX << lo)
+            };
+            if mask != 0 {
+                word.fetch_and(!mask, Ordering::Release);
+            }
         }
     }
 
@@ -94,7 +135,14 @@ impl SharedHeapBuffer {
         self.storage
             .freed_bits
             .get(word_idx)
-            .is_some_and(|word| (word.load(Ordering::Relaxed) & (1u64 << (bit_idx & 63))) != 0)
+            .is_some_and(|word| (word.load(Ordering::Acquire) & (1u64 << (bit_idx & 63))) != 0)
+    }
+
+    /// Returns a stable pointer to the lock-free `freed_bits` word array for JIT inline clearing.
+    #[inline(always)]
+    #[must_use]
+    pub fn freed_bits_ptr(&self) -> *mut u64 {
+        self.storage.freed_bits.as_ptr() as *mut u64
     }
 
     /// Returns the fixed byte length of this buffer.
@@ -125,6 +173,100 @@ impl SharedHeapBuffer {
         unsafe { (*self.storage.data.get()).as_mut_ptr() }
     }
 
+    /// Copies bytes into a range without creating a mutable slice over shared storage.
+    ///
+    /// Callers must ensure that writes to the target range are exclusive or synchronized with
+    /// every other access to that range.
+    pub(crate) fn write_at(&mut self, offset: usize, bytes: &[u8]) -> Result<(), RuntimeError> {
+        if offset > self.length || bytes.len() > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: Bounds are checked above. This does not create a Rust reference to the shared
+        // backing bytes; callers preserve the heap's range-ownership/synchronization invariant.
+        unsafe {
+            std::ptr::copy(bytes.as_ptr(), self.as_mut_ptr().add(offset), bytes.len());
+        }
+        Ok(())
+    }
+
+    /// Fills a range without creating a mutable slice over shared storage.
+    ///
+    /// Callers must ensure that writes to the target range are exclusive or synchronized with
+    /// every other access to that range.
+    pub(crate) fn fill_at(
+        &mut self,
+        offset: usize,
+        len: usize,
+        value: u8,
+    ) -> Result<(), RuntimeError> {
+        if offset > self.length || len > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: Bounds are checked above. This does not create a Rust reference to the shared
+        // backing bytes; callers preserve the heap's range-ownership/synchronization invariant.
+        unsafe {
+            std::ptr::write_bytes(self.as_mut_ptr().add(offset), value, len);
+        }
+        Ok(())
+    }
+
+    /// Reads a single byte at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u8_at(&self, offset: usize) -> Result<u8, RuntimeError> {
+        if offset >= self.length {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset < self.length` verified above.
+        Ok(unsafe { self.as_ptr().add(offset).read() })
+    }
+
+    /// Reads a little-endian `u16` at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u16_le_at(&self, offset: usize) -> Result<u16, RuntimeError> {
+        if offset > self.length || 2 > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset + 2 <= self.length` verified above.
+        Ok(unsafe { std::ptr::read_unaligned(self.as_ptr().add(offset).cast::<u16>()).to_le() })
+    }
+
+    /// Reads a little-endian `u32` at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u32_le_at(&self, offset: usize) -> Result<u32, RuntimeError> {
+        if offset > self.length || 4 > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset + 4 <= self.length` verified above.
+        Ok(unsafe { std::ptr::read_unaligned(self.as_ptr().add(offset).cast::<u32>()).to_le() })
+    }
+
+    /// Reads a little-endian `u64` at `offset` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn read_u64_le_at(&self, offset: usize) -> Result<u64, RuntimeError> {
+        if offset > self.length || 8 > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        // SAFETY: `offset + 8 <= self.length` verified above.
+        Ok(unsafe { std::ptr::read_unaligned(self.as_ptr().add(offset).cast::<u64>()).to_le() })
+    }
+
+    /// Reads an 8-byte `BlockHeader` at `header_offset` using an `Acquire` load on the
+    /// `tag_and_ref` word and raw-pointer read on `size`, avoiding aliasing `&[u8]` slices.
+    #[inline]
+    pub(crate) fn read_header_atomic(&self, header_offset: usize) -> Result<[u8; 8], RuntimeError> {
+        if header_offset > self.length || 8 > self.length - header_offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        let size = self.read_u32_le_at(header_offset)?;
+        let tag_and_ref = self
+            .atomic_u32_ref(header_offset + 4)?
+            .load(Ordering::Acquire);
+        let mut out = [0u8; 8];
+        out[0..4].copy_from_slice(&size.to_le_bytes());
+        out[4..8].copy_from_slice(&tag_and_ref.to_le_bytes());
+        Ok(out)
+    }
+
     /// Returns a shared `&AtomicU8` view at `abs_offset`.
     ///
     /// # Errors
@@ -147,7 +289,7 @@ impl SharedHeapBuffer {
     /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
     #[inline]
     pub fn atomic_u16_ref(&self, abs_offset: usize) -> Result<&AtomicU16, RuntimeError> {
-        if abs_offset + 2 > self.length {
+        if abs_offset > self.length || 2 > self.length - abs_offset {
             return Err(RuntimeError::InvalidOperand {
                 operation: "atomic_u16_ref",
                 reason: format!("atomic_u16 offset {abs_offset} out of bounds"),
@@ -170,7 +312,7 @@ impl SharedHeapBuffer {
     /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
     #[inline]
     pub fn atomic_u32_ref(&self, abs_offset: usize) -> Result<&AtomicU32, RuntimeError> {
-        if abs_offset + 4 > self.length {
+        if abs_offset > self.length || 4 > self.length - abs_offset {
             return Err(RuntimeError::InvalidOperand {
                 operation: "atomic_u32_ref",
                 reason: format!("atomic_u32 offset {abs_offset} out of bounds"),
@@ -193,7 +335,7 @@ impl SharedHeapBuffer {
     /// Returns [`RuntimeError::InvalidOperand`] if `abs_offset` is out of bounds or unaligned.
     #[inline]
     pub fn atomic_u64_ref(&self, abs_offset: usize) -> Result<&AtomicU64, RuntimeError> {
-        if abs_offset + 8 > self.length {
+        if abs_offset > self.length || 8 > self.length - abs_offset {
             return Err(RuntimeError::InvalidOperand {
                 operation: "atomic_u64_ref",
                 reason: format!("atomic_u64 offset {abs_offset} out of bounds"),
@@ -216,6 +358,38 @@ impl SharedHeapBuffer {
     /// # Errors
     /// Returns [`RuntimeError::HeapMemoryCorruption`] if `payload_addr` is out of bounds or
     /// unaligned, or [`RuntimeError::InvalidOperand`] if the reference count overflows.
+    /// Atomically swaps an 8-byte aligned `u64` slot in the shared heap buffer, returning the previous value.
+    #[inline(always)]
+    pub fn atomic_swap_u64(&self, byte_offset: usize, new_val: u64) -> Result<u64, RuntimeError> {
+        if byte_offset + 8 > self.length {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        if !byte_offset.is_multiple_of(8) {
+            static UNALIGNED_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = UNALIGNED_SWAP_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // SAFETY: `byte_offset + 8 <= self.length` is checked above, and `_guard`
+            // serializes concurrent unaligned 64-bit slot swaps across VM threads.
+            unsafe {
+                let ptr = self.as_ptr().add(byte_offset).cast_mut().cast::<u64>();
+                let old = u64::from_le(std::ptr::read_unaligned(ptr));
+                std::ptr::write_unaligned(ptr, new_val.to_le());
+                return Ok(old);
+            }
+        }
+        // SAFETY: `byte_offset..byte_offset + 8` is within `0..self.length` and 8-byte aligned.
+        let atomic_slot = unsafe {
+            &*(self
+                .as_ptr()
+                .add(byte_offset)
+                .cast::<std::sync::atomic::AtomicU64>())
+        };
+        Ok(u64::from_le(
+            atomic_slot.swap(new_val.to_le(), Ordering::AcqRel),
+        ))
+    }
+
     #[inline]
     pub fn atomic_inc_ref(&self, payload_addr: u32) -> Result<u32, RuntimeError> {
         let addr_usize = payload_addr as usize;
@@ -245,6 +419,20 @@ impl SharedHeapBuffer {
             let ref_count = current & MAX_REF_COUNT;
             if ref_count == MAX_REF_COUNT {
                 return Ok(MAX_REF_COUNT);
+            }
+            if ref_count == 0 {
+                return Err(RuntimeError::InvalidOperand {
+                    operation: "atomic_inc_ref",
+                    reason: format!(
+                        "attempted atomic_inc_ref on zero-refcount object at {payload_addr}"
+                    ),
+                });
+            }
+            if ref_count >= MAX_REF_COUNT - 1 {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "ref count < MAX_REF_COUNT".to_string(),
+                    found: format!("ref count overflowed {ref_count}"),
+                });
             }
             let next_rc = ref_count + 1;
             let updated = (current & !MAX_REF_COUNT) | next_rc;
@@ -295,9 +483,8 @@ impl SharedHeapBuffer {
 
         // SAFETY: `header_offset..header_offset + 8` is within `0..self.length` and 4-byte aligned.
         let (payload_size, atomic_word) = unsafe {
-            let size_bytes = std::slice::from_raw_parts(self.as_ptr().add(header_offset), 4);
             let decoded_size =
-                u32::from_le_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]]);
+                std::ptr::read_unaligned(self.as_ptr().add(header_offset).cast::<u32>()).to_le();
             let word_ref = &*(self.as_ptr().add(header_word_offset).cast::<AtomicU32>());
             (decoded_size, word_ref)
         };
@@ -310,7 +497,12 @@ impl SharedHeapBuffer {
                 return Ok((MAX_REF_COUNT, payload_size, tag, false));
             }
             if ref_count == 0 {
-                return Ok((0, payload_size, tag, false));
+                return Err(RuntimeError::InvalidOperand {
+                    operation: "atomic_dec_ref",
+                    reason: format!(
+                        "attempted atomic_dec_ref on zero-refcount object at {payload_addr}"
+                    ),
+                });
             }
 
             let next_rc = ref_count - 1;
@@ -350,14 +542,6 @@ impl Deref for SharedHeapBuffer {
     }
 }
 
-impl DerefMut for SharedHeapBuffer {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: `self.storage.data` holds a fixed-length slice alive for the `Arc` lifetime.
-        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.length) }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,7 +552,9 @@ mod tests {
         let mut buffer = SharedHeapBuffer::new_zeroed(64);
         let payload_addr: u32 = 16;
         let header = BlockHeader::new(24, BlockTag::Object, 1);
-        buffer[8..16].copy_from_slice(&header.to_bytes());
+        buffer
+            .write_at(8, &header.to_bytes())
+            .expect("write header");
 
         let worker_count = 4usize;
         let iterations = 500usize;
@@ -403,5 +589,68 @@ mod tests {
         let buffer = SharedHeapBuffer::new_zeroed(32);
         let result = buffer.atomic_inc_ref(128);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn atomic_views_reject_overflowing_and_truncated_ranges() {
+        let buffer = SharedHeapBuffer::new_zeroed(32);
+
+        assert!(buffer.atomic_u16_ref(usize::MAX).is_err());
+        assert!(buffer.atomic_u32_ref(usize::MAX).is_err());
+        assert!(buffer.atomic_u64_ref(usize::MAX).is_err());
+        assert!(buffer.atomic_u16_ref(31).is_err());
+        assert!(buffer.atomic_u32_ref(29).is_err());
+        assert!(buffer.atomic_u64_ref(25).is_err());
+    }
+
+    #[test]
+    fn cloned_buffers_write_disjoint_ranges_without_mutable_slices() {
+        let buffer = SharedHeapBuffer::new_zeroed(32);
+        let left = buffer.clone();
+        let right = buffer.clone();
+
+        let left_handle = std::thread::spawn(move || {
+            let mut left = left;
+            left.write_at(0, &[1; 16]).expect("left range");
+        });
+        let right_handle = std::thread::spawn(move || {
+            let mut right = right;
+            right.fill_at(16, 16, 2).expect("right range");
+        });
+        left_handle.join().expect("left thread");
+        right_handle.join().expect("right thread");
+
+        assert_eq!(&buffer[0..16], &[1; 16]);
+        assert_eq!(&buffer[16..32], &[2; 16]);
+    }
+
+    #[test]
+    fn writes_reject_ranges_outside_fixed_buffer() {
+        let mut buffer = SharedHeapBuffer::new_zeroed(8);
+
+        assert!(buffer.write_at(7, &[1, 2]).is_err());
+        assert!(buffer.fill_at(usize::MAX, 1, 0).is_err());
+        assert_eq!(&buffer[..], &[0; 8]);
+    }
+
+    #[test]
+    fn atomic_inc_and_dec_ref_reject_zero_and_overflow() {
+        let mut buffer = SharedHeapBuffer::new_zeroed(32);
+
+        // rc == 0 must error on both inc_ref and dec_ref (prevents double-free / resurrection).
+        let zero_header = BlockHeader::new(8, BlockTag::Object, 0);
+        buffer.write_at(0, &zero_header.to_bytes()).expect("write");
+        assert!(buffer.atomic_inc_ref(8).is_err());
+        assert!(buffer.atomic_dec_ref(8, false).is_err());
+
+        // rc == MAX_REF_COUNT - 1 must return an overflow error instead of latching immortal.
+        let near_max_header = BlockHeader::new(8, BlockTag::Object, MAX_REF_COUNT - 1);
+        buffer
+            .write_at(0, &near_max_header.to_bytes())
+            .expect("write");
+        assert!(matches!(
+            buffer.atomic_inc_ref(8),
+            Err(RuntimeError::TypeMismatch { .. })
+        ));
     }
 }

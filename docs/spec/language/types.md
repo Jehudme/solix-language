@@ -6,7 +6,7 @@
 | **Architecture** | `language` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-common/src/types.rs`](../../../crates/solix-common/src/types.rs), [`crates/solix-compilation/src/phases/parser/statements/types.rs`](../../../crates/solix-compilation/src/phases/parser/statements/types.rs), [`crates/solix-compilation/src/phases/parser/parser.rs`](../../../crates/solix-compilation/src/phases/parser/parser.rs), [`crates/solix-compilation/src/phases/binder/type_resolver.rs`](../../../crates/solix-compilation/src/phases/binder/type_resolver.rs) |
-| **Last Verified** | `2026-12-04` |
+| **Last Verified** | `2026-12-12` |
 
 ## Summary
 
@@ -74,7 +74,7 @@ Outside explicit casts, Solix applies **contextual literal narrowing**: an unneg
 
 ### Binary Arithmetic Promotion Priority
 
-When both operands of `+`, `-`, `*`, `/`, or `%` are numeric (after sibling literal coercion), the binary expression evaluates to the highest-priority type present:
+When both operands of `+`, `-`, `*`, `/`, or `%` are numeric (after sibling literal coercion), the binary expression evaluates to the highest-priority type present (floating-point `%` and `%=` both use IEEE 754 `fmod` semantics via `OpCode::ModF64`):
 
 | Priority | If Either Operand Is | Promoted Result Type | Notes |
 | :--- | :--- | :--- | :--- |

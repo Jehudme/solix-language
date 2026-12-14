@@ -302,6 +302,14 @@ fn test_diagnostics_have_no_debug_leaks_and_unique_codes() {
             EmissionError::JumpOffsetOverflow { offset: 1 }.error_code(),
         ),
         (
+            "EmissionError::FunctionIdOverflow",
+            EmissionError::FunctionIdOverflow {
+                function_id: u16::MAX as u32 + 1,
+                max: u16::MAX as usize,
+            }
+            .error_code(),
+        ),
+        (
             "EmissionError::InvalidMagic",
             EmissionError::InvalidMagic { found: *b"XXXX" }.error_code(),
         ),
@@ -362,4 +370,14 @@ fn test_real_missing_return_diagnostic_formats_canonical_solix_type() {
         !formatted.contains("Primitive("),
         "leaked Primitive Debug syntax: {formatted}"
     );
+}
+
+#[test]
+fn test_function_id_overflow_reports_e0311() {
+    let err = EmissionError::FunctionIdOverflow {
+        function_id: u16::MAX as u32 + 1,
+        max: u16::MAX as usize,
+    };
+    assert_eq!(err.error_code(), "E0311");
+    assert!(!err.to_string().is_empty());
 }

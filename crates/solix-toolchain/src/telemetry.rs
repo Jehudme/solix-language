@@ -100,6 +100,24 @@ pub struct MemoryTelemetry {
     pub total_allocations: u64,
     pub total_deallocations: u64,
     pub active_leaks: usize,
+    #[serde(default)]
+    pub live_strings: usize,
+    #[serde(default)]
+    pub live_arrays: usize,
+    #[serde(default)]
+    pub live_objects: usize,
+    #[serde(default)]
+    pub live_closures: usize,
+    #[serde(default)]
+    pub cycle_collector_runs: u64,
+    #[serde(default)]
+    pub cycle_collector_candidates: u64,
+    #[serde(default)]
+    pub cycles_collected: u64,
+    #[serde(default)]
+    pub cycle_collector_time_us: u64,
+    #[serde(default)]
+    pub stw_pauses: u64,
 }
 
 /// Structured execution telemetry of VM opcode dispatch.
@@ -110,6 +128,15 @@ pub struct ExecutionTelemetry {
     pub quickened_calls: u64,
     pub jit_compiled_functions: u64,
     pub jit_compile_time_ns: u64,
+    pub jit_unsupported_functions: u64,
+    #[serde(default)]
+    pub jit_slow_calls: u64,
+    #[serde(default)]
+    pub jit_slow_allocs: u64,
+    #[serde(default)]
+    pub threads_spawned: u64,
+    #[serde(default)]
+    pub peak_active_threads: usize,
 }
 
 /// Structured execution telemetry report output for `solix run --metrics json`.

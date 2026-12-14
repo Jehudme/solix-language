@@ -5,6 +5,7 @@
 use crate::exceptions::RuntimeError;
 use crate::frame::CallFrame;
 use crate::memory::layout::BlockTag;
+use crate::memory::shared_buffer::SharedHeapBuffer;
 use crate::value::Value;
 use crate::vm::engine::{MonomorphicCallSite, VirtualMachine};
 use solix_common::bytecode::{ConstantPoolValue, Instruction, OpCode};
@@ -14,6 +15,11 @@ use solix_common::bytecode::{ConstantPoolValue, Instruction, OpCode};
 pub(crate) struct VmTrap(Box<RuntimeError>);
 
 impl VmTrap {
+    #[inline(always)]
+    pub(crate) fn is_thread_aborted(&self) -> bool {
+        matches!(&*self.0, RuntimeError::ThreadAborted { .. })
+    }
+
     #[cold]
     #[inline(never)]
     pub(crate) fn from_error(error: RuntimeError) -> Self {
@@ -543,8 +549,13 @@ pub(crate) fn alloc_array_trap(
         .and_then(|bytes| bytes.checked_add(8))
         .filter(|&total_size| total_size <= u32::MAX as usize)
         .ok_or_else(|| VmTrap::out_of_memory(usize::MAX, heap.buffer.len()))?;
+    let array_tag = if crate::memory::layout::is_ref_array_type_tag(type_tag) {
+        BlockTag::ArrayRef
+    } else {
+        BlockTag::ArrayPrimitive
+    };
     let payload_addr = heap
-        .allocate(payload_size, BlockTag::ArrayRef)
+        .allocate(payload_size, array_tag)
         .map_err(VmTrap::from_error)?;
     heap.write_u32(payload_addr, array_len as u32)
         .map_err(VmTrap::from_error)?;
@@ -581,7 +592,7 @@ fn inc_ref_trap_cold(heap: &mut crate::memory::VirtualHeap, addr: u32) -> Result
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn try_complete_array_fill_loop(
-    heap_buf: &mut [u8],
+    heap_buf: &mut SharedHeapBuffer,
     reg_base: *mut Value,
     set_inst: Instruction,
     idx_reg: usize,
@@ -623,7 +634,7 @@ fn try_complete_array_fill_loop(
         return None;
     }
     let tag_nibble = (heap_buf[arr_offset - 1] >> 4) & 0x0F;
-    if tag_nibble != BlockTag::ArrayRef as u8 {
+    if tag_nibble != BlockTag::ArrayRef as u8 && tag_nibble != BlockTag::ArrayPrimitive as u8 {
         return None;
     }
     let header_qword =
@@ -654,13 +665,18 @@ fn try_complete_array_fill_loop(
                 Value::I32(num_val) => num_val as u8,
                 _ => return None,
             };
-            let slice = &mut heap_buf[data_base..end_offset];
             if step_usize == 1 {
-                slice[next_usize..=last_usize].fill(byte_val);
+                heap_buf
+                    .fill_at(
+                        data_base + next_usize,
+                        last_usize - next_usize + 1,
+                        byte_val,
+                    )
+                    .ok()?;
             } else {
                 let mut cursor = next_usize;
                 while cursor <= last_usize {
-                    slice[cursor] = byte_val;
+                    heap_buf.write_at(data_base + cursor, &[byte_val]).ok()?;
                     cursor += step_usize;
                 }
             }
@@ -674,11 +690,10 @@ fn try_complete_array_fill_loop(
                 Value::I32(num_val) => (num_val as u32).to_le_bytes(),
                 _ => return None,
             };
-            let slice = &mut heap_buf[data_base..end_offset];
             let mut cursor = next_usize;
             while cursor <= last_usize {
                 let byte_idx = cursor << 2;
-                slice[byte_idx..byte_idx + 4].copy_from_slice(&word_bytes);
+                heap_buf.write_at(data_base + byte_idx, &word_bytes).ok()?;
                 cursor += step_usize;
             }
         }
@@ -691,11 +706,10 @@ fn try_complete_array_fill_loop(
                 Value::F64(float_val) => float_val.to_bits().to_le_bytes(),
                 _ => return None,
             };
-            let slice = &mut heap_buf[data_base..end_offset];
             let mut cursor = next_usize;
             while cursor <= last_usize {
                 let byte_idx = cursor << 3;
-                slice[byte_idx..byte_idx + 8].copy_from_slice(&float_bytes);
+                heap_buf.write_at(data_base + byte_idx, &float_bytes).ok()?;
                 cursor += step_usize;
             }
         }
@@ -713,7 +727,7 @@ fn try_complete_array_fill_loop(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn try_complete_special_for_loop<const TRACK_METRICS: bool>(
-    heap_buffer: &mut [u8],
+    heap_buffer: &mut SharedHeapBuffer,
     reg_base: *mut Value,
     inst_ptr: *const Instruction,
     pc: usize,
@@ -2182,31 +2196,34 @@ fn read_heap_u64_or_zero(heap_buf: &[u8], addr: u32) -> u64 {
 }
 
 #[inline(always)]
-fn write_heap_u32_fast(heap_buf: &mut [u8], addr: u32, word_val: u32) {
+fn write_heap_u32_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u32) {
     let idx = addr as usize;
     if idx + 4 <= heap_buf.len() {
-        // SAFETY: idx + 4 <= heap_buf.len() verified above.
-        unsafe {
-            std::ptr::write_unaligned(
-                heap_buf.as_mut_ptr().add(idx).cast::<u32>(),
-                word_val.to_le(),
-            );
-        }
+        let _ = heap_buf.write_at(idx, &word_val.to_le_bytes());
     }
 }
 
 #[inline(always)]
-fn write_heap_u64_fast(heap_buf: &mut [u8], addr: u32, word_val: u64) {
+fn write_heap_u64_fast(heap_buf: &mut SharedHeapBuffer, addr: u32, word_val: u64) {
     let idx = addr as usize;
     if idx + 8 <= heap_buf.len() {
-        // SAFETY: idx + 8 <= heap_buf.len() verified above.
-        unsafe {
-            std::ptr::write_unaligned(
-                heap_buf.as_mut_ptr().add(idx).cast::<u64>(),
-                word_val.to_le(),
-            );
-        }
+        let _ = heap_buf.write_at(idx, &word_val.to_le_bytes());
     }
+}
+
+fn quickened_alloc_object(
+    inst: Instruction,
+    flags: u8,
+    vtable_id: u32,
+    alloc_size: usize,
+) -> Option<Instruction> {
+    Some(Instruction::format_a(
+        OpCode::AllocObject,
+        flags,
+        inst.dst(),
+        u16::try_from(vtable_id).ok()?,
+        u16::try_from(alloc_size).ok()?,
+    ))
 }
 
 impl VirtualMachine {
@@ -2224,7 +2241,7 @@ impl VirtualMachine {
 
     #[cold]
     #[inline(never)]
-    fn resolve_constant_pool_symbol(
+    pub(crate) fn resolve_constant_pool_symbol(
         &self,
         binary_id: usize,
         pool_idx: usize,
@@ -2260,11 +2277,21 @@ impl VirtualMachine {
             }));
         }
         self.record_native_call();
-        let call_args =
-            self.register_stack[caller_arg_start..caller_arg_start + arg_count].to_vec();
-        native_callback
-            .invoke(self, &call_args)
-            .map_err(VmTrap::from_error)
+        if arg_count <= 16 {
+            let mut stack_args = [Value::Null; 16];
+            stack_args[..arg_count].copy_from_slice(
+                &self.register_stack[caller_arg_start..caller_arg_start + arg_count],
+            );
+            native_callback
+                .invoke(self, &stack_args[..arg_count])
+                .map_err(VmTrap::from_error)
+        } else {
+            let call_args =
+                self.register_stack[caller_arg_start..caller_arg_start + arg_count].to_vec();
+            native_callback
+                .invoke(self, &call_args)
+                .map_err(VmTrap::from_error)
+        }
     }
 
     #[inline(never)]
@@ -2518,29 +2545,57 @@ impl VirtualMachine {
         if elem_offset + 16 > self.heap.buffer.len() {
             return Err(VmTrap::null_reference());
         }
-        let old_tag = u64::from_le_bytes(
+        let _old_tag = u64::from_le_bytes(
             self.heap.buffer[elem_offset..elem_offset + 8]
                 .try_into()
                 .unwrap_or([0; 8]),
         );
-        let old_payload = u64::from_le_bytes(
-            self.heap.buffer[elem_offset + 8..elem_offset + 16]
-                .try_into()
-                .unwrap_or([0; 8]),
-        );
-        let old_val = Value::from_tagged_parts(old_tag, old_payload);
-
-        let (new_tag, new_payload) = val.to_tagged_parts();
-        self.heap.buffer[elem_offset..elem_offset + 8].copy_from_slice(&new_tag.to_le_bytes());
-        self.heap.buffer[elem_offset + 8..elem_offset + 16]
-            .copy_from_slice(&new_payload.to_le_bytes());
-
         if !is_move
             && let Value::Ref(child_addr) = val
             && child_addr > 0
         {
             crate::memory::arc::inc_ref(&mut self.heap, child_addr)?;
         }
+
+        let (new_tag, new_payload) = val.to_tagged_parts();
+        let old_val = if self.heap.is_multithreaded() {
+            let old_tag = u64::from_le_bytes(
+                self.heap.buffer[elem_offset..elem_offset + 8]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            self.heap
+                .buffer
+                .write_at(elem_offset, &new_tag.to_le_bytes())
+                .map_err(VmTrap::from_error)?;
+            let old_payload = self
+                .heap
+                .buffer
+                .atomic_swap_u64(elem_offset + 8, new_payload)
+                .map_err(VmTrap::from_error)?;
+            Value::from_tagged_parts(old_tag, old_payload)
+        } else {
+            let old_tag = u64::from_le_bytes(
+                self.heap.buffer[elem_offset..elem_offset + 8]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            let old_payload = u64::from_le_bytes(
+                self.heap.buffer[elem_offset + 8..elem_offset + 16]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            self.heap
+                .buffer
+                .write_at(elem_offset, &new_tag.to_le_bytes())
+                .map_err(VmTrap::from_error)?;
+            self.heap
+                .buffer
+                .write_at(elem_offset + 8, &new_payload.to_le_bytes())
+                .map_err(VmTrap::from_error)?;
+            Value::from_tagged_parts(old_tag, old_payload)
+        };
+
         if let Value::Ref(old_child) = old_val
             && old_child > 0
         {
@@ -2552,7 +2607,7 @@ impl VirtualMachine {
 
     #[cold]
     #[inline(never)]
-    fn execute_get_field_slow(
+    pub(crate) fn execute_get_field_slow(
         &mut self,
         obj_addr: u32,
         offset: usize,
@@ -2635,13 +2690,13 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_set_field_slow(
+    pub(crate) fn execute_set_field_slow(
         &mut self,
         obj_addr: u32,
         offset: usize,
         raw_flags: u8,
         val: Value,
-        pc: usize,
+        pc: Option<usize>,
     ) -> Result<bool, VmTrap> {
         let field_addr = obj_addr + offset as u32;
         let is_weak = (raw_flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0;
@@ -2685,14 +2740,6 @@ impl VirtualMachine {
                     .write_u8(field_addr, if read_bool_fast(&val)? { 1 } else { 0 })?;
             }
             _ => {
-                let old_raw = self.heap.read_u64(field_addr).unwrap_or(0);
-                let old_val = Value::from_raw_u64(old_raw);
-                self.heap.write_u64(field_addr, val.to_raw_u64())?;
-                if is_weak {
-                    let target_addr = if let Value::Ref(addr) = val { addr } else { 0 };
-                    self.heap
-                        .record_weak_slot(obj_addr, field_addr, target_addr);
-                }
                 if let Value::Ref(child_addr) = val
                     && !is_weak
                     && !is_move
@@ -2700,12 +2747,29 @@ impl VirtualMachine {
                 {
                     crate::memory::arc::inc_ref(&mut self.heap, child_addr)?;
                 }
+                let old_raw = if self.heap.is_multithreaded() {
+                    self.heap
+                        .buffer
+                        .atomic_swap_u64(field_addr as usize, val.to_raw_u64())?
+                } else {
+                    let prev = self.heap.read_u64(field_addr).unwrap_or(0);
+                    self.heap.write_u64(field_addr, val.to_raw_u64())?;
+                    prev
+                };
+                let old_val = Value::from_raw_u64(old_raw);
+                if is_weak {
+                    let target_addr = if let Value::Ref(addr) = val { addr } else { 0 };
+                    self.heap
+                        .record_weak_slot(obj_addr, field_addr, target_addr);
+                }
                 if let Value::Ref(old_child) = old_val
                     && !is_weak
                     && old_child > 0
                 {
-                    let caller_frame = self.current_frame_mut_fast()?;
-                    caller_frame.pc = pc as u32;
+                    if let Some(caller_pc) = pc {
+                        let caller_frame = self.current_frame_mut_fast()?;
+                        caller_frame.pc = caller_pc as u32;
+                    }
                     self.release_reference_cold(old_child)?;
                     return Ok(true);
                 }
@@ -2746,6 +2810,7 @@ impl VirtualMachine {
             return Err(VmTrap::null_reference());
         }
 
+        let is_boxed_element = elem_type_tag == 0;
         let is_reference_element = elem_type_tag == 13 || elem_type_tag >= 0x80;
         if is_reference_element
             && (elem_type_tag & 0x80) != 0
@@ -2784,6 +2849,9 @@ impl VirtualMachine {
                         }));
                     }
                 } else {
+                    if is_move && assigned_address > 0 {
+                        let _ = self.release_reference(assigned_address);
+                    }
                     return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
                         assigned_class: 0,
                         array_element_class: target_vtable_id,
@@ -2791,62 +2859,97 @@ impl VirtualMachine {
                 }
             }
         }
-        // SAFETY: elem_offset + elem_size <= heap_len verified above.
-        let elem_ptr = unsafe { buf_ptr.add(elem_offset) };
-        let old_child = if is_reference_element {
-            unsafe { u32::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u32>())) }
-        } else {
-            0
-        };
-
-        if elem_type_tag == 0 {
-            let encoded_word = val.to_raw_u64().to_le();
-            unsafe {
-                std::ptr::write_unaligned(elem_ptr.cast::<u64>(), encoded_word);
-            }
-        } else if elem_type_tag == 9 && elem_size == 4 {
-            let bits = (read_f64_fast(&val)? as f32).to_bits();
-            unsafe {
-                std::ptr::write_unaligned(elem_ptr.cast::<u32>(), bits.to_le());
-            }
-        } else {
-            let primitive_val = val.to_primitive_u64();
-            match elem_size {
-                1 => unsafe {
-                    *elem_ptr = primitive_val as u8;
-                },
-                2 => unsafe {
-                    std::ptr::write_unaligned(
-                        elem_ptr.cast::<u16>(),
-                        (primitive_val as u16).to_le(),
-                    );
-                },
-                4 => unsafe {
-                    std::ptr::write_unaligned(
-                        elem_ptr.cast::<u32>(),
-                        (primitive_val as u32).to_le(),
-                    );
-                },
-                _ => unsafe {
-                    std::ptr::write_unaligned(elem_ptr.cast::<u64>(), primitive_val.to_le());
-                },
-            }
+        if (is_reference_element || is_boxed_element)
+            && !is_move
+            && let Value::Ref(child_addr) = val
+            && child_addr > 0
+        {
+            crate::memory::arc::inc_ref(&mut self.heap, child_addr).map_err(VmTrap::from_error)?;
         }
 
-        if is_reference_element {
-            if !is_move
-                && let Value::Ref(child_addr) = val
-                && child_addr > 0
-            {
-                crate::memory::arc::inc_ref(&mut self.heap, child_addr)
-                    .map_err(VmTrap::from_error)?;
+        let old_child = if is_boxed_element && elem_size == 8 {
+            let new_word = val.to_raw_u64();
+            let old_raw = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_offset, new_word)
+                    .map_err(VmTrap::from_error)?
+            } else {
+                let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
+                let prev =
+                    unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
+                unsafe { std::ptr::write_unaligned(elem_ptr.cast::<u64>(), new_word.to_le()) };
+                prev
+            };
+            if let Value::Ref(addr) = Value::from_raw_u64(old_raw) {
+                addr
+            } else {
+                0
             }
-            if old_child > 0 {
-                let caller_frame = self.current_frame_mut_fast()?;
-                caller_frame.pc = pc as u32;
-                self.release_reference_cold(old_child)?;
-                return Ok(true);
+        } else if is_reference_element && elem_size == 8 {
+            let new_word = val.to_primitive_u64();
+            let old_raw = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_offset, new_word)
+                    .map_err(VmTrap::from_error)?
+            } else {
+                let elem_ptr = unsafe { self.heap.buffer.as_mut_ptr().add(elem_offset) };
+                let prev =
+                    unsafe { u64::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u64>())) };
+                unsafe { std::ptr::write_unaligned(elem_ptr.cast::<u64>(), new_word.to_le()) };
+                prev
+            };
+            if old_raw != Value::TAG_NULL && (old_raw >> 48) != 0x7FFB {
+                old_raw as u32
+            } else {
+                0
             }
+        } else {
+            let buf_ptr = self.heap.buffer.as_mut_ptr();
+            // SAFETY: elem_offset + elem_size <= heap_len verified above.
+            let elem_ptr = unsafe { buf_ptr.add(elem_offset) };
+            let prev_child = if is_reference_element {
+                unsafe { u32::from_le(std::ptr::read_unaligned(elem_ptr.cast::<u32>())) }
+            } else {
+                0
+            };
+            if elem_type_tag == 9 && elem_size == 4 {
+                let bits = (read_f64_fast(&val)? as f32).to_bits();
+                unsafe {
+                    std::ptr::write_unaligned(elem_ptr.cast::<u32>(), bits.to_le());
+                }
+            } else {
+                let primitive_val = val.to_primitive_u64();
+                match elem_size {
+                    1 => unsafe {
+                        *elem_ptr = primitive_val as u8;
+                    },
+                    2 => unsafe {
+                        std::ptr::write_unaligned(
+                            elem_ptr.cast::<u16>(),
+                            (primitive_val as u16).to_le(),
+                        );
+                    },
+                    4 => unsafe {
+                        std::ptr::write_unaligned(
+                            elem_ptr.cast::<u32>(),
+                            (primitive_val as u32).to_le(),
+                        );
+                    },
+                    _ => unsafe {
+                        std::ptr::write_unaligned(elem_ptr.cast::<u64>(), primitive_val.to_le());
+                    },
+                }
+            }
+            prev_child
+        };
+
+        if (is_reference_element || is_boxed_element) && old_child > 0 {
+            let caller_frame = self.current_frame_mut_fast()?;
+            caller_frame.pc = pc as u32;
+            self.release_reference_cold(old_child)?;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -2908,6 +3011,17 @@ impl VirtualMachine {
         let caller_dst = inst.call_dst();
         let caller_pc = pc.saturating_sub(1);
         let binary_id = self.current_frame_fast()?.binary_id as usize;
+
+        if let Some(&native_fn) = self.extern_call_cache.get(&(binary_id, const_idx)) {
+            let caller_frame = self.current_frame_mut()?;
+            caller_frame.pc = pc as u32;
+            let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
+            let call_result =
+                self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
+            let target_base = self.current_frame()?.register_base as usize;
+            self.register_stack[target_base + caller_dst as usize] = call_result;
+            return Ok(());
+        }
 
         let sym_str = self
             .resolve_constant_pool_symbol(binary_id, const_idx)?
@@ -3002,6 +3116,17 @@ impl VirtualMachine {
         let caller_pc = pc.saturating_sub(1);
         let binary_id = self.current_frame_fast()?.binary_id as usize;
 
+        if let Some(&native_fn) = self.extern_call_cache.get(&(binary_id, const_idx)) {
+            let caller_frame = self.current_frame_mut()?;
+            caller_frame.pc = pc as u32;
+            let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
+            let call_result =
+                self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
+            let target_base = self.current_frame()?.register_base as usize;
+            self.register_stack[target_base + caller_dst as usize] = call_result;
+            return Ok(());
+        }
+
         let sym_str = self
             .resolve_constant_pool_symbol(binary_id, const_idx)?
             .to_owned();
@@ -3019,6 +3144,8 @@ impl VirtualMachine {
                     action: format!("calling external host symbol '{sym_str}'"),
                 }));
             }
+            self.extern_call_cache
+                .insert((binary_id, const_idx), native_fn);
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
             let target_base = self.current_frame()?.register_base as usize;
@@ -3105,14 +3232,9 @@ impl VirtualMachine {
         } else {
             0
         };
-        let quickened = Instruction::format_a(
-            OpCode::AllocObject,
-            flags,
-            inst.dst(),
-            vtable_id as u16,
-            alloc_size as u16,
-        );
-        self.patch_instruction(caller_func_id, caller_pc, quickened);
+        if let Some(quickened) = quickened_alloc_object(inst, flags, vtable_id, alloc_size) {
+            self.patch_instruction(caller_func_id, caller_pc, quickened);
+        }
         Ok(Value::Ref(payload_addr))
     }
 
@@ -3165,7 +3287,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_alloc_tuple(&mut self, tuple_count: usize) -> Result<Value, VmTrap> {
+    pub(crate) fn execute_alloc_tuple(&mut self, tuple_count: usize) -> Result<Value, VmTrap> {
         let payload_size = tuple_count
             .checked_mul(16)
             .and_then(|bytes| bytes.checked_add(8))
@@ -3185,7 +3307,11 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_get_tuple(&self, tuple_val: Value, slot_idx: usize) -> Result<Value, VmTrap> {
+    pub(crate) fn execute_get_tuple(
+        &self,
+        tuple_val: Value,
+        slot_idx: usize,
+    ) -> Result<Value, VmTrap> {
         let tuple_addr = tuple_val.as_ref().map_err(VmTrap::from_error)?;
         if tuple_addr == 0 {
             return Err(VmTrap::null_reference());
@@ -3207,7 +3333,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_tuple_instanceof(
+    pub(crate) fn execute_tuple_instanceof(
         &self,
         tuple_val: Value,
         index_val: Value,
@@ -3324,7 +3450,11 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_instanceof(&self, obj_val: Value, target_vtable_id: u32) -> Result<bool, VmTrap> {
+    pub(crate) fn execute_instanceof(
+        &self,
+        obj_val: Value,
+        target_vtable_id: u32,
+    ) -> Result<bool, VmTrap> {
         let obj_addr = match obj_val.as_ref() {
             Ok(addr) if addr > 0 => addr,
             _ => return Ok(false),
@@ -3342,7 +3472,7 @@ impl VirtualMachine {
     }
 
     #[inline(never)]
-    fn execute_cast_check(
+    pub(crate) fn execute_cast_check(
         &self,
         val: Value,
         tag: u8,
@@ -3563,27 +3693,19 @@ impl VirtualMachine {
         false
     }
 
-    #[cold]
-    #[inline(never)]
-    fn try_catch_trap(
-        &mut self,
-        trap: VmTrap,
-        pc: usize,
-        target_depth: usize,
-    ) -> Result<(), VmTrap> {
-        if let Some(frame) = self.call_frames.last_mut() {
-            frame.pc = pc as u32;
-        }
-        let (class_name, message) = match &*trap.0 {
-            RuntimeError::DivideByZero => ("ArithmeticException", "division by zero".to_string()),
-            RuntimeError::IndexOutOfBounds { index, length } => (
+    pub(crate) fn classify_catchable_trap(&self, trap: &VmTrap) -> Option<(&'static str, String)> {
+        match &*trap.0 {
+            RuntimeError::DivideByZero => {
+                Some(("ArithmeticException", "division by zero".to_string()))
+            }
+            RuntimeError::IndexOutOfBounds { index, length } => Some((
                 "IndexOutOfBoundsException",
                 format!("index {index} out of bounds for length {length}"),
-            ),
-            RuntimeError::NullReferenceAccess => (
+            )),
+            RuntimeError::NullReferenceAccess => Some((
                 "NullPointerException",
                 "null reference dereference".to_string(),
-            ),
+            )),
             RuntimeError::InvalidCast { from, to }
                 if !matches!(
                     to.as_str(),
@@ -3602,38 +3724,37 @@ impl VirtualMachine {
                         | "string"
                 ) && !to.starts_with("type tag #") =>
             {
-                (
+                Some((
                     "InvalidCastException",
                     format!("cannot cast instance of '{from}' to '{to}'"),
-                )
+                ))
             }
             RuntimeError::ArrayStoreMismatch {
                 assigned_class,
                 array_element_class,
-            } => (
+            } => Some((
                 "ArrayStoreException",
                 format!(
                     "array store mismatch: class {assigned_class} incompatible with element class {array_element_class}"
                 ),
-            ),
+            )),
             RuntimeError::ThreadInterrupted { reason, .. } => {
-                ("ThreadInterruptedException", reason.clone())
+                Some(("ThreadInterruptedException", reason.clone()))
             }
             RuntimeError::ThreadStateError { reason }
             | RuntimeError::ThreadDeadlock { reason }
             | RuntimeError::ThreadSpawnFailed { reason } => {
-                ("ThreadStateException", reason.clone())
+                Some(("ThreadStateException", reason.clone()))
             }
-            RuntimeError::LockPoisoned { reason } => ("LockPoisonedException", reason.clone()),
-            RuntimeError::LockStateError { reason } => ("LockStateException", reason.clone()),
-            RuntimeError::ThreadAborted { .. } => {
-                self.pending_abort = true;
-                self.unwind_all_frames_for_abort(target_depth);
-                return Err(trap);
+            RuntimeError::LockPoisoned { reason } => {
+                Some(("LockPoisonedException", reason.clone()))
             }
-            _ => return Err(trap),
-        };
+            RuntimeError::LockStateError { reason } => Some(("LockStateException", reason.clone())),
+            _ => None,
+        }
+    }
 
+    pub(crate) fn resolve_exception_class(&self, class_name: &str) -> Option<(u32, usize)> {
         let find_class = |name: &str| {
             self.context
                 .all_classes
@@ -3645,17 +3766,17 @@ impl VirtualMachine {
                 })
                 .map(|cls| (cls.vtable_id, cls.instance_size))
         };
-        let Some((exc_vtable_id, exc_instance_size)) = find_class(class_name)
+        find_class(class_name)
             .or_else(|| find_class("RuntimeException"))
             .or_else(|| find_class("Exception"))
-        else {
-            return Err(trap);
-        };
+    }
 
-        if !self.has_matching_exception_handler(exc_vtable_id, target_depth) {
-            return Err(trap);
-        }
-
+    pub(crate) fn allocate_exception_object(
+        &mut self,
+        exc_vtable_id: u32,
+        exc_instance_size: usize,
+        message: &str,
+    ) -> Result<u32, VmTrap> {
         let exc_addr = alloc_object_trap(
             &mut self.heap,
             exc_instance_size,
@@ -3678,6 +3799,148 @@ impl VirtualMachine {
                 .heap
                 .write_u64(exc_addr + 8, Value::Ref(str_addr).to_raw_u64());
         }
+        Ok(exc_addr)
+    }
+
+    pub(crate) fn find_matching_exception_handler(
+        &self,
+        func_id: u32,
+        cur_pc: u32,
+        exc_val: Value,
+        is_uncatchable_abort: bool,
+    ) -> Option<usize> {
+        if is_uncatchable_abort {
+            return None;
+        }
+        let func = self.context.get_function(func_id)?;
+        let mut matched_idx: Option<usize> = None;
+        let mut matched_span_len: u32 = u32::MAX;
+        let mut matched_is_typed = false;
+
+        for (idx, handler) in func.exception_handlers.iter().enumerate() {
+            if cur_pc < handler.try_start_pc || cur_pc >= handler.try_end_pc {
+                continue;
+            }
+            let span_len = handler.try_end_pc.saturating_sub(handler.try_start_pc);
+            let (is_match, is_typed) = match &handler.catch_type_symbol {
+                None => (true, false),
+                Some(type_symbol) => {
+                    let typed_match = if let Value::Ref(object_address) = exc_val
+                        && object_address > 0
+                    {
+                        let object_header = self.heap.read_header(object_address).ok();
+                        if let Some(header) = object_header
+                            && header.tag == BlockTag::String
+                        {
+                            if let Ok(string_content) = self.heap.read_string(object_address) {
+                                const NATIVE_EXCEPTION_PREFIXES: &[(&str, &str)] = &[
+                                    ("AssertionError:", "AssertionError"),
+                                    ("JsonException:", "JsonException"),
+                                    ("NetworkException:", "NetworkException"),
+                                    ("CompressionException:", "CompressionException"),
+                                    ("IOException:", "IOException"),
+                                    ("FormatException:", "FormatException"),
+                                ];
+                                if let Some((_, exc_name)) = NATIVE_EXCEPTION_PREFIXES
+                                    .iter()
+                                    .find(|(prefix, _)| string_content.starts_with(prefix))
+                                {
+                                    type_symbol == *exc_name
+                                        || type_symbol == "Exception"
+                                        || type_symbol == "RuntimeException"
+                                        || type_symbol.ends_with(&format!(".{exc_name}"))
+                                        || type_symbol.ends_with(&format!("::{exc_name}"))
+                                        || type_symbol.ends_with(".Exception")
+                                        || type_symbol.ends_with("::Exception")
+                                        || type_symbol.ends_with(".RuntimeException")
+                                        || type_symbol.ends_with("::RuntimeException")
+                                } else {
+                                    type_symbol == "String"
+                                        || type_symbol == "string"
+                                        || type_symbol.ends_with(".String")
+                                        || type_symbol.ends_with("::String")
+                                }
+                            } else {
+                                false
+                            }
+                        } else if let Ok(object_vtable_id) = self.heap.read_u32(object_address) {
+                            if let Some((target_vtable_id, _)) =
+                                self.context.resolve_vtable_info(type_symbol)
+                            {
+                                self.is_instance_of(object_vtable_id, target_vtable_id)
+                            } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
+                                .is_none()
+                                && let Some(target_class) =
+                                    self.context.all_classes.iter().find(|candidate| {
+                                        candidate.symbol == *type_symbol
+                                            || candidate
+                                                .symbol
+                                                .ends_with(&format!(".{type_symbol}"))
+                                            || candidate
+                                                .symbol
+                                                .ends_with(&format!("::{type_symbol}"))
+                                    })
+                            {
+                                self.is_instance_of(object_vtable_id, target_class.vtable_id)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    (typed_match, true)
+                }
+            };
+            if is_match {
+                let is_better = matched_idx.is_none()
+                    || span_len < matched_span_len
+                    || (span_len == matched_span_len && is_typed && !matched_is_typed);
+                if is_better {
+                    matched_idx = Some(idx);
+                    matched_span_len = span_len;
+                    matched_is_typed = is_typed;
+                }
+            }
+        }
+        matched_idx
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_catch_trap(
+        &mut self,
+        trap: VmTrap,
+        pc: usize,
+        target_depth: usize,
+    ) -> Result<(), VmTrap> {
+        if let Some(frame) = self.call_frames.last_mut() {
+            frame.pc = pc as u32;
+        }
+        if matches!(&*trap.0, RuntimeError::ThreadAborted { .. }) {
+            self.pending_abort = true;
+            self.unwind_all_frames_for_abort(target_depth);
+            return Err(trap);
+        }
+        let Some((class_name, message)) = self.classify_catchable_trap(&trap) else {
+            return Err(trap);
+        };
+
+        let Some((exc_vtable_id, exc_instance_size)) = self.resolve_exception_class(class_name)
+        else {
+            self.unwind_all_frames_for_abort(target_depth);
+            return Err(trap);
+        };
+
+        if !self.has_matching_exception_handler(exc_vtable_id, target_depth) {
+            self.unwind_all_frames_for_abort(target_depth);
+            return Err(trap);
+        }
+
+        let exc_addr =
+            self.allocate_exception_object(exc_vtable_id, exc_instance_size, &message)?;
         self.execute_throw_with_ownership(Value::Ref(exc_addr), None, target_depth, true)
     }
 
@@ -3979,13 +4242,6 @@ impl VirtualMachine {
                     }
                 }
 
-                if let Value::Ref(old_catch_addr) =
-                    self.register_stack[curr_reg_base + handler.catch_reg as usize]
-                    && old_catch_addr > 0
-                    && old_catch_addr != exception_address
-                {
-                    let _ = self.release_reference(old_catch_addr);
-                }
                 if is_throwing_frame
                     && !retained_flight_ref
                     && !already_owned
@@ -4143,6 +4399,7 @@ impl VirtualMachine {
                 .is_some_and(|func| !func.exception_handlers.is_empty())
         });
         if !has_handler {
+            self.unwind_all_frames_for_abort(target_depth);
             return Err(trap);
         }
         let exc_class = if reason.starts_with("[E0332]") || reason.contains("JsonException") {
@@ -4236,19 +4493,17 @@ impl VirtualMachine {
             grow_register_stack(&mut self.register_stack, required_regs);
         }
 
-        if needs_arg_copy {
-            // SAFETY: caller_arg_start..caller_arg_start + arg_count lies within caller frame,
-            // reg_base == caller_frame_end >= caller_arg_start + arg_count (non-overlapping),
-            // and reg_base + arg_count <= required_regs <= self.register_stack.len().
+        if needs_arg_copy && reg_base != caller_arg_start {
+            // SAFETY: both `caller_arg_start..caller_arg_start + arg_count` and
+            // `reg_base..reg_base + arg_count` are within `self.register_stack`. Using
+            // `ptr::copy` handles any overlap when JIT marshaling placed arguments near
+            // `reg_base == 0` with an empty interpreter `call_frames` stack.
             unsafe {
                 let stack_ptr = self.register_stack.as_mut_ptr();
                 if arg_count == 1 {
                     *stack_ptr.add(reg_base) = *stack_ptr.add(caller_arg_start);
-                } else if arg_count == 2 {
-                    *stack_ptr.add(reg_base) = *stack_ptr.add(caller_arg_start);
-                    *stack_ptr.add(reg_base + 1) = *stack_ptr.add(caller_arg_start + 1);
                 } else {
-                    std::ptr::copy_nonoverlapping(
+                    std::ptr::copy(
                         stack_ptr.add(caller_arg_start),
                         stack_ptr.add(reg_base),
                         arg_count,
@@ -4491,6 +4746,8 @@ impl VirtualMachine {
         }
         let new_val = if new_addr == 0 {
             Value::Null
+        } else if (new_addr & crate::vm::jit::JIT_FNPTR_BIT) != 0 {
+            Value::FnPtr(new_addr & !crate::vm::jit::JIT_FNPTR_BIT)
         } else {
             Value::Ref(new_addr)
         };
@@ -4499,7 +4756,7 @@ impl VirtualMachine {
         } else {
             12 << 1
         };
-        self.execute_set_field_slow(obj_addr, offset, raw_flags, new_val, 0)?;
+        self.execute_set_field_slow(obj_addr, offset, raw_flags, new_val, None)?;
         Ok(())
     }
 
@@ -4524,7 +4781,7 @@ impl VirtualMachine {
         if header.tag == BlockTag::Tuple || header.tag == BlockTag::String {
             return self.execute_get_array_special(arr_offset, index_i64, header.tag as u8);
         }
-        if header.tag != BlockTag::ArrayRef {
+        if !header.tag.is_array_header_layout() {
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
         }
         let arr_len = self.heap.read_u32(arr_addr).map_err(VmTrap::from_error)? as usize;
@@ -4556,7 +4813,7 @@ impl VirtualMachine {
             (2, _) => Ok(Value::I32(i32::from(
                 self.heap.read_u16(elem_addr).map_err(VmTrap::from_error)? as i16,
             ))),
-            (4, 8) => Ok(Value::F64(f64::from(f32::from_bits(
+            (4, 9) => Ok(Value::F64(f64::from(f32::from_bits(
                 self.heap.read_u32(elem_addr).map_err(VmTrap::from_error)?,
             )))),
             (4, _) => Ok(Value::I32(
@@ -4610,7 +4867,7 @@ impl VirtualMachine {
             self.execute_set_tuple(arr_offset, index_i64 as usize, val, is_move)?;
             return Ok(());
         }
-        if header.tag != BlockTag::ArrayRef {
+        if !header.tag.is_array_header_layout() {
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
         }
         let arr_len = self.heap.read_u32(arr_addr).map_err(VmTrap::from_error)? as usize;
@@ -4674,14 +4931,22 @@ impl VirtualMachine {
                 Value::Ref(addr) => u64::from(addr),
                 _ => return Err(VmTrap::type_mismatch("ref", &val)),
             };
-            self.heap
-                .write_u64(elem_addr, new_raw)
-                .map_err(VmTrap::from_error)?;
-            if !is_move
+            // Retain-before-publish: increment refcount before storing into a potentially shared
+            // array slot so concurrent readers/writers cannot drop new_addr to rc=0 first.
+            let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
                 && new_addr > 0
             {
                 inc_ref_inline(&mut self.heap, new_addr, self.cycle_collector_enabled)?;
+                Some(new_addr)
+            } else {
+                None
+            };
+            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
+                if let Some(new_addr) = retained_new {
+                    let _ = self.release_reference_cold(new_addr);
+                }
+                return Err(VmTrap::from_error(err));
             }
             if old_raw != 0 && old_raw != Value::TAG_NULL {
                 let old_addr = old_raw as u32;
@@ -4724,14 +4989,21 @@ impl VirtualMachine {
         if type_tag == 0 && elem_size == 8 {
             let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
             let new_raw = val.to_raw_u64();
-            self.heap
-                .write_u64(elem_addr, new_raw)
-                .map_err(VmTrap::from_error)?;
-            if !is_move
+            // Retain-before-publish: increment refcount before writing to shared array slot.
+            let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
                 && new_addr > 0
             {
                 inc_ref_inline(&mut self.heap, new_addr, self.cycle_collector_enabled)?;
+                Some(new_addr)
+            } else {
+                None
+            };
+            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
+                if let Some(new_addr) = retained_new {
+                    let _ = self.release_reference_cold(new_addr);
+                }
+                return Err(VmTrap::from_error(err));
             }
             if let Value::Ref(old_addr) = Value::from_raw_u64(old_raw)
                 && old_addr > 0
@@ -4753,7 +5025,7 @@ impl VirtualMachine {
                 .heap
                 .write_u16(elem_addr, read_i32_fast(&val)? as u16)
                 .map_err(VmTrap::from_error),
-            (4, 8) => self
+            (4, 9) => self
                 .heap
                 .write_u32(elem_addr, (read_f64_fast(&val)? as f32).to_bits())
                 .map_err(VmTrap::from_error),
@@ -4808,6 +5080,10 @@ impl VirtualMachine {
             flags = self.thread_handle.safepoint_flags.load(Ordering::Acquire);
         }
 
+        if self.active_destructors.is_empty() {
+            self.destructor_abort_polls = 0;
+        }
+
         let global_stage = self
             .thread_manager
             .global_shutdown_stage
@@ -4816,6 +5092,7 @@ impl VirtualMachine {
             flags |= BIT_STOP_ABORT;
         } else if global_stage == VmShutdownStage::Stopping as u8
             && (flags & BIT_STOP_INTERRUPT) == 0
+            && self.active_destructors.is_empty()
         {
             self.thread_manager
                 .request_stop(&self.thread_handle, -1, -1);
@@ -4823,11 +5100,26 @@ impl VirtualMachine {
         }
 
         if self.pending_abort || (flags & BIT_STOP_ABORT) != 0 {
+            if !self.active_destructors.is_empty() {
+                // Give short RAII destructors (e.g. `~WriteLock`, `~ReadLock`) a small grace
+                // budget to finish unlocking before forcibly aborting runaway destructors.
+                const MAX_DESTRUCTOR_ABORT_POLLS: u32 = 4;
+                if self.destructor_abort_polls < MAX_DESTRUCTOR_ABORT_POLLS {
+                    self.destructor_abort_polls += 1;
+                    return Ok(());
+                }
+            }
             self.pending_abort = true;
             return Err(VmTrap::thread_abort(
                 self.thread_handle.thread_id,
                 "Thread forcefully aborted after stop timeout or budget expired".to_string(),
             ));
+        }
+
+        // Allow active RAII destructors (e.g. `~WriteLock`, `~ReadLock`) to complete
+        // lock/resource cleanup without being interrupted by cooperative Stage 1 stop.
+        if !self.active_destructors.is_empty() {
+            return Ok(());
         }
 
         if (flags & BIT_STOP_INTERRUPT) != 0 {
@@ -6371,48 +6663,37 @@ impl VirtualMachine {
                                     let bits = read_f64_fast(val_ref)?.to_bits();
                                     write_heap_u64_fast(&mut self.heap.buffer, field_addr, bits);
                                 }
-                                12 => {
+                                12 if !self.heap.is_multithreaded() && {
                                     let old_raw =
                                         read_heap_u64_or_zero(&self.heap.buffer, field_addr);
-                                    if old_raw == 0 || old_raw == Value::TAG_NULL {
-                                        let new_val = *val_ref;
-                                        if is_move {
-                                            unsafe {
-                                                *reg_base.add(val_idx) = Value::Null;
-                                            }
-                                            write_heap_u64_fast(
-                                                &mut self.heap.buffer,
-                                                field_addr,
-                                                new_val.to_raw_u64(),
-                                            );
-                                        } else {
-                                            write_heap_u64_fast(
-                                                &mut self.heap.buffer,
-                                                field_addr,
-                                                new_val.to_raw_u64(),
-                                            );
-                                            if let Value::Ref(child_addr) = new_val
-                                                && child_addr > 0
-                                            {
-                                                inc_ref_inline(
-                                                    &mut self.heap,
-                                                    child_addr,
-                                                    self.cycle_collector_enabled,
-                                                )?;
-                                            }
+                                    old_raw == 0 || old_raw == Value::TAG_NULL
+                                } =>
+                                {
+                                    let new_val = *val_ref;
+                                    if is_move {
+                                        unsafe {
+                                            *reg_base.add(val_idx) = Value::Null;
                                         }
+                                        write_heap_u64_fast(
+                                            &mut self.heap.buffer,
+                                            field_addr,
+                                            new_val.to_raw_u64(),
+                                        );
                                     } else {
-                                        let new_val = *val_ref;
-                                        if is_move {
-                                            unsafe {
-                                                *reg_base.add(val_idx) = Value::Null;
-                                            }
+                                        if let Value::Ref(child_addr) = new_val
+                                            && child_addr > 0
+                                        {
+                                            inc_ref_inline(
+                                                &mut self.heap,
+                                                child_addr,
+                                                self.cycle_collector_enabled,
+                                            )?;
                                         }
-                                        if self.execute_set_field_slow(
-                                            obj_addr, offset, raw_flags, new_val, pc,
-                                        )? {
-                                            reload_frame!();
-                                        }
+                                        write_heap_u64_fast(
+                                            &mut self.heap.buffer,
+                                            field_addr,
+                                            new_val.to_raw_u64(),
+                                        );
                                     }
                                 }
                                 _ => {
@@ -6423,7 +6704,11 @@ impl VirtualMachine {
                                         }
                                     }
                                     if self.execute_set_field_slow(
-                                        obj_addr, offset, raw_flags, new_val, pc,
+                                        obj_addr,
+                                        offset,
+                                        raw_flags,
+                                        new_val,
+                                        Some(pc),
                                     )? {
                                         reload_frame!();
                                     }
@@ -6436,9 +6721,13 @@ impl VirtualMachine {
                                     *reg_base.add(val_idx) = Value::Null;
                                 }
                             }
-                            if self
-                                .execute_set_field_slow(obj_addr, offset, raw_flags, new_val, pc)?
-                            {
+                            if self.execute_set_field_slow(
+                                obj_addr,
+                                offset,
+                                raw_flags,
+                                new_val,
+                                Some(pc),
+                            )? {
                                 reload_frame!();
                             }
                         }
@@ -6579,7 +6868,9 @@ impl VirtualMachine {
                         let buf_ptr = self.heap.buffer.as_ptr();
                         let tag_nibble = unsafe { (*buf_ptr.add(arr_offset - 1) >> 4) & 0x0F };
                         let dst_idx = inst.dst() as usize;
-                        if tag_nibble == BlockTag::ArrayRef as u8 {
+                        if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let header_qword = unsafe {
                                 u64::from_le(std::ptr::read_unaligned(
                                     buf_ptr.add(arr_offset).cast::<u64>(),
@@ -6709,7 +7000,9 @@ impl VirtualMachine {
                         }
                         let index_usize = index_i64 as usize;
 
-                        if tag_nibble == BlockTag::ArrayRef as u8 {
+                        if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let meta_masked = ((header_qword >> 32) as u32) & 0xFF00_00FF;
                             let val_idx = inst.src2() as usize;
                             let val_ref = unsafe { &*reg_base.add(val_idx) };
@@ -7311,7 +7604,9 @@ impl VirtualMachine {
                         }
                         let buf_ptr = self.heap.buffer.as_ptr();
                         let tag_nibble = unsafe { (*buf_ptr.add(arr_offset - 1) >> 4) & 0x0F };
-                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8 {
+                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let header_qword = unsafe {
                                 u64::from_le(std::ptr::read_unaligned(
                                     buf_ptr.add(arr_offset).cast::<u64>(),
@@ -7383,7 +7678,9 @@ impl VirtualMachine {
                         }
                         let buf_ptr = self.heap.buffer.as_ptr();
                         let tag_nibble = unsafe { (*buf_ptr.add(arr_offset - 1) >> 4) & 0x0F };
-                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8 {
+                        let elem_truthy = if tag_nibble == BlockTag::ArrayRef as u8
+                            || tag_nibble == BlockTag::ArrayPrimitive as u8
+                        {
                             let header_qword = unsafe {
                                 u64::from_le(std::ptr::read_unaligned(
                                     buf_ptr.add(arr_offset).cast::<u64>(),
@@ -7747,7 +8044,7 @@ impl VirtualMachine {
                 if let Err(trap) = jit_ok {
                     self.current_frame_mut_fast()?.pc = pc as u32;
                     if let Some(exc_val) = self.pending_jit_exception.take() {
-                        self.execute_throw(exc_val, None, target_depth)?;
+                        self.execute_throw_with_ownership(exc_val, None, target_depth, true)?;
                         reload_frame!();
                         if TRACK_METRICS {
                             self.peak_call_stack_depth =
@@ -7876,6 +8173,19 @@ mod tests {
     use crate::context::RuntimeContext;
     use crate::options::RuntimeOptions;
     use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+
+    #[test]
+    fn alloc_object_quickening_requires_encodable_operands() {
+        let inst = Instruction::format_b(OpCode::AllocObjectExtern, 0, 3, 0);
+
+        let quickened = quickened_alloc_object(inst, 0, u16::MAX as u32, u16::MAX as usize)
+            .expect("maximum operands fit");
+        assert_eq!(quickened.src1(), u16::MAX);
+        assert_eq!(quickened.src2(), u16::MAX);
+
+        assert!(quickened_alloc_object(inst, 0, 1, u16::MAX as usize + 1).is_none());
+        assert!(quickened_alloc_object(inst, 0, u16::MAX as u32 + 1, 8).is_none());
+    }
 
     #[test]
     fn test_positive_bitwise_ops_preserve_i32_variant() {

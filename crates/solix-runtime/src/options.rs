@@ -42,6 +42,11 @@ pub struct RuntimeOptions {
     /// Optional global Cranelift JIT override (`Off`, `Tiered`, or `Eager`).
     /// When `None` (default), each function uses its own compiled `JitMode`.
     pub jit_mode: Option<JitMode>,
+    /// When `true`, any non-native Solix function that fails JIT compilation traps immediately
+    /// instead of silently falling back to the interpreter (also enabled by `SOLIX_JIT_STRICT=1`).
+    pub jit_strict: bool,
+    /// Optional explicit override from [`Self::with_jit_strict`] that takes precedence over `SOLIX_JIT_STRICT`.
+    pub jit_strict_override: Option<bool>,
     /// When `true` (default), records instruction dispatch counts and peak stack depth telemetry.
     pub track_metrics: bool,
     /// Sandboxing flag disabling non-sandboxed host native operations and filesystem access.
@@ -135,7 +140,9 @@ impl Default for RuntimeOptions {
             args: Vec::new(),
             safe_mode: false,
             jit_mode: None,
-            track_metrics: true,
+            jit_strict: false,
+            jit_strict_override: None,
+            track_metrics: false,
             sandboxed: false,
             cycle_collector: true,
             cycle_threshold: 1024,
@@ -309,6 +316,14 @@ impl RuntimeOptions {
     #[must_use]
     pub fn with_jit_override(mut self, jit_mode: Option<JitMode>) -> Self {
         self.jit_mode = jit_mode;
+        self
+    }
+
+    /// Enables or disables strict JIT mode (fail immediately when a non-native function cannot be JIT-compiled).
+    #[must_use]
+    pub fn with_jit_strict(mut self, jit_strict: bool) -> Self {
+        self.jit_strict = jit_strict;
+        self.jit_strict_override = Some(jit_strict);
         self
     }
 

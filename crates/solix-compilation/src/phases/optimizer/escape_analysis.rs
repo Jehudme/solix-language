@@ -1582,10 +1582,20 @@ fn instruction_can_write_reference(raw: u8) -> bool {
 ///
 /// Removes paired `IncRef` and `DecRef` instructions on non-escaping local aliases,
 /// including across post-dominated forward conditional branch diamonds.
+///
+/// Safety invariants:
+/// 1. Every call opcode (`CallDirect`, `TailCallDirect`, `CallVirtual`, `CallVirtualDirect`,
+///    `CallInterface`, `CallCallable`, `CallNativeDirect`, `CallSymbol`, `CallExtern`,
+///    `PackClosure`) acts as an alias/re-entrancy barrier.
+/// 2. No external branch or exception/finally edge may enter `(start_index..=dec_index]`,
+///    including landing directly on `dec_index`.
+/// 3. If `[start_index..=dec_index]` overlaps any `try` handler region and contains a
+///    potentially throwing instruction, elision is refused so `try_ref_regs` unwinding cannot
+///    double-free `target_register`.
 pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
     let mut elided_count = 0;
     let instruction_count = function.instructions.len();
-    let critical_targets = collect_arc_branch_targets(function);
+    let (branch_sources, handler_pcs) = collect_arc_branch_targets(function);
 
     for start_index in 0..instruction_count {
         if function.instructions[start_index].raw_opcode() == OpCode::IncRef as u8 {
@@ -1593,6 +1603,7 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
 
             let mut matching_dec_index = None;
             let mut max_forward_target: Option<usize> = None;
+            let mut contains_throwing_op = false;
             let limit = std::cmp::min(start_index + 48, instruction_count);
             for (forward_index, &forward_inst) in function
                 .instructions
@@ -1601,23 +1612,32 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
                 .take(limit)
                 .skip(start_index + 1)
             {
-                // Reject external control-flow jumps entering the middle of a diamond before a branch saw it.
                 let forward_raw = forward_inst.raw_opcode();
+
+                // Reject any exception/finally entry or external branch targeting `forward_index`
+                // (including `DecRef` itself, which must not be jumped to from outside the window).
+                if handler_pcs.contains(&forward_index) {
+                    break;
+                }
+                if let Some(sources) = branch_sources.get(&forward_index)
+                    && sources
+                        .iter()
+                        .any(|&src_pc| src_pc <= start_index || src_pc >= forward_index)
+                {
+                    break;
+                }
 
                 if forward_raw == OpCode::DecRef as u8 && forward_inst.dst() == target_register {
                     let branch_span_ok =
                         max_forward_target.is_none_or(|max_target| max_target == forward_index);
-                    if branch_span_ok {
+                    let overlaps_try_with_throw = contains_throwing_op
+                        && function.exception_handlers.iter().any(|handler| {
+                            (handler.try_start_pc as usize) <= forward_index
+                                && start_index < (handler.try_end_pc as usize)
+                        });
+                    if branch_span_ok && !overlaps_try_with_throw {
                         matching_dec_index = Some(forward_index);
                     }
-                    break;
-                }
-
-                // Any jump landing inside (start..=forward_index) except at the DecRef site
-                // is fine only if it came from a branch after start_index; external jumps fail below.
-                if critical_targets.contains(&forward_index)
-                    && max_forward_target.is_none_or(|max_target| forward_index > max_target)
-                {
                     break;
                 }
 
@@ -1628,6 +1648,10 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
                     || forward_raw == OpCode::Switch as u8
                 {
                     break;
+                }
+
+                if instruction_can_throw_arc_elision(forward_raw) {
+                    contains_throwing_op = true;
                 }
 
                 if forward_raw == OpCode::Jump as u8
@@ -1661,6 +1685,7 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
                 if forward_raw == OpCode::CallDirect as u8
                     || forward_raw == OpCode::TailCallDirect as u8
                     || forward_raw == OpCode::CallVirtual as u8
+                    || forward_raw == OpCode::CallVirtualDirect as u8
                     || forward_raw == OpCode::CallInterface as u8
                     || forward_raw == OpCode::CallCallable as u8
                     || forward_raw == OpCode::CallNativeDirect as u8
@@ -1695,16 +1720,50 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
     elided_count
 }
 
-fn collect_arc_branch_targets(function: &CompiledFunction) -> HashSet<usize> {
-    let mut targets = HashSet::new();
+fn instruction_can_throw_arc_elision(raw: u8) -> bool {
+    raw == OpCode::GetArray as u8
+        || raw == OpCode::GetArrayJumpIfFalse as u8
+        || raw == OpCode::GetArrayJumpIfTrue as u8
+        || raw == OpCode::ArrayLength as u8
+        || raw == OpCode::GetField as u8
+        || raw == OpCode::GetFieldI32 as u8
+        || raw == OpCode::GetFieldF64 as u8
+        || raw == OpCode::SetFieldI32 as u8
+        || raw == OpCode::SetFieldF64 as u8
+        || raw == OpCode::DivI32 as u8
+        || raw == OpCode::ModI32 as u8
+        || raw == OpCode::DivU32 as u8
+        || raw == OpCode::ModU32 as u8
+        || raw == OpCode::ModI32Imm as u8
+        || raw == OpCode::DivI64 as u8
+        || raw == OpCode::ModI64 as u8
+        || raw == OpCode::DivU64 as u8
+        || raw == OpCode::ModU64 as u8
+        || raw == OpCode::CastCheck as u8
+        || raw == OpCode::AllocObject as u8
+        || raw == OpCode::AllocObjectExtern as u8
+        || raw == OpCode::AllocArray as u8
+        || raw == OpCode::Throw as u8
+}
+
+fn collect_arc_branch_targets(
+    function: &CompiledFunction,
+) -> (HashMap<usize, Vec<usize>>, HashSet<usize>) {
+    let mut branch_sources: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut handler_pcs = HashSet::new();
     let inst_count = function.instructions.len();
     for (pc_idx, inst) in function.instructions.iter().enumerate() {
         if let Some(target_pc) = decode_branch_target(inst, pc_idx, inst_count) {
-            targets.insert(target_pc);
+            branch_sources.entry(target_pc).or_default().push(pc_idx);
         }
     }
     for handler in &function.exception_handlers {
-        targets.insert(handler.handler_pc as usize);
+        handler_pcs.insert(handler.try_start_pc as usize);
+        handler_pcs.insert(handler.try_end_pc as usize);
+        handler_pcs.insert(handler.handler_pc as usize);
+        if let Some(finally_pc) = handler.finally_pc {
+            handler_pcs.insert(finally_pc as usize);
+        }
     }
-    targets
+    (branch_sources, handler_pcs)
 }

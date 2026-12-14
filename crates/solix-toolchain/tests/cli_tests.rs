@@ -1268,6 +1268,28 @@ fn test_process_telemetry_capture() {
 }
 
 #[test]
+fn test_execution_telemetry_serde_includes_jit_unsupported_functions() {
+    let exec = solix_toolchain::telemetry::ExecutionTelemetry {
+        instructions_dispatched: 100,
+        peak_stack_depth: 4,
+        quickened_calls: 2,
+        jit_compiled_functions: 3,
+        jit_compile_time_ns: 50_000,
+        jit_unsupported_functions: 1,
+        jit_slow_calls: 4,
+        jit_slow_allocs: 2,
+        threads_spawned: 1,
+        peak_active_threads: 2,
+    };
+    let json = serde_json::to_string(&exec).expect("serialize ExecutionTelemetry");
+    assert!(json.contains("\"jit_unsupported_functions\":1"));
+    let roundtrip: solix_toolchain::telemetry::ExecutionTelemetry =
+        serde_json::from_str(&json).expect("deserialize ExecutionTelemetry");
+    assert_eq!(roundtrip.jit_unsupported_functions, 1);
+    assert_eq!(roundtrip.jit_compiled_functions, 3);
+}
+
+#[test]
 fn test_cli_compile_directory_recursive_discovery() {
     let workspace = HermeticCliWorkspace::create().expect("Failed to create workspace");
     let source_dir = workspace.root_path().join("src");

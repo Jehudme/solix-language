@@ -164,6 +164,7 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             &mut CompiledFunction,
         )|
          -> Result<(), EmissionError> {
+            specialize_primitive_field_accesses(compiled_function);
             rotate_bottom_tested_loops(compiled_function)?;
             optimize_peephole_passes(compiled_function, true, pool_ref)?;
             hoist_loop_invariant_constants(compiled_function)?;
@@ -196,7 +197,6 @@ impl CompilationPhase for BytecodeOptimizerPhase {
         let run_tail_passes = |compiled_function: &mut CompiledFunction| {
             mark_array_fill_loops(compiled_function);
             lower_tail_calls(compiled_function, &func_has_refs);
-            specialize_primitive_field_accesses(compiled_function);
         };
         if use_parallel {
             functions.par_iter_mut().for_each(run_tail_passes);
@@ -718,7 +718,7 @@ fn elide_redundant_arc_ops(function: &mut CompiledFunction) {
 
 /// Elides ARC operations on non-escaping borrowed local alias registers whose owning source allocations
 /// or immutable non-escaping local arrays remain live until the function epilogue cleanup block after all uses of the alias.
-fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
+pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
     if !function.exception_handlers.is_empty() || function.instructions.len() < 4 {
         return;
     }
@@ -895,6 +895,7 @@ fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
                 || raw == OpCode::PackClosure as u8
                     && candidate_reg >= inst.arg_base()
                     && candidate_reg < inst.arg_base() + inst.arg_count() as u16
+                || raw == OpCode::Mov as u8 && inst.src1() == candidate_reg
                 || raw == OpCode::AllocTuple as u8
                     && candidate_reg >= inst.src1()
                     && candidate_reg < inst.src1() + inst.src2()
@@ -937,7 +938,24 @@ fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
     }
 
     if !borrowed_aliases.is_empty() {
-        // Elide IncRef/DecRef on borrowed aliases and matched IncRef(owner) preceding Mov(alias, owner).
+        // Record `Mov alias, owner` sites that already have `IncRef alias` immediately
+        // afterwards so we never elide an unrelated preceding `IncRef owner`.
+        let mut mov_has_own_alias_incref = vec![false; inst_count];
+        for pc_idx in 0..inst_count {
+            let inst = function.instructions[pc_idx];
+            if inst.raw_opcode() == OpCode::Mov as u8
+                && borrowed_aliases.contains(&inst.dst())
+                && stable_owners.contains_key(&inst.src1())
+                && let Some(next_inst) = function.instructions.get(pc_idx + 1)
+                && next_inst.raw_opcode() == OpCode::IncRef as u8
+                && next_inst.dst() == inst.dst()
+            {
+                mov_has_own_alias_incref[pc_idx] = true;
+            }
+        }
+
+        // Elide IncRef/DecRef on borrowed aliases and matched IncRef(owner) immediately
+        // preceding Mov(alias, owner) (when alias did not have its own IncRef).
         for pc_idx in 0..inst_count {
             let inst = function.instructions[pc_idx];
             let raw = inst.raw_opcode();
@@ -950,22 +968,26 @@ fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
             if raw == OpCode::Mov as u8
                 && borrowed_aliases.contains(&inst.dst())
                 && stable_owners.contains_key(&inst.src1())
+                && !mov_has_own_alias_incref[pc_idx]
             {
                 let owner_reg = inst.src1();
-                // Look back up to 2 instructions in same basic block for `IncRef owner_reg`.
-                let lookback_start = pc_idx.saturating_sub(2);
-                for back_pc in (lookback_start..pc_idx).rev() {
+                // Only elide an `IncRef owner_reg` immediately paired with this `Mov`
+                // (ignoring only already-elided `Nop`s in the same basic block).
+                for back_pc in (0..pc_idx).rev() {
                     if critical_targets.contains(&(back_pc + 1)) {
                         break;
                     }
                     let back_inst = function.instructions[back_pc];
+                    if back_inst.raw_opcode() == OpCode::Nop as u8 {
+                        continue;
+                    }
                     if back_inst.raw_opcode() == OpCode::IncRef as u8
                         && back_inst.dst() == owner_reg
                     {
                         function.instructions[back_pc] =
                             Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
-                        break;
                     }
+                    break;
                 }
             }
         }
@@ -2144,8 +2166,12 @@ fn build_leaf_inline_candidates(
                         if idx + 1 == candidate.instructions.len() {
                             return raw == OpCode::Return as u8;
                         }
-                        if raw == OpCode::Nop as u8 || raw == OpCode::Mov as u8 {
+                        if raw == OpCode::Nop as u8 {
                             return true;
+                        }
+                        if raw == OpCode::Mov as u8 {
+                            // Never clobber caller argument registers when inlining.
+                            return inst.dst() >= candidate.param_count;
                         }
                         if raw == OpCode::LoadI32 as u8
                             || raw == OpCode::LoadI64 as u8
@@ -2154,7 +2180,7 @@ fn build_leaf_inline_candidates(
                             || raw == OpCode::LoadNull as u8
                             || raw == OpCode::LoadConst as u8
                         {
-                            return true;
+                            return inst.dst() >= candidate.param_count;
                         }
                         (raw == OpCode::SetField as u8
                             || raw == OpCode::SetFieldI32 as u8
@@ -2431,9 +2457,19 @@ fn optimize_peephole_passes(
         pending_orphaned_pcs.clear();
         let mut cursor = 0;
 
+        let mut in_unreachable = false;
         while cursor < stream.len() {
+            if stream_critical.get(cursor).copied().unwrap_or(false) {
+                in_unreachable = false;
+            }
             let current_entry = &stream[cursor];
             let current_raw = current_entry.instruction.raw_opcode();
+            if in_unreachable {
+                pending_orphaned_pcs.extend_from_slice(&current_entry.covered_original_pcs);
+                changed = true;
+                cursor += 1;
+                continue;
+            }
 
             if current_raw == OpCode::Nop as u8 {
                 pending_orphaned_pcs.extend_from_slice(&current_entry.covered_original_pcs);
@@ -3498,6 +3534,18 @@ fn optimize_peephole_passes(
                 cloned_entry.covered_original_pcs = combined;
             }
             next_stream.push(cloned_entry);
+            if matches!(
+                OpCode::from_raw_u8(current_raw),
+                Some(
+                    OpCode::Return
+                        | OpCode::ReturnValue
+                        | OpCode::Throw
+                        | OpCode::Jump
+                        | OpCode::Exit
+                )
+            ) {
+                in_unreachable = true;
+            }
             cursor += 1;
         }
         if !pending_orphaned_pcs.is_empty()
@@ -3778,7 +3826,29 @@ fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(),
                 || raw == OpCode::LoadI64 as u8
                 || raw == OpCode::LoadF64 as u8
                 || raw == OpCode::LoadBool as u8
-                || raw == OpCode::LoadConst as u8;
+                || raw == OpCode::LoadConst as u8
+                || (!saw_branch_in_body
+                    && allow_arith_here
+                    && (raw == OpCode::ArrayLength as u8
+                        || raw == OpCode::GetStatic as u8
+                        || raw == OpCode::GetStaticDirect as u8
+                        || raw == OpCode::GetStaticGlobal as u8)
+                    && (raw != OpCode::ArrayLength as u8
+                        || arith_inputs_loop_invariant(
+                            inst,
+                            &function.instructions,
+                            header_pc,
+                            loop_end_pc,
+                        ))
+                    && (raw == OpCode::ArrayLength as u8
+                        || !function.instructions[header_pc..=loop_end_pc].iter().any(
+                            |inst_item| {
+                                let raw_op = inst_item.raw_opcode();
+                                raw_op == OpCode::SetStatic as u8
+                                    || raw_op == OpCode::SetStaticDirect as u8
+                                    || raw_op == OpCode::SetStaticGlobal as u8
+                            },
+                        )));
 
             let is_hoistable_arith = allow_arith_here
                 && !saw_branch_in_body
@@ -5005,7 +5075,7 @@ fn can_rewrite_read_register(instruction: &Instruction, target_reg: u16) -> bool
         || raw == OpCode::CallExtern as u8
         || raw == OpCode::PackClosure as u8
     {
-        return false;
+        return instruction.arg_count() == 1 && instruction.arg_base() == target_reg;
     }
     if raw == OpCode::CallCallable as u8 {
         let base = instruction.arg_base();
@@ -5030,6 +5100,50 @@ fn rewrite_instruction_read_register(
 ) -> Option<Instruction> {
     let raw = instruction.raw_opcode();
     let opcode = OpCode::from_raw_u8(raw)?;
+
+    if raw == OpCode::CallDirect as u8
+        || raw == OpCode::TailCallDirect as u8
+        || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
+        || raw == OpCode::CallInterface as u8
+        || raw == OpCode::CallNativeDirect as u8
+        || raw == OpCode::CallSymbol as u8
+        || raw == OpCode::CallExtern as u8
+        || raw == OpCode::PackClosure as u8
+    {
+        if instruction.arg_count() == 1 && instruction.arg_base() == from_reg {
+            return Some(Instruction::format_call(
+                opcode,
+                instruction.call_dst(),
+                instruction.call_target(),
+                to_reg,
+                1,
+            ));
+        }
+        return None;
+    }
+
+    if raw == OpCode::CallDirect as u8
+        || raw == OpCode::TailCallDirect as u8
+        || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
+        || raw == OpCode::CallInterface as u8
+        || raw == OpCode::CallNativeDirect as u8
+        || raw == OpCode::CallSymbol as u8
+        || raw == OpCode::CallExtern as u8
+        || raw == OpCode::PackClosure as u8
+    {
+        if instruction.arg_count() == 1 && instruction.arg_base() == from_reg {
+            return Some(Instruction::format_call(
+                opcode,
+                instruction.call_dst(),
+                instruction.call_target(),
+                to_reg,
+                1,
+            ));
+        }
+        return None;
+    }
 
     if raw == OpCode::JumpIfI32Imm as u8 {
         let new_dst = if instruction.dst() == from_reg {
@@ -5343,6 +5457,21 @@ fn apply_pc_relocation(
     }
 
     function.source_map = updated_source_map;
+
+    // Translate LocalVariableDebugInfo PC ranges so unwind/debug liveness stays accurate.
+    let last_new_pc = old_pc_to_new_pc.last().copied().unwrap_or(0);
+    for local in &mut function.local_variables {
+        let start_idx = local.start_pc as usize;
+        if start_idx < old_pc_to_new_pc.len() {
+            local.start_pc = old_pc_to_new_pc[start_idx];
+        }
+        let end_idx = local.end_pc as usize;
+        if end_idx < old_pc_to_new_pc.len() {
+            local.end_pc = old_pc_to_new_pc[end_idx];
+        } else if !old_pc_to_new_pc.is_empty() {
+            local.end_pc = last_new_pc;
+        }
+    }
 }
 
 /// Collects all critical branch targets and exception handler entry targets.
@@ -5879,6 +6008,7 @@ fn transform_binary_additive_self_recursion(function: &mut CompiledFunction, sel
 
     if sub1.raw_opcode() != OpCode::SubI32Imm as u8
         || sub1.src1() != 0
+        || arg1 == 0
         || step1 <= 0
         || call1.raw_opcode() != OpCode::CallDirect as u8
         || call1.call_target() as usize != self_func_idx

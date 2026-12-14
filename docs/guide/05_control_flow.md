@@ -7,7 +7,7 @@ Solix control-flow statements use familiar C-style structure while enforcing str
 
 ## Conditional Branches & `switch`
 
-Use `if` / `else if` / `else` for ordered boolean checks and `switch` for multi-way dispatch on scalars, strings, enums, tuples, or runtime types. Each non-empty `case` terminates automatically at the end of its body (you may still include `break;` for early exit or readability), while empty stacked `case` labels share the next non-empty body:
+Use `if` / `else if` / `else` for ordered boolean checks and `switch` for multi-way dispatch on scalars, strings, enums, tuples, or runtime types. Each non-empty `case` and `default` body has its own lexical block scope (releasing any local references declared inside that branch on exit) and terminates automatically at the end of its body (you may still include `break;` for early exit or readability), while empty stacked `case` labels share the next non-empty body:
 
 ```solix
 package guide.control_flow;

@@ -479,11 +479,30 @@ fn collect_identifiers_stmt(
         }
         Statement::For(for_stmt) => {
             let mut for_scope = local_scope.clone();
-            if let Some(Statement::VariableDeclaration(var_decl)) = for_stmt.initializer.as_deref()
-            {
-                if let Some(ie) = &var_decl.initializer {
+            match for_stmt.initializer.as_deref() {
+                Some(Statement::VariableDeclaration(var_decl)) => {
+                    if let Some(ie) = &var_decl.initializer {
+                        collect_identifiers_expr(
+                            ie,
+                            &for_scope,
+                            outer_allocator,
+                            sources,
+                            captured,
+                            visited,
+                        );
+                    }
+                    if let Some(srcs) = sources {
+                        let id = var_decl.name_span.id as usize;
+                        if id < srcs.len() {
+                            let name = &srcs[id][var_decl.name_span.start as usize
+                                ..var_decl.name_span.end as usize];
+                            for_scope.insert(name.to_string());
+                        }
+                    }
+                }
+                Some(Statement::Expression(expr_stmt)) => {
                     collect_identifiers_expr(
-                        ie,
+                        &expr_stmt.expression,
                         &for_scope,
                         outer_allocator,
                         sources,
@@ -491,14 +510,17 @@ fn collect_identifiers_stmt(
                         visited,
                     );
                 }
-                if let Some(srcs) = sources {
-                    let id = var_decl.name_span.id as usize;
-                    if id < srcs.len() {
-                        let name = &srcs[id]
-                            [var_decl.name_span.start as usize..var_decl.name_span.end as usize];
-                        for_scope.insert(name.to_string());
-                    }
+                Some(other) => {
+                    collect_identifiers_stmt(
+                        other,
+                        &mut for_scope,
+                        outer_allocator,
+                        sources,
+                        captured,
+                        visited,
+                    );
                 }
+                None => {}
             }
             if let Some(cond) = &for_stmt.condition {
                 collect_identifiers_expr(
@@ -716,6 +738,7 @@ pub fn synthesize_lambda_function(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -741,6 +764,7 @@ pub fn synthesize_lambda_function_with_context(
     package_prefix: Option<&str>,
     external_mangler: Option<&crate::phases::emitter::external_mangler::ExternalSymbolMangler>,
     import_aliases: Option<&HashMap<String, String>>,
+    enclosing_class: Option<&str>,
 ) -> Result<CompiledFunction, EmissionError> {
     if let Expression::Lambda {
         span,
@@ -758,6 +782,14 @@ pub fn synthesize_lambda_function_with_context(
             );
         let param_count = parameters.len() as u16;
         let mut func = CompiledFunction::new(symbol, span.id, param_count, 0);
+        if let Some(types) = node_types
+            && let Some(Type::FunctionPointer {
+                return_type: inferred_ret,
+                ..
+            }) = types.get(span)
+        {
+            func.return_type = (**inferred_ret).clone();
+        }
         let mut allocator = RegisterAllocator::new(param_count);
 
         // Bind incoming lambda parameters
@@ -835,23 +867,33 @@ pub fn synthesize_lambda_function_with_context(
             if let Some(aliases) = import_aliases {
                 emitter = emitter.with_import_aliases(aliases);
             }
-            if let LambdaBody::Block(block) = body {
-                emitter.populate_reassigned_locals_from_block(block);
-                if let Some(capture_base) = capture_base_opt {
-                    // Reassigned reference captures must hold their own RC increment so
-                    // local reassignments (`captured = null`) and cleanup never drop the
-                    // closure object's own capture slot prematurely.
-                    for (idx, var_name) in captured_vars.iter().enumerate() {
-                        if emitter.unsafe_non_null_locals.contains(var_name)
-                            && capture_may_be_reference(block, var_name, node_types, sources)
-                        {
-                            let reg = capture_base + idx as u16;
-                            emitter.emit_instruction(
-                                Instruction::format_a(OpCode::IncRef, 0, reg, 0, 0),
-                                Some(*span),
-                            );
-                            emitter.track_reference_register(reg);
-                        }
+            if let Some(cls) = enclosing_class {
+                emitter = emitter.with_enclosing_class(cls);
+            }
+            let body_span = match body {
+                LambdaBody::Block(block) => {
+                    emitter.populate_reassigned_locals_from_block(block);
+                    block.span
+                }
+                LambdaBody::Expression(expr) => {
+                    emitter.collect_unsafe_locals_in_expr(expr);
+                    expr.span()
+                }
+            };
+            if let Some(capture_base) = capture_base_opt {
+                // Reassigned reference captures must hold their own RC increment so
+                // local reassignments (`captured = null`) and cleanup never drop the
+                // closure object's own capture slot prematurely (for both block and expression lambdas).
+                for (idx, var_name) in captured_vars.iter().enumerate() {
+                    if emitter.unsafe_non_null_locals.contains(var_name)
+                        && capture_may_be_reference(body_span, var_name, node_types, sources)
+                    {
+                        let reg = capture_base + idx as u16;
+                        emitter.emit_instruction(
+                            Instruction::format_a(OpCode::IncRef, 0, reg, 0, 0),
+                            Some(*span),
+                        );
+                        emitter.track_reference_register(reg);
                     }
                 }
             }
@@ -867,6 +909,7 @@ pub fn synthesize_lambda_function_with_context(
                             Some(expr.span()),
                         );
                     }
+                    emitter.emit_return_arc_cleanup(Some(r_res));
                     emitter.emit_instruction(
                         Instruction::format_a(OpCode::ReturnValue, 0, r_res, 0, 0),
                         Some(expr.span()),
@@ -904,7 +947,7 @@ pub fn synthesize_lambda_function_with_context(
 }
 
 fn capture_may_be_reference(
-    block: &BlockStatement,
+    body_span: Span,
     var_name: &str,
     node_types: Option<&HashMap<Span, Type>>,
     sources: Option<&[String]>,
@@ -912,13 +955,13 @@ fn capture_may_be_reference(
     let (Some(types), Some(srcs)) = (node_types, sources) else {
         return true;
     };
-    let src_id = block.span.id;
+    let src_id = body_span.id;
     let Some(src_text) = srcs.get(src_id as usize) else {
         return true;
     };
     let mut found_known_non_ref = false;
     for (&span, resolved_type) in types {
-        if span.id == src_id && span.start >= block.span.start && span.end <= block.span.end {
+        if span.id == src_id && span.start >= body_span.start && span.end <= body_span.end {
             let end = (span.end as usize).min(src_text.len());
             let start = (span.start as usize).min(end);
             if &src_text[start..end] == var_name {

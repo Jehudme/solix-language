@@ -2090,6 +2090,30 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                             );
                                         }
                                     }
+                                    let caller_pkg = self
+                                        .symbol_table
+                                        .file_packages
+                                        .get(self.source_id as usize)
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    let ctor_pkg = self
+                                        .symbol_table
+                                        .file_packages
+                                        .get(ctor_symbol.source_id as usize)
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    if (ctor_symbol.is_private()
+                                        && self.current_class != Some(class_id))
+                                        || (ctor_symbol.modifiers.contains(
+                                            &crate::phases::parser::declarations::Modifier::Internal,
+                                        ) && caller_pkg != ctor_pkg)
+                                    {
+                                        self.errors.push(BindingError::PrivateAccessViolation {
+                                            member_name: "constructor".to_string(),
+                                            owner_class: symbol_name.clone(),
+                                            span: instance_type.span().to_source_span(),
+                                        });
+                                    }
                                     self.resolved_symbols.insert(*span, ctor_id);
                                     found_ctor = true;
                                     break;
@@ -3024,6 +3048,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     Self::collect_generic_params(type_arg, generic_param_order);
                 }
             }
+            Type::Alias { target_type, .. } => {
+                Self::collect_generic_params(target_type, generic_param_order);
+            }
             _ => {}
         }
     }
@@ -3188,6 +3215,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     false
                 }
             }
+            Type::Alias { target_type, .. } => {
+                Self::deduce_template_argument(target_type, concrete_type, substitutions)
+            }
             _ => pattern_type == concrete_type,
         }
     }
@@ -3249,6 +3279,13 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                     .iter()
                     .map(|arg| Self::substitute_type(arg, substitutions))
                     .collect(),
+            },
+            Type::Alias {
+                alias_name,
+                target_type,
+            } => Type::Alias {
+                alias_name: alias_name.clone(),
+                target_type: Box::new(Self::substitute_type(target_type, substitutions)),
             },
             _ => target_type.clone(),
         }
@@ -3746,6 +3783,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
         let return_type = self.resolve_type(&node.return_type);
         self.ensure_type_monomorphized(&return_type);
+        self.node_types
+            .insert(node.return_type.span(), return_type.clone());
 
         if let Some(unresolved_name) = return_type.first_unresolved_name()
             && !self.current_class_generic_names.contains(unresolved_name)
@@ -3786,6 +3825,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 self.ensure_type_monomorphized(&resolved_param);
                 resolved_param
             };
+            self.node_types
+                .insert(parameter.name_span, param_type.clone());
 
             if param_type == Type::Primitive(PrimitiveKind::Void) {
                 self.errors.push(BindingError::VoidTypeNotAllowedHere {
@@ -3914,6 +3955,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 self.ensure_type_monomorphized(&resolved_param);
                 resolved_param
             };
+            self.node_types
+                .insert(parameter.name_span, param_type.clone());
             if param_type == Type::Primitive(PrimitiveKind::Void) {
                 self.errors.push(BindingError::VoidTypeNotAllowedHere {
                     span: parameter.span.to_source_span(),
@@ -4120,6 +4163,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     fn visit_operator_declaration(&mut self, node: &OperatorDeclaration) {
         let return_type = self.resolve_type(&node.return_type);
         self.ensure_type_monomorphized(&return_type);
+        self.node_types
+            .insert(node.return_type.span(), return_type.clone());
 
         let previous_return = self.current_method_return_type.take();
         self.current_method_return_type = Some(return_type.clone());
@@ -4146,6 +4191,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 self.ensure_type_monomorphized(&resolved_param);
                 resolved_param
             };
+            self.node_types
+                .insert(parameter.name_span, param_type.clone());
 
             let param_symbol = SymbolEntry {
                 id: SymbolId(0),

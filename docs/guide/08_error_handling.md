@@ -7,7 +7,7 @@
 
 When a method encounters invalid input or an unrecoverable state, `throw` raises an instance of `solix.core.Exception` or one of its standard subclasses such as `IllegalArgumentException`. Control transfers immediately to the nearest enclosing `catch` handler whose declared exception type matches the thrown object.
 
-A `finally` block executes unconditionally whether the `try` body completes normally, returns early, or unwinds through a `catch` clause. While unwinding frames, the Solix VM still runs ARC reference decrements and `~ClassName()` destructors on every local object leaving scope so resources are never leaked on error paths. You can inspect the formal grammar and unwinding contract in the [`try` Statement Specification](../spec/language/statements/control_flow/try.md) and [Runtime Unwinding](../spec/runtime/memory/unwinding.md).
+A `finally` block executes unconditionally whether the `try` body completes normally, returns early, or unwinds through a `catch` clause. If a `finally` block itself executes `return`, `break`, or `continue`, that control flow overrides the pending exit and transfers directly to the enclosing function or loop/switch target. While unwinding frames, the Solix VM still runs ARC reference decrements and `~ClassName()` destructors on every local object leaving scope so resources are never leaked on error paths. You can inspect the formal grammar and unwinding contract in the [`try` Statement Specification](../spec/language/statements/control_flow/try.md) and [Runtime Unwinding](../spec/runtime/memory/unwinding.md).
 
 ## 2. Showcase: Checked Division & `assert`
 

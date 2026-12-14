@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/native/builtins.rs`](../../../../crates/solix-runtime/src/native/builtins.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
@@ -64,11 +64,27 @@ Unlike I/O and heap-allocating helpers in `builtins.rs`, scalar floating-point m
 
 ## `solix.core.Thread` Native Builtins
 
-All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered by `register_thread_builtins` in `crates/solix-runtime/src/native/thread_builtins.rs` (invoked from `register_all_builtins`). They bridge guest `Thread` instances and static queries (`Thread::start`, `Thread::run`, `Thread::join`, `Thread::stop`, `Thread::sleep`, `Thread::set_priority`, `Thread::set_affinity`, `Thread::all_threads`, `Thread::stop_all`, etc.) to `VirtualMachine::thread_manager`, per-thread OS handles, and wait-for deadlock detection.
+All 46 `Thread::native_*` methods declared in `prelude.slx` are auto-registered by `register_thread_builtins` in `crates/solix-runtime/src/native/thread_builtins.rs` (invoked from `register_all_builtins`). They bridge guest `Thread` instances and static queries (`Thread::start`, `Thread::run`, `Thread::join`, `Thread::stop`, `Thread::sleep`, `Thread::set_priority`, `Thread::set_affinity`, `Thread::all_threads`, `Thread::stop_all`, etc.) to `VirtualMachine::thread_manager`, per-thread OS handles, and wait-for deadlock detection. Asynchronous worker startup is gated until its OS join handle is published, so a short-lived worker cannot terminate before a concurrent join can take and reap that handle.
+
+`Thread::stop`, `Thread::stop_all`, RAII thread cleanup, and VM shutdown wait for cooperative Stage 1 cancellation, escalate to Stage 2 after the configured timeout, and allow one additional bounded interval for termination. If a worker remains active, the operation returns `ThreadStateError` rather than blocking indefinitely; host callbacks must cooperate because Rust cannot safely terminate arbitrary native code.
+
+Worker boundaries catch Rust panics, record an uncaught `ThreadStateError`, release retained entry references, finalize thread state, and wake joiners instead of leaving the thread permanently active.
+
+Thread entry values and uncaught handlers must be successfully retained before a start is committed; partial retains are rolled back on failure. `Thread::get_exception` propagates a failed retain instead of exposing an unowned exception reference.
+
+Forced abort uses an atomic lifecycle transition and never overwrites `Terminated`, preserving consistent join and active-thread accounting during shutdown races.
+
+Detaching synchronizes with join-handle publication and drops the OS join handle immediately, including when detach precedes start. Owning `Thread` destruction removes its VM registry entry after required cleanup; non-owning aliases do not remove another object's handle.
+
+Thread startup reserves the configured active-thread limit atomically; concurrent starts cannot collectively exceed it, and the main VM thread is included in the count.
+
+Daemon status and stack size updates share a per-thread configuration lock with startup. Setters reject changes once the thread leaves `New`, keeping non-daemon accounting and OS stack configuration consistent.
 
 ## `solix.core` Synchronization Native Builtins (`Atomic`, `Mutex`, `ConditionVariable`)
 
 `register_sync_builtins` in `crates/solix-runtime/src/native/sync_builtins.rs` registers the slow-path and interpreter fallback natives for `Atomic<T>`, `Mutex<T>`, `ReadLock<T>`, `WriteLock<T>`, and `ConditionVariable`. Uncontended `Atomic<T>` and `Mutex<T>` operations are intercepted inline by [Cranelift Codegen](jit/codegen.md), while contended locks and `ConditionVariable` waits park interruptibly on `VmSyncWaitQueue` instances managed by `ThreadManager` (`ThreadState::Waiting` for STW cycle-collector safety, `2ms` safepoint slices for Stage 1/2 cancellation, and wait-for deadlock edge tracking).
+
+`ConditionVariable::notify_one` grants a wake credit only when a waiter has registered before releasing its associated `WriteLock`; unused notifications do not persist and cannot spuriously release a later wait.
 
 ---
 

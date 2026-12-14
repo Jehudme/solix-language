@@ -6,13 +6,15 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/jit/compiler.rs`](../../../../../crates/solix-runtime/src/vm/jit/compiler.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-12` |
 
 ## Summary
 
 `compiler.rs` translates eligible Solix `CompiledFunction` bytecode into native machine code using Cranelift `0.138`'s `FunctionBuilder` API. Because Solix's interpreter operates on tagged 64-bit `Value` enums in a heap-backed `register_stack`, lowering directly to Cranelift SSA `Variable`s eliminates tag-dispatch overhead, unboxes `i32`, `i64`, `f64`, and `Ref` (`u32` heap offset) operands into host CPU registers, and enables hardware-native arithmetic, loop unrolling, and register allocation.
 
-Mechanically, `translate_function` builds basic blocks at every jump target and branch fallthrough, declares up to four typed Cranelift `Variable`s per virtual register as dictated by `used_masks`, and emits IR for arithmetic, comparisons, control flow, field/array access, inline bump allocation, inline ARC reference counting, tail-recursion loops, and monomorphic virtual call guards. Across each basic block (and across the whole function when heap reallocation is impossible), `BlockOptState` caches `heap_ptr` and eliminates redundant null-reference traps.
+JIT `Ref` registers reserve bit `0x8000_0000` to distinguish function pointers from heap references. Consequently, the combined static and dynamic VM address space is capped at `0x8000_0000` bytes; `VirtualMachine::try_new` rejects larger heaps before allocation, ensuring every valid heap address has the tag bit clear.
+
+Mechanically, `translate_function` builds basic blocks at every jump target and branch fallthrough, declares up to four typed Cranelift `Variable`s per virtual register in `VarTable` as dictated by `used_masks`, and emits IR for arithmetic, comparisons, control flow, field/array access, inline bump allocation, inline ARC reference counting, tail-recursion loops, and monomorphic virtual call guards. To preserve single-tagged-slot equivalence with the interpreter when a register is reused across types, every non-`Ref` or void write through `VarTable::def` clears the corresponding `(reg, RegType::Ref)` slot to `0` so any trailing `DecRef` on that register becomes a no-op. Across each basic block (and across the whole function when heap reallocation is impossible), `BlockOptState` caches `heap_ptr` and eliminates redundant null-reference traps.
 
 > [!NOTE]
 > Cranelift `0.138` requires explicit `MemFlagsData::new()` on memory loads/stores, `BlockArg::Value(...)` for block parameters, and signed/unsigned immediate variants (`iadd_imm_s`, `imul_imm_s`, `icmp_imm_s`, `band_imm_u`, `sshr_imm_u`, `ushr_imm_u`, `ishl_imm_u`).
@@ -38,6 +40,7 @@ In the `fn_entry` block, each active parameter slot is unboxed from its `u64` AB
 | **Constant Modulo** | `ModI32Imm` | Divisor `0` traps via `solix_rt_trap_div_zero`; `1` and `-1` fold to `0`; positive powers of two use sign-adjusted bitmasking; all other divisors emit `smulhi` reciprocal multiplication via `signed_div_magic_i32`. |
 | **Floating-Point & Conversions** | `AddF64`, `SubF64`, `MulF64`, `DivF64`, `ModF64`, `NegF64`, `*F64Imm`, `MulAddF64`, `ConvIToF`, `ConvFToI`, `CallSymbol("Math::sqrt" \| "sqrt")` | Executes natively in FP registers (`MulAddF64` -> `fmul` + `fadd`, `ModF64` -> `fdiv` + `trunc` + `fmul` + `fsub`, `ConvIToF` -> `fcvt_from_sint`, `ConvFToI` -> `fcvt_to_sint_sat`, `(F64) -> F64` `sqrt` -> Cranelift `sqrt`). |
 | **Comparisons & Loops** | `Eq*`, `Neq*`, `Lt*`, `Lte*`, `Gt*`, `Gte*`, `JumpIf*`, `ForLoopI32` | Integer/float comparisons extend boolean results to `I32`; conditional jumps emit `brif`. `ForLoopI32` increments the loop index in `I32` and widens both operands via `sextend` to `I64` before comparing to prevent signed 32-bit overflow wraparound. |
+| **Static & Extern Fast Paths** | `GetStatic`, `GetStaticDirect`, `GetStaticGlobal`, `SetStatic`, `SetStaticDirect`, `SetStaticGlobal`, `CallExtern`, `AllocObjectExtern` | Resolves `static_base_offset`, global static slots, cross-binary function IDs, and external class vtable/size metadata at JIT compile time, lowering directly to `CallDirect`, inline TLAB `AllocObject`, and `solix_rt_{get,set}_static_slot` without runtime quickening overhead. |
 
 ### Example Lowering: `ForLoopI32` (Overflow-Safe Loop Latch)
 
@@ -119,7 +122,7 @@ IncRef(addr)                                      DecRef(addr)
 
 ## Tail-Recursion Loops & Monomorphic VTable Guards
 
-When `TailCallDirect` targets the current function (`self_clif_id`) with matching parameter count (`<= 4`) and matching `RegType`s, `translate_function` emits a zero-overhead tail loop: it evaluates the next arguments, overwrites the parameter `Variable`s, and jumps directly to `body_entry_block` without growing the native call stack. Other compiled `CallDirect`/`TailCallDirect` targets emit direct Cranelift `call` instructions followed by `emit_trap_return_check`, while uncompiled or native targets (`CallNativeDirect`, `CallSymbol`) emit `emit_slow_call_dispatch`.
+When `TailCallDirect` targets the current function (`self_clif_id`) with matching parameter count (`<= 4`) and matching `RegType`s, `translate_function` emits a zero-overhead tail loop: it evaluates the next arguments, overwrites the parameter `Variable`s, polls the safepoint flags via `emit_backedge_jump!`, and jumps directly to `body_entry_block` without growing the native call stack. Likewise, backward `GetArrayJumpIfFalse` and `GetArrayJumpIfTrue` branches route through `emit_cond_branch!` so all JIT backedges observe STW pauses and abort/interrupt flags. On `OpCode::Throw` or any runtime trap, JIT code branches to a per-function `unwind_blk` that invokes `solix_rt_dec_ref` on every live local slot in `reference_registers` before returning `0`, ensuring RAII guards (`WriteLock`/`ReadLock`) unlock or poison deterministically. Other compiled `CallDirect`/`TailCallDirect` targets emit direct Cranelift `call` instructions followed by `emit_trap_return_check`, while uncompiled or native targets (`CallNativeDirect`, `CallSymbol`) emit `emit_slow_call_dispatch`.
 
 For `CallVirtual` and `CallVirtualDirect`, if `monomorphic_call_caches` provides an `expected_vtable_id` whose target function is already compiled (`clif_id.is_some()`), `emit_virtual_or_interface_call` loads the receiver's `vtable_id` at `heap_ptr + obj + 0` and guards a direct Cranelift `call` on `actual_vt == expected_vtable_id`. On a cache miss (or for `CallInterface`), execution branches to `resolve_blk`, calls `rt_resolve_jit_virtual_fn` or `rt_resolve_jit_interface_fn`, performs `call_indirect` if a non-null JIT function pointer is returned, or falls back to `rt_call_virtual_slow` / `rt_call_interface_slow`.
 

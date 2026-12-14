@@ -65,6 +65,10 @@ Custom compilation phases—such as lint passes, policy gates, or instrumentatio
 
 `E0310` (`solix::emitter::missing_entry_point`) is emitted when an executable build or runner cannot resolve the configured `{entry_symbol}` in the compiled module. To resolve `E0310`, declare a valid `main` function or specify an existing entry point via `profiles.<profile>.entrypoint` or `--entry`.
 
+### `E0311` — FunctionIdOverflow
+
+`E0311` (`solix::emitter::function_id_overflow`) is emitted when a compilation unit assigns a function ID greater than `65,535`, the largest target encodable by direct-call instructions. The compiler rejects the unit before emitting instructions so a narrowed target cannot call an unrelated function. To resolve `E0311`, reduce the function count or split the compilation unit into smaller modules.
+
 ### `E0312` — SymbolNotFound
 
 `E0312` (`solix::emitter::symbol_not_found`) is emitted when a binary unit symbol table lookup fails to find `{symbol}`. To resolve `E0312`, verify that the referenced function or static variable is declared, exported, and linked into the binary unit.

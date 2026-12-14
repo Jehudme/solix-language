@@ -46,7 +46,7 @@ public class Main {
 ```
 
 > [!NOTE]
-> Standard generic containers (`List<ElementType>`, `Map<KeyType, ValueType>`, `Set<ElementType>`) are documented in [Solixlib Collections](../spec/solixlib/collections/README.md).
+> Standard generic containers (`List<ElementType>`, `Map<KeyType, ValueType>`, `Set<ElementType>`) are documented in [Solixlib Collections](../spec/solixlib/collections/README.md). Generic classes also support `static` fields (stored per monomorphized specialization without inflating instance layouts) and `override` virtual methods inherited from non-generic or generic base classes.
 
 ## Next & Further Reading
 - Next Tutorial: [Native Extensions in Rust](11_native_rust.md)

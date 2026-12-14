@@ -67,7 +67,7 @@ SOLIX_REGISTER_MODULE(C_PLUGIN_DEMO_NATIVE_ENTRIES)
 ```
 
 > [!NOTE]
-> When targeting multiple architectures or operating systems, `solix build` can invoke CMake cross-compilation toolchains; see the [Cross Compilation Spec](../spec/compilation/bundling/cross_compilation.md) for target triples and sysroot configuration.
+> When targeting multiple architectures or operating systems, `solix build` can invoke CMake cross-compilation toolchains; see the [Cross Compilation Spec](../spec/compilation/bundling/cross_compilation.md) for target triples and sysroot configuration. Pure C-ABI native calls (`in_native_call && !in_vm_callback`) park safely during stop-the-world (STW) cycle collection, and `invoke_c_native` marshals up to 16 `SolixCValue` arguments on the stack without heap allocation.
 
 ## 4. Build & Execute
 

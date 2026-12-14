@@ -44,6 +44,8 @@ pub struct Emitter<'ctx> {
     pub synthesized_functions: Option<&'ctx mut Vec<CompiledFunction>>,
     /// Active finally block statements for inlining during early returns, breaks, or continues.
     pub finally_stack: Vec<crate::phases::parser::statements::control_flow::BlockStatement>,
+    /// Superclass destructor function ID when emitting a subclass destructor (`~Derived()`).
+    pub active_super_destructor: Option<u32>,
     /// Optional symbol of the enclosing class currently being emitted.
     pub enclosing_class: Option<String>,
     /// Optional effective package prefix for the active source file (e.g. `"pong"` or `"pong::physics"`).
@@ -60,6 +62,8 @@ pub struct Emitter<'ctx> {
     pub non_null_locals: HashSet<String>,
     /// Local variable names that may be reassigned or declared nullable within the current function.
     pub unsafe_non_null_locals: HashSet<String>,
+    /// Stack of temporary reference registers allocated inside active `try` blocks.
+    pub try_temp_ref_stack: Vec<Vec<u16>>,
 }
 
 impl<'ctx> Emitter<'ctx> {
@@ -84,6 +88,7 @@ impl<'ctx> Emitter<'ctx> {
             enum_variants: None,
             synthesized_functions: None,
             finally_stack: Vec::new(),
+            active_super_destructor: None,
             enclosing_class: None,
             package_prefix: None,
             external_mangler: None,
@@ -91,11 +96,31 @@ impl<'ctx> Emitter<'ctx> {
             extern_array_elem_symbols: None,
             non_null_locals: HashSet::new(),
             unsafe_non_null_locals: HashSet::new(),
+            try_temp_ref_stack: Vec::new(),
+        }
+    }
+
+    /// Records a temporary reference register allocated inside the innermost `try` block.
+    pub fn record_try_temp_ref(&mut self, reg: u16) {
+        if let Some(frame) = self.try_temp_ref_stack.last_mut()
+            && !frame.contains(&reg)
+        {
+            frame.push(reg);
+        }
+    }
+
+    /// Emits `DecRef` for a temporary reference register and clears it with `LoadNull` when
+    /// inside a `try` block so catch-handler unwinding cannot double-free recycled slots.
+    pub fn emit_try_temp_dec_ref(&mut self, reg: u16, span: Option<Span>) {
+        self.emit_instruction(Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0), span);
+        if !self.try_temp_ref_stack.is_empty() {
+            self.emit_instruction(Instruction::format_a(OpCode::LoadNull, 0, reg, 0, 0), span);
         }
     }
 
     /// Registers a register index as an ARC reference-counted heap pointer.
     pub fn track_reference_register(&mut self, reg: u16) {
+        self.allocator.mark_ref_register(reg);
         if !self.function.reference_registers.contains(&reg) {
             self.function.reference_registers.push(reg);
             self.function.reference_registers.sort_unstable();
@@ -107,19 +132,23 @@ impl<'ctx> Emitter<'ctx> {
     /// # Errors
     /// Returns `EmissionError` if finally block compilation fails.
     pub fn emit_active_finally_blocks(&mut self) -> Result<(), EmissionError> {
-        self.emit_active_finally_blocks_up_to(0)
+        let mut loop_stack = Vec::new();
+        self.emit_active_finally_blocks_up_to(0, &mut loop_stack)
     }
 
     /// Emits active finally blocks down to `target_depth` in LIFO order.
     ///
     /// Temporarily truncates `finally_stack` during recursive emission to prevent re-entrant emission
     /// and compiler stack overflows when finally blocks contain `return`, `break`, or `continue`.
+    /// Propagates the enclosing `loop_stack` so `break`/`continue` inside an inlined `finally`
+    /// block patches against the real enclosing loop or switch rather than emitting `Jump 0`.
     ///
     /// # Errors
     /// Returns `EmissionError` if finally block compilation fails.
     pub fn emit_active_finally_blocks_up_to(
         &mut self,
         target_depth: usize,
+        loop_stack: &mut Vec<crate::phases::emitter::control_flow::LoopContext>,
     ) -> Result<(), EmissionError> {
         let current_depth = self.finally_stack.len();
         if current_depth <= target_depth {
@@ -131,9 +160,7 @@ impl<'ctx> Emitter<'ctx> {
         let mut popped_blocks = Vec::with_capacity(current_depth - target_depth);
         while self.finally_stack.len() > target_depth {
             if let Some(block_statement) = self.finally_stack.pop() {
-                let mut inner_loop_stack = Vec::new();
-                let emit_result =
-                    self.emit_block_statement(&block_statement, &mut inner_loop_stack);
+                let emit_result = self.emit_block_statement(&block_statement, loop_stack);
                 popped_blocks.push(block_statement);
                 if let Err(emission_error) = emit_result {
                     while let Some(saved_block) = popped_blocks.pop() {
@@ -150,15 +177,36 @@ impl<'ctx> Emitter<'ctx> {
         Ok(())
     }
 
-    /// Emits `DEC_REF` instructions for all reference registers in the current lexical scope upon exit.
+    /// Emits a `CallDirect` to the superclass destructor passing `this` (`r0`), ensuring
+    /// inherited cleanup runs on both fallthrough and early `return;` inside `~Derived()`.
+    pub fn emit_super_destructor_call(
+        &mut self,
+        super_func_id: u32,
+        span: Option<Span>,
+    ) -> Result<(), EmissionError> {
+        let arg_base = self.allocator.alloc_window(1)?;
+        self.emit_instruction(Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0), span);
+        let dummy = self.allocator.alloc_temp()?;
+        self.emit_instruction(
+            Instruction::format_call(OpCode::CallDirect, dummy, super_func_id as u16, arg_base, 1),
+            span,
+        );
+        self.allocator.free_temp(dummy);
+        self.allocator.free_window(arg_base, 1);
+        Ok(())
+    }
+
+    /// Emits `DEC_REF` instructions for all reference registers in the current lexical scope upon exit,
+    /// clearing each released slot to `null` so recycled registers never retain stale pointers.
     pub fn emit_block_exit_arc_cleanup(&mut self) {
         if let Some(allocated) = self.allocator.current_scope_allocated() {
             for reg in allocated {
-                if self.function.reference_registers.contains(&reg) {
+                if self.allocator.is_active_ref(reg) {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0),
                         None,
                     );
+                    self.emit_instruction(Instruction::format_b(OpCode::LoadNull, 0, reg, 0), None);
                 }
             }
         }
@@ -168,11 +216,12 @@ impl<'ctx> Emitter<'ctx> {
     pub fn emit_block_exit_arc_cleanup_except(&mut self, preserve_reg: Option<u16>) {
         if let Some(allocated) = self.allocator.current_scope_allocated() {
             for reg in allocated {
-                if self.function.reference_registers.contains(&reg) && Some(reg) != preserve_reg {
+                if self.allocator.is_active_ref(reg) && Some(reg) != preserve_reg {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0),
                         None,
                     );
+                    self.emit_instruction(Instruction::format_b(OpCode::LoadNull, 0, reg, 0), None);
                 }
             }
         }
@@ -183,7 +232,7 @@ impl<'ctx> Emitter<'ctx> {
     /// Preserves the returned register `ret_reg` without decrementing it.
     pub fn emit_return_arc_cleanup(&mut self, ret_reg: Option<u16>) {
         for reg in self.allocator.all_allocated_registers() {
-            if self.function.reference_registers.contains(&reg) && Some(reg) != ret_reg {
+            if self.allocator.is_active_ref(reg) && Some(reg) != ret_reg {
                 self.emit_instruction(Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0), None);
             }
         }
@@ -497,7 +546,7 @@ impl<'ctx> Emitter<'ctx> {
         }
     }
 
-    fn collect_unsafe_locals_in_expr(&mut self, expr: &Expression) {
+    pub(super) fn collect_unsafe_locals_in_expr(&mut self, expr: &Expression) {
         match expr {
             Expression::Assignment { target, value, .. } => {
                 if let Expression::Identifier { span } = target.as_ref() {
@@ -1289,6 +1338,9 @@ impl<'ctx> Emitter<'ctx> {
                 statements,
                 result,
             } => {
+                // Allocate the destination register in the enclosing scope BEFORE `enter_scope()`
+                // so `exit_scope()` cannot free/recycle the returned register while it is still live.
+                let out_reg = self.resolve_dst(target_reg)?;
                 self.allocator.enter_scope();
                 let mut inner_loop_stack = Vec::new();
                 for stmt in statements {
@@ -1298,17 +1350,13 @@ impl<'ctx> Emitter<'ctx> {
                 let dst = if let Some(res) = result {
                     let mut val_reg = self.emit_expression(res, None)?;
                     let res_type = self.query_type(res.span());
-                    if block_type.is_floating_point()
-                        && (res_type.is_signed_integer() || res_type.is_unsigned_integer())
-                    {
-                        let conv_reg = self.allocator.alloc_temp()?;
-                        self.emit_instruction(
-                            Instruction::format_a(OpCode::ConvIToF, 0, conv_reg, val_reg, 0),
-                            Some(*span),
-                        );
-                        self.allocator.free_temp(val_reg);
-                        val_reg = conv_reg;
-                    } else if block_type.is_reference_type()
+                    val_reg = self.convert_temp_if_numeric_differs(
+                        val_reg,
+                        &res_type,
+                        &block_type,
+                        *span,
+                    )?;
+                    if block_type.is_reference_type()
                         && self.is_borrowed_reference(res)
                         && !self
                             .allocator
@@ -1321,27 +1369,20 @@ impl<'ctx> Emitter<'ctx> {
                         );
                     }
                     self.emit_block_exit_arc_cleanup_except(Some(val_reg));
-                    if let Some(target) = target_reg {
-                        if target != val_reg {
-                            self.emit_instruction(
-                                Instruction::format_a(OpCode::Mov, 0, target, val_reg, 0),
-                                Some(*span),
-                            );
-                            target
-                        } else {
-                            val_reg
-                        }
-                    } else {
-                        val_reg
+                    if out_reg != val_reg {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, out_reg, val_reg, 0),
+                            Some(*span),
+                        );
                     }
+                    out_reg
                 } else {
                     self.emit_block_exit_arc_cleanup();
-                    let val_reg = self.resolve_dst(target_reg)?;
                     self.emit_instruction(
-                        Instruction::format_a(OpCode::LoadNull, 0, val_reg, 0, 0),
+                        Instruction::format_a(OpCode::LoadNull, 0, out_reg, 0, 0),
                         Some(*span),
                     );
-                    val_reg
+                    out_reg
                 };
                 self.allocator.exit_scope();
                 Ok(dst)
@@ -1445,14 +1486,18 @@ impl<'ctx> Emitter<'ctx> {
                 let dst = self.resolve_dst(target_reg)?;
                 if let Some(layout) = layout_info
                     && !layout.is_extern
+                    && let (Ok(vtable_id), Ok(instance_size)) = (
+                        u16::try_from(layout.vtable_id),
+                        u16::try_from(layout.instance_size_bytes),
+                    )
                 {
                     self.emit_instruction(
                         Instruction::format_a(
                             OpCode::AllocObject,
                             0,
                             dst,
-                            layout.vtable_id as u16,
-                            layout.instance_size_bytes as u16,
+                            vtable_id,
+                            instance_size,
                         ),
                         Some(*span),
                     );
@@ -1467,13 +1512,19 @@ impl<'ctx> Emitter<'ctx> {
 
                 let total_args = 1 + arguments.len();
                 let arg_base = self.allocator.alloc_window(total_args)?;
+                self.record_try_temp_ref(dst);
                 self.emit_instruction(
                     Instruction::format_a(OpCode::Mov, 0, arg_base, dst, 0),
                     Some(*span),
                 );
-
+                let mut temp_arg_refs = Vec::new();
                 for (idx, arg) in arguments.iter().enumerate() {
-                    self.emit_expression(arg, Some(arg_base + 1 + idx as u16))?;
+                    let arg_reg = arg_base + 1 + idx as u16;
+                    self.emit_expression(arg, Some(arg_reg))?;
+                    if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
+                        self.record_try_temp_ref(arg_reg);
+                        temp_arg_refs.push(arg_reg);
+                    }
                 }
 
                 let arity = arguments.len();
@@ -1521,18 +1572,10 @@ impl<'ctx> Emitter<'ctx> {
                 self.allocator.free_temp(dummy_dst);
                 for (idx, arg) in arguments.iter().enumerate() {
                     if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
-                        self.emit_instruction(
-                            Instruction::format_a(
-                                OpCode::DecRef,
-                                0,
-                                arg_base + 1 + idx as u16,
-                                0,
-                                0,
-                            ),
-                            Some(*span),
-                        );
+                        self.emit_try_temp_dec_ref(arg_base + 1 + idx as u16, Some(*span));
                     }
                 }
+                let _ = temp_arg_refs;
                 self.allocator.free_window(arg_base, total_args);
                 Ok(dst)
             }
@@ -1881,9 +1924,8 @@ impl<'ctx> Emitter<'ctx> {
                             None
                         };
 
-                        let direct_func_id = instance_generic_func_id.or_else(|| {
+                        let resolved_direct_target = instance_generic_func_id.or_else(|| {
                             if !is_interface
-                                && self.is_guaranteed_non_null(object)
                                 && let Some(vtable_id) =
                                     self.resolve_receiver_vtable_id(object.span())
                             {
@@ -1894,8 +1936,23 @@ impl<'ctx> Emitter<'ctx> {
                                 None
                             }
                         });
+                        let receiver_non_null = instance_generic_func_id.is_some()
+                            || self.is_guaranteed_non_null(object);
+                        let direct_func_id = if receiver_non_null {
+                            resolved_direct_target
+                        } else {
+                            None
+                        };
+                        let virtual_direct_func_id = if !receiver_non_null {
+                            resolved_direct_target
+                        } else {
+                            None
+                        };
 
-                        let extern_instance_sym = if direct_func_id.is_none() && !is_interface {
+                        let extern_instance_sym = if direct_func_id.is_none()
+                            && virtual_direct_func_id.is_none()
+                            && !is_interface
+                        {
                             if let Type::Class {
                                 symbol_name,
                                 type_arguments,
@@ -1933,9 +1990,16 @@ impl<'ctx> Emitter<'ctx> {
                         let total_args = 1 + arguments.len();
                         let arg_base = self.allocator.alloc_window(total_args)?;
                         self.emit_expression(object, Some(arg_base))?;
+                        if self.is_reference_expr(object) && !self.is_borrowed_reference(object) {
+                            self.record_try_temp_ref(arg_base);
+                        }
 
                         for (idx, arg) in arguments.iter().enumerate() {
-                            self.emit_expression(arg, Some(arg_base + 1 + idx as u16))?;
+                            let arg_reg = arg_base + 1 + idx as u16;
+                            self.emit_expression(arg, Some(arg_reg))?;
+                            if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
+                                self.record_try_temp_ref(arg_reg);
+                            }
                         }
 
                         let dst = self.resolve_dst(target_reg)?;
@@ -1943,6 +2007,17 @@ impl<'ctx> Emitter<'ctx> {
                             self.emit_instruction(
                                 Instruction::format_call(
                                     OpCode::CallDirect,
+                                    dst,
+                                    func_id as u16,
+                                    arg_base,
+                                    total_args as u8,
+                                ),
+                                Some(*span),
+                            );
+                        } else if let Some(func_id) = virtual_direct_func_id {
+                            self.emit_instruction(
+                                Instruction::format_call(
+                                    OpCode::CallVirtualDirect,
                                     dst,
                                     func_id as u16,
                                     arg_base,
@@ -1974,23 +2049,11 @@ impl<'ctx> Emitter<'ctx> {
                             );
                         }
                         if self.is_reference_expr(object) && !self.is_borrowed_reference(object) {
-                            self.emit_instruction(
-                                Instruction::format_a(OpCode::DecRef, 0, arg_base, 0, 0),
-                                Some(*span),
-                            );
+                            self.emit_try_temp_dec_ref(arg_base, Some(*span));
                         }
                         for (idx, arg) in arguments.iter().enumerate() {
                             if self.is_reference_expr(arg) && !self.is_borrowed_reference(arg) {
-                                self.emit_instruction(
-                                    Instruction::format_a(
-                                        OpCode::DecRef,
-                                        0,
-                                        arg_base + 1 + idx as u16,
-                                        0,
-                                        0,
-                                    ),
-                                    Some(*span),
-                                );
+                                self.emit_try_temp_dec_ref(arg_base + 1 + idx as u16, Some(*span));
                             }
                         }
                         self.allocator.free_window(arg_base, total_args);
@@ -2190,6 +2253,12 @@ impl<'ctx> Emitter<'ctx> {
                     (base_func_id, None)
                 };
 
+                let lambda_id_u16 =
+                    u16::try_from(lambda_id).map_err(|_| EmissionError::RegisterOverflow {
+                        register_index: lambda_id as usize,
+                        max: u16::MAX as usize,
+                    })?;
+
                 let lambda_func =
                     crate::phases::emitter::closures::synthesize_lambda_function_with_context(
                         lambda_id,
@@ -2207,6 +2276,7 @@ impl<'ctx> Emitter<'ctx> {
                         self.package_prefix.as_deref(),
                         self.external_mangler,
                         self.import_aliases,
+                        self.enclosing_class.as_deref(),
                     )?;
 
                 if let Some(ref mut funcs) = synth {
@@ -2238,7 +2308,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_call(
                             OpCode::PackClosure,
                             dst,
-                            lambda_id as u16,
+                            lambda_id_u16,
                             cap_base,
                             capture_count as u8,
                         ),
@@ -2247,7 +2317,7 @@ impl<'ctx> Emitter<'ctx> {
                     self.allocator.free_window(cap_base, capture_count);
                 } else {
                     self.emit_instruction(
-                        Instruction::format_call(OpCode::PackClosure, dst, lambda_id as u16, 0, 0),
+                        Instruction::format_call(OpCode::PackClosure, dst, lambda_id_u16, 0, 0),
                         Some(*span),
                     );
                 }
@@ -2800,51 +2870,20 @@ impl<'ctx> Emitter<'ctx> {
                 span,
             )?;
         }
-        if operand_type.is_floating_point() && matches!(operator, TokenKind::OperatorModulo) {
-            let quotient = self.allocator.alloc_temp()?;
-            let trunc_int = self.allocator.alloc_temp()?;
-            let trunc_float = self.allocator.alloc_temp()?;
-            let product = self.allocator.alloc_temp()?;
-            self.emit_instruction(
-                Instruction::format_a(OpCode::DivF64, 0, quotient, register_left, register_right),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvFToI, 0, trunc_int, quotient, 0),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, trunc_float, trunc_int, 0),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::MulF64, 0, product, trunc_float, register_right),
-                Some(span),
-            );
-            self.emit_instruction(
-                Instruction::format_a(OpCode::SubF64, 0, dst, register_left, product),
-                Some(span),
-            );
-            self.allocator.free_temp(product);
-            self.allocator.free_temp(trunc_float);
-            self.allocator.free_temp(trunc_int);
-            self.allocator.free_temp(quotient);
+        let opcode = if is_null_comparison {
+            match operator {
+                TokenKind::OperatorEqual => OpCode::EqRef,
+                TokenKind::OperatorNotEqual => OpCode::NeqRef,
+                _ => self.select_binary_opcode(operator, &operand_type),
+            }
         } else {
-            let opcode = if is_null_comparison {
-                match operator {
-                    TokenKind::OperatorEqual => OpCode::EqRef,
-                    TokenKind::OperatorNotEqual => OpCode::NeqRef,
-                    _ => self.select_binary_opcode(operator, &operand_type),
-                }
-            } else {
-                self.select_binary_opcode(operator, &operand_type)
-            };
+            self.select_binary_opcode(operator, &operand_type)
+        };
 
-            self.emit_instruction(
-                Instruction::format_a(opcode, 0, dst, register_left, register_right),
-                Some(span),
-            );
-        }
+        self.emit_instruction(
+            Instruction::format_a(opcode, 0, dst, register_left, register_right),
+            Some(span),
+        );
 
         if self.query_type(left.span()).is_reference_type() && !self.is_borrowed_reference(left) {
             self.emit_instruction(
@@ -3601,24 +3640,24 @@ impl<'ctx> Emitter<'ctx> {
             let name = self.get_lexeme(*id_span).to_string();
             if let Some(local_reg) = self.allocator.lookup_local(&name) {
                 if matches!(operator, TokenKind::OperatorAssign) {
-                    let is_ref = self.function.reference_registers.contains(&local_reg)
+                    let is_ref = self.allocator.is_active_ref(local_reg)
                         || self.query_type(target.span()).is_reference_type();
                     let value_type = self.query_type(value.span());
                     let target_type = self.query_type(target.span());
-                    let needs_conv = target_type.is_floating_point()
-                        && (value_type.is_signed_integer() || value_type.is_unsigned_integer());
+                    let needs_conv = target_type.unwrap_alias() != value_type.unwrap_alias()
+                        && Self::is_numeric_or_char(target_type.unwrap_alias())
+                        && Self::is_numeric_or_char(value_type.unwrap_alias());
                     let direct_target =
                         (!is_ref && !needs_conv && is_direct_eval_safe(value)).then_some(local_reg);
 
                     let mut r_val = self.emit_expression(value, direct_target)?;
                     if needs_conv {
-                        let converted_reg = self.allocator.alloc_temp()?;
-                        self.emit_instruction(
-                            Instruction::format_a(OpCode::ConvIToF, 0, converted_reg, r_val, 0),
-                            Some(span),
-                        );
-                        self.allocator.free_temp(r_val);
-                        r_val = converted_reg;
+                        r_val = self.convert_temp_if_numeric_differs(
+                            r_val,
+                            &value_type,
+                            &target_type,
+                            span,
+                        )?;
                     }
                     if is_ref && self.is_borrowed_reference(value) {
                         self.emit_instruction(
@@ -3674,10 +3713,11 @@ impl<'ctx> Emitter<'ctx> {
                         Some(span),
                     );
                     let sym_idx = self.pool.add_string("__builtin_str_concat")?;
+                    let r_res = self.allocator.alloc_temp()?;
                     self.emit_instruction(
                         Instruction::format_call(
                             OpCode::CallSymbol,
-                            local_reg,
+                            r_res,
                             sym_idx,
                             arg_base,
                             window_size as u8,
@@ -3685,6 +3725,23 @@ impl<'ctx> Emitter<'ctx> {
                         Some(span),
                     );
                     self.allocator.free_window(arg_base, window_size);
+                    // Release the previous string in `local_reg` and any owned RHS temp before
+                    // storing the newly allocated concatenated string.
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, local_reg, 0, 0),
+                        Some(span),
+                    );
+                    if !self.is_borrowed_reference(value) {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                            Some(span),
+                        );
+                    }
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::Mov, 0, local_reg, r_res, 0),
+                        Some(span),
+                    );
+                    self.allocator.free_temp(r_res);
                     self.allocator.free_temp(r_val);
                     if let Some(dst_reg) = dst
                         && dst_reg != local_reg
@@ -3770,58 +3827,19 @@ impl<'ctx> Emitter<'ctx> {
             } else if let Some(r_this) = self.allocator.lookup_local("this")
                 && let Some((offset, field_tag, is_weak)) = self.resolve_this_field_info(&name)
             {
-                let mut r_val = self.emit_expression(value, None)?;
-                let value_type = self.query_type(value.span());
                 let target_type = self.query_type(target.span());
-                if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type
-                {
-                    r_val = self.convert_temp_if_numeric_differs(
-                        r_val,
-                        &value_type,
-                        &target_type,
-                        span,
-                    )?;
-                }
-                let weak_flag = if is_weak {
-                    solix_common::bytecode::instruction::FLAG_WEAK
-                } else {
-                    0
-                };
-                let flags = (field_tag << 1) | weak_flag;
-                if !matches!(operator, TokenKind::OperatorAssign) {
-                    let r_cur = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::GetField, flags, r_cur, r_this, offset),
-                        Some(span),
-                    );
-                    let op = self.select_compound_opcode(operator, &target_type);
-                    let r_calc = self.allocator.alloc_temp()?;
-                    self.emit_instruction(
-                        Instruction::format_a(op, 0, r_calc, r_cur, r_val),
-                        Some(span),
-                    );
-                    self.allocator.free_temp(r_cur);
-                    self.allocator.free_temp(r_val);
-                    r_val = r_calc;
-                }
-                let set_flags = if is_weak {
-                    solix_common::bytecode::instruction::FLAG_WEAK
-                } else {
-                    0
-                };
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::SetField, set_flags, r_val, r_this, offset),
-                    Some(span),
-                );
-                if let Some(dst_reg) = dst
-                    && dst_reg != r_val
-                {
-                    self.emit_instruction(
-                        Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
-                        Some(span),
-                    );
-                }
-                self.allocator.free_temp(r_val);
+                self.emit_instance_field_assignment(
+                    r_this,
+                    offset,
+                    field_tag,
+                    is_weak,
+                    &target_type,
+                    operator,
+                    value,
+                    dst,
+                    span,
+                    span,
+                )?;
                 return Ok(());
             } else if let Some(slot) = self.resolve_static_slot(&name) {
                 let mut r_val = self.emit_expression(value, None)?;
@@ -3958,82 +3976,23 @@ impl<'ctx> Emitter<'ctx> {
         } = target
         {
             let r_obj = self.emit_expression(object, None)?;
-            let mut r_val = self.emit_expression(value, None)?;
-            let value_type = self.query_type(value.span());
             let target_type = self.query_type(target.span());
-            if target_type.is_numeric() && value_type.is_numeric() && value_type != target_type {
-                r_val =
-                    self.convert_temp_if_numeric_differs(r_val, &value_type, &target_type, span)?;
-            }
             let member_name = self.get_lexeme(*member_span);
             let offset = self.resolve_field_offset(object.span(), member_name);
             let field_tag = self.resolve_field_type_tag(object.span(), member_name);
             let is_weak = self.is_weak_field(object.span(), member_name);
-            let set_flags = if field_tag > 0 {
-                (field_tag << 1)
-                    | (if is_weak {
-                        solix_common::bytecode::instruction::FLAG_WEAK
-                    } else {
-                        0
-                    })
-            } else if is_weak {
-                solix_common::bytecode::instruction::FLAG_WEAK
-            } else {
-                0
-            };
-
-            if !matches!(operator, TokenKind::OperatorAssign) {
-                let r_cur = self.allocator.alloc_temp()?;
-                let weak_flag = if is_weak {
-                    solix_common::bytecode::instruction::FLAG_WEAK
-                } else {
-                    0
-                };
-                self.emit_instruction(
-                    Instruction::format_a(
-                        OpCode::GetField,
-                        (field_tag << 1) | weak_flag,
-                        r_cur,
-                        r_obj,
-                        offset,
-                    ),
-                    Some(*mem_span),
-                );
-                let operand_type = self.query_type(target.span());
-                let op = self.select_compound_opcode(operator, &operand_type);
-                let r_calc = self.allocator.alloc_temp()?;
-                self.emit_instruction(
-                    Instruction::format_a(op, 0, r_calc, r_cur, r_val),
-                    Some(span),
-                );
-                self.allocator.free_temp(r_cur);
-                self.allocator.free_temp(r_val);
-                r_val = r_calc;
-            }
-
-            self.emit_instruction(
-                Instruction::format_a(OpCode::SetField, set_flags, r_val, r_obj, offset),
-                Some(*mem_span),
-            );
-
-            if self.query_type(value.span()).is_reference_type()
-                && !self.is_borrowed_reference(value)
-            {
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
-                    Some(*mem_span),
-                );
-            }
-
-            if let Some(dst_reg) = dst
-                && dst_reg != r_val
-            {
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
-                    Some(span),
-                );
-            }
-            self.allocator.free_temp(r_val);
+            self.emit_instance_field_assignment(
+                r_obj,
+                offset,
+                field_tag,
+                is_weak,
+                &target_type,
+                operator,
+                value,
+                dst,
+                *mem_span,
+                span,
+            )?;
             self.allocator.free_temp(r_obj);
         } else if let Expression::ArrayAccess {
             span: arr_span,
@@ -4192,6 +4151,128 @@ impl<'ctx> Emitter<'ctx> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_instance_field_assignment(
+        &mut self,
+        r_obj: u16,
+        offset: u16,
+        field_tag: u8,
+        is_weak: bool,
+        target_type: &Type,
+        operator: TokenKind,
+        value: &Expression,
+        dst: Option<u16>,
+        mem_span: Span,
+        span: Span,
+    ) -> Result<(), EmissionError> {
+        let mut r_val = self.emit_expression(value, None)?;
+        let value_type = self.query_type(value.span());
+        if target_type.is_numeric() && value_type.is_numeric() && &value_type != target_type {
+            r_val = self.convert_temp_if_numeric_differs(r_val, &value_type, target_type, span)?;
+        }
+        let weak_flag = if is_weak {
+            solix_common::bytecode::instruction::FLAG_WEAK
+        } else {
+            0
+        };
+        let set_flags = if field_tag > 0 {
+            (field_tag << 1) | weak_flag
+        } else {
+            weak_flag
+        };
+        let is_string_target = matches!(
+            target_type,
+            Type::Class { symbol_name, .. }
+                if symbol_name == "std::string"
+                    || symbol_name == "std.string"
+                    || symbol_name == "string"
+        );
+        let mut rhs_is_owned =
+            self.query_type(value.span()).is_reference_type() && !self.is_borrowed_reference(value);
+
+        if !matches!(operator, TokenKind::OperatorAssign) {
+            let r_cur = self.allocator.alloc_temp()?;
+            self.emit_instruction(
+                Instruction::format_a(
+                    OpCode::GetField,
+                    (field_tag << 1) | weak_flag,
+                    r_cur,
+                    r_obj,
+                    offset,
+                ),
+                Some(mem_span),
+            );
+            let r_calc = if matches!(operator, TokenKind::OperatorPlusAssign) && is_string_target {
+                let window_size = 2;
+                let arg_base = self.allocator.alloc_window(window_size)?;
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base, r_cur, 0),
+                    Some(span),
+                );
+                self.emit_instruction(
+                    Instruction::format_a(OpCode::Mov, 0, arg_base + 1, r_val, 0),
+                    Some(span),
+                );
+                let sym_idx = self.pool.add_string("__builtin_str_concat")?;
+                let r_concat = self.allocator.alloc_temp()?;
+                self.emit_instruction(
+                    Instruction::format_call(
+                        OpCode::CallSymbol,
+                        r_concat,
+                        sym_idx,
+                        arg_base,
+                        window_size as u8,
+                    ),
+                    Some(span),
+                );
+                self.allocator.free_window(arg_base, window_size);
+                if rhs_is_owned {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                        Some(span),
+                    );
+                }
+                rhs_is_owned = true;
+                r_concat
+            } else {
+                let op = self.select_compound_opcode(operator, target_type);
+                let r_arith = self.allocator.alloc_temp()?;
+                self.emit_instruction(
+                    Instruction::format_a(op, 0, r_arith, r_cur, r_val),
+                    Some(span),
+                );
+                rhs_is_owned = false;
+                r_arith
+            };
+            self.allocator.free_temp(r_cur);
+            self.allocator.free_temp(r_val);
+            r_val = r_calc;
+        }
+
+        self.emit_instruction(
+            Instruction::format_a(OpCode::SetField, set_flags, r_val, r_obj, offset),
+            Some(mem_span),
+        );
+
+        if target_type.is_reference_type() && rhs_is_owned {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                Some(mem_span),
+            );
+        }
+
+        if let Some(dst_reg) = dst
+            && dst_reg != r_val
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
+                Some(span),
+            );
+        }
+        self.allocator.free_temp(r_val);
+        Ok(())
+    }
+
     fn emit_ternary(
         &mut self,
         dst: u16,
@@ -4208,17 +4289,23 @@ impl<'ctx> Emitter<'ctx> {
         self.allocator.free_temp(condition_register);
 
         let result_type = self.query_type(span);
+        let result_unwrapped = result_type.unwrap_alias();
         let is_reference_result = result_type.is_reference_type();
-        let needs_float_result = result_type.is_floating_point();
 
         self.emit_expression(then_branch, Some(dst))?;
         let then_type = self.query_type(then_branch.span());
-        if needs_float_result && (then_type.is_signed_integer() || then_type.is_unsigned_integer())
+        let then_unwrapped = then_type.unwrap_alias();
+        if Self::is_numeric_or_char(then_unwrapped)
+            && Self::is_numeric_or_char(result_unwrapped)
+            && then_unwrapped != result_unwrapped
         {
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, dst, dst, 0),
-                Some(then_branch.span()),
-            );
+            self.emit_numeric_conversion(
+                dst,
+                dst,
+                then_unwrapped,
+                result_unwrapped,
+                then_branch.span(),
+            )?;
         }
         if is_reference_result && self.is_borrowed_reference(then_branch) {
             self.emit_instruction(
@@ -4236,12 +4323,18 @@ impl<'ctx> Emitter<'ctx> {
 
         self.emit_expression(else_branch, Some(dst))?;
         let else_type = self.query_type(else_branch.span());
-        if needs_float_result && (else_type.is_signed_integer() || else_type.is_unsigned_integer())
+        let else_unwrapped = else_type.unwrap_alias();
+        if Self::is_numeric_or_char(else_unwrapped)
+            && Self::is_numeric_or_char(result_unwrapped)
+            && else_unwrapped != result_unwrapped
         {
-            self.emit_instruction(
-                Instruction::format_a(OpCode::ConvIToF, 0, dst, dst, 0),
-                Some(else_branch.span()),
-            );
+            self.emit_numeric_conversion(
+                dst,
+                dst,
+                else_unwrapped,
+                result_unwrapped,
+                else_branch.span(),
+            )?;
         }
         if is_reference_result && self.is_borrowed_reference(else_branch) {
             self.emit_instruction(

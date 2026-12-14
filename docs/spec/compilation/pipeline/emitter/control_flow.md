@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/phases/emitter/control_flow.rs`](../../../../../crates/solix-compilation/src/phases/emitter/control_flow.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-12` |
 
 ## Summary
 
@@ -35,9 +35,9 @@ In `emit_for_statement`, the emitter enters a dedicated lexical scope (`allocato
 
 ## Lexical ARC Cleanup & Non-Local Exits
 
-Every block statement (`emit_block_statement`) calls `allocator.enter_scope()`, lowers its child statements, invokes `emit_block_exit_arc_cleanup()` to release reference-typed locals declared in that block, and calls `allocator.exit_scope()`.
+Every block statement (`emit_block_statement`) calls `allocator.enter_scope()`, lowers its child statements, invokes `emit_block_exit_arc_cleanup()` to release reference-typed locals declared in that block (emitting `OpCode::DecRef` followed by `OpCode::LoadNull` so recycled registers never retain stale pointers), and calls `allocator.exit_scope()`.
 
-When `emit_statement` encounters `Statement::Break`, it inspects the innermost `LoopContext` on `loop_stack`, emits any active `finally` blocks down to `target_finally_depth` via `emit_active_finally_blocks_up_to`, and iterates over `self.allocator.scopes_allocated_from(loop_depth)`. For every register present in `self.function.reference_registers`, it emits `OpCode::DecRef` before emitting the placeholder `Jump` recorded in `break_patches`. `Statement::Continue` performs the identical `finally` inlining and `DecRef` cleanup, searching `loop_stack` in reverse for the nearest enclosing context with `!context_item.is_switch` so `continue` inside a `switch` targets the enclosing loop rather than the `switch` itself.
+When `emit_statement` encounters `Statement::Break`, it inspects the innermost `LoopContext` on `loop_stack`, emits any active `finally` blocks down to `target_finally_depth` via `emit_active_finally_blocks_up_to`, and iterates over `self.allocator.scopes_allocated_from(loop_depth)`. For every register where `self.allocator.is_active_ref(register)` is true, it emits `OpCode::DecRef` before emitting the placeholder `Jump` recorded in `break_patches`. `Statement::Continue` performs the identical `finally` inlining and `DecRef` cleanup, searching `loop_stack` in reverse for the nearest enclosing context with `!context_item.is_switch` so `continue` inside a `switch` targets the enclosing loop rather than the `switch` itself.
 
 `emit_assert_statement` evaluates the assertion condition, jumps over the failure path on `JumpIfTrue`, formats `"AssertionError: ..."` via the constant pool or dynamic message expression, and throws; `emit_exit_statement` evaluates the exit status expression and emits `OpCode::Exit`.
 

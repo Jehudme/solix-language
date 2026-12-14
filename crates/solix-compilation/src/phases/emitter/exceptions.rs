@@ -19,7 +19,7 @@ impl<'ctx> Emitter<'ctx> {
         loop_stack: &mut Vec<LoopContext>,
     ) -> Result<(), EmissionError> {
         let maybe_pending_exception_register = if try_stmt.finally_block.is_some() {
-            let pending_register = self.allocator.alloc_temp()?;
+            let pending_register = self.allocator.alloc_local("__pending_exc".to_string())?;
             self.emit_instruction(
                 Instruction::format_b(OpCode::LoadNull, 0, pending_register, 0),
                 Some(try_stmt.span),
@@ -37,17 +37,26 @@ impl<'ctx> Emitter<'ctx> {
             self.finally_stack.push(finally_block.clone());
         }
 
-        let ref_regs_before = self.function.reference_registers.clone();
-        let alloc_mark = self.allocator.local_alloc_history_len();
+        let ref_alloc_mark = self.allocator.local_ref_alloc_history_len();
+        self.allocator.begin_try_scope();
+        self.try_temp_ref_stack.push(Vec::new());
         self.emit_block_statement(&try_stmt.try_block, loop_stack)?;
-        let try_allocated_regs = self.allocator.local_alloc_history_since(alloc_mark);
-        let try_ref_regs: Vec<u16> = self
-            .function
-            .reference_registers
-            .iter()
-            .filter(|reg| !ref_regs_before.contains(reg) || try_allocated_regs.contains(reg))
-            .copied()
-            .collect();
+        let try_temp_refs = self.try_temp_ref_stack.pop().unwrap_or_default();
+        if let Some(enclosing_temps) = self.try_temp_ref_stack.last_mut() {
+            enclosing_temps.extend(try_temp_refs.iter().copied());
+        }
+        self.allocator.end_try_scope();
+        let mut try_ref_regs: Vec<u16> = Vec::new();
+        for &reg in self.allocator.local_ref_alloc_history_since(ref_alloc_mark) {
+            if !try_ref_regs.contains(&reg) {
+                try_ref_regs.push(reg);
+            }
+        }
+        for reg in try_temp_refs {
+            if !try_ref_regs.contains(&reg) {
+                try_ref_regs.push(reg);
+            }
+        }
 
         if try_stmt.finally_block.is_some() {
             self.finally_stack.pop();
@@ -72,16 +81,21 @@ impl<'ctx> Emitter<'ctx> {
             let handler_pc = self.function.instructions.len() as u32;
 
             self.allocator.enter_scope();
-            let catch_ref_regs_before = self.function.reference_registers.clone();
+            let catch_ref_mark = self.allocator.local_ref_alloc_history_len();
             let var_name = self.get_lexeme(catch.variable_name).to_string();
             let catch_reg = self.allocator.alloc_local(var_name)?;
             self.track_reference_register(catch_reg);
 
-            let raw_type_sym = self.get_lexeme(catch.exception_type.span()).to_string();
-            let catch_type_symbol = if raw_type_sym.is_empty() {
+            let resolved_type_sym = match self.query_type(catch.exception_type.span()) {
+                solix_common::types::Type::Class { symbol_name, .. } if !symbol_name.is_empty() => {
+                    symbol_name
+                }
+                _ => self.get_lexeme(catch.exception_type.span()).to_string(),
+            };
+            let catch_type_symbol = if resolved_type_sym.is_empty() {
                 None
             } else {
-                Some(self.mangle_extern_class_symbol(&raw_type_sym))
+                Some(self.mangle_extern_class_symbol(&resolved_type_sym))
             };
 
             self.function
@@ -100,20 +114,26 @@ impl<'ctx> Emitter<'ctx> {
                 self.finally_stack.push(finally_block.clone());
             }
 
+            self.try_temp_ref_stack.push(Vec::new());
             self.emit_block_statement(&catch.block, loop_stack)?;
+            let catch_temp_refs = self.try_temp_ref_stack.pop().unwrap_or_default();
 
             if try_stmt.finally_block.is_some() {
                 self.finally_stack.pop();
             }
 
             let catch_end_pc = self.function.instructions.len() as u32;
-            let mut catch_cleanup_regs: Vec<u16> = self
-                .function
-                .reference_registers
-                .iter()
-                .filter(|reg| !catch_ref_regs_before.contains(reg) || *reg == &catch_reg)
-                .copied()
-                .collect();
+            let mut catch_cleanup_regs: Vec<u16> = Vec::new();
+            for &reg in self.allocator.local_ref_alloc_history_since(catch_ref_mark) {
+                if !catch_cleanup_regs.contains(&reg) {
+                    catch_cleanup_regs.push(reg);
+                }
+            }
+            for reg in catch_temp_refs {
+                if !catch_cleanup_regs.contains(&reg) {
+                    catch_cleanup_regs.push(reg);
+                }
+            }
             for &try_reg in &try_ref_regs {
                 if !catch_cleanup_regs.contains(&try_reg) {
                     catch_cleanup_regs.push(try_reg);

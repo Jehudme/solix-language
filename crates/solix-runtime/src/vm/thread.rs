@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Barrier, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// Safepoint flag bit: Stage 1 cooperative interrupt (`ThreadInterruptedException`) requested.
@@ -124,13 +124,16 @@ pub struct VmThreadHandle {
     pub abort_deadline_ns: AtomicU64,
     pub is_daemon: AtomicBool,
     pub detached: AtomicBool,
+    pub handle_dropped: AtomicBool,
     pub in_native_call: AtomicBool,
+    pub in_vm_callback: AtomicBool,
     pub stw_parked: AtomicBool,
     pub priority: AtomicU8,
     pub stack_size_bytes: AtomicUsize,
     pub waiting_on_thread_id: AtomicU64,
     pub cpu_time_ns: AtomicI64,
     pub name: RwLock<String>,
+    start_config_lock: Mutex<()>,
     park_mutex: Mutex<ParkState>,
     park_condvar: Condvar,
     pub join_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -139,6 +142,7 @@ pub struct VmThreadHandle {
     pub retained_entry_refs: Mutex<Vec<Value>>,
     pub os_thread_handle: Mutex<Option<PlatformThreadHandle>>,
     pub parent_inline_handle: Mutex<Option<Arc<VmThreadHandle>>>,
+    pub active_sync_queue: Mutex<Option<Arc<VmSyncWaitQueue>>>,
 }
 
 impl std::fmt::Debug for VmThreadHandle {
@@ -163,13 +167,16 @@ impl VmThreadHandle {
             abort_deadline_ns: AtomicU64::new(0),
             is_daemon: AtomicBool::new(false),
             detached: AtomicBool::new(false),
+            handle_dropped: AtomicBool::new(false),
             in_native_call: AtomicBool::new(false),
+            in_vm_callback: AtomicBool::new(false),
             stw_parked: AtomicBool::new(false),
             priority: AtomicU8::new(ThreadPriority::Normal as u8),
             stack_size_bytes: AtomicUsize::new(0),
             waiting_on_thread_id: AtomicU64::new(0),
             cpu_time_ns: AtomicI64::new(0),
             name: RwLock::new(name),
+            start_config_lock: Mutex::new(()),
             park_mutex: Mutex::new(ParkState::default()),
             park_condvar: Condvar::new(),
             join_handle: Mutex::new(None),
@@ -178,13 +185,99 @@ impl VmThreadHandle {
             retained_entry_refs: Mutex::new(Vec::new()),
             os_thread_handle: Mutex::new(None),
             parent_inline_handle: Mutex::new(None),
+            active_sync_queue: Mutex::new(None),
         }
+    }
+
+    /// Publishes the OS join handle before allowing its worker to execute.
+    pub(crate) fn publish_join_handle(
+        &self,
+        join_handle: std::thread::JoinHandle<()>,
+        start_gate: &Barrier,
+    ) {
+        let mut published = self
+            .join_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.detached.load(Ordering::Acquire) {
+            drop(join_handle);
+        } else {
+            *published = Some(join_handle);
+        }
+        start_gate.wait();
+    }
+
+    pub(crate) fn detach(&self) {
+        let mut join_handle = self
+            .join_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.detached.store(true, Ordering::Release);
+        drop(join_handle.take());
+    }
+
+    pub(crate) fn set_daemon_before_start(&self, daemon: bool) -> Result<(), RuntimeError> {
+        let _config_guard = self
+            .start_config_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.get_state() != ThreadState::New {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot change daemon flag after thread has started".to_string(),
+            });
+        }
+        self.is_daemon.store(daemon, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn set_stack_size_before_start(&self, stack_bytes: i64) -> Result<(), RuntimeError> {
+        let _config_guard = self
+            .start_config_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.get_state() != ThreadState::New {
+            return Err(RuntimeError::ThreadStateError {
+                reason: "Cannot change stack size after thread has started".to_string(),
+            });
+        }
+        let stack_size =
+            usize::try_from(stack_bytes).map_err(|_| RuntimeError::ThreadStateError {
+                reason: format!("Invalid stack size {stack_bytes} bytes"),
+            })?;
+        if stack_size == 0 {
+            return Err(RuntimeError::ThreadStateError {
+                reason: format!("Invalid stack size {stack_bytes} bytes"),
+            });
+        }
+        self.stack_size_bytes.store(stack_size, Ordering::Release);
+        Ok(())
     }
 
     /// Returns the current lifecycle [`ThreadState`].
     #[must_use]
     pub fn get_state(&self) -> ThreadState {
         ThreadState::from_u8(self.state.load(Ordering::Acquire))
+    }
+
+    /// Transitions `self` into a blocked state (`Waiting` or `Sleeping`) using `SeqCst`
+    /// ordering so STW `begin_stw_pause` cannot miss a concurrent unblock via StoreLoad reordering.
+    pub fn enter_blocked_state(&self, blocked_state: ThreadState) {
+        self.state.store(blocked_state as u8, Ordering::SeqCst);
+    }
+
+    /// Transitions `self` from `expected_blocked_state` back to `Running` using `SeqCst`
+    /// ordering to prevent Dekker StoreLoad reordering with `begin_stw_pause`, and parks
+    /// immediately if `BIT_STW_PAUSE` is active.
+    pub fn resume_from_blocked(&self, tm: &ThreadManager, expected_blocked_state: ThreadState) {
+        let _ = self.state.compare_exchange(
+            expected_blocked_state as u8,
+            ThreadState::Running as u8,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        if (self.safepoint_flags.load(Ordering::SeqCst) & BIT_STW_PAUSE) != 0 {
+            tm.wait_if_stw_paused_for(Some(self));
+        }
     }
 
     /// Returns `true` if the thread has started and not yet terminated.
@@ -226,12 +319,23 @@ impl VmThreadHandle {
 
     /// Wakes any waiters parked on this handle (`join()`, `sleep()`, or STW).
     pub fn notify_park(&self) {
-        let mut guard = self
-            .park_mutex
+        {
+            let mut guard = self
+                .park_mutex
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.wake_nonce = guard.wake_nonce.wrapping_add(1);
+            self.park_condvar.notify_all();
+        }
+        if let Some(queue) = self
+            .active_sync_queue
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.wake_nonce = guard.wake_nonce.wrapping_add(1);
-        self.park_condvar.notify_all();
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            queue.condvar.notify_all();
+        }
     }
 
     /// Parks the calling thread on this handle's condvar for up to `timeout`, waking immediately
@@ -245,9 +349,12 @@ impl VmThreadHandle {
     }
 
     /// Marks this handle as terminated and wakes all joiners.
-    pub fn mark_terminated(&self) {
-        self.state
-            .store(ThreadState::Terminated as u8, Ordering::Release);
+    pub fn mark_terminated(&self) -> ThreadState {
+        // Atomically transition to Terminated so concurrent callers cannot double-decrement
+        // active_count / non_daemon_count.
+        let prev = self
+            .state
+            .swap(ThreadState::Terminated as u8, Ordering::AcqRel);
         let mut guard = self
             .park_mutex
             .lock()
@@ -255,6 +362,7 @@ impl VmThreadHandle {
         guard.finished = true;
         guard.wake_nonce = guard.wake_nonce.wrapping_add(1);
         self.park_condvar.notify_all();
+        ThreadState::from_u8(prev)
     }
 }
 
@@ -297,6 +405,7 @@ pub fn current_active_thread_handle() -> Option<Arc<VmThreadHandle>> {
 struct SyncWaitQueueState {
     broadcast_epoch: u64,
     single_wakeups: u64,
+    waiter_count: u64,
 }
 
 /// Host synchronization wait queue used by guest `Mutex<T>` and `ConditionVariable`.
@@ -304,6 +413,23 @@ struct SyncWaitQueueState {
 pub struct VmSyncWaitQueue {
     state: Mutex<SyncWaitQueueState>,
     condvar: Condvar,
+    pub waiting_writers: AtomicU32,
+}
+
+pub(crate) struct VmSyncWaiterGuard {
+    queue: Arc<VmSyncWaitQueue>,
+}
+
+impl Drop for VmSyncWaiterGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .queue
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.waiter_count = state.waiter_count.saturating_sub(1);
+        state.single_wakeups = state.single_wakeups.min(state.waiter_count);
+    }
 }
 
 pub struct ThreadManager {
@@ -319,12 +445,16 @@ pub struct ThreadManager {
     pub threads: RwLock<HashMap<u64, Arc<VmThreadHandle>>>,
     wait_graph_lock: Mutex<()>,
     pub default_uncaught_handler: Mutex<Option<Value>>,
+    stw_start_gate: RwLock<()>,
     stw_lock: Mutex<bool>,
     stw_condvar: Condvar,
-    stw_paused_count: AtomicUsize,
+    pub stw_paused_count: AtomicUsize,
+    pub stw_pause_count: AtomicU64,
+    pub peak_active_threads: AtomicUsize,
     pub shared_static_slots: Arc<Vec<AtomicU64>>,
     pub shared_stdout_lock: Mutex<()>,
     pub shared_stdout: Mutex<Vec<String>>,
+    pub shared_deferred_purple: Mutex<Vec<u32>>,
     pub shared_exit_code: AtomicI32,
     pub has_shared_exit_code: AtomicBool,
     pub aggregated_telemetry: Mutex<VmTelemetry>,
@@ -387,18 +517,42 @@ impl ThreadManager {
             threads: RwLock::new(thread_map),
             wait_graph_lock: Mutex::new(()),
             default_uncaught_handler: Mutex::new(None),
+            stw_start_gate: RwLock::new(()),
             stw_lock: Mutex::new(false),
             stw_condvar: Condvar::new(),
             stw_paused_count: AtomicUsize::new(0),
+            stw_pause_count: AtomicU64::new(0),
+            peak_active_threads: AtomicUsize::new(1),
             shared_static_slots: Arc::new(static_atomics),
             shared_stdout_lock: Mutex::new(()),
             shared_stdout: Mutex::new(Vec::new()),
+            shared_deferred_purple: Mutex::new(Vec::new()),
             shared_exit_code: AtomicI32::new(0),
             has_shared_exit_code: AtomicBool::new(false),
             aggregated_telemetry: Mutex::new(VmTelemetry::default()),
             next_wait_queue_id: AtomicU64::new(1),
             wait_queues: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Total number of worker threads created by this VM (excluding main thread 1).
+    #[must_use]
+    pub fn threads_spawned(&self) -> u64 {
+        self.next_thread_id
+            .load(Ordering::Relaxed)
+            .saturating_sub(2)
+    }
+
+    /// Peak concurrent active threads observed during this VM's lifetime.
+    #[must_use]
+    pub fn peak_active_threads(&self) -> usize {
+        self.peak_active_threads.load(Ordering::Relaxed)
+    }
+
+    /// Total number of Stop-The-World pauses completed by the cycle collector.
+    #[must_use]
+    pub fn stw_pauses(&self) -> u64 {
+        self.stw_pause_count.load(Ordering::Relaxed)
     }
 
     /// Allocates a new [`VmSyncWaitQueue`] and returns its non-zero handle ID.
@@ -426,6 +580,17 @@ impl ThreadManager {
             .cloned()
     }
 
+    /// Registers a waiter before it releases the associated guest mutex.
+    pub(crate) fn register_waiter(&self, queue: Arc<VmSyncWaitQueue>) -> VmSyncWaiterGuard {
+        let mut state = queue
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.waiter_count = state.waiter_count.saturating_add(1);
+        drop(state);
+        VmSyncWaiterGuard { queue }
+    }
+
     /// Destroys a [`VmSyncWaitQueue`] when its owning `Mutex` or `ConditionVariable` is freed.
     pub fn destroy_wait_queue(&self, queue_id: u64) {
         if queue_id == 0 {
@@ -442,6 +607,8 @@ impl ThreadManager {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
+            // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
+            state.single_wakeups = 0;
             queue.condvar.notify_all();
         }
     }
@@ -463,7 +630,9 @@ impl ThreadManager {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.single_wakeups = state.single_wakeups.saturating_add(1);
+            if state.single_wakeups < state.waiter_count {
+                state.single_wakeups += 1;
+            }
             queue.condvar.notify_one();
         }
     }
@@ -476,6 +645,8 @@ impl ThreadManager {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.broadcast_epoch = state.broadcast_epoch.wrapping_add(1);
+            // Clear pending single_wakeups so broadcast supersedes prior single-wake credits.
+            state.single_wakeups = 0;
             queue.condvar.notify_all();
         }
     }
@@ -530,6 +701,17 @@ impl ThreadManager {
             .cloned()
     }
 
+    /// Removes a non-main thread handle from the registry.
+    pub fn remove_thread(&self, thread_id: u64) -> Option<Arc<VmThreadHandle>> {
+        if thread_id == 1 {
+            return None;
+        }
+        self.threads
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&thread_id)
+    }
+
     /// Allocates and registers a new thread handle in `ThreadState::New`.
     pub fn create_thread(&self, name: String) -> Arc<VmThreadHandle> {
         let thread_id = self.next_thread_id.fetch_add(1, Ordering::Relaxed);
@@ -546,20 +728,72 @@ impl ThreadManager {
         handle
     }
 
-    /// Transitions a handle from `New` to `Running`, enforcing `max_threads`.
+    /// Atomically reserves a slot and transitions a handle from `New` to `Running`.
     ///
     /// # Errors
-    /// Returns `RuntimeError::ThreadStateError` if already started or thread limit is reached.
+    /// Returns `ThreadStateError` if already started or `ThreadSpawnFailed` if the active limit
+    /// is reached.
     pub fn mark_thread_starting(&self, handle: &VmThreadHandle) -> Result<(), RuntimeError> {
-        let limit = self.max_threads.load(Ordering::Relaxed);
-        let current_active = self.active_count.load(Ordering::Acquire);
-        if current_active >= limit {
-            return Err(RuntimeError::ThreadSpawnFailed {
+        self.mark_thread_starting_for(None, handle)
+    }
+
+    /// Atomically reserves a slot and transitions `handle` from `New` to `Running`, parking
+    /// `caller` if an STW cycle collection holds `stw_start_gate` so the collector never stalls
+    /// waiting for the caller to reach a safepoint.
+    pub fn mark_thread_starting_for(
+        &self,
+        caller: Option<&VmThreadHandle>,
+        handle: &VmThreadHandle,
+    ) -> Result<(), RuntimeError> {
+        let _start_gate = loop {
+            if let Ok(gate) = self.stw_start_gate.try_read() {
+                if let Some(caller_handle) = caller {
+                    caller_handle.stw_parked.store(false, Ordering::SeqCst);
+                }
+                break gate;
+            }
+            if let Some(caller_handle) = caller {
+                if (caller_handle.safepoint_flags.load(Ordering::SeqCst) & BIT_STW_PAUSE) != 0 {
+                    self.wait_if_stw_paused_for(Some(caller_handle));
+                    continue;
+                }
+                if !caller_handle.stw_parked.swap(true, Ordering::SeqCst) {
+                    self.stw_condvar.notify_all();
+                }
+            }
+            std::thread::yield_now();
+        };
+        let _config_guard = handle
+            .start_config_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if handle.get_state() != ThreadState::New {
+            return Err(RuntimeError::ThreadStateError {
                 reason: format!(
-                    "Active thread limit ({limit}) reached; cannot start thread '{}'",
+                    "Thread {} ('{}') has already been started or terminated",
+                    handle.thread_id,
                     handle.get_name()
                 ),
             });
+        }
+        let limit = self.max_threads.load(Ordering::Relaxed);
+        match self
+            .active_count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current_active| {
+                (current_active < limit).then_some(current_active + 1)
+            }) {
+            Ok(prev_active) => {
+                self.peak_active_threads
+                    .fetch_max(prev_active + 1, Ordering::Relaxed);
+            }
+            Err(_) => {
+                return Err(RuntimeError::ThreadSpawnFailed {
+                    reason: format!(
+                        "Active thread limit ({limit}) reached; cannot start thread '{}'",
+                        handle.get_name()
+                    ),
+                });
+            }
         }
         if handle
             .state
@@ -571,6 +805,7 @@ impl ThreadManager {
             )
             .is_err()
         {
+            self.active_count.fetch_sub(1, Ordering::AcqRel);
             return Err(RuntimeError::ThreadStateError {
                 reason: format!(
                     "Thread {} ('{}') has already been started or terminated",
@@ -579,7 +814,6 @@ impl ThreadManager {
                 ),
             });
         }
-        self.active_count.fetch_add(1, Ordering::AcqRel);
         if !handle.is_daemon.load(Ordering::Acquire) {
             self.non_daemon_count.fetch_add(1, Ordering::AcqRel);
         }
@@ -588,8 +822,7 @@ impl ThreadManager {
 
     /// Marks a thread as terminated and decrements active/non-daemon counts.
     pub fn mark_thread_finished(&self, handle: &VmThreadHandle) {
-        let prev_state = handle.get_state();
-        handle.mark_terminated();
+        let prev_state = handle.mark_terminated();
         if prev_state != ThreadState::New && prev_state != ThreadState::Terminated {
             self.active_count.fetch_sub(1, Ordering::AcqRel);
             if !handle.is_daemon.load(Ordering::Acquire) {
@@ -670,12 +903,15 @@ impl ThreadManager {
         target
             .safepoint_flags
             .fetch_or(BIT_STOP_INTERRUPT | BIT_STOP_ABORT, Ordering::Release);
-        let cur = target.get_state();
-        if cur != ThreadState::New && cur != ThreadState::Terminated {
+        let _ =
             target
                 .state
-                .store(ThreadState::Aborting as u8, Ordering::Release);
-        }
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |raw_state| {
+                    match ThreadState::from_u8(raw_state) {
+                        ThreadState::New | ThreadState::Terminated => None,
+                        _ => Some(ThreadState::Aborting as u8),
+                    }
+                });
         target.notify_park();
     }
 
@@ -858,11 +1094,17 @@ impl ThreadManager {
         }
 
         if matches!(wait_result, Ok(true)) {
-            let maybe_os_join = target
+            let mut join_handle = target
                 .join_handle
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if target.detached.load(Ordering::Acquire) {
+                return Err(RuntimeError::ThreadStateError {
+                    reason: format!("Cannot join detached thread {}", target.thread_id),
+                });
+            }
+            let maybe_os_join = join_handle.take();
+            drop(join_handle);
             if let Some(os_join) = maybe_os_join {
                 let _ = os_join.join();
             }
@@ -870,25 +1112,43 @@ impl ThreadManager {
         wait_result
     }
 
-    /// Stops `target` using Stage 1 cooperative interrupt, waits up to `timeout_ms`,
-    /// escalates to Stage 2 forced abort if still alive, and joins cleanly.
+    /// Stops `target` using Stage 1 cooperative interrupt, escalates to Stage 2
+    /// after the configured timeout, and waits one additional bounded interval.
+    ///
+    /// # Errors
+    /// Returns `ThreadStateError` if `target` remains alive after Stage 2.
     pub fn stop_and_wait(
         &self,
         waiter: Option<&Arc<VmThreadHandle>>,
         target: &Arc<VmThreadHandle>,
         timeout_ms: i64,
         budget_ticks: i64,
-    ) {
+    ) -> Result<(), RuntimeError> {
         let cur_state = target.get_state();
         if cur_state == ThreadState::Terminated || cur_state == ThreadState::New {
-            return;
+            return Ok(());
         }
         if let Some(waiter_handle) = waiter
             && waiter_handle.thread_id == target.thread_id
         {
             self.request_stop(target, timeout_ms, budget_ticks);
-            return;
+            return Ok(());
         }
+        struct StopWaitBlockedGuard<'a> {
+            tm: &'a ThreadManager,
+            waiter: Option<&'a Arc<VmThreadHandle>>,
+        }
+        impl Drop for StopWaitBlockedGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(waiter_handle) = self.waiter {
+                    waiter_handle.resume_from_blocked(self.tm, ThreadState::Waiting);
+                }
+            }
+        }
+        if let Some(waiter_handle) = waiter {
+            waiter_handle.enter_blocked_state(ThreadState::Waiting);
+        }
+        let _blocked_guard = StopWaitBlockedGuard { tm: self, waiter };
         self.request_stop(target, timeout_ms, budget_ticks);
         let (eff_timeout_ms, _) = self.effective_stop_limits(target, timeout_ms, budget_ticks);
         // Wait without letting waiter's own non-abort interrupt skip cleaning up child thread.
@@ -912,7 +1172,16 @@ impl ThreadManager {
             }
             let _ = target.park_condvar.wait_timeout(guard, slice);
         }
+        let abort_deadline = Instant::now() + Duration::from_millis(eff_timeout_ms.max(1000));
         while target.get_state() != ThreadState::Terminated {
+            if Instant::now() >= abort_deadline {
+                return Err(RuntimeError::ThreadStateError {
+                    reason: format!(
+                        "Thread {} did not terminate after forced abort",
+                        target.thread_id
+                    ),
+                });
+            }
             let guard = target
                 .park_mutex
                 .lock()
@@ -920,9 +1189,10 @@ impl ThreadManager {
             if guard.finished || target.get_state() == ThreadState::Terminated {
                 break;
             }
+            let remaining = abort_deadline.saturating_duration_since(Instant::now());
             let _ = target
                 .park_condvar
-                .wait_timeout(guard, Duration::from_millis(10));
+                .wait_timeout(guard, remaining.min(Duration::from_millis(10)));
         }
         let maybe_os_join = target
             .join_handle
@@ -932,6 +1202,7 @@ impl ThreadManager {
         if let Some(os_join) = maybe_os_join {
             let _ = os_join.join();
         }
+        Ok(())
     }
 
     /// Parks the calling thread on a Stop-The-World (STW) barrier until cycle collection finishes.
@@ -965,7 +1236,31 @@ impl ThreadManager {
     }
 
     /// Acquires a Stop-The-World pause across all other active VM threads for cycle collection.
-    pub fn begin_stw_pause(&self, collector_thread_id: u64) {
+    pub fn begin_stw_pause(
+        &self,
+        collector_thread_id: u64,
+    ) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
+        let caller_handle = self.get_thread(collector_thread_id);
+        // Use try_write + park-and-retry so concurrent STW callers never block on
+        // `stw_start_gate` in `Running` state and stall the active STW initiator for 250ms.
+        let start_gate = loop {
+            if let Ok(gate) = self.stw_start_gate.try_write() {
+                if let Some(ref handle) = caller_handle {
+                    handle.stw_parked.store(false, Ordering::SeqCst);
+                }
+                break gate;
+            }
+            if let Some(ref handle) = caller_handle {
+                if (handle.safepoint_flags.load(Ordering::SeqCst) & BIT_STW_PAUSE) != 0 {
+                    self.wait_if_stw_paused_for(Some(handle));
+                    continue;
+                }
+                if !handle.stw_parked.swap(true, Ordering::SeqCst) {
+                    self.stw_condvar.notify_all();
+                }
+            }
+            std::thread::yield_now();
+        };
         {
             let mut stw_guard = self
                 .stw_lock
@@ -995,19 +1290,21 @@ impl ThreadManager {
             if handle.thread_id != collector_thread_id && handle.is_alive() {
                 handle
                     .safepoint_flags
-                    .fetch_or(BIT_STW_PAUSE, Ordering::Release);
+                    .fetch_or(BIT_STW_PAUSE, Ordering::SeqCst);
             }
         }
         let any_unparked = || {
             handles.iter().any(|handle| {
+                let state = ThreadState::from_u8(handle.state.load(Ordering::SeqCst));
+                let parked_in_pure_extern = handle.in_native_call.load(Ordering::SeqCst)
+                    && !handle.in_vm_callback.load(Ordering::SeqCst);
                 handle.thread_id != collector_thread_id
-                    && handle.is_alive()
-                    && !handle.in_native_call.load(Ordering::Acquire)
-                    && !matches!(
-                        handle.get_state(),
-                        ThreadState::Sleeping | ThreadState::Waiting
+                    && matches!(
+                        state,
+                        ThreadState::Running | ThreadState::Stopping | ThreadState::Aborting
                     )
-                    && !handle.stw_parked.load(Ordering::Acquire)
+                    && !handle.stw_parked.load(Ordering::SeqCst)
+                    && !parked_in_pure_extern
             })
         };
         if any_unparked() {
@@ -1024,6 +1321,12 @@ impl ThreadManager {
                 guard = next_guard;
             }
         }
+        if any_unparked() {
+            self.end_stw_pause();
+            return None;
+        }
+        self.stw_pause_count.fetch_add(1, Ordering::Relaxed);
+        Some(start_gate)
     }
 
     /// Releases an active Stop-The-World pause and resumes all parked threads.
@@ -1107,6 +1410,455 @@ mod tests {
     }
 
     #[test]
+    fn test_negative_concurrent_thread_starts_respect_active_limit() {
+        const WORKERS: usize = 32;
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            2,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let start_gate = Arc::new(Barrier::new(WORKERS + 1));
+        let finish_gate = Arc::new(Barrier::new(WORKERS + 1));
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        let mut workers = Vec::with_capacity(WORKERS);
+
+        for index in 0..WORKERS {
+            let handle = manager.create_thread(format!("worker-{index}"));
+            let worker_manager = Arc::clone(&manager);
+            let worker_start_gate = Arc::clone(&start_gate);
+            let worker_finish_gate = Arc::clone(&finish_gate);
+            let worker_result_sender = result_sender.clone();
+            workers.push(std::thread::spawn(move || {
+                worker_start_gate.wait();
+                let started = worker_manager.mark_thread_starting(&handle).is_ok();
+                worker_result_sender
+                    .send(started)
+                    .expect("send admission result");
+                worker_finish_gate.wait();
+                if started {
+                    worker_manager.mark_thread_finished(&handle);
+                }
+            }));
+        }
+        drop(result_sender);
+
+        start_gate.wait();
+        let successful_starts = result_receiver
+            .iter()
+            .take(WORKERS)
+            .filter(|started| *started)
+            .count();
+        assert_eq!(successful_starts, 1);
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 2);
+        finish_gate.wait();
+
+        for worker in workers {
+            worker.join().expect("join admission worker");
+        }
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_thread_configuration_is_frozen_atomically_at_start() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let handle = manager.create_thread("configured-worker".to_string());
+        handle
+            .set_daemon_before_start(true)
+            .expect("configure daemon status before start");
+        handle
+            .set_stack_size_before_start(64 * 1024)
+            .expect("configure stack size before start");
+
+        manager
+            .mark_thread_starting(&handle)
+            .expect("start configured worker");
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
+        assert!(handle.is_daemon.load(Ordering::Acquire));
+        assert_eq!(handle.stack_size_bytes.load(Ordering::Acquire), 64 * 1024);
+        assert!(handle.set_daemon_before_start(false).is_err());
+        assert!(handle.set_stack_size_before_start(128 * 1024).is_err());
+
+        manager.mark_thread_finished(&handle);
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_force_abort_never_resurrects_terminated_threads() {
+        const ITERATIONS: usize = 2000;
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            ITERATIONS + 1,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let current_handle = Arc::new(Mutex::new(None::<Arc<VmThreadHandle>>));
+        let start_gate = Arc::new(Barrier::new(3));
+        let finish_gate = Arc::new(Barrier::new(3));
+
+        let abort_manager = Arc::clone(&manager);
+        let abort_handle = Arc::clone(&current_handle);
+        let abort_start_gate = Arc::clone(&start_gate);
+        let abort_finish_gate = Arc::clone(&finish_gate);
+        let aborter = std::thread::spawn(move || {
+            for _ in 0..ITERATIONS {
+                abort_start_gate.wait();
+                let handle = Arc::clone(
+                    abort_handle
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .as_ref()
+                        .expect("current worker"),
+                );
+                abort_manager.force_abort(&handle);
+                abort_finish_gate.wait();
+            }
+        });
+
+        let finish_manager = Arc::clone(&manager);
+        let finish_handle = Arc::clone(&current_handle);
+        let finish_start_gate = Arc::clone(&start_gate);
+        let finish_finish_gate = Arc::clone(&finish_gate);
+        let finisher = std::thread::spawn(move || {
+            for _ in 0..ITERATIONS {
+                finish_start_gate.wait();
+                let handle = Arc::clone(
+                    finish_handle
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .as_ref()
+                        .expect("current worker"),
+                );
+                finish_manager.mark_thread_finished(&handle);
+                finish_finish_gate.wait();
+            }
+        });
+
+        for index in 0..ITERATIONS {
+            let handle = manager.create_thread(format!("worker-{index}"));
+            manager.mark_thread_starting(&handle).expect("start worker");
+            *current_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&handle));
+            start_gate.wait();
+            finish_gate.wait();
+            assert_eq!(handle.get_state(), ThreadState::Terminated);
+        }
+
+        aborter.join().expect("join aborter");
+        finisher.join().expect("join finisher");
+    }
+
+    #[test]
+    fn test_detach_drops_join_handle_and_registry_can_release_handle() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            8,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let handle = manager.create_thread("detached-worker".to_string());
+        manager.mark_thread_starting(&handle).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&handle);
+        let (finished_sender, finished_receiver) = std::sync::mpsc::channel();
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            worker_manager.mark_thread_finished(&worker_handle);
+            finished_sender.send(()).expect("signal worker completion");
+        });
+
+        handle.detach();
+        handle.publish_join_handle(join_handle, &start_gate);
+        finished_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("detached worker finishes");
+        assert!(
+            handle
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
+        assert!(manager.get_thread(handle.thread_id).is_some());
+
+        manager.remove_thread(handle.thread_id);
+        assert!(manager.get_thread(handle.thread_id).is_none());
+    }
+
+    #[test]
+    fn test_detach_drops_already_published_join_handle() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            8,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let handle = manager.create_thread("late-detached-worker".to_string());
+        manager.mark_thread_starting(&handle).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&handle);
+        let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            entered_sender.send(()).expect("signal worker start");
+            release_receiver.recv().expect("wait for release");
+            worker_manager.mark_thread_finished(&worker_handle);
+        });
+
+        handle.publish_join_handle(join_handle, &start_gate);
+        entered_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("worker starts");
+        handle.detach();
+        assert!(
+            handle
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
+
+        release_sender.send(()).expect("release worker");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while handle.get_state() != ThreadState::Terminated {
+            assert!(Instant::now() < deadline, "detached worker did not finish");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn test_notify_one_without_waiters_does_not_signal_future_waiter() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("wait queue");
+
+        manager.notify_one_wait_queue(queue_id);
+        let _registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+
+        assert!(!manager.wait_on_queue_slice(&queue, epoch, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn test_notify_one_wakes_a_registered_waiter_without_stale_credit() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("wait queue");
+        let registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+
+        manager.notify_one_wait_queue(queue_id);
+        assert!(manager.wait_on_queue_slice(&queue, epoch, Duration::ZERO));
+        drop(registration);
+
+        let _next_registration = manager.register_waiter(Arc::clone(&queue));
+        let next_epoch = manager.current_broadcast_epoch(&queue);
+        assert!(!manager.wait_on_queue_slice(&queue, next_epoch, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn test_positive_join_handle_is_published_before_worker_can_finish() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let handle = manager.create_thread("worker".to_string());
+        manager.mark_thread_starting(&handle).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&handle);
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            worker_manager.mark_thread_finished(&worker_handle);
+        });
+
+        handle.publish_join_handle(join_handle, &start_gate);
+
+        assert!(
+            manager
+                .join_thread(None, &handle, None)
+                .expect("join worker")
+        );
+        assert!(
+            handle
+                .join_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_negative_stw_pause_is_abandoned_when_worker_cannot_park() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
+        let worker = manager.create_thread("native-worker".to_string());
+        manager.mark_thread_starting(&worker).expect("start worker");
+        worker.in_native_call.store(true, Ordering::Release);
+        worker.in_vm_callback.store(true, Ordering::Release);
+
+        assert!(manager.begin_stw_pause(1).is_none());
+        assert_eq!(
+            worker.safepoint_flags.load(Ordering::Acquire) & BIT_STW_PAUSE,
+            0
+        );
+        assert_eq!(worker.get_state(), ThreadState::Running);
+        worker.in_vm_callback.store(false, Ordering::Release);
+        worker.in_native_call.store(false, Ordering::Release);
+        manager.mark_thread_finished(&worker);
+    }
+
+    #[test]
+    fn test_stw_does_not_stall_on_pure_extern_call() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 64, Arc::new(AtomicBool::new(true)));
+        let worker = manager.create_thread("pure-extern-worker".to_string());
+        manager.mark_thread_starting(&worker).expect("start worker");
+        worker.in_native_call.store(true, Ordering::Release);
+
+        let start = Instant::now();
+        let gate = manager.begin_stw_pause(1);
+        assert!(
+            gate.is_some(),
+            "pure extern without in_vm_callback must be treated as parked"
+        );
+        assert!(start.elapsed() < Duration::from_millis(50));
+        drop(gate);
+        manager.end_stw_pause();
+        worker.in_native_call.store(false, Ordering::Release);
+        manager.mark_thread_finished(&worker);
+    }
+
+    #[test]
+    fn test_stop_and_wait_parks_for_stw() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(true)),
+        ));
+        let waiter = manager.get_thread(1).expect("main thread");
+        let child = manager.create_thread("child".to_string());
+        manager.mark_thread_starting(&child).expect("start child");
+
+        let child_mgr = Arc::clone(&manager);
+        let child_h = Arc::clone(&child);
+        let child_thread = std::thread::spawn(move || {
+            while (child_h.safepoint_flags.load(Ordering::Acquire) & BIT_STOP_INTERRUPT) == 0 {
+                std::thread::yield_now();
+            }
+            let stw = child_mgr.begin_stw_pause(child_h.thread_id);
+            assert!(stw.is_some(), "waiter in stop_and_wait must not block STW");
+            drop(stw);
+            child_mgr.end_stw_pause();
+            child_mgr.mark_thread_finished(&child_h);
+        });
+
+        manager
+            .stop_and_wait(Some(&waiter), &child, 2000, -1)
+            .expect("stop_and_wait");
+        child_thread.join().expect("join child");
+        manager.mark_thread_finished(&waiter);
+    }
+
+    #[test]
+    fn test_positive_stw_gate_blocks_new_thread_admission() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(true)),
+        ));
+        let start_gate = manager
+            .begin_stw_pause(1)
+            .expect("main thread is the only active thread");
+        let worker = manager.create_thread("deferred-worker".to_string());
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&worker);
+        let (attempting_sender, attempting_receiver) = std::sync::mpsc::channel();
+        let (started_sender, started_receiver) = std::sync::mpsc::channel();
+        let worker_task = std::thread::spawn(move || {
+            attempting_sender.send(()).expect("signal start attempt");
+            let start_result = worker_manager.mark_thread_starting(&worker_handle);
+            started_sender
+                .send(start_result.is_ok())
+                .expect("signal start result");
+            if start_result.is_ok() {
+                worker_manager.mark_thread_finished(&worker_handle);
+            }
+        });
+
+        attempting_receiver
+            .recv()
+            .expect("worker reaches start attempt");
+        assert_eq!(worker.get_state(), ThreadState::New);
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+
+        manager.end_stw_pause();
+        drop(start_gate);
+        assert!(started_receiver.recv().expect("worker start result"));
+        worker_task.join().expect("worker task completes");
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn test_negative_stop_and_wait_returns_when_worker_ignores_abort() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            10,
+            0,
+            64,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let worker = manager.create_thread("unresponsive-worker".to_string());
+        manager.mark_thread_starting(&worker).expect("start worker");
+        let start_gate = Arc::new(Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
+        let worker_manager = Arc::clone(&manager);
+        let worker_handle = Arc::clone(&worker);
+        let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        let join_handle = std::thread::spawn(move || {
+            worker_start_gate.wait();
+            entered_sender.send(()).expect("signal worker entry");
+            release_receiver.recv().expect("wait for test release");
+            worker_manager.mark_thread_finished(&worker_handle);
+        });
+        worker.publish_join_handle(join_handle, &start_gate);
+        entered_receiver
+            .recv()
+            .expect("worker enters uninterruptible wait");
+
+        let stop_result = manager.stop_and_wait(None, &worker, 10, 0);
+        assert!(matches!(
+            stop_result,
+            Err(RuntimeError::ThreadStateError { .. })
+        ));
+        assert_eq!(worker.get_state(), ThreadState::Aborting);
+
+        release_sender.send(()).expect("release worker");
+        assert!(
+            manager
+                .join_thread(None, &worker, Some(1000))
+                .expect("join worker")
+        );
+    }
+
+    #[test]
     fn test_negative_self_join_and_circular_deadlock_rejected() {
         let is_mt = Arc::new(AtomicBool::new(false));
         let manager = ThreadManager::new(0, 5000, 10_000, 64, is_mt);
@@ -1128,5 +1880,97 @@ mod tests {
             cycle_res,
             Err(RuntimeError::ThreadDeadlock { .. })
         ));
+    }
+
+    #[test]
+    fn test_concurrent_stw_and_thread_start_complete_without_250ms_stall() {
+        let manager = Arc::new(ThreadManager::new(
+            0,
+            5000,
+            10_000,
+            64,
+            Arc::new(AtomicBool::new(true)),
+        ));
+        let mut workers = Vec::new();
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let h = manager.create_thread(format!("stw-contender-{idx}"));
+            manager.mark_thread_starting(&h).expect("start contender");
+            handles.push(h);
+        }
+        let barrier = Arc::new(Barrier::new(4));
+        for handle in handles {
+            let mgr = Arc::clone(&manager);
+            let bar = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                bar.wait();
+                for iter in 0..8 {
+                    let start = Instant::now();
+                    let gate = mgr.begin_stw_pause(handle.thread_id);
+                    assert!(
+                        gate.is_some(),
+                        "STW should succeed without 250ms timeout on iter {iter}"
+                    );
+                    assert!(
+                        start.elapsed() < Duration::from_millis(200),
+                        "STW stalled for {:?}",
+                        start.elapsed()
+                    );
+                    mgr.end_stw_pause();
+                    drop(gate);
+                    mgr.wait_if_stw_paused_for(Some(&handle));
+
+                    let child = mgr.create_thread(format!("child-{}-{iter}", handle.thread_id));
+                    mgr.mark_thread_starting_for(Some(&handle), &child)
+                        .expect("start child");
+                    mgr.mark_thread_finished(&child);
+                    mgr.remove_thread(child.thread_id);
+                    mgr.wait_if_stw_paused_for(Some(&handle));
+                }
+                mgr.mark_thread_finished(&handle);
+            }));
+        }
+        if let Some(main_h) = manager.main_thread_handle() {
+            main_h.enter_blocked_state(ThreadState::Waiting);
+        }
+        for w in workers {
+            w.join().expect("worker join");
+        }
+    }
+
+    #[test]
+    fn test_notify_all_clears_single_wakeups_credit() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let queue_id = manager.create_wait_queue();
+        let queue = manager.get_wait_queue(queue_id).expect("queue");
+        {
+            let mut state = queue.state.lock().unwrap();
+            state.single_wakeups = 2;
+        }
+        manager.notify_all_wait_queue(queue_id);
+        {
+            let state = queue.state.lock().unwrap();
+            assert_eq!(state.single_wakeups, 0);
+        }
+        let _registration = manager.register_waiter(Arc::clone(&queue));
+        let epoch = manager.current_broadcast_epoch(&queue);
+        let signaled = manager.wait_on_queue_slice(&queue, epoch, Duration::from_millis(5));
+        assert!(!signaled, "wait after notify_all must time out");
+    }
+
+    #[test]
+    fn test_mark_thread_finished_is_idempotent() {
+        let manager = ThreadManager::new(0, 5000, 10_000, 8, Arc::new(AtomicBool::new(false)));
+        let handle = manager.create_thread("dup-finish".to_string());
+        manager
+            .mark_thread_starting_for(None, &handle)
+            .expect("start");
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 2);
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 2);
+
+        manager.mark_thread_finished(&handle);
+        manager.mark_thread_finished(&handle);
+        assert_eq!(manager.active_count.load(Ordering::Acquire), 1);
+        assert_eq!(manager.non_daemon_count.load(Ordering::Acquire), 1);
     }
 }

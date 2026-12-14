@@ -15,6 +15,7 @@ use crate::vm::thread::{
 use solix_common::bytecode::Instruction;
 use solix_common::types::{PrimitiveKind, Type};
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +36,47 @@ pub struct VmTelemetry {
     pub jit_compiled_functions: u64,
     /// Cumulative time spent compiling functions in Cranelift JIT (nanoseconds).
     pub jit_compile_time_ns: u64,
+    /// Total count of functions that transitioned to `Unsupported` in Cranelift JIT.
+    pub jit_unsupported_functions: u64,
+    /// Total count of slow-path VM calls dispatched from JIT-compiled code.
+    #[serde(default)]
+    pub jit_slow_calls: u64,
+    /// Total count of slow-path heap allocations dispatched from JIT-compiled code.
+    #[serde(default)]
+    pub jit_slow_allocs: u64,
+    /// Total cycle collector sweeps executed.
+    #[serde(default)]
+    pub cycle_collector_runs: u64,
+    /// Total suspected cyclic root candidates queued.
+    #[serde(default)]
+    pub cycle_collector_candidates: u64,
+    /// Total cyclic heap blocks collected and freed.
+    #[serde(default)]
+    pub cycles_collected: u64,
+    /// Cumulative microseconds spent in cycle collection.
+    #[serde(default)]
+    pub cycle_collector_time_us: u64,
+    /// Total Stop-The-World pauses completed by the cycle collector.
+    #[serde(default)]
+    pub stw_pauses: u64,
+    /// Total worker threads spawned by the VM (excluding main thread).
+    #[serde(default)]
+    pub threads_spawned: u64,
+    /// Peak concurrent active threads observed.
+    #[serde(default)]
+    pub peak_active_threads: usize,
+    /// Live `String` blocks on the heap at snapshot time.
+    #[serde(default)]
+    pub live_strings: usize,
+    /// Live array blocks (`ArrayRef` / `ArrayPrimitive`) on the heap at snapshot time.
+    #[serde(default)]
+    pub live_arrays: usize,
+    /// Live object blocks (`Object` / `ObjectPod`) on the heap at snapshot time.
+    #[serde(default)]
+    pub live_objects: usize,
+    /// Live `Closure` blocks on the heap at snapshot time.
+    #[serde(default)]
+    pub live_closures: usize,
 }
 
 /// Compact 32-byte cached instruction slice and frame metadata header (`shl $5` indexing).
@@ -126,6 +168,12 @@ pub struct VirtualMachine {
     pub cycle_budget_us: Option<u64>,
     /// Preallocated candidate purple root buffer.
     pub purple_buffer: Vec<u32>,
+    /// Reusable scratch buffers for Bacon & Rajan cycle collection.
+    cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch,
+    /// Exponential backoff deadline after an STW pause timeout.
+    stw_backoff_until: Option<std::time::Instant>,
+    /// Current exponential backoff duration in milliseconds after STW timeout.
+    stw_backoff_ms: u64,
     /// Total cycle collections executed.
     pub arc_cycle_collector_runs: u64,
     /// Total candidate roots suspected.
@@ -136,20 +184,29 @@ pub struct VirtualMachine {
     pub arc_cycle_collector_time_micros: u64,
     /// Count of elided ARC operations from optimizer.
     pub arc_elided_ops_count: u64,
+    /// Slow-path VM calls dispatched from JIT code.
+    pub jit_slow_calls: u64,
+    /// Slow-path heap allocations dispatched from JIT code.
+    pub jit_slow_allocs: u64,
     /// Monomorphic call site inline caches mapping (function_id, pc) to expected vtable and target.
     pub monomorphic_call_caches: Vec<Vec<Option<MonomorphicCallSite>>>,
     /// Optional global Cranelift JIT override (`None` respects per-function compiled `JitMode`).
     pub jit_mode: Option<crate::options::JitMode>,
+    pub jit_strict: bool,
     /// Preserved guest exception value when unwinding out of an interpreted callee into a JIT frame.
     pub(crate) pending_jit_exception: Option<Value>,
     /// Shared VM thread registry and cancellation coordinator.
     pub thread_manager: Arc<ThreadManager>,
+    /// Per-VM cache mapping `(binary_id, const_idx)` to resolved `NativeCallback` for `CallExtern`.
+    pub(crate) extern_call_cache:
+        std::collections::HashMap<(usize, usize), crate::native::NativeCallback>,
     /// Control block for the VM thread currently executing on this `VirtualMachine` instance.
     pub thread_handle: Arc<VmThreadHandle>,
     /// Hot local safepoint polling countdown (polls atomics only when reaching 0).
     pub(crate) safepoint_countdown: u32,
     /// Remaining Stage 1 -> Stage 2 safepoint tick budget after `ThreadInterruptedException` is thrown.
     pub(crate) abort_budget_remaining: u64,
+    pub(crate) destructor_abort_polls: u32,
     /// Sticky flag indicating Stage 2 uncatchable abort (`ThreadAbortError`) is unwinding this thread.
     pub(crate) pending_abort: bool,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
@@ -166,6 +223,13 @@ pub struct VirtualMachine {
         not(target_family = "wasm")
     ))]
     pub(crate) jit_call_cache: Vec<crate::vm::jit::JitCallCacheEntry>,
+    /// Lock-free shared JIT dispatch & compilation state table across all VM worker threads.
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(target_family = "wasm")
+    ))]
+    pub(crate) jit_shared: Arc<crate::vm::jit::JitSharedTable>,
 }
 
 /// Inline cache record for a quickened monomorphic call site.
@@ -199,11 +263,24 @@ impl VirtualMachine {
     /// Constructs a new `VirtualMachine` instance from the given runtime context.
     ///
     /// # Errors
-    /// Returns `RuntimeError::OutOfMemory` if heap allocation for string constants fails,
-    /// or `RuntimeError::HeapMemoryCorruption` if writing string data or block headers fails.
+    /// Returns `RuntimeError::OutOfMemory` if the requested address space exceeds the JIT
+    /// reference encoding limit, heap allocation for string constants fails, or
+    /// `RuntimeError::HeapMemoryCorruption` if writing string data or block headers fails.
     pub fn try_new(context: RuntimeContext) -> Result<Self, RuntimeError> {
         let total_static = context.total_static_space;
         let heap_size = context.options.heap_size;
+        let static_size = (total_static as usize).saturating_mul(8);
+        let aligned_heap_size = heap_size
+            .checked_add(7)
+            .map(|size| size & !7)
+            .unwrap_or(usize::MAX);
+        let requested_size = static_size.saturating_add(aligned_heap_size);
+        if requested_size > crate::vm::jit::MAX_JIT_ADDRESS_SPACE {
+            return Err(RuntimeError::OutOfMemory {
+                requested: requested_size,
+                available: crate::vm::jit::MAX_JIT_ADDRESS_SPACE,
+            });
+        }
         let cycle_collector_enabled = context.options.cycle_collector;
         let cycle_threshold = context.options.cycle_threshold;
         let cycle_budget_us = context.options.cycle_budget_us;
@@ -263,6 +340,11 @@ impl VirtualMachine {
         let track_metrics = context.options.track_metrics;
         let output_sink = context.options.output_sink.clone();
         let jit_mode = context.options.jit_mode;
+        let jit_strict = context.options.jit_strict_override.unwrap_or_else(|| {
+            context.options.jit_strict
+                || std::env::var("SOLIX_JIT_STRICT")
+                    .is_ok_and(|val| val == "1" || val.eq_ignore_ascii_case("true"))
+        });
         let max_threads = context
             .options
             .max_threads
@@ -287,11 +369,21 @@ impl VirtualMachine {
                     reason: "Failed to initialize main VM thread handle".to_string(),
                 })?;
 
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(target_family = "wasm")
+        ))]
+        let jit_shared = Arc::new(crate::vm::jit::JitSharedTable::new(
+            context.all_functions.len(),
+        ));
+
         Ok(Self {
             context: Arc::new(context),
             func_code: Arc::new(func_code),
             heap,
             native_registry: Arc::new(native_registry),
+            extern_call_cache: std::collections::HashMap::new(),
             active_destructors: HashSet::new(),
             release_worklist: Vec::with_capacity(64),
             static_slots,
@@ -318,18 +410,25 @@ impl VirtualMachine {
             cycle_threshold,
             cycle_budget_us,
             purple_buffer: Vec::new(),
+            cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch::default(),
+            stw_backoff_until: None,
+            stw_backoff_ms: 0,
             arc_cycle_collector_runs: 0,
             arc_cycle_collector_candidates: 0,
             arc_cycles_collected: 0,
             arc_cycle_collector_time_micros: 0,
             arc_elided_ops_count: 0,
+            jit_slow_calls: 0,
+            jit_slow_allocs: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode,
+            jit_strict,
             pending_jit_exception: None,
             thread_manager,
             thread_handle: main_thread_handle,
             safepoint_countdown: DEFAULT_SAFEPOINT_POLL_INTERVAL,
             abort_budget_remaining: 0,
+            destructor_abort_polls: 0,
             pending_abort: false,
             #[cfg(all(
                 feature = "jit",
@@ -343,6 +442,12 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             jit_call_cache: Vec::new(),
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                not(target_family = "wasm")
+            ))]
+            jit_shared,
         })
     }
 
@@ -355,6 +460,7 @@ impl VirtualMachine {
             func_code: Arc::clone(&self.func_code),
             heap: self.heap.clone_for_thread(),
             native_registry: Arc::clone(&self.native_registry),
+            extern_call_cache: std::collections::HashMap::new(),
             active_destructors: HashSet::new(),
             release_worklist: Vec::with_capacity(64),
             static_slots: Vec::new(),
@@ -381,18 +487,25 @@ impl VirtualMachine {
             cycle_threshold: self.cycle_threshold,
             cycle_budget_us: self.cycle_budget_us,
             purple_buffer: Vec::new(),
+            cycle_scratch: crate::memory::cycle_collector::CycleCollectorScratch::default(),
+            stw_backoff_until: None,
+            stw_backoff_ms: 0,
             arc_cycle_collector_runs: 0,
             arc_cycle_collector_candidates: 0,
             arc_cycles_collected: 0,
             arc_cycle_collector_time_micros: 0,
             arc_elided_ops_count: 0,
+            jit_slow_calls: 0,
+            jit_slow_allocs: 0,
             monomorphic_call_caches: Vec::new(),
             jit_mode: self.jit_mode,
+            jit_strict: self.jit_strict,
             pending_jit_exception: None,
             thread_manager: Arc::clone(&self.thread_manager),
             thread_handle,
             safepoint_countdown: DEFAULT_SAFEPOINT_POLL_INTERVAL,
             abort_budget_remaining: 0,
+            destructor_abort_polls: 0,
             pending_abort: false,
             #[cfg(all(
                 feature = "jit",
@@ -406,6 +519,12 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             jit_call_cache: Vec::new(),
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                not(target_family = "wasm")
+            ))]
+            jit_shared: Arc::clone(&self.jit_shared),
         }
     }
 
@@ -715,35 +834,48 @@ impl VirtualMachine {
 
         let mut worker_vm = self.clone_for_worker(Arc::clone(&handle));
         let owned_args: Vec<Value> = args.to_vec();
+        let mut retained_argument_refs = Vec::new();
         for arg in &owned_args {
             if let Value::Ref(addr) = arg
                 && *addr > 0
             {
-                let _ = crate::memory::arc::inc_ref(&mut worker_vm.heap, *addr);
+                if let Err(error) = crate::memory::arc::inc_ref(&mut worker_vm.heap, *addr) {
+                    let cleanup_error =
+                        self.release_spawn_entry_refs(&retained_argument_refs).err();
+                    self.thread_manager.mark_thread_finished(&handle);
+                    return Err(if let Some(cleanup_error) = cleanup_error {
+                        RuntimeError::ThreadStateError {
+                            reason: format!(
+                                "Failed to retain thread entry argument: {error}; \
+                                 failed to release previously retained arguments: {cleanup_error}"
+                            ),
+                        }
+                    } else {
+                        error
+                    });
+                }
+                retained_argument_refs.push(*addr);
             }
         }
+        let spawn_failure_refs = retained_argument_refs.clone();
         let thread_handle_clone = Arc::clone(&handle);
+        let start_gate = Arc::new(std::sync::Barrier::new(2));
+        let worker_start_gate = Arc::clone(&start_gate);
         let builder = std::thread::Builder::new().name(handle.get_name());
         let join_handle = builder
             .spawn(move || {
+                worker_start_gate.wait();
                 let _active_guard = ActiveThreadScopeGuard::push(Arc::clone(&thread_handle_clone));
                 *thread_handle_clone
                     .os_thread_handle
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                     Some(crate::vm::platform_thread::current_platform_thread_handle());
-                let exec_res = (|| -> Result<(), RuntimeError> {
+                let exec_res = worker_vm.run_worker_entry(&retained_argument_refs, |worker_vm| {
                     worker_vm.push_frame(func_id, 0, &owned_args)?;
                     worker_vm.run_loop(0)?;
                     Ok(())
-                })();
-                for arg in owned_args {
-                    if let Value::Ref(addr) = arg
-                        && addr > 0
-                    {
-                        let _ = worker_vm.release_reference(addr);
-                    }
-                }
+                });
                 if let Err(err) = exec_res {
                     let formatted = worker_vm.format_runtime_error(&err);
                     *thread_handle_clone
@@ -758,16 +890,73 @@ impl VirtualMachine {
                 worker_vm.finalize_worker_thread();
             })
             .map_err(|io_err| {
+                let cleanup_error = self.release_spawn_entry_refs(&spawn_failure_refs).err();
                 self.thread_manager.mark_thread_finished(&handle);
-                RuntimeError::ThreadSpawnFailed {
-                    reason: format!("Failed to spawn OS thread for '{symbol}': {io_err}"),
-                }
+                let reason = if let Some(cleanup_error) = cleanup_error {
+                    format!(
+                        "Failed to spawn OS thread for '{symbol}': {io_err}; \
+                         failed to release retained arguments: {cleanup_error}"
+                    )
+                } else {
+                    format!("Failed to spawn OS thread for '{symbol}': {io_err}")
+                };
+                RuntimeError::ThreadSpawnFailed { reason }
             })?;
-        *handle
-            .join_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(join_handle);
+        handle.publish_join_handle(join_handle, &start_gate);
         Ok(handle)
+    }
+
+    pub(crate) fn run_worker_entry<F>(
+        &mut self,
+        retained_refs: &[u32],
+        execute: F,
+    ) -> Result<(), RuntimeError>
+    where
+        F: FnOnce(&mut Self) -> Result<(), RuntimeError>,
+    {
+        let exec_result = self.catch_worker_panic(execute);
+        let cleanup_result = self.release_spawn_entry_refs(retained_refs);
+        match (exec_result, cleanup_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Err(error), Err(cleanup_error)) => Err(RuntimeError::ThreadStateError {
+                reason: format!(
+                    "{error}; additionally failed to release retained entry references: \
+                     {cleanup_error}"
+                ),
+            }),
+        }
+    }
+
+    pub(crate) fn catch_worker_panic<F>(&mut self, execute: F) -> Result<(), RuntimeError>
+    where
+        F: FnOnce(&mut Self) -> Result<(), RuntimeError>,
+    {
+        match catch_unwind(AssertUnwindSafe(|| execute(self))) {
+            Ok(result) => result,
+            Err(payload) => {
+                let reason = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("non-string panic payload");
+                Err(RuntimeError::ThreadStateError {
+                    reason: format!("Worker thread panicked: {reason}"),
+                })
+            }
+        }
+    }
+
+    fn release_spawn_entry_refs(&mut self, addresses: &[u32]) -> Result<(), RuntimeError> {
+        let mut first_error = None;
+        for &address in addresses {
+            if let Err(error) = self.release_reference(address)
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     /// Flushes worker-local heap/telemetry state and marks its `VmThreadHandle` terminated.
@@ -787,6 +976,12 @@ impl VirtualMachine {
             agg.native_calls_count += self.native_calls_count;
             agg.quickened_instructions_count += self.quickened_instructions_count;
             agg.peak_call_stack_depth = agg.peak_call_stack_depth.max(self.peak_call_stack_depth);
+            agg.jit_slow_calls += self.jit_slow_calls;
+            agg.jit_slow_allocs += self.jit_slow_allocs;
+            agg.cycle_collector_runs += self.arc_cycle_collector_runs;
+            agg.cycle_collector_candidates += self.arc_cycle_collector_candidates;
+            agg.cycles_collected += self.arc_cycles_collected;
+            agg.cycle_collector_time_us += self.arc_cycle_collector_time_micros;
         }
         let retained = std::mem::take(
             &mut *self
@@ -805,21 +1000,66 @@ impl VirtualMachine {
         if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
             let _ = self.collect_cycles();
         }
+        if !self.purple_buffer.is_empty() {
+            let mut shared_purple = self
+                .thread_manager
+                .shared_deferred_purple
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            shared_purple.append(&mut self.purple_buffer);
+        }
         self.heap.flush_thread_local_state();
         self.thread_manager
             .mark_thread_finished(&self.thread_handle);
+        if self.thread_handle.handle_dropped.load(Ordering::Acquire) {
+            let exc = self
+                .thread_handle
+                .uncaught_exception
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(record) = exc
+                && let Value::Ref(addr) = record.exception_value
+                && addr > 0
+            {
+                let _ = self.release_reference(addr);
+            }
+            let handler = self
+                .thread_handle
+                .uncaught_handler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(Value::Ref(addr)) = handler
+                && addr > 0
+            {
+                let _ = self.release_reference(addr);
+            }
+            self.thread_manager
+                .remove_thread(self.thread_handle.thread_id);
+        }
     }
 
     /// Waits for non-daemon threads (or stops all threads if halting/errored), stops remaining
     /// daemon threads, releases uncaught exception refs, and syncs shared VM state back to main.
-    pub fn await_and_finalize_threads(&mut self, force_stop_all: bool) {
+    ///
+    /// # Errors
+    /// Returns `ThreadStateError` if a worker remains alive after forced abort.
+    pub fn await_and_finalize_threads(&mut self, force_stop_all: bool) -> Result<(), RuntimeError> {
         if !self.heap.is_multithreaded() {
-            return;
+            return Ok(());
         }
         if force_stop_all {
             self.thread_manager.request_shutdown_all(-1, -1);
         } else {
             // Wait for all non-daemon worker threads to exit naturally (main is counted as 1).
+            let wait_timeout_ms = self
+                .thread_manager
+                .default_stop_timeout_ms
+                .load(Ordering::Acquire)
+                .max(0) as u64;
+            let wait_deadline =
+                std::time::Instant::now() + std::time::Duration::from_millis(wait_timeout_ms);
             while self.thread_manager.non_daemon_count.load(Ordering::Acquire) > 1 {
                 if self
                     .thread_manager
@@ -827,6 +1067,9 @@ impl VirtualMachine {
                     .load(Ordering::Acquire)
                     != VmShutdownStage::Running as u8
                 {
+                    break;
+                }
+                if std::time::Instant::now() >= wait_deadline {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -843,7 +1086,7 @@ impl VirtualMachine {
             }
             if let Some(handle) = self.thread_manager.get_thread(tid) {
                 self.thread_manager
-                    .stop_and_wait(Some(&self.thread_handle), &handle, -1, -1);
+                    .stop_and_wait(Some(&self.thread_handle), &handle, -1, -1)?;
             }
         }
 
@@ -911,6 +1154,7 @@ impl VirtualMachine {
         {
             self.exit_code = Some(self.thread_manager.shared_exit_code.load(Ordering::Acquire));
         }
+        Ok(())
     }
 
     /// Releases static slot object references (invoking destructors) and cleans up heap constants.
@@ -918,12 +1162,31 @@ impl VirtualMachine {
     /// # Errors
     /// Returns `RuntimeError` if a destructor fails during execution.
     pub fn shutdown(&mut self) -> Result<(), RuntimeError> {
+        self.shutdown_with_force(true)
+    }
+
+    pub(crate) fn shutdown_with_force(&mut self, force_stop_all: bool) -> Result<(), RuntimeError> {
         if self.is_shut_down {
             return Ok(());
         }
+        self.await_and_finalize_threads(force_stop_all)?;
         self.is_shut_down = true;
-        self.await_and_finalize_threads(true);
 
+        if self.heap.is_multithreaded() {
+            let shared_len = self.thread_manager.shared_static_slots.len();
+            for slot_idx in 0..shared_len {
+                let old_bits = self.thread_manager.shared_static_slots[slot_idx]
+                    .swap(Value::Null.to_raw_u64(), Ordering::AcqRel);
+                if slot_idx < self.static_slots.len() {
+                    self.static_slots[slot_idx] = Value::Null;
+                }
+                if let Value::Ref(addr) = Value::from_raw_u64(old_bits)
+                    && addr > 0
+                {
+                    let _ = self.release_reference(addr);
+                }
+            }
+        }
         for slot_idx in 0..self.static_slots.len() {
             if let Value::Ref(addr) = self.static_slots[slot_idx]
                 && addr > 0
@@ -933,9 +1196,20 @@ impl VirtualMachine {
             }
         }
 
+        if self.heap.is_multithreaded() {
+            let mut shared_purple = self
+                .thread_manager
+                .shared_deferred_purple
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !shared_purple.is_empty() {
+                self.purple_buffer.append(&mut *shared_purple);
+            }
+        }
         if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
             let _ = self.collect_cycles();
         }
+        self.heap.flush_thread_local_state();
 
         Ok(())
     }
@@ -960,11 +1234,28 @@ impl VirtualMachine {
                 continue;
             }
 
+            // Skip blocks whose custom destructor or cycle-collector teardown is already running
+            // BEFORE decrementing refcount (the object's header already has ref_count == 0).
+            if !self.active_destructors.is_empty()
+                && self.active_destructors.contains(&current_addr)
+            {
+                continue;
+            }
+
             let (header_tag, header_size) = if self.heap.is_multithreaded() {
-                let (new_rc, payload_size, block_tag, became_purple) = self
-                    .heap
-                    .buffer
-                    .atomic_dec_ref(current_addr, self.cycle_collector_enabled)?;
+                let can_cycle = if self.cycle_collector_enabled {
+                    let pre_header = self.heap.read_header(current_addr)?;
+                    if pre_header.tag == BlockTag::Object {
+                        let vtable_id = self.heap.read_u32(current_addr).unwrap_or(0);
+                        !self.context.is_class_acyclic(vtable_id)
+                    } else {
+                        crate::memory::layout::can_contain_references(pre_header.tag)
+                    }
+                } else {
+                    false
+                };
+                let (new_rc, payload_size, block_tag, became_purple) =
+                    self.heap.buffer.atomic_dec_ref(current_addr, can_cycle)?;
                 if new_rc == crate::memory::layout::MAX_REF_COUNT {
                     continue;
                 }
@@ -972,7 +1263,11 @@ impl VirtualMachine {
                     if became_purple {
                         self.purple_buffer.push(current_addr);
                         self.arc_cycle_collector_candidates += 1;
-                        if self.purple_buffer.len() >= self.cycle_threshold {
+                        if self.purple_buffer.len() >= self.cycle_threshold
+                            && self
+                                .stw_backoff_until
+                                .is_none_or(|until| std::time::Instant::now() >= until)
+                        {
                             should_collect_cycles = true;
                         }
                     }
@@ -1007,15 +1302,8 @@ impl VirtualMachine {
                 (header.tag, header.size)
             };
 
-            // Skip blocks whose custom destructor or cycle-collector teardown is already running.
-            if !self.active_destructors.is_empty()
-                && self.active_destructors.contains(&current_addr)
-            {
-                continue;
-            }
-
             // ref_count hit 0!
-            if header_tag == BlockTag::ObjectPod {
+            if header_tag == BlockTag::ObjectPod || header_tag == BlockTag::ArrayPrimitive {
                 self.heap.deallocate_pod_fast(current_addr, header_size)?;
                 continue;
             }
@@ -1048,7 +1336,14 @@ impl VirtualMachine {
                     }
                     // If the guest destructor resurrected `this` (e.g. stored it in a global),
                     // decrement the destructor's own ref and keep the object alive.
-                    if let Ok(mut post_header) = self.heap.read_header(current_addr)
+                    if self.heap.is_multithreaded() {
+                        if let Ok((new_rc, _, _, _)) =
+                            self.heap.buffer.atomic_dec_ref(current_addr, false)
+                            && new_rc > 0
+                        {
+                            continue;
+                        }
+                    } else if let Ok(mut post_header) = self.heap.read_header(current_addr)
                         && post_header.ref_count > 1
                     {
                         if post_header.ref_count != crate::memory::layout::MAX_REF_COUNT {
@@ -1102,8 +1397,22 @@ impl VirtualMachine {
                 if elem_size == 8 && (elem_type_tag == 13 || elem_type_tag >= 0x80) {
                     for index in 0..len {
                         let elem_addr = current_addr + 8 + (index as usize * elem_size) as u32;
-                        let child_addr = self.heap.read_u64(elem_addr).unwrap_or(0) as u32;
-                        if child_addr > 0 {
+                        let raw_elem = self.heap.read_u64(elem_addr).unwrap_or(0);
+                        // Skip NaN-boxed Value::FnPtr (0x7FFB) and TAG_NULL elements; they have no heap refcount.
+                        if raw_elem != Value::TAG_NULL && (raw_elem >> 48) != 0x7FFB {
+                            let child_addr = raw_elem as u32;
+                            if child_addr > 0 {
+                                worklist.push(child_addr);
+                            }
+                        }
+                    }
+                } else if elem_size == 8 && elem_type_tag == 0 {
+                    for index in 0..len {
+                        let elem_addr = current_addr + 8 + (index as usize * elem_size) as u32;
+                        let raw_elem = self.heap.read_u64(elem_addr).unwrap_or(0);
+                        if let Value::Ref(child_addr) = Value::from_raw_u64(raw_elem)
+                            && child_addr > 0
+                        {
                             worklist.push(child_addr);
                         }
                     }
@@ -1166,32 +1475,76 @@ impl VirtualMachine {
     /// # Errors
     /// Returns `RuntimeError` on invalid heap operations.
     pub fn collect_cycles(&mut self) -> Result<u64, RuntimeError> {
+        if let Some(until) = self.stw_backoff_until
+            && std::time::Instant::now() < until
+        {
+            return Ok(0);
+        }
+        {
+            let mut shared_purple = self
+                .thread_manager
+                .shared_deferred_purple
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !shared_purple.is_empty() {
+                self.purple_buffer.append(&mut *shared_purple);
+            }
+        }
         if self.purple_buffer.is_empty() {
             return Ok(0);
         }
         let use_stw = self.heap.is_multithreaded();
-        if use_stw {
-            self.thread_manager
-                .begin_stw_pause(self.thread_handle.thread_id);
-        }
+        let stw_start_gate = if use_stw {
+            let Some(start_gate) = self
+                .thread_manager
+                .begin_stw_pause(self.thread_handle.thread_id)
+            else {
+                let next_backoff = if self.stw_backoff_ms == 0 {
+                    50
+                } else {
+                    (self.stw_backoff_ms * 2).min(500)
+                };
+                self.stw_backoff_ms = next_backoff;
+                self.stw_backoff_until = Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(next_backoff),
+                );
+                return Ok(0);
+            };
+            self.stw_backoff_ms = 0;
+            self.stw_backoff_until = None;
+            Some(start_gate)
+        } else {
+            None
+        };
         let run_start_time = std::time::Instant::now();
         self.arc_cycle_collector_runs += 1;
 
         let candidate_roots = std::mem::take(&mut self.purple_buffer);
-        let batch_result = crate::memory::cycle_collector::collect_cycles_deferred(
+        let batch_result = crate::memory::cycle_collector::collect_cycles_deferred_with_scratch(
             &mut self.heap,
             &self.context,
             &candidate_roots,
             self.cycle_budget_us,
             Some(&self.active_destructors),
+            &mut self.cycle_scratch,
         );
-        if use_stw {
-            self.thread_manager.end_stw_pause();
-        }
-        let batch = batch_result?;
+        let batch = match batch_result {
+            Ok(batch) => batch,
+            Err(err) => {
+                if stw_start_gate.is_some() {
+                    self.thread_manager.end_stw_pause();
+                }
+                drop(stw_start_gate);
+                return Err(err);
+            }
+        };
 
         self.purple_buffer.extend(batch.deferred_roots);
         if batch.reclaimed_addresses.is_empty() {
+            if stw_start_gate.is_some() {
+                self.thread_manager.end_stw_pause();
+            }
+            drop(stw_start_gate);
             self.arc_cycle_collector_time_micros += run_start_time.elapsed().as_micros() as u64;
             return Ok(0);
         }
@@ -1215,16 +1568,27 @@ impl VirtualMachine {
         let reclaimed_count = batch.reclaimed_addresses.len() as u64;
         if destructors_to_run.is_empty() {
             for block_addr in batch.reclaimed_addresses {
-                self.heap.force_deallocate(block_addr)?;
+                if let Err(err) = self.heap.force_deallocate(block_addr) {
+                    if stw_start_gate.is_some() {
+                        self.thread_manager.end_stw_pause();
+                    }
+                    drop(stw_start_gate);
+                    return Err(err);
+                }
             }
+            if stw_start_gate.is_some() {
+                self.thread_manager.end_stw_pause();
+            }
+            drop(stw_start_gate);
             self.arc_cycles_collected += reclaimed_count;
             self.arc_cycle_collector_time_micros += run_start_time.elapsed().as_micros() as u64;
             return Ok(reclaimed_count);
         }
 
-        // At least one reclaimed cyclic object defines a destructor. Shield all blocks in the
-        // cycle batch via active_destructors + ref_count=1 and temporarily restore trial-decremented
-        // edges to surviving external objects so destructors can safely inspect/mutate fields.
+        // Required STW ordering: `trial_restore -> end_stw_pause -> run_destructors`.
+        // Restore trial-decremented edges to surviving external objects and shield the reclaimed
+        // cycle batch BEFORE releasing the STW pause, so no concurrent thread can observe a
+        // reduced refcount or perform a non-atomic/racy update on surviving children.
         let reclaimed_set: std::collections::HashSet<u32> =
             batch.reclaimed_addresses.iter().copied().collect();
         for ((parent_addr, child_addr), decremented_count) in &batch.trial_decrements {
@@ -1247,10 +1611,23 @@ impl VirtualMachine {
                 if block_header.ref_count == 0 {
                     block_header.ref_count = 1;
                 }
-                self.heap.write_header(block_addr, block_header)?;
+                if let Err(err) = self.heap.write_header(block_addr, block_header) {
+                    if stw_start_gate.is_some() {
+                        self.thread_manager.end_stw_pause();
+                    }
+                    drop(stw_start_gate);
+                    return Err(err);
+                }
             }
             self.active_destructors.insert(block_addr);
         }
+
+        // Release STW only after all surviving external refcounts and cycle shields are restored;
+        // guest destructors run outside STW so they can safely allocate and acquire locks.
+        if stw_start_gate.is_some() {
+            self.thread_manager.end_stw_pause();
+        }
+        drop(stw_start_gate);
 
         let mut first_destructor_error: Option<RuntimeError> = None;
         for (block_addr, dtor_id) in destructors_to_run {
@@ -1669,7 +2046,7 @@ impl VirtualMachine {
             self.initialize_statics()?;
 
             if self.halted {
-                self.await_and_finalize_threads(true);
+                self.await_and_finalize_threads(true)?;
                 return Ok(self.exit_code.map_or(self.last_return_value, Value::I32));
             }
 
@@ -1714,8 +2091,10 @@ impl VirtualMachine {
                 entry_args.push(Value::Ref(args_arr_addr));
             }
 
-            self.push_frame(entry_id, 0, &entry_args)?;
-            let loop_res = self.run_loop(0);
+            let loop_res = match self.push_frame(entry_id, 0, &entry_args) {
+                Ok(()) => self.run_loop(0),
+                Err(err) => Err(err),
+            };
 
             for arg in entry_args {
                 if let Ok(addr) = arg.as_ref()
@@ -1725,22 +2104,9 @@ impl VirtualMachine {
                 }
             }
 
-            self.await_and_finalize_threads(self.halted || loop_res.is_err());
-
-            for slot_idx in 0..self.static_slots.len() {
-                if let Value::Ref(addr) = self.static_slots[slot_idx]
-                    && addr > 0
-                {
-                    self.static_slots[slot_idx] = Value::Null;
-                    let _ = self.release_reference(addr);
-                }
-            }
-
-            if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
-                let _ = self.collect_cycles();
-            }
-
+            let shutdown_res = self.shutdown_with_force(self.halted || loop_res.is_err());
             loop_res?;
+            shutdown_res?;
 
             if let Some(code) = self.exit_code {
                 Ok(Value::I32(code))
@@ -1803,7 +2169,58 @@ impl VirtualMachine {
         for addr in shared_interned {
             let _ = self.heap.force_deallocate(addr);
         }
-        self.heap.verify_clean_memory()
+        let context = &self.context;
+        self.heap
+            .verify_clean_memory_detailed(|heap, payload_addr, tag, payload_size| match tag {
+                BlockTag::Object | BlockTag::ObjectPod => {
+                    let vtable_id = heap.read_u32(payload_addr).ok()?;
+                    Some(
+                        context
+                            .get_class_by_vtable_id(vtable_id)
+                            .map(|cls| cls.symbol.clone())
+                            .unwrap_or_else(|| format!("Object(vtable #{vtable_id})")),
+                    )
+                }
+                BlockTag::Closure => {
+                    let func_id = heap.read_u32(payload_addr).ok()?;
+                    Some(
+                        context
+                            .get_function(func_id)
+                            .map(|func_item| format!("Closure({})", func_item.symbol))
+                            .unwrap_or_else(|| format!("Closure(func #{func_id})")),
+                    )
+                }
+                BlockTag::String => {
+                    let preview_len = (payload_size as usize).min(32);
+                    if let Ok(bytes) = heap.read_bytes(payload_addr, preview_len) {
+                        let lossy = String::from_utf8_lossy(bytes);
+                        let escaped: String = lossy
+                            .chars()
+                            .map(|ch| match ch {
+                                '\n' | '\r' => ' ',
+                                '"' => '\'',
+                                other_ch => other_ch,
+                            })
+                            .collect();
+                        let suffix = if payload_size as usize > preview_len {
+                            "..."
+                        } else {
+                            ""
+                        };
+                        Some(format!("String(\"{escaped}{suffix}\")"))
+                    } else {
+                        Some("String".to_string())
+                    }
+                }
+                BlockTag::ArrayRef | BlockTag::ArrayPrimitive => {
+                    let len = heap.read_u32(payload_addr).ok();
+                    Some(match len {
+                        Some(arr_len) => format!("{tag:?}[len={arr_len}]"),
+                        None => format!("{tag:?}"),
+                    })
+                }
+                _ => None,
+            })
     }
 
     /// Returns the number of live guest-allocated heap objects, excluding immortal
@@ -1829,24 +2246,27 @@ impl VirtualMachine {
             any(target_arch = "x86_64", target_arch = "aarch64"),
             not(target_family = "wasm")
         ))]
-        let (jit_compiled_functions, jit_compile_time_ns) = self
+        let (jit_compiled_functions, jit_compile_time_ns, jit_unsupported_functions) = self
             .jit_engine
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .map_or((0, 0), |jit| (jit.compiled_count, jit.compile_time_ns));
+            .map_or((0, 0, 0), |jit| jit.metrics());
         #[cfg(not(all(
             feature = "jit",
             any(target_arch = "x86_64", target_arch = "aarch64"),
             not(target_family = "wasm")
         )))]
-        let (jit_compiled_functions, jit_compile_time_ns) = (0, 0);
+        let (jit_compiled_functions, jit_compile_time_ns, jit_unsupported_functions) = (0, 0, 0);
 
         let agg = self
             .thread_manager
             .aggregated_telemetry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let (live_strings, live_arrays, live_objects, live_closures) =
+            self.heap.count_blocks_by_tag();
 
         VmTelemetry {
             pure_execution_time_ns: self.pure_execution_time_ns,
@@ -1857,7 +2277,86 @@ impl VirtualMachine {
                 + agg.quickened_instructions_count,
             jit_compiled_functions,
             jit_compile_time_ns,
+            jit_unsupported_functions,
+            jit_slow_calls: self.jit_slow_calls + agg.jit_slow_calls,
+            jit_slow_allocs: self.jit_slow_allocs + agg.jit_slow_allocs,
+            cycle_collector_runs: self.arc_cycle_collector_runs + agg.cycle_collector_runs,
+            cycle_collector_candidates: self.arc_cycle_collector_candidates
+                + agg.cycle_collector_candidates,
+            cycles_collected: self.arc_cycles_collected + agg.cycles_collected,
+            cycle_collector_time_us: self.arc_cycle_collector_time_micros
+                + agg.cycle_collector_time_us,
+            stw_pauses: self.thread_manager.stw_pauses(),
+            threads_spawned: self.thread_manager.threads_spawned(),
+            peak_active_threads: self.thread_manager.peak_active_threads(),
+            live_strings,
+            live_arrays,
+            live_objects,
+            live_closures,
         }
+    }
+
+    /// Formats a human-readable JIT compilation and hotspot report for `--jit-report`.
+    #[must_use]
+    pub fn format_jit_report(&self, top_n: usize) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let telemetry = self.telemetry();
+        let _ = writeln!(out, "=== Solix JIT & Hotspot Report ===");
+        let _ = writeln!(
+            out,
+            "Compiled: {} | Unsupported: {} | Compile Time: {:.3} ms | Slow Calls: {} | Slow Allocs: {}",
+            telemetry.jit_compiled_functions,
+            telemetry.jit_unsupported_functions,
+            telemetry.jit_compile_time_ns as f64 / 1_000_000.0,
+            telemetry.jit_slow_calls,
+            telemetry.jit_slow_allocs,
+        );
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(target_family = "wasm")
+        ))]
+        {
+            let guard = self
+                .jit_engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(jit) = guard.as_ref() {
+                let mut entries = jit.report_entries(&self.context);
+                let unsupported: Vec<_> = entries
+                    .iter()
+                    .filter(|(_, _, state, _, _, _)| *state == "Unsupported")
+                    .cloned()
+                    .collect();
+                if !unsupported.is_empty() {
+                    let _ = writeln!(out, "\nUnsupported Functions ({}):", unsupported.len());
+                    for (fid, name, _, _, insts, reason) in unsupported.iter().take(top_n) {
+                        let reason_str = reason.as_deref().unwrap_or("unspecified");
+                        let _ = writeln!(out, "  - #{fid} {name} ({insts} insts): {reason_str}");
+                    }
+                }
+                entries.sort_by(|lhs, rhs| rhs.3.cmp(&lhs.3).then_with(|| rhs.4.cmp(&lhs.4)));
+                let _ = writeln!(out, "\nTop Functions (by call count / size):");
+                for (fid, name, state, calls, insts, _) in entries.iter().take(top_n) {
+                    let _ = writeln!(
+                        out,
+                        "  - #{fid:<4} [{state:<11}] calls={calls:<6} insts={insts:<5} {name}"
+                    );
+                }
+            } else {
+                let _ = writeln!(out, "JIT engine was not initialized (JitMode::Off).");
+            }
+        }
+        #[cfg(not(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(target_family = "wasm")
+        )))]
+        {
+            let _ = writeln!(out, "JIT feature is disabled in this build.");
+        }
+        out
     }
 
     /// Evaluates and returns a runtime metric value by its 0-indexed identifier (0..=55).
@@ -2071,6 +2570,15 @@ impl VirtualMachine {
                 }
                 8 * 1024 * 1024 * 1024
             }
+            56 => self.heap.dynamic_capacity() as u64,
+            57 => self.telemetry().jit_compiled_functions,
+            58 => self.telemetry().jit_compile_time_ns / 1_000,
+            59 => self.telemetry().jit_unsupported_functions,
+            60 => self.thread_manager.stw_pauses(),
+            61 => self.telemetry().jit_slow_calls,
+            62 => self.telemetry().jit_slow_allocs,
+            63 => self.thread_manager.threads_spawned(),
+            64 => self.thread_manager.peak_active_threads() as u64,
             _ => 0,
         }
     }
@@ -2114,5 +2622,220 @@ impl Drop for VirtualMachine {
         if self.thread_handle.thread_id == 1 {
             let _ = self.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::RuntimeOptions;
+
+    #[test]
+    fn spawn_failure_cleanup_releases_retained_entry_arguments() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        let address = vm
+            .heap
+            .allocate(8, BlockTag::Object)
+            .expect("heap allocation");
+        crate::memory::arc::inc_ref(&mut vm.heap, address).expect("retain argument");
+        assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 2);
+
+        vm.release_spawn_entry_refs(&[address])
+            .expect("release retained argument");
+
+        assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 1);
+    }
+
+    #[test]
+    fn vm_rejects_heap_address_space_that_collides_with_jit_function_tag() {
+        let oversized_heap = crate::vm::jit::MAX_JIT_ADDRESS_SPACE + 8;
+        let context = RuntimeContext::new(RuntimeOptions::new().with_heap_size(oversized_heap))
+            .expect("runtime context");
+
+        assert!(matches!(
+            VirtualMachine::try_new(context),
+            Err(RuntimeError::OutOfMemory {
+                requested,
+                available
+            }) if requested == oversized_heap && available == crate::vm::jit::MAX_JIT_ADDRESS_SPACE
+        ));
+    }
+
+    #[test]
+    fn worker_panic_releases_entry_refs_and_unblocks_joiners() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        let address = vm
+            .heap
+            .allocate(8, BlockTag::Object)
+            .expect("heap allocation");
+        crate::memory::arc::inc_ref(&mut vm.heap, address).expect("retain argument");
+
+        let handle = vm
+            .thread_manager
+            .create_thread("panicking-worker".to_string());
+        vm.thread_manager
+            .mark_thread_starting(&handle)
+            .expect("start worker");
+        let mut worker_vm = vm.clone_for_worker(Arc::clone(&handle));
+        let join_manager = Arc::clone(&vm.thread_manager);
+        let join_waiter = Arc::clone(&vm.thread_handle);
+        let join_target = Arc::clone(&handle);
+        let (joined_sender, joined_receiver) = std::sync::mpsc::channel();
+        let joiner = std::thread::spawn(move || {
+            joined_sender
+                .send(join_manager.join_thread(Some(&join_waiter), &join_target, Some(1000)))
+                .expect("send join result");
+        });
+        let join_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while vm
+            .thread_handle
+            .waiting_on_thread_id
+            .load(Ordering::Acquire)
+            != handle.thread_id
+        {
+            assert!(
+                std::time::Instant::now() < join_deadline,
+                "joiner did not start waiting"
+            );
+            std::thread::yield_now();
+        }
+
+        let result = worker_vm.run_worker_entry(&[address], |_| {
+            panic!("injected worker panic");
+        });
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::ThreadStateError { reason })
+                if reason.contains("Worker thread panicked: injected worker panic")
+        ));
+        assert_eq!(vm.heap.read_header(address).expect("header").ref_count, 1);
+
+        worker_vm.finalize_worker_thread();
+        assert!(
+            joined_receiver
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("joiner wakes when worker terminates")
+                .expect("join succeeds")
+        );
+        joiner.join().expect("joiner thread");
+        assert_eq!(
+            handle.get_state(),
+            crate::vm::thread::ThreadState::Terminated
+        );
+    }
+
+    #[test]
+    fn cycle_collection_defers_candidates_when_worker_cannot_park() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        let worker = vm.thread_manager.create_thread("native-worker".to_string());
+        vm.thread_manager
+            .mark_thread_starting(&worker)
+            .expect("start worker");
+        worker.in_native_call.store(true, Ordering::Release);
+        worker.in_vm_callback.store(true, Ordering::Release);
+        vm.purple_buffer.push(u32::MAX);
+
+        assert_eq!(vm.collect_cycles().expect("deferred collection"), 0);
+        assert_eq!(vm.arc_cycle_collector_runs, 0);
+        assert_eq!(vm.purple_buffer, vec![u32::MAX]);
+        assert!(vm.stw_backoff_until.is_some());
+        assert_eq!(vm.stw_backoff_ms, 50);
+
+        worker.in_vm_callback.store(false, Ordering::Release);
+        worker.in_native_call.store(false, Ordering::Release);
+        vm.thread_manager.mark_thread_finished(&worker);
+    }
+
+    #[test]
+    fn primitive_arrays_never_enter_purple_buffer() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        for _ in 0..2000 {
+            let addr = crate::vm::fast::alloc_array_trap(&mut vm.heap, 32, 1, 5, 0)
+                .unwrap_or_else(|_| panic!("alloc uint8[]"));
+            let header = vm.heap.read_header(addr).expect("header");
+            assert_eq!(header.tag, BlockTag::ArrayPrimitive);
+            vm.heap.buffer.atomic_inc_ref(addr).expect("inc_ref");
+            vm.release_reference(addr).expect("release 1");
+            vm.release_reference(addr).expect("release 2");
+        }
+        assert!(vm.purple_buffer.is_empty());
+        assert_eq!(vm.arc_cycle_collector_runs, 0);
+    }
+
+    #[test]
+    fn acyclic_objects_multithreaded_skip_purple_buffer() {
+        let mut context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        context.class_acyclic = vec![false, true];
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        for _ in 0..2000 {
+            let addr = vm.heap.allocate(16, BlockTag::Object).expect("alloc obj");
+            vm.heap.write_u32(addr, 1).expect("write vtable");
+            vm.heap.buffer.atomic_inc_ref(addr).expect("inc_ref");
+            vm.release_reference(addr).expect("release 1");
+            vm.release_reference(addr).expect("release 2");
+        }
+        assert!(vm.purple_buffer.is_empty());
+        assert_eq!(vm.arc_cycle_collector_runs, 0);
+    }
+
+    #[test]
+    fn array_of_fnptrs_and_boxed_arrays_cycle_collect() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+
+        // Boxed array (type_tag = 0) holding a heap string + FnPtr + Null
+        let arr = crate::vm::fast::alloc_array_trap(&mut vm.heap, 3, 8, 0, 0)
+            .unwrap_or_else(|_| panic!("alloc boxed arr"));
+        let str_addr = vm.heap.allocate(8, BlockTag::String).expect("alloc str");
+        vm.heap
+            .write_u64(arr + 8, Value::Ref(str_addr).to_raw_u64())
+            .expect("write str");
+        vm.heap
+            .write_u64(arr + 16, Value::FnPtr(42).to_raw_u64())
+            .expect("write fnptr");
+        vm.heap
+            .write_u64(arr + 24, Value::Null.to_raw_u64())
+            .expect("write null");
+
+        let outgoing =
+            crate::memory::cycle_collector::get_outgoing_references(&vm.heap, &vm.context, arr);
+        assert_eq!(outgoing, vec![str_addr]);
+
+        vm.release_reference(arr).expect("release boxed arr");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn mt_atomic_swap_u64_slot_preserves_old_value() {
+        let context = RuntimeContext::new(RuntimeOptions::new()).expect("runtime context");
+        let mut vm = VirtualMachine::new(context);
+        vm.enable_multithreading();
+        let obj = vm
+            .heap
+            .allocate(16, BlockTag::ObjectPod)
+            .expect("alloc obj");
+        let prev = vm
+            .heap
+            .buffer
+            .atomic_swap_u64(obj as usize + 8, Value::I32(123).to_raw_u64())
+            .expect("swap 1");
+        assert_eq!(prev, 0);
+        let prev2 = vm
+            .heap
+            .buffer
+            .atomic_swap_u64(obj as usize + 8, Value::I32(456).to_raw_u64())
+            .expect("swap 2");
+        assert_eq!(Value::from_raw_u64(prev2), Value::I32(123));
+        vm.release_reference(obj).expect("release obj");
+        vm.verify_clean_memory().expect("clean memory");
     }
 }

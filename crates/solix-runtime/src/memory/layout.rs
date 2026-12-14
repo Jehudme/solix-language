@@ -83,6 +83,9 @@ pub enum BlockTag {
     String = 0x09,
     /// Object instance containing only Plain-Old-Data (POD) fields without destructors or reference fields.
     ObjectPod = 0x0A,
+    /// Dynamic primitive array (`uint8[]`, `int32[]`, `float32[]`, `float64[]`, `bool[]`, `char[]`, etc.)
+    /// using the 8-byte array header layout without reference-bearing elements.
+    ArrayPrimitive = 0x0B,
 }
 
 impl BlockTag {
@@ -101,8 +104,15 @@ impl BlockTag {
             0x08 => Self::Closure,
             0x09 => Self::String,
             0x0A => Self::ObjectPod,
+            0x0B => Self::ArrayPrimitive,
             _ => Self::Raw,
         }
+    }
+
+    /// Returns true if this tag uses the standard 8-byte `[len, elem_size, vtable_id, type_tag]` array header layout.
+    #[must_use]
+    pub const fn is_array_header_layout(self) -> bool {
+        matches!(self, Self::ArrayRef | Self::ArrayPrimitive)
     }
 
     /// Converts this tag into an 8-bit unsigned byte.
@@ -110,6 +120,12 @@ impl BlockTag {
     pub const fn to_u8(self) -> u8 {
         self as u8
     }
+}
+
+/// Returns whether an array `type_tag` can hold heap reference elements (`0` boxed, `13` string/ref, `>= 0x80` object).
+#[must_use]
+pub const fn is_ref_array_type_tag(type_tag: u8) -> bool {
+    type_tag == 0 || type_tag == 13 || type_tag >= 0x80
 }
 
 impl std::fmt::Display for BlockTag {
@@ -126,6 +142,7 @@ impl std::fmt::Display for BlockTag {
             Self::Closure => "closure",
             Self::String => "string",
             Self::ObjectPod => "pod_object",
+            Self::ArrayPrimitive => "primitive[]",
         };
         formatter.write_str(label)
     }

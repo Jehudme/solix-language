@@ -38,6 +38,17 @@ use solix_common::span::Span;
 use solix_common::types::{PrimitiveKind, Type};
 use std::collections::{HashMap, HashSet};
 
+fn ensure_function_count_fits_call_targets(function_count: usize) -> Result<(), EmissionError> {
+    let highest_function_id = function_count.saturating_sub(1);
+    if highest_function_id > u16::MAX as usize {
+        return Err(EmissionError::FunctionIdOverflow {
+            function_id: u32::try_from(highest_function_id).unwrap_or(u32::MAX),
+            max: u16::MAX as usize,
+        });
+    }
+    Ok(())
+}
+
 /// Shared read-only compilation tables threaded through every `Emitter` constructed by `pipeline`.
 struct PipelineEmitEnv<'ctx> {
     root_package: &'ctx str,
@@ -463,6 +474,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
             );
         }
     }
+    ensure_function_count_fits_call_targets(next_func_id as usize)?;
 
     // Precompute symbol->func mapping and safe devirtualized concrete method targets
     let sym_to_func = if let Some(artifacts) = &context.binding_artifacts {
@@ -1452,6 +1464,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         is_static_mode,
         extern_array_elem_symbols,
     )?;
+    ensure_function_count_fits_call_targets(program.functions.len())?;
 
     program.package_name = context.options.package_name.clone();
     program.package_version = context.options.package_version.clone();
@@ -2816,7 +2829,7 @@ fn compile_source_functions(
     Ok(())
 }
 
-fn resolve_annotation_type(
+pub(super) fn resolve_annotation_type(
     annotation: &TypeAnnotation,
     node_types: &HashMap<solix_common::span::Span, solix_common::types::Type>,
     sources: &[String],
@@ -2940,6 +2953,49 @@ fn extract_simple_class_name(name: &str) -> String {
     format!("{simple_base}{generic_part}")
 }
 
+/// Resolves a parameter or return type annotation, honoring monomorphized substitutions.
+fn resolve_compiled_signature_type(
+    symbol: &str,
+    lookup_span: solix_common::span::Span,
+    annotation: &TypeAnnotation,
+    env: &PipelineEmitEnv<'_>,
+) -> solix_common::types::Type {
+    let cls_name = extract_class_name_from_method_symbol(symbol);
+    if !cls_name.is_empty() {
+        let key_prefix = cls_name.to_string();
+        if let Some(mono_type) = env
+            .monomorphized_node_types
+            .get(&(key_prefix.clone(), lookup_span))
+            .or_else(|| {
+                env.monomorphized_node_types
+                    .get(&(key_prefix, annotation.span()))
+            })
+        {
+            return mono_type.clone();
+        }
+        if let Some((_, short_cls)) = cls_name.rsplit_once("::") {
+            let short_prefix = short_cls.to_string();
+            if let Some(mono_type) = env
+                .monomorphized_node_types
+                .get(&(short_prefix.clone(), lookup_span))
+                .or_else(|| {
+                    env.monomorphized_node_types
+                        .get(&(short_prefix, annotation.span()))
+                })
+            {
+                return mono_type.clone();
+            }
+        }
+    }
+    if !symbol.contains('<') {
+        if let Some(semantic_type) = env.node_types.get(&lookup_span) {
+            return semantic_type.clone();
+        }
+        return resolve_annotation_type(annotation, env.node_types, env.sources);
+    }
+    resolve_annotation_type(annotation, env.node_types, env.sources)
+}
+
 fn extract_class_name_from_method_symbol(symbol: &str) -> &str {
     let symbol_without_params = symbol.split('(').next().unwrap_or(symbol);
     symbol_without_params
@@ -2960,7 +3016,6 @@ fn compile_single_method(
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
     let sources = env.sources;
-    let node_types = env.node_types;
     let param_offset = if is_instance { 1 } else { 0 };
     let param_count = (param_offset + method_decl.parameters.len()) as u16;
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
@@ -2968,14 +3023,19 @@ fn compile_single_method(
         || (!method_decl.modifiers.contains(&Modifier::Private)
             && !method_decl.modifiers.contains(&Modifier::Internal)
             && !method_decl.modifiers.contains(&Modifier::Protected));
-    func.return_type = resolve_annotation_type(&method_decl.return_type, node_types, sources);
+    func.return_type = resolve_compiled_signature_type(
+        symbol,
+        method_decl.return_type.span(),
+        &method_decl.return_type,
+        env,
+    );
     for parameter_decl in &method_decl.parameters {
-        let param_type = if let Some(semantic_type) = node_types.get(&parameter_decl.name_span) {
-            semantic_type.clone()
-        } else {
-            resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
-        };
-        func.parameter_types.push(param_type);
+        func.parameter_types.push(resolve_compiled_signature_type(
+            symbol,
+            parameter_decl.name_span,
+            &parameter_decl.param_type,
+            env,
+        ));
     }
     let mut allocator = RegisterAllocator::new(param_count);
 
@@ -3146,7 +3206,6 @@ fn compile_constructor(
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
     let sources = env.sources;
-    let node_types = env.node_types;
     let class_layouts = env.class_layouts;
     let param_count = (1 + ctor.parameters.len()) as u16; // this is r0
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
@@ -3156,12 +3215,12 @@ fn compile_constructor(
             && !ctor.modifiers.contains(&Modifier::Protected));
     func.return_type = solix_common::types::Type::Primitive(PrimitiveKind::Void);
     for parameter_decl in &ctor.parameters {
-        let param_type = if let Some(semantic_type) = node_types.get(&parameter_decl.name_span) {
-            semantic_type.clone()
-        } else {
-            resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
-        };
-        func.parameter_types.push(param_type);
+        func.parameter_types.push(resolve_compiled_signature_type(
+            symbol,
+            parameter_decl.name_span,
+            &parameter_decl.param_type,
+            env,
+        ));
     }
     let mut allocator = RegisterAllocator::new(param_count);
 
@@ -3518,38 +3577,27 @@ fn compile_destructor(
         );
         emitter.populate_reassigned_locals_from_block(&dtor.body);
 
-        let mut loop_stack = Vec::<LoopContext>::new();
-        emitter.emit_block_statement(&dtor.body, &mut loop_stack)?;
-
         let simple_cls = extract_simple_class_name(cls_name);
-        if let Some(layout) = class_layouts
+        let super_func_id = class_layouts
             .get(cls_name)
             .or_else(|| class_layouts.get(&simple_cls))
-            && let Some(base_vtable_id) = layout.base_vtable_id
-            && let Some(base_cls) = class_layouts
-                .values()
-                .find(|layout| layout.vtable_id == base_vtable_id)
-            && let Some(super_func_id) =
+            .and_then(|layout| layout.base_vtable_id)
+            .and_then(|base_vtable_id| {
+                class_layouts
+                    .values()
+                    .find(|layout| layout.vtable_id == base_vtable_id)
+            })
+            .and_then(|base_cls| {
                 resolve_destructor_id_by_name(class_layouts, base_cls, function_ids)
-        {
-            let arg_base = emitter.allocator.alloc_window(1)?;
-            emitter.emit_instruction(
-                Instruction::format_a(OpCode::Mov, 0, arg_base, 0, 0),
-                Some(dtor.span),
-            );
-            let dummy = emitter.allocator.alloc_temp()?;
-            emitter.emit_instruction(
-                Instruction::format_call(
-                    OpCode::CallDirect,
-                    dummy,
-                    super_func_id as u16,
-                    arg_base,
-                    1,
-                ),
-                Some(dtor.span),
-            );
-            emitter.allocator.free_temp(dummy);
-            emitter.allocator.free_window(arg_base, 1);
+            });
+        emitter.active_super_destructor = super_func_id;
+
+        let mut loop_stack = Vec::<LoopContext>::new();
+        emitter.emit_block_statement(&dtor.body, &mut loop_stack)?;
+        emitter.active_super_destructor = None;
+
+        if let Some(super_func_id) = super_func_id {
+            emitter.emit_super_destructor_call(super_func_id, Some(dtor.span))?;
         }
 
         let has_return = emitter
@@ -3580,21 +3628,21 @@ fn compile_operator(
     synthesized_lambdas: &mut Vec<CompiledFunction>,
 ) -> Result<CompiledFunction, EmissionError> {
     let sources = env.sources;
-    let node_types = env.node_types;
     let param_count = (1 + op.parameters.len()) as u16;
     let mut func = CompiledFunction::new(symbol.to_string(), source_id, param_count, 0);
     func.is_public = op.modifiers.contains(&Modifier::Public)
         || (!op.modifiers.contains(&Modifier::Private)
             && !op.modifiers.contains(&Modifier::Internal)
             && !op.modifiers.contains(&Modifier::Protected));
-    func.return_type = resolve_annotation_type(&op.return_type, node_types, sources);
+    func.return_type =
+        resolve_compiled_signature_type(symbol, op.return_type.span(), &op.return_type, env);
     for parameter_decl in &op.parameters {
-        let param_type = if let Some(semantic_type) = node_types.get(&parameter_decl.name_span) {
-            semantic_type.clone()
-        } else {
-            resolve_annotation_type(&parameter_decl.param_type, node_types, sources)
-        };
-        func.parameter_types.push(param_type);
+        func.parameter_types.push(resolve_compiled_signature_type(
+            symbol,
+            parameter_decl.name_span,
+            &parameter_decl.param_type,
+            env,
+        ));
     }
     let mut allocator = RegisterAllocator::new(param_count);
 
@@ -4224,12 +4272,16 @@ fn build_direct_method_targets(
             let Some(method_entry) = symbol_table.get_symbol(method_sym_id) else {
                 continue;
             };
-            if method_entry.modifiers.iter().any(|modifier| {
-                matches!(
-                    modifier,
-                    Modifier::Virtual | Modifier::Override | Modifier::Abstract
-                )
-            }) {
+            let is_abstract = method_entry
+                .modifiers
+                .iter()
+                .any(|modifier| matches!(modifier, Modifier::Abstract));
+            let is_virtual_with_subclasses = !descendants.is_empty()
+                && method_entry
+                    .modifiers
+                    .iter()
+                    .any(|modifier| matches!(modifier, Modifier::Virtual | Modifier::Override));
+            if is_abstract || is_virtual_with_subclasses {
                 continue;
             }
 
@@ -4247,4 +4299,21 @@ fn build_direct_method_targets(
     }
 
     direct_targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_call_function_ids_must_fit_the_instruction_operand() {
+        assert!(ensure_function_count_fits_call_targets(u16::MAX as usize + 1).is_ok());
+        assert_eq!(
+            ensure_function_count_fits_call_targets(u16::MAX as usize + 2),
+            Err(EmissionError::FunctionIdOverflow {
+                function_id: u16::MAX as u32 + 1,
+                max: u16::MAX as usize,
+            })
+        );
+    }
 }

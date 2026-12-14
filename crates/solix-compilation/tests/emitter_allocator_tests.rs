@@ -133,9 +133,9 @@ fn test_contiguous_argument_window_allocation() {
     // Free the window
     allocator.free_window(window_base, 4);
 
-    // Next window of 3 arguments
+    // Next window of 3 arguments reuses the rolled-back top-of-frame window
     let window_base_2 = allocator.alloc_window(3).expect("alloc window 3");
-    assert_eq!(window_base_2, 7); // Fresh contiguous range
+    assert_eq!(window_base_2, 3);
     allocator.free_window(window_base_2, 3);
 }
 

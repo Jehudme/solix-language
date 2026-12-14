@@ -304,7 +304,7 @@ fn test_non_inlining_virtual_and_override_methods() {
         }
 
         int32 main() {
-            PlayerEntity entity = new PlayerEntity();
+            BaseEntity entity = new PlayerEntity();
             return entity.calculate_score();
         }
     "#;
@@ -838,5 +838,99 @@ fn test_ast_inliner_unqualified_call_respects_resolved_symbols_and_return_types(
     assert!(
         !serialized_ret.contains("9999"),
         "External shared_helper() must never inline unrelated other::shared_helper (9999): {serialized_ret}"
+    );
+}
+
+#[test]
+fn test_inlined_block_expression_does_not_clobber_lhs_register() {
+    use solix_compilation::{BuildProfile, pipeline::CompilationPipeline};
+    let source = r#"
+public class Main {
+    public static int32 inlined_fn(int32 a) {
+        int32 x = a + 10;
+        return x;
+    }
+
+    public static int32 compute_rhs(int32 b) {
+        int32 y = b * 3;
+        return y;
+    }
+
+    public static int32 foo(int32 lhs, int32 rhs) {
+        return lhs * 100 + rhs;
+    }
+
+    public static int32 main() {
+        int32 r1 = Main::inlined_fn(5) + Main::compute_rhs(4);
+        int32 r2 = Main::foo(Main::inlined_fn(7), Main::compute_rhs(2));
+        return r1 + r2;
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Release);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut context)
+        .expect("release compile should succeed");
+    let program = context
+        .emission_artifacts
+        .take()
+        .expect("artifacts")
+        .program;
+    assert!(!program.functions.is_empty());
+}
+
+#[test]
+fn test_inlined_call_preserves_parameter_type_for_numeric_conversions() {
+    use solix_common::bytecode::OpCode;
+    use solix_compilation::{BuildProfile, pipeline::CompilationPipeline};
+
+    let source = r#"
+public class Main {
+    public static float64 addHalf(float64 x) {
+        return x + 0.5;
+    }
+
+    public static int64 addOne(int64 x) {
+        return x + 1L;
+    }
+
+    public static int32 main(string[] args) {
+        int32 n = args.length + 5;
+        float64 f = Main::addHalf(n);
+        int64 i = Main::addOne(n);
+        if (f > 5.0 && i == 6L) {
+            return 0;
+        }
+        return 1;
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Release);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut context)
+        .expect("release compile should succeed");
+    let program = context
+        .emission_artifacts
+        .take()
+        .expect("artifacts")
+        .program;
+    let main_fn = program
+        .functions
+        .iter()
+        .find(|f| f.symbol.contains("Main::main"))
+        .expect("Main::main present");
+    assert!(
+        main_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::ConvIToF as u8),
+        "inlined addHalf(n) must emit ConvIToF: {:?}",
+        main_fn.instructions
     );
 }

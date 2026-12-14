@@ -154,10 +154,17 @@ fn test_loop_break_arc_cleanup() {
         .emit_statement(&Statement::While(while_stmt), &mut loop_stack)
         .expect("emit while with break");
 
-    // Before the break jump instruction, DEC_REF r0 (item) must be emitted
+    let item_reg = func
+        .local_variables
+        .iter()
+        .find(|v| v.name == "item")
+        .expect("item local variable")
+        .register;
+
+    // Before the break jump instruction, DEC_REF item_reg (item) must be emitted
     let mut found_break_decref = false;
     for (idx, inst) in func.instructions.iter().enumerate() {
-        if inst.opcode(idx).ok() == Some(OpCode::DecRef) && inst.dst() == 0 {
+        if inst.opcode(idx).ok() == Some(OpCode::DecRef) && inst.dst() == item_reg {
             found_break_decref = true;
             // The subsequent instruction must be JUMP (break)
             assert_eq!(
@@ -181,6 +188,8 @@ fn test_function_return_arc_cleanup_preserves_returned_register() {
     let r_a = allocator.alloc_local("a").expect("alloc a");
     let r_b = allocator.alloc_local("b").expect("alloc b");
 
+    allocator.mark_ref_register(r_a);
+    allocator.mark_ref_register(r_b);
     func.reference_registers = vec![r_a, r_b];
 
     let mut pool = ConstantPoolBuilder::new();
@@ -195,7 +204,7 @@ fn test_function_return_arc_cleanup_preserves_returned_register() {
     };
 
     emitter
-        .emit_return_statement(&ret_stmt)
+        .emit_return_statement(&ret_stmt, &mut Vec::new())
         .expect("emit return");
 
     // Verify DEC_REF r_b is emitted, but r_a is NOT decremented
@@ -380,4 +389,54 @@ fn test_throw_statement_emission() {
     let last_inst = *func.instructions.last().expect("last inst");
     assert_eq!(last_inst.opcode(0).expect("op"), OpCode::Throw);
     assert_eq!(last_inst.dst(), r_err);
+}
+
+#[test]
+fn test_scoped_ref_register_reuse_for_primitive_does_not_emit_trailing_decref() {
+    use solix_common::bytecode::Instruction;
+
+    let source = "obj = null int32 num = 42".to_string();
+    let sources = vec![source];
+
+    let mut func = CompiledFunction::new("test_reuse()", 0, 0, 0);
+    let mut allocator = RegisterAllocator::new(0);
+    let mut pool = ConstantPoolBuilder::new();
+    let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool).with_sources(&sources);
+
+    // Scope 1: allocate a reference local `obj` in r0, release + clear it on scope exit.
+    emitter.allocator.enter_scope();
+    let r_obj = emitter.allocator.alloc_local("obj").expect("alloc obj");
+    emitter.track_reference_register(r_obj);
+    emitter.emit_instruction(Instruction::format_b(OpCode::LoadNull, 0, r_obj, 0), None);
+    emitter.emit_block_exit_arc_cleanup();
+    emitter.allocator.exit_scope();
+
+    // Scope 2: allocate a primitive local `num`, which recycles r0.
+    emitter.allocator.enter_scope();
+    let r_num = emitter.allocator.alloc_local("num").expect("alloc num");
+    assert_eq!(r_num, r_obj);
+    emitter.emit_instruction(Instruction::format_b(OpCode::LoadI32, 0, r_num, 42), None);
+    let before_scope2_cleanup = emitter.function.instructions.len();
+    emitter.emit_block_exit_arc_cleanup();
+    emitter.emit_return_arc_cleanup(None);
+    emitter.allocator.exit_scope();
+
+    let trailing_decrefs: Vec<u16> = func.instructions[before_scope2_cleanup..]
+        .iter()
+        .filter(|inst| inst.opcode(0).ok() == Some(OpCode::DecRef))
+        .map(|inst| inst.dst())
+        .collect();
+    assert!(
+        trailing_decrefs.is_empty(),
+        "reused primitive register must not emit DecRef: {trailing_decrefs:?}"
+    );
+
+    // Scope 1 cleanup must have emitted DecRef + LoadNull on r_obj.
+    assert_eq!(func.instructions[1].opcode(0).expect("op"), OpCode::DecRef);
+    assert_eq!(func.instructions[1].dst(), r_obj);
+    assert_eq!(
+        func.instructions[2].opcode(0).expect("op"),
+        OpCode::LoadNull
+    );
+    assert_eq!(func.instructions[2].dst(), r_obj);
 }

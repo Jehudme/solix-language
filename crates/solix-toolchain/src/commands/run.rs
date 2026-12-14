@@ -189,6 +189,8 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         verbose: args.verbose,
         safe: args.safe,
         jit: args.jit,
+        jit_strict: args.jit_strict,
+        jit_report: args.jit_report,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -223,6 +225,8 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         verbose: args.verbose,
         safe: args.safe,
         jit: args.jit,
+        jit_strict: args.jit_strict,
+        jit_report: args.jit_report,
         metrics: args.metrics,
         metrics_json: args.metrics_json,
         args: args.args,
@@ -271,6 +275,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             pkg_dir: args.pkg_dir,
             safe: args.safe,
             jit: args.jit,
+            jit_strict: args.jit_strict,
+            jit_report: args.jit_report,
             verbose: args.verbose,
             metrics: args.metrics,
             metrics_json: args.metrics_json,
@@ -303,6 +309,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 pkg_dir: args.pkg_dir,
                 safe: args.safe,
                 jit: args.jit,
+                jit_strict: args.jit_strict,
+                jit_report: args.jit_report,
                 verbose: args.verbose,
                 metrics: args.metrics,
                 metrics_json: args.metrics_json,
@@ -360,6 +368,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         .with_args(args.args)
         .with_safe_mode(args.safe)
         .with_jit_override(jit_override)
+        .with_jit_strict(args.jit_strict)
         .with_metrics_tracking(is_json_metrics || is_text_metrics)
         .with_thread_stop_timeout_ms(args.thread_stop_timeout_ms)
         .with_thread_stop_budget(args.thread_stop_budget)
@@ -896,6 +905,15 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     total_allocations: heap_telemetry.total_allocations_count,
                     total_deallocations: heap_telemetry.total_deallocations_count,
                     active_leaks: active_guest_leaks,
+                    live_strings: vm_telemetry.live_strings,
+                    live_arrays: vm_telemetry.live_arrays,
+                    live_objects: vm_telemetry.live_objects,
+                    live_closures: vm_telemetry.live_closures,
+                    cycle_collector_runs: vm_telemetry.cycle_collector_runs,
+                    cycle_collector_candidates: vm_telemetry.cycle_collector_candidates,
+                    cycles_collected: vm_telemetry.cycles_collected,
+                    cycle_collector_time_us: vm_telemetry.cycle_collector_time_us,
+                    stw_pauses: vm_telemetry.stw_pauses,
                 },
                 execution: ExecutionTelemetry {
                     instructions_dispatched: vm_telemetry.instructions_dispatched,
@@ -903,6 +921,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     quickened_calls: vm_telemetry.quickened_instructions_count,
                     jit_compiled_functions: vm_telemetry.jit_compiled_functions,
                     jit_compile_time_ns: vm_telemetry.jit_compile_time_ns,
+                    jit_unsupported_functions: vm_telemetry.jit_unsupported_functions,
+                    jit_slow_calls: vm_telemetry.jit_slow_calls,
+                    jit_slow_allocs: vm_telemetry.jit_slow_allocs,
+                    threads_spawned: vm_telemetry.threads_spawned,
+                    peak_active_threads: vm_telemetry.peak_active_threads,
                 },
             };
             let json_output = serde_json::to_string_pretty(&report)
@@ -965,10 +988,41 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 vm_telemetry.jit_compiled_functions
             );
             println!(
+                "  JIT Unsupported Funcs   : {}",
+                vm_telemetry.jit_unsupported_functions
+            );
+            println!(
                 "  JIT Compile Time        : {:.2} ms",
                 vm_telemetry.jit_compile_time_ns as f64 / 1_000_000.0
             );
+            println!(
+                "  JIT Slow Calls / Allocs : {} / {}",
+                vm_telemetry.jit_slow_calls, vm_telemetry.jit_slow_allocs
+            );
+            println!(
+                "  Cycle Collector         : {} runs, {} candidates, {} collected, {:.2} ms ({} STW)",
+                vm_telemetry.cycle_collector_runs,
+                vm_telemetry.cycle_collector_candidates,
+                vm_telemetry.cycles_collected,
+                vm_telemetry.cycle_collector_time_us as f64 / 1_000.0,
+                vm_telemetry.stw_pauses,
+            );
+            println!(
+                "  Threads (Spawn / Peak)  : {} / {}",
+                vm_telemetry.threads_spawned, vm_telemetry.peak_active_threads
+            );
+            println!(
+                "  Live Heap Blocks        : strings={}, arrays={}, objects={}, closures={}",
+                vm_telemetry.live_strings,
+                vm_telemetry.live_arrays,
+                vm_telemetry.live_objects,
+                vm_telemetry.live_closures,
+            );
         }
+    }
+
+    if args.jit_report {
+        eprint!("{}", vm.format_jit_report(30));
     }
 
     if let Err(runtime_error) = run_result {

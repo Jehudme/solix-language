@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/jit/mod.rs`](../../../../../crates/solix-runtime/src/vm/jit/mod.rs), [`crates/solix-runtime/src/vm/jit/compiler.rs`](../../../../../crates/solix-runtime/src/vm/jit/compiler.rs) |
-| **Last Verified** | `2026-12-09` |
+| **Last Verified** | `2026-12-10` |
 
 ## Summary
 
@@ -23,7 +23,7 @@ When `try_invoke_jit` or `try_run_entry_jit` evaluates a candidate function, it 
 
 In `crates/solix-runtime/Cargo.toml`, the `jit` feature is enabled by default and pulls in Cranelift `0.138` dependencies (`cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native`) only on `x86_64` and `aarch64` non-Wasm targets. When the first eligible call reaches `try_invoke_jit` and `vm.jit_engine` is `None`, `JitEngine::try_new(vm)` initializes a `JITModule` configured with `opt_level = "speed"`, `use_colocated_libcalls = "false"`, and `is_pic = "false"` using `cranelift_native::builder()`.
 
-During initialization, `JitEngine::try_new` pre-allocates one `JitFunctionSlot` per function in `vm.context.all_functions`. Native functions (`meta.native_fn.is_some()`) immediately start in `JitCompileState::Unsupported`. All bytecode functions start in `JitCompileState::Pending` with `call_count = 0` and a precomputed `has_loop: bool` flag. A function is marked `has_loop = true` if its instruction stream contains `OpCode::ForLoopI32` or any backward jump (`jump_offset() < 0`) among `Jump`, `JumpIfTrue`, `JumpIfFalse`, `JumpIfI32Imm`, `JumpIfLtI32`, `JumpIfLteI32`, `JumpIfGtI32`, `JumpIfGteI32`, `JumpIfEqI32`, or `JumpIfNeqI32`.
+During initialization, `JitEngine::try_new` pre-allocates one `JitFunctionSlot` per function in `vm.context.all_functions`. Native functions (`meta.native_fn.is_some()`) immediately start in `JitCompileState::Unsupported`. All bytecode functions start in `JitCompileState::Pending` with `call_count = 0` and a precomputed `has_loop: bool` flag. A function is marked `has_loop = true` if its instruction stream contains `OpCode::ForLoopI32`, a backward `Jump`/`JumpIfTrue`/`JumpIfFalse` (`jump_offset() < 0`), or a backward short-offset branch (`src2() as i16 < 0`) among `JumpIfI32Imm`, the `JumpIf{Lt,Lte,Gt,Gte,Eq,Neq}I32` family, `JumpIf{Lt,Lte}I64`, `JumpIf{Lt,Lte}F64`, or `GetArrayJumpIf{False,True}`.
 
 ---
 
@@ -34,24 +34,19 @@ During initialization, `JitEngine::try_new` pre-allocates one `JitFunctionSlot` 
 - **`JitMode::Off`:** Compilation and JIT invocation are completely bypassed. `try_invoke_jit` and `try_run_entry_jit` return `None` immediately, and `ensure_compiled` marks the slot `Unsupported` if called.
 - **`JitMode::Eager`:** Triggers compilation on the very first invocation (`call_count == 1`) regardless of whether the function contains loops.
 - **`JitMode::Tiered`:** Triggers compilation immediately on the first invocation if `slot.has_loop` is `true`, or once `slot.call_count >= 50` (using saturating addition) for non-looping functions.
+- **Strict JIT Mode (`--jit-strict` / `SOLIX_JIT_STRICT=1`):** When `vm.jit_strict` is enabled, any non-native Solix function with `effective_jit_mode != JitMode::Off` that fails compilation (or transitions to `Unsupported`) traps immediately with the exact disqualification reason instead of silently falling back to the interpreter.
 
-Once a slot transitions to `JitCompileState::Compiled`, `try_invoke_jit` caches the finalized `fn_ptr` and fixed-size `Copy` signature metadata (`param_count`, `param_types: [Option<RegType>; 4]`, `return_type`, `returns_bool`) in `vm.jit_call_cache[func_id]`. Subsequent calls on that `VirtualMachine` (including worker VMs created via `clone_for_worker`, which start with an empty `jit_call_cache` and lazily populate it) invoke `fn_ptr` directly without locking `vm.jit_engine` or cloning `JitFuncSig`. Similarly, cold `Tiered` calls without loops increment `call_count` in `vm.jit_call_cache[func_id]` and return `None` without acquiring `vm.jit_engine` until `call_count >= 50`.
+Once a slot transitions to `JitCompileState::Compiled`, `try_invoke_jit` caches the finalized `fn_ptr` and fixed-size `Copy` signature metadata (`param_count`, `param_types: [Option<RegType>; 16]`, `return_type`, `returns_bool`) in `vm.jit_call_cache[func_id]`. Subsequent calls on that `VirtualMachine` (including worker VMs created via `clone_for_worker`, which start with an empty `jit_call_cache` and lazily populate it) invoke `fn_ptr` directly without locking `vm.jit_engine` or cloning `JitFuncSig`. Functions with `0..=4` parameters use the fast register ABI `(ctx_ptr, a0, a1, a2, a3) -> i64`; functions with `> 4` parameters use `(ctx_ptr, args_ptr, arg_count) -> i64`. Similarly, cold `Tiered` calls without loops increment `call_count` in `vm.jit_call_cache[func_id]` and return `None` without acquiring `vm.jit_engine` until `call_count >= 50`.
 
 ---
 
 ## Structural Limits & Fixed-Point Type Inference
 
-Before Cranelift IR construction begins, `ensure_compiled` rejects any function with `meta.native_fn.is_some()`, `compiled_fn.param_count > 4` (or `arg_count > 4` at call sites), or `!compiled_fn.exception_handlers.is_empty()`. It then executes `infer_signature_and_types`, which must succeed for compilation to proceed.
+Before Cranelift IR construction begins, `ensure_compiled` rejects only native functions (`meta.native_fn.is_some()`) and empty instruction streams. It then executes `infer_signature_and_types`, which must succeed for compilation to proceed.
 
-`infer_signature_and_types` first validates that all jump targets lie within `0..inst_count` and that conditional branches have a valid fallthrough instruction (`pc + 1 < inst_count`). It seeds `RegType::Ref` for every register listed in `compiled_fn.reference_registers`, then runs a **3-iteration** forward worklist dataflow pass over basic blocks. At block join points (`join_block`), conflicting incoming register types clear the block-entry type to `None` while `used_masks[reg]` records every `RegType::{I32, I64, F64, Ref}` ever read or written in that register across the function.
+`infer_signature_and_types` first validates that all jump targets lie within `0..inst_count` and that conditional branches have a valid fallthrough instruction (`pc + 1 < inst_count`). It seeds `param_types` from `compiled_fn.parameter_types` (including monomorphized generics with substituted parameter/return types), seeds `RegType::Ref` for non-generic `compiled_fn.reference_registers` that do not conflict with declared parameter types, seeds `handler_pc`/`finally_pc` catch registers (`Ref`) for `exception_handlers`, and runs a **3-iteration** forward worklist dataflow pass over basic blocks. At block join points (`join_block`), conflicting incoming register types clear the block-entry type to `None` while `used_masks[reg]` records every `RegType::{I32, I64, F64, Ref, Boxed}` ever read or written in that register across the function. Callee `return_type` metadata and `JumpIfTrue`/`JumpIfFalse`/`SetStatic*` consumers are consulted when inferring untyped call results and static loads. Any register whose type remains unresolved or spans multiple conflicting `RegType`s is promoted to `RegType::Boxed` (64-bit NaN-boxed `Value` representation), while all other registers in the function remain unboxed.
 
-After dataflow stabilizes, `infer_signature_and_types` enforces the following invariants, returning `None` (which latches `JitCompileState::Unsupported`) if any check fails:
-
-1. **Supported Opcodes Only:** Any instruction outside the lowered subset (for example `Throw` or unsupported flag encodings) aborts inference. `GetField` rejects bit-0 flagged variants (`(inst.flags() & 1) != 0`) and only accepts field tags `10 | 12` (`I32`), `14 | 16` (`I64`), `20` (`F64`), and `24` (`Ref`). `SetField` rejects `FLAG_WEAK` fields and accepts only tags `5 | 6` (`I32`), `7 | 8` (`I64`), `10` (`F64`), and `12` (`Ref`).
-2. **Return Consistency:** At least one `Return` or `ReturnValue` instruction must be reachable (`has_return == true`), and all `ReturnValue` sites must agree on a single `RegType`.
-3. **Unambiguous Instruction Types:** Every reachable `Mov` must resolve both `src_ty` and `dst_ty`; `GetArray` must resolve `dst_ty` (using `infer_next_consumer_type` lookahead if needed); `SetArray`, `SetField`, and `ReturnValue` must resolve `src_ty`; and every call instruction (`CallDirect`, `TailCallDirect`, `CallNativeDirect`, `CallSymbol`, `CallVirtual`, `CallVirtualDirect`, `CallInterface`) must have `arg_count <= 4`, resolve all `call_args`, and resolve `dst_ty` whenever `is_reg_used_after` indicates the return register is live.
-
-Additionally, at invocation time, `try_invoke_jit` converts each caller argument via `value_to_jit_bits`. If a runtime `Value` violates the inferred `RegType` (for instance, passing an unexpected type into a polymorphic parameter), `try_invoke_jit` latches the slot to `JitCompileState::Unsupported` and falls back to the interpreter.
+All valid Solix bytecode opcodes—including `Switch`, `GetTuple`, `Instanceof`, `TupleInstanceof`, `UnpackCaptures`, weak `GetField`/`SetField`, `Exit`, and `try`/`catch` `exception_handlers`—are eligible for JIT compilation; only invalid opcodes or malformed jump targets are rejected.
 
 ---
 

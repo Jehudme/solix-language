@@ -170,9 +170,11 @@ public class Main {
     public static native void println(string text);
 
     public static int32 main() {
+        Atomic<bool> entered = new Atomic<bool>(false);
         Thread worker = new Thread("runaway", () => {
             LoopDtor guard = new LoopDtor(7);
             try {
+                entered.store(true);
                 while (true) {}
             } catch (ThreadInterruptedException interrupted) {
                 Main::println("swallowed-stage1");
@@ -185,7 +187,9 @@ public class Main {
         worker.set_stop_budget(300L);
         worker.set_stop_timeout(10000L);
         worker.start();
-        Thread::sleep(15L);
+        while (!entered.load()) {
+            Thread::sleep(1L);
+        }
         worker.stop();
         Main::println("aborted-cleanly");
         return 0;
@@ -278,6 +282,7 @@ public class Main {
     public static native void println(string text);
 
     public static int32 main() {
+        Atomic<bool> release = new Atomic<bool>(false);
         Thread worker = new Thread("initial-name", () => {
             int64 sum = 0L;
             int32 idx = 0;
@@ -285,7 +290,9 @@ public class Main {
                 sum = sum + 1L;
                 idx = idx + 1;
             }
-            Thread::sleep(30L);
+            while (!release.load()) {
+                Thread::sleep(5L);
+            }
         });
         worker.set_priority(ThreadPriority::BelowNormal);
         worker.start();
@@ -296,6 +303,7 @@ public class Main {
         int32 active = Thread::active_count();
         Thread[] list = Thread::all_threads();
         Thread found = Thread::find_by_id(worker.get_id());
+        release.store(true);
         worker.join();
         Main::println("name:" + live_name);
         Main::println("cores-ok:" + (cores >= 1));

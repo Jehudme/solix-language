@@ -424,11 +424,11 @@ fn test_negative_nullable_receiver_retains_call_virtual_and_traps() {
         .find(|func| func.symbol.contains("main"))
         .expect("main function must exist");
     assert!(
-        main_func
-            .instructions
-            .iter()
-            .any(|inst| inst.raw_opcode() == OpCode::CallVirtual as u8),
-        "Nullable receiver must retain CallVirtual null-check semantics"
+        main_func.instructions.iter().any(|inst| matches!(
+            inst.opcode(0),
+            Ok(OpCode::CallVirtual | OpCode::CallVirtualDirect)
+        )),
+        "Nullable receiver must retain CallVirtual/CallVirtualDirect null-check semantics"
     );
 
     let runtime_context =
@@ -2159,5 +2159,176 @@ fn test_relocate_jump_instruction_guards_range_and_optimizer_emits_error() {
             )])
         ),
         "BytecodeOptimizerPhase must return EmissionError::JumpOffsetOverflow when inlining overflows Format-A branch: {opt_result:?}"
+    );
+}
+
+#[test]
+fn test_arc_elision_respects_call_virtual_direct_external_jumps_and_try_throws() {
+    use solix_common::bytecode::CompiledFunction;
+    use solix_compilation::phases::optimizer::escape_analysis::apply_arc_elision;
+
+    // 1. CallVirtualDirect between IncRef and DecRef must NOT be elided.
+    let mut func_call = CompiledFunction::new("arc_call_virtual_direct".to_string(), 0, 8, 0);
+    func_call.instructions = vec![
+        Instruction::format_a(OpCode::IncRef, 1, 0, 0, 0),
+        Instruction::format_call(OpCode::CallVirtualDirect, 2, 0, 0, 1),
+        Instruction::format_a(OpCode::DecRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    assert_eq!(apply_arc_elision(&mut func_call), 0);
+
+    // 2. External jump landing directly on DecRef must NOT be elided.
+    let mut func_jump = CompiledFunction::new("arc_external_jump_to_decref".to_string(), 0, 8, 0);
+    func_jump.instructions = vec![
+        Instruction::format_b(OpCode::JumpIfFalse, 0, 0, 2), // jumps to pc 3 (DecRef)
+        Instruction::format_a(OpCode::IncRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Nop, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    assert_eq!(apply_arc_elision(&mut func_jump), 0);
+
+    // 3. Throwing op (GetArray) inside a try region between IncRef and DecRef must NOT be elided.
+    let mut func_try = CompiledFunction::new("arc_try_throwing_op".to_string(), 0, 8, 0);
+    func_try.instructions = vec![
+        Instruction::format_a(OpCode::IncRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::GetArray, 3, 2, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 1, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    func_try
+        .exception_handlers
+        .push(solix_common::bytecode::ExceptionHandlerEntry {
+            try_start_pc: 0,
+            try_end_pc: 3,
+            handler_pc: 3,
+            finally_pc: None,
+            catch_reg: 4,
+            catch_type_symbol: None,
+            try_ref_regs: vec![1],
+        });
+    assert_eq!(apply_arc_elision(&mut func_try), 0);
+}
+
+#[test]
+fn test_elide_borrowed_local_arc_ops_respects_mov_escapes_and_unrelated_incref() {
+    use solix_common::bytecode::CompiledFunction;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::elide_borrowed_local_arc_ops;
+
+    // 1. `Mov r3, r1` escapes candidate `r1` so `IncRef r1` / `DecRef r1` must NOT be elided.
+    let mut mov_escape_fn = CompiledFunction::new("mov_escape".to_string(), 0, 0, 5);
+    mov_escape_fn.reference_registers = vec![0, 1, 3];
+    mov_escape_fn.instructions = vec![
+        Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16), // r0 = owner
+        Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),          // r1 = alias of r0
+        Instruction::format_a(OpCode::IncRef, 0, 1, 0, 0),
+        Instruction::format_a(OpCode::Mov, 0, 3, 1, 0), // r3 = r1 (escapes!)
+        Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+    ];
+
+    // 2. `IncRef r0` separated by `LoadI32` (or paired with `IncRef r1` after `Mov r1, r0`)
+    // must NOT be Nop'd when eliding `r1`.
+    let mut unrelated_incref_fn = CompiledFunction::new("unrelated_incref".to_string(), 0, 0, 4);
+    unrelated_incref_fn.reference_registers = vec![0, 1];
+    unrelated_incref_fn.instructions = vec![
+        Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16), // r0 = owner
+        Instruction::format_a(OpCode::IncRef, 0, 0, 0, 0),       // unrelated IncRef r0
+        Instruction::format_b(OpCode::LoadI32, 0, 2, 1),         // intervening op
+        Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),          // r1 = r0
+        Instruction::format_a(OpCode::IncRef, 0, 1, 0, 0),       // r1's own IncRef
+        Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+        Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+
+    elide_borrowed_local_arc_ops(&mut mov_escape_fn);
+    elide_borrowed_local_arc_ops(&mut unrelated_incref_fn);
+
+    assert!(
+        mov_escape_fn
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::IncRef as u8 && i.dst() == 1),
+        "Mov r3, r1 must prevent eliding IncRef r1"
+    );
+    assert!(
+        unrelated_incref_fn
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::IncRef as u8 && i.dst() == 0),
+        "unrelated IncRef r0 must be preserved when r1 has its own IncRef or intervening op"
+    );
+}
+
+#[test]
+fn test_leaf_ctor_param_mutation_and_binary_rec_arg1_zero_skipped() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    // 1. Leaf constructor that overwrites param r1 (`LoadI32 r1, 99`) must NOT be leaf-inlined.
+    let mut ctor_fn = CompiledFunction::new("Pair::Pair".to_string(), 0, 2, 3);
+    ctor_fn.instructions = vec![
+        Instruction::format_b(OpCode::LoadI32, 0, 1, 99), // mutates param r1!
+        Instruction::format_a(OpCode::SetFieldI32, 0, 1, 0, 8),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+    let mut caller_fn = CompiledFunction::new("Main::caller".to_string(), 0, 0, 4);
+    caller_fn.instructions = vec![
+        Instruction::format_a(OpCode::AllocObject, 0, 0, 0, 16),
+        Instruction::format_b(OpCode::LoadI32, 0, 1, 7),
+        Instruction::format_call(OpCode::CallDirect, 2, 0, 0, 2),
+        Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+    ];
+
+    // 2. Binary additive self-recursion where sub1 writes r0 (`arg1 == 0`) must NOT be transformed.
+    let mut fib_bad = CompiledFunction::new("Main::fib_bad".to_string(), 0, 1, 5);
+    fib_bad.instructions = vec![
+        Instruction::format_a(OpCode::JumpIfI32Imm, 4, 0, 0, 2),
+        Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        Instruction::format_a(OpCode::SubI32Imm, 0, 0, 0, 1), // arg1 == 0 overwrites r0!
+        Instruction::format_call(OpCode::CallDirect, 1, 2, 0, 1),
+        Instruction::format_a(OpCode::SubI32Imm, 0, 2, 0, 2),
+        Instruction::format_call(OpCode::CallDirect, 3, 2, 2, 1),
+        Instruction::format_a(OpCode::AddI32, 0, 4, 1, 3),
+        Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.functions.push(ctor_fn);
+    program.functions.push(caller_fn);
+    program.functions.push(fib_bad);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(16));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    assert!(
+        funcs[1]
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::CallDirect as u8),
+        "leaf constructor mutating param r1 must not be inlined"
+    );
+    assert!(
+        funcs[2]
+            .instructions
+            .iter()
+            .any(|i| i.raw_opcode() == OpCode::CallDirect as u8),
+        "binary recursion with arg1 == 0 must not be transformed into iterative loop"
     );
 }

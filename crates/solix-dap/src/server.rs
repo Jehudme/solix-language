@@ -639,7 +639,8 @@ impl DapServer {
                                                 vm_ref.heap.read_header(object_address)
                                             {
                                                 match header.tag {
-                                                    BlockTag::ArrayRef => reference_manager
+                                                    BlockTag::ArrayRef
+                                                    | BlockTag::ArrayPrimitive => reference_manager
                                                         .allocate_reference(
                                                             VariableScopeType::ArrayElements(
                                                                 object_address,
@@ -683,7 +684,8 @@ impl DapServer {
                                                 vm_ref.heap.read_header(*object_address)
                                             {
                                                 match header.tag {
-                                                    BlockTag::ArrayRef => reference_manager
+                                                    BlockTag::ArrayRef
+                                                    | BlockTag::ArrayPrimitive => reference_manager
                                                         .allocate_reference(
                                                             VariableScopeType::ArrayElements(
                                                                 *object_address,
@@ -755,12 +757,14 @@ impl DapServer {
                                                     vm_ref.heap.read_header(nested_addr)
                                                 {
                                                     match header.tag {
-                                                        BlockTag::ArrayRef => reference_manager
-                                                            .allocate_reference(
+                                                        BlockTag::ArrayRef
+                                                        | BlockTag::ArrayPrimitive => {
+                                                            reference_manager.allocate_reference(
                                                                 VariableScopeType::ArrayElements(
                                                                     nested_addr,
                                                                 ),
-                                                            ),
+                                                            )
+                                                        }
                                                         BlockTag::Object | BlockTag::ObjectPod => {
                                                             reference_manager.allocate_reference(
                                                                 VariableScopeType::ObjectFields(
@@ -803,12 +807,14 @@ impl DapServer {
                                                     vm_ref.heap.read_header(nested_addr)
                                                 {
                                                     match header.tag {
-                                                        BlockTag::ArrayRef => reference_manager
-                                                            .allocate_reference(
+                                                        BlockTag::ArrayRef
+                                                        | BlockTag::ArrayPrimitive => {
+                                                            reference_manager.allocate_reference(
                                                                 VariableScopeType::ArrayElements(
                                                                     nested_addr,
                                                                 ),
-                                                            ),
+                                                            )
+                                                        }
                                                         BlockTag::Object | BlockTag::ObjectPod => {
                                                             reference_manager.allocate_reference(
                                                                 VariableScopeType::ObjectFields(
@@ -1100,12 +1106,13 @@ impl DapServer {
                                 if let Some(vm_ref) = virtual_machine.as_ref() {
                                     if let Ok(header) = vm_ref.heap.read_header(object_address) {
                                         match header.tag {
-                                            BlockTag::ArrayRef => reference_manager
-                                                .allocate_reference(
+                                            BlockTag::ArrayRef | BlockTag::ArrayPrimitive => {
+                                                reference_manager.allocate_reference(
                                                     VariableScopeType::ArrayElements(
                                                         object_address,
                                                     ),
-                                                ),
+                                                )
+                                            }
                                             BlockTag::Object | BlockTag::ObjectPod => {
                                                 reference_manager.allocate_reference(
                                                     VariableScopeType::ObjectFields(object_address),
@@ -1932,7 +1939,7 @@ fn format_runtime_value_with_vm(virtual_machine: Option<&VirtualMachine>, value:
                                 return format!("\"{string_content}\"");
                             }
                         }
-                        BlockTag::ArrayRef => {
+                        BlockTag::ArrayRef | BlockTag::ArrayPrimitive => {
                             let array_len = vm_ref.heap.read_u32(*heap_addr).unwrap_or(0);
                             return format!("Array(len={array_len})@0x{heap_addr:08X}");
                         }

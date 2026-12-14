@@ -50,12 +50,12 @@ impl<'ctx> Emitter<'ctx> {
                     .last()
                     .map(|context_item| context_item.finally_depth)
                     .unwrap_or(0);
-                self.emit_active_finally_blocks_up_to(target_finally_depth)?;
+                self.emit_active_finally_blocks_up_to(target_finally_depth, loop_stack)?;
 
                 if let Some(active_loop) = loop_stack.last() {
                     let loop_depth = active_loop.scope_depth;
                     for register in self.allocator.scopes_allocated_from(loop_depth) {
-                        if self.function.reference_registers.contains(&register) {
+                        if self.allocator.is_active_ref(register) {
                             self.emit_instruction(
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
                                 Some(break_stmt.span),
@@ -80,7 +80,7 @@ impl<'ctx> Emitter<'ctx> {
                     .find(|context_item| !context_item.is_switch)
                     .map(|context_item| context_item.finally_depth)
                     .unwrap_or(0);
-                self.emit_active_finally_blocks_up_to(target_finally_depth)?;
+                self.emit_active_finally_blocks_up_to(target_finally_depth, loop_stack)?;
 
                 if let Some(active_loop) = loop_stack
                     .iter()
@@ -89,7 +89,7 @@ impl<'ctx> Emitter<'ctx> {
                 {
                     let loop_depth = active_loop.scope_depth;
                     for register in self.allocator.scopes_allocated_from(loop_depth) {
-                        if self.function.reference_registers.contains(&register) {
+                        if self.allocator.is_active_ref(register) {
                             self.emit_instruction(
                                 Instruction::format_a(OpCode::DecRef, 0, register, 0, 0),
                                 Some(continue_stmt.span),
@@ -111,7 +111,7 @@ impl<'ctx> Emitter<'ctx> {
                 }
                 Ok(())
             }
-            Statement::Return(return_stmt) => self.emit_return_statement(return_stmt),
+            Statement::Return(return_stmt) => self.emit_return_statement(return_stmt, loop_stack),
             Statement::VariableDeclaration(var_decl) => {
                 self.emit_variable_declaration_statement(var_decl)
             }
@@ -136,6 +136,7 @@ impl<'ctx> Emitter<'ctx> {
                             | Expression::TupleCreation { .. }
                             | Expression::Lambda { .. }
                             | Expression::Block { .. }
+                            | Expression::Ternary { .. }
                             | Expression::Unary { .. }
                             | Expression::Binary { .. }
                     )
@@ -255,6 +256,24 @@ impl<'ctx> Emitter<'ctx> {
         Ok(())
     }
 
+    fn statement_always_terminates(stmt: &Statement) -> bool {
+        match stmt {
+            Statement::Return(_)
+            | Statement::Throw(_)
+            | Statement::Break(_)
+            | Statement::Continue(_) => true,
+            Statement::Block(block) => block
+                .statements
+                .last()
+                .is_some_and(Self::statement_always_terminates),
+            Statement::If(if_stmt) => if_stmt.else_branch.as_ref().is_some_and(|else_stmt| {
+                Self::statement_always_terminates(&if_stmt.then_branch)
+                    && Self::statement_always_terminates(else_stmt)
+            }),
+            _ => false,
+        }
+    }
+
     /// Compiles a scoped block statement.
     pub fn emit_block_statement(
         &mut self,
@@ -265,7 +284,13 @@ impl<'ctx> Emitter<'ctx> {
         for stmt in &block.statements {
             self.emit_statement(stmt, loop_stack)?;
         }
-        self.emit_block_exit_arc_cleanup();
+        let ends_with_terminator = block
+            .statements
+            .last()
+            .is_some_and(Self::statement_always_terminates);
+        if !ends_with_terminator {
+            self.emit_block_exit_arc_cleanup();
+        }
         self.allocator.exit_scope();
         Ok(())
     }
@@ -470,7 +495,22 @@ impl<'ctx> Emitter<'ctx> {
             self.patch_jump_offset(break_pc, offset);
         }
 
-        self.emit_block_exit_arc_cleanup();
+        let ends_with_terminator = self.function.instructions.last().is_some_and(|inst| {
+            matches!(
+                OpCode::from_raw_u8(inst.raw_opcode()),
+                Some(
+                    OpCode::Return
+                        | OpCode::ReturnValue
+                        | OpCode::Throw
+                        | OpCode::Jump
+                        | OpCode::TailCallDirect
+                        | OpCode::Exit
+                )
+            )
+        });
+        if !ends_with_terminator {
+            self.emit_block_exit_arc_cleanup();
+        }
         self.allocator.exit_scope();
         Ok(())
     }
@@ -495,6 +535,8 @@ impl<'ctx> Emitter<'ctx> {
         loop_stack.push(switch_break_context);
 
         let discriminant_type = self.query_type(switch_stmt.discriminant.span());
+        let discriminant_is_owned_ref = discriminant_type.is_reference_type()
+            && !self.is_borrowed_reference(&switch_stmt.discriminant);
 
         for case_clause in &switch_stmt.cases {
             let mut case_failure_jumps = Vec::new();
@@ -813,6 +855,15 @@ impl<'ctx> Emitter<'ctx> {
                         );
                     }
 
+                    let case_type = self.query_type(case_clause.case_value.span());
+                    if case_type.is_reference_type()
+                        && !self.is_borrowed_reference(&case_clause.case_value)
+                    {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, reg_case_value, 0, 0),
+                            Some(case_clause.span),
+                        );
+                    }
                     self.allocator.free_temp(reg_case_value);
 
                     let fail_jump = self.emit_instruction(
@@ -838,9 +889,12 @@ impl<'ctx> Emitter<'ctx> {
                     let offset = body_start_pc - body_jump_pc as i32;
                     self.patch_jump_offset(body_jump_pc, offset);
                 }
+                self.allocator.enter_scope();
                 for stmt in &case_clause.statements {
                     self.emit_statement(stmt, loop_stack)?;
                 }
+                self.emit_block_exit_arc_cleanup();
+                self.allocator.exit_scope();
 
                 let exit_jump = self.emit_instruction(
                     Instruction::format_c(OpCode::Jump, 0, 0, 0),
@@ -863,9 +917,12 @@ impl<'ctx> Emitter<'ctx> {
         }
 
         if let Some(default_stmts) = &switch_stmt.default_case {
+            self.allocator.enter_scope();
             for stmt in default_stmts {
                 self.emit_statement(stmt, loop_stack)?;
             }
+            self.emit_block_exit_arc_cleanup();
+            self.allocator.exit_scope();
         }
 
         let exit_pc = self.function.instructions.len() as i32;
@@ -880,6 +937,12 @@ impl<'ctx> Emitter<'ctx> {
             self.patch_jump_offset(break_pc, offset);
         }
 
+        if discriminant_is_owned_ref {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DecRef, 0, reg_discriminant, 0, 0),
+                Some(switch_stmt.span),
+            );
+        }
         self.allocator.free_temp(reg_discriminant);
         Ok(())
     }
@@ -888,6 +951,7 @@ impl<'ctx> Emitter<'ctx> {
     pub fn emit_return_statement(
         &mut self,
         return_stmt: &ReturnStatement,
+        loop_stack: &mut Vec<LoopContext>,
     ) -> Result<(), EmissionError> {
         if let Some(return_value_expression) = &return_stmt.value {
             let mut evaluated_return_register =
@@ -906,11 +970,8 @@ impl<'ctx> Emitter<'ctx> {
                     if self.allocator.lookup_local(self.get_lexeme(*span))
                         == Some(evaluated_return_register)
             );
-            let is_returning_owned_local = aliases_local
-                && self
-                    .function
-                    .reference_registers
-                    .contains(&evaluated_return_register);
+            let is_returning_owned_local =
+                aliases_local && self.allocator.is_active_ref(evaluated_return_register);
 
             // When `finally` blocks run after evaluating a local return variable, snapshot the
             // value into a dedicated temp (and retain if reference-typed) so `finally` mutations or
@@ -923,10 +984,7 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::Mov, 0, saved_reg, evaluated_return_register, 0),
                     Some(return_stmt.span),
                 );
-                if self
-                    .function
-                    .reference_registers
-                    .contains(&evaluated_return_register)
+                if self.allocator.is_active_ref(evaluated_return_register)
                     || self
                         .query_type(return_value_expression.span())
                         .is_reference_type()
@@ -960,7 +1018,7 @@ impl<'ctx> Emitter<'ctx> {
                 );
             }
 
-            self.emit_active_finally_blocks_up_to(0)?;
+            self.emit_active_finally_blocks_up_to(0, loop_stack)?;
 
             self.emit_return_arc_cleanup(Some(active_return_register));
             self.emit_instruction(
@@ -972,7 +1030,10 @@ impl<'ctx> Emitter<'ctx> {
             }
             self.allocator.free_temp(evaluated_return_register);
         } else {
-            self.emit_active_finally_blocks_up_to(0)?;
+            self.emit_active_finally_blocks_up_to(0, loop_stack)?;
+            if let Some(super_func_id) = self.active_super_destructor {
+                self.emit_super_destructor_call(super_func_id, Some(return_stmt.span))?;
+            }
             self.emit_return_arc_cleanup(None);
             self.emit_instruction(
                 Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
@@ -989,9 +1050,9 @@ impl<'ctx> Emitter<'ctx> {
     ) -> Result<(), EmissionError> {
         let name = self.get_lexeme(var_decl.name_span).to_string();
         let tracked_name = name.clone();
-        let local_reg = self.allocator.alloc_local(name.clone())?;
-
         let var_type = self.query_type(var_decl.span);
+        let reg_class = crate::phases::emitter::register_allocator::RegClass::from_type(&var_type);
+        let local_reg = self.allocator.alloc_local_typed(name.clone(), reg_class)?;
         let type_name_string = self.get_lexeme(var_decl.var_type.span()).to_string();
 
         self.function
@@ -1040,6 +1101,19 @@ impl<'ctx> Emitter<'ctx> {
 
         if is_ref {
             self.track_reference_register(local_reg);
+            if let Some(init) = &var_decl.initializer
+                && !matches!(
+                    init,
+                    Expression::Literal { .. } | Expression::Identifier { .. }
+                )
+            {
+                // Zero-initialize recycled reference slots before evaluating fallible initializers
+                // so an exception thrown mid-initializer cannot double-free a stale pointer.
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadNull, 0, local_reg, 0),
+                    Some(var_decl.span),
+                );
+            }
         }
 
         if let Some(init) = &var_decl.initializer {

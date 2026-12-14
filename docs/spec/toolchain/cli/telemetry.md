@@ -33,7 +33,7 @@ When `solix run` executes with `--metrics` or `--verbose`, the runner combines V
 
 - **`TimingsTelemetry`:** Breaks wall-clock execution into `total_process_wall_time_us`, `pure_vm_execution_time_us`, `binary_load_time_us`, and `static_init_time_us` (all `u64` microseconds), separating `.slxb`/`.slxp` loading and static initialization overhead from bytecode/JIT execution.
 - **`MemoryTelemetry`:** Records `peak_virtual_heap_bytes: usize`, `peak_os_rss_kb: u64` (populated from `ProcessTelemetry::peak_rss_kb`), `heap_amplification_ratio: f64`, `total_allocations: u64`, `total_deallocations: u64`, and `active_leaks: usize` for ARC and cycle-collector diagnostics.
-- **`ExecutionTelemetry`:** Records `instructions_dispatched: u64`, `peak_stack_depth: usize`, `quickened_calls: u64`, `jit_compiled_functions: u64`, and `jit_compile_time_ns: u64`, exposing both interpreter quickening and Cranelift JIT compilation activity.
+- **`ExecutionTelemetry`:** Records `instructions_dispatched: u64`, `peak_stack_depth: usize`, `quickened_calls: u64`, `jit_compiled_functions: u64`, `jit_compile_time_ns: u64`, and `jit_unsupported_functions: u64`, exposing both interpreter quickening and Cranelift JIT compilation activity.
 
 ---
 
