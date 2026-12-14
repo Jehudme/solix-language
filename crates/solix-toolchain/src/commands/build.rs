@@ -1051,11 +1051,7 @@ fn verify_build_environment(
     );
 
     if native_entries.is_empty() {
-        let expanded = expand_platforms_to_triples(&resolved_profile.platforms);
-        println!(
-            "  [platforms] Pure Solix archive (targets: universal / {})",
-            expanded.join(", ")
-        );
+        println!("  [platforms] Pure Solix archive (platforms: universal)");
         return Ok(());
     }
 
@@ -1988,11 +1984,9 @@ fn stage_dependency_native_libraries(
             && !packaged_platforms.contains("universal")
             && !packaged_platforms.contains("all")
         {
-            let is_universal_all_requested = resolved_profile
-                .platforms
-                .iter()
-                .any(|plat| plat.eq_ignore_ascii_case("all"))
-                && !has_explicit_cli_target;
+            let is_universal_all_requested = resolved_profile.platforms.iter().any(|plat| {
+                plat.eq_ignore_ascii_case("all") || plat.eq_ignore_ascii_case("universal")
+            }) && !has_explicit_cli_target;
 
             let missing_platforms: Vec<String> = required_platforms
                 .iter()

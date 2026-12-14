@@ -32,7 +32,7 @@ Positional arguments:
 | `--debug` | flag (hidden shorthand) | `false` | Shorthand for `--profile debug`. Conflicts with `--release` and `--test`. |
 | `--release` | flag (hidden shorthand) | `false` | Shorthand for `--profile release`. Conflicts with `--debug` and `--test`. |
 | `--test` | flag (hidden shorthand) | `false` | Shorthand for `--profile test`. Conflicts with `--debug` and `--release`. |
-| `--platform` | `<FAMILY>` | Profile `platforms` | Filter expanded native build targets by platform family (e.g., `windows`, `linux`, `darwin`, `all`; comma-separated). |
+| `--platform` | `<FAMILY>` | Profile `platforms` | Filter expanded native build targets by platform (`windows`, `linux`, `macos`, `host`, `universal`; comma-separated). |
 | `--target` | `<TRIPLE>` | `None` | Override target triple list with one or more comma-separated Rust triples or `host` (overrides `SOLIX_TARGET_TRIPLE` and manifest platforms). |
 | `--pkg-dir` | `<DIR>` (hidden) | `~/.solix/packages` | Override the local package store root directory for dependency resolution and `-i`/`--install`. |
 | `-i`, `--install` (`--sync`) | flag | `false` | Automatically install the built `.slxp` archive into the local package store after packaging completes. |

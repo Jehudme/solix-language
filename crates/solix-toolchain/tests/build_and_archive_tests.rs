@@ -1676,7 +1676,7 @@ platforms = ["universal"]
 
     let manifest = ProjectManifest::from_toml_str(manifest_toml).expect("parse manifest");
     let release_profile = manifest.resolve_profile("release").expect("release");
-    assert_eq!(release_profile.platforms, vec!["all".to_string()]);
+    assert_eq!(release_profile.platforms, vec!["universal".to_string()]);
     let expanded_release = solix_common::project::expand_platform_list(&release_profile.platforms);
     assert_eq!(expanded_release.len(), 5);
     assert!(expanded_release.contains(&"linux-x86_64".to_string()));

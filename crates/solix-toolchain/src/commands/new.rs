@@ -524,7 +524,7 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
         if spec.native_key.is_some() {
             "      - host".to_string()
         } else {
-            "      - all".to_string()
+            "      - universal".to_string()
         },
     ]);
     if let Some(key) = spec.native_key {

@@ -180,7 +180,7 @@ pub struct BuildArgs {
     #[arg(default_value = ".")]
     pub path: PathBuf,
 
-    /// Filter native build targets by platform family (e.g. 'windows', 'linux', 'darwin', 'all')
+    /// Filter native build targets by platform family (e.g. 'windows', 'linux', 'macos', 'host', 'universal')
     #[arg(long)]
     pub platform: Option<String>,
 

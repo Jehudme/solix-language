@@ -35,7 +35,7 @@ The `configuration:` section is mandatory and maps directly to `ProjectConfigura
 
 The `profiles:` section maps profile names to `ProfileConfig` tables through `deserialize_manifest_profiles`, allowing empty profile blocks to deserialize as `ProfileConfig::default()`. Every non-packaged project manifest must define `profiles.release` or fail validation with `E0403`.
 
-The `supported_platforms:` root key stores a list of verified platform identifiers (such as `"linux-x86_64"`, `"macos-aarch64"`, `"windows-x86_64"`, or `"all"`) embedded into packaged archives and checked at load time by `validate_archive_host_compatibility`. The `native_library_checksums:` root key stores a `HashMap<String, String>` mapping native shared library identifiers to their expected cryptographic SHA-256 hex digests, allowing runtime and bundler verification of bundled native binaries. The `dynamic_libraries:` root key declares project-wide dynamic shared library dependencies inherited by profiles that do not override `libraries` or `dynamic_libraries`. Finally, `vars:` holds arbitrary YAML values intended as anchor targets (`&name`) for reuse across profiles without polluting `extra_fields`.
+The `supported_platforms:` root key stores a list of verified platform identifiers (such as `"linux"`, `"macos"`, `"windows"`, `"host"`, or `"universal"`) embedded into packaged archives and checked at load time by `validate_archive_host_compatibility`. The `native_library_checksums:` root key stores a `HashMap<String, String>` mapping native shared library identifiers to their expected cryptographic SHA-256 hex digests, allowing runtime and bundler verification of bundled native binaries. The `dynamic_libraries:` root key declares project-wide dynamic shared library dependencies inherited by profiles that do not override `libraries` or `dynamic_libraries`. Finally, `vars:` holds arbitrary YAML values intended as anchor targets (`&name`) for reuse across profiles without polluting `extra_fields`.
 
 ## Profile-Scoped Hooks, Dependencies, and Natives
 
@@ -45,7 +45,7 @@ Lifecycle hooks are declared via `pre_compile:` and `post_compile:`, both typed 
 
 Package dependencies are declared under `profiles.<name>.dependencies:` and deserialized by `deserialize_profile_dependencies` into a `BTreeMap<String, DependencySpec>`. Each `DependencySpec` (`#[serde(deny_unknown_fields)]`) requires a semantic `version` constraint string, an optional `profile` string (defaulting to `"release"`), and an optional `visibility` (`"private"` by default or `"public"`).
 
-Native CMake or Cargo subprojects are declared under `profiles.<name>.natives:` and deserialized by `deserialize_profile_natives` into a `BTreeMap<String, NativeTargetConfig>`. Each `NativeTargetConfig` (`#[serde(deny_unknown_fields)]`) supports `path` (relative path to the native project root, defaulting to `natives/<key>`), `profile` (`"debug"` or `"release"`, defaulting to the parent Solix profile), `platforms` (OS names such as `"linux"`, `"windows"`, `"macos"`, `"all"`, `"host"`, or explicit triples), `flags` (`Vec<String>` forwarded to CMake or Cargo), `strategy` (`"host"`, `"zigbuild"`, `"docker"`, or `"container"`), `docker` (`Option<bool>`), and `docker_image` (`Option<String>`). Containerized Docker compilation is the default (`NativeTargetConfig::is_docker_strategy()` returns `true` when `docker` is `None` or `Some(true)`, or when `strategy` is `"docker"` or `"container"`). Profile-level `dynamic_libraries:` and `libraries:` lists specify additional external shared libraries required at runtime.
+Native CMake or Cargo subprojects are declared under `profiles.<name>.natives:` and deserialized by `deserialize_profile_natives` into a `BTreeMap<String, NativeTargetConfig>`. Each `NativeTargetConfig` (`#[serde(deny_unknown_fields)]`) supports `path` (relative path to the native project root, defaulting to `natives/<key>`), `profile` (`"debug"` or `"release"`, defaulting to the parent Solix profile), `platforms` (OS platform names such as `"linux"`, `"windows"`, `"macos"`, `"universal"`, or `"host"`), `flags` (`Vec<String>` forwarded to CMake or Cargo), `strategy` (`"host"`, `"zigbuild"`, `"docker"`, or `"container"`), `docker` (`Option<bool>`), and `docker_image` (`Option<String>`). Containerized Docker compilation is the default (`NativeTargetConfig::is_docker_strategy()` returns `true` when `docker` is `None` or `Some(true)`, or when `strategy` is `"docker"` or `"container"`). Profile-level `dynamic_libraries:` and `libraries:` lists specify additional external shared libraries required at runtime.
 
 ## Canonical Manifest Example
 
@@ -66,7 +66,7 @@ profiles:
     entrypoint: "Main::main"
     optimization_level: *opt_default
     sources: ["src"]
-    platforms: ["all"]
+    platforms: ["universal"]
     pre_compile: []
     post_compile: []
     dependencies:

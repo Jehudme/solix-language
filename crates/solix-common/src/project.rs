@@ -157,7 +157,7 @@ pub fn expand_platform_list(platforms: &[String]) -> Vec<String> {
     for entry in platforms {
         let normalized = normalize_platform_token(entry);
         match normalized.as_str() {
-            "all" => {
+            "all" | "universal" => {
                 for desktop_platform in ALL_DESKTOP_PLATFORMS {
                     push_unique(desktop_platform);
                 }
@@ -193,9 +193,6 @@ pub fn expand_platforms_to_triples(platforms: &[String]) -> Vec<String> {
     let host_triple = host_target_triple();
     let expanded_platforms = expand_platform_list(platforms);
     for platform_id in expanded_platforms {
-        if platform_id == "universal" {
-            continue;
-        }
         if platform_id == host_plat {
             let owned_host = host_triple.to_string();
             if !triples.contains(&owned_host) {
@@ -493,7 +490,7 @@ impl ResolvedProfile {
             bytecode_optimization: true,
             verify_checksum: false,
             sources: vec!["src".to_string()],
-            platforms: vec!["all".to_string()],
+            platforms: vec!["universal".to_string()],
             dynamic_libraries: Vec::new(),
             libraries: Vec::new(),
             pre_compile: Vec::new(),
@@ -1089,6 +1086,8 @@ impl ProjectManifest {
             }
             if let Some(ref step_platforms) = user_config.platforms {
                 resolved.platforms = step_platforms.clone();
+            } else if !user_config.natives.is_empty() {
+                resolved.platforms = vec!["host".to_string()];
             }
             resolved.pre_compile = user_config.pre_compile.clone();
             resolved.post_compile = user_config.post_compile.clone();

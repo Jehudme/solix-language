@@ -85,7 +85,7 @@ Created Solix library package 'audio_dsp' with C++ native bridge at './audio_dsp
 Add a dual-mode Rust native subproject into an existing Solix project and register it in `manifest.yaml`:
 
 ```bash
-solix new native crypto_hash --project ./hello_world --lang rust --platforms linux,darwin
+solix new native crypto_hash --project ./hello_world --lang rust --platforms linux,macos
 ```
 
 ```text
