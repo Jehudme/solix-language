@@ -3709,6 +3709,9 @@ fn translate_function(
     let rt_call_slow_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_call_slow, builder.func);
+    let rt_call_native_fast_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_call_native_fast, builder.func);
     let rt_call_symbol_slow_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_call_symbol_slow, builder.func);
@@ -6239,9 +6242,18 @@ fn translate_function(
                     } else {
                         let is_dst_used =
                             is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
+                        let slow_callee = if context
+                            .function_meta
+                            .get(target_id as usize)
+                            .is_some_and(|m| m.native_fn.is_some())
+                        {
+                            rt_call_native_fast_ref
+                        } else {
+                            rt_call_slow_ref
+                        };
                         emit_slow_call_dispatch(
                             &mut builder,
-                            rt_call_slow_ref,
+                            slow_callee,
                             ctx_ptr,
                             ptr_ty,
                             None,
@@ -6291,7 +6303,7 @@ fn translate_function(
                 let is_dst_used = is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
                 emit_slow_call_dispatch(
                     &mut builder,
-                    rt_call_slow_ref,
+                    rt_call_native_fast_ref,
                     ctx_ptr,
                     ptr_ty,
                     None,

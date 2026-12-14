@@ -312,6 +312,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_set_static_global: FuncId,
     pub rt_load_const: FuncId,
     pub rt_call_slow: FuncId,
+    pub rt_call_native_fast: FuncId,
     pub rt_call_symbol_slow: FuncId,
     pub rt_call_virtual_slow: FuncId,
     pub rt_call_interface_slow: FuncId,
@@ -405,6 +406,7 @@ impl JitEngine {
         builder.symbol("solix_rt_set_static_global", rt_set_static_global as *const u8);
         builder.symbol("solix_rt_load_const", rt_load_const as *const u8);
         builder.symbol("solix_rt_call_slow", rt_call_slow as *const u8);
+        builder.symbol("solix_rt_call_native_fast", rt_call_native_fast as *const u8);
         builder.symbol(
             "solix_rt_call_symbol_slow",
             rt_call_symbol_slow as *const u8,
@@ -640,6 +642,19 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_call_slow: declare(
             "solix_rt_call_slow",
+            &[
+                ptr_ty,
+                types::I32,
+                ptr_ty,
+                types::I32,
+                ptr_ty,
+                types::I64,
+                types::I32,
+            ],
+            Some(types::I8),
+        )?,
+        rt_call_native_fast: declare(
+            "solix_rt_call_native_fast",
             &[
                 ptr_ty,
                 types::I32,
@@ -907,21 +922,25 @@ fn tiered_call_threshold(compiled_fn: &solix_common::bytecode::CompiledFunction,
     if has_loop {
         if insts <= 256 { 2 } else { 10 }
     } else {
-        let slow_ops = compiled_fn
-            .instructions
-            .iter()
-            .filter(|inst| {
-                matches!(
-                    OpCode::from_raw_u8(inst.raw_opcode()),
-                    Some(
-                        OpCode::CallExtern
-                            | OpCode::PackClosure
-                            | OpCode::AllocTuple
-                            | OpCode::Instanceof
-                    )
-                )
-            })
-            .count();
+        let mut slow_ops = 0usize;
+        let mut native_or_extern_ops = 0usize;
+        for inst in &compiled_fn.instructions {
+            match OpCode::from_raw_u8(inst.raw_opcode()) {
+                Some(OpCode::CallNativeDirect | OpCode::CallExtern | OpCode::CallSymbol) => {
+                    native_or_extern_ops += 1;
+                    slow_ops += 1;
+                }
+                Some(OpCode::PackClosure | OpCode::AllocTuple | OpCode::Instanceof) => {
+                    slow_ops += 1;
+                }
+                _ => {}
+            }
+        }
+        // Keep small loop-free native/FFI wrappers interpreted in Tiered mode to avoid
+        // Cranelift compile latency and JIT->VM marshaling overhead on trivial wrappers.
+        if insts <= 16 && native_or_extern_ops > 0 && native_or_extern_ops * 3 >= insts {
+            return u32::MAX;
+        }
         if slow_ops * 2 > insts {
             500
         } else if insts > 512 {
@@ -1505,6 +1524,24 @@ unsafe extern "C" fn rt_load_const(ctx_ptr: *mut JitContext, binary_id: u32, poo
 }
 
 #[inline(always)]
+fn decode_jit_arg(
+    raw_word: u64,
+    arg_idx: usize,
+    arg_types_mask: u64,
+    bool_args_mask: u32,
+) -> Value {
+    let reg_ty = RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32);
+    if reg_ty == RegType::I32
+        && arg_idx < MAX_JIT_CALL_ARGS
+        && (bool_args_mask & (1u32 << arg_idx)) != 0
+    {
+        Value::Bool((raw_word & 1) != 0)
+    } else {
+        jit_bits_to_value(raw_word, reg_ty)
+    }
+}
+
+#[inline(always)]
 unsafe fn marshal_jit_args(
     vm: &mut VirtualMachine,
     args_ptr: *const u64,
@@ -1518,18 +1555,38 @@ unsafe fn marshal_jit_args(
     for arg_idx in 0..count {
         // SAFETY: `args_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *args_ptr.add(arg_idx) };
-        let reg_ty = RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32);
-        let val = if reg_ty == RegType::I32
-            && arg_idx < MAX_JIT_CALL_ARGS
-            && (bool_args_mask & (1u32 << arg_idx)) != 0
-        {
-            Value::Bool((raw_word & 1) != 0)
-        } else {
-            jit_bits_to_value(raw_word, reg_ty)
-        };
-        vm.register_stack[arg_start + arg_idx] = val;
+        vm.register_stack[arg_start + arg_idx] =
+            decode_jit_arg(raw_word, arg_idx, arg_types_mask, bool_args_mask);
     }
     arg_start
+}
+
+#[inline(always)]
+unsafe fn write_jit_return_value(
+    ctx: &mut JitContext,
+    vm: &mut VirtualMachine,
+    ret_val: Value,
+    out_ptr: *mut u64,
+    ret_type_code: u32,
+) -> Result<(), VmTrap> {
+    let ret_type_code = ret_type_code & 0xF;
+    let ret_raw = if ret_type_code < 5 {
+        if matches!(ret_val, Value::Null) && ret_type_code != RegType::Boxed.to_code() {
+            0
+        } else {
+            value_to_jit_bits(ret_val, RegType::from_code(ret_type_code))?
+        }
+    } else {
+        0
+    };
+    if !out_ptr.is_null() {
+        // SAFETY: `out_ptr` points to a valid `u64` slot on caller stack.
+        unsafe {
+            *out_ptr = ret_raw;
+        }
+    }
+    ctx.refresh_heap(vm);
+    Ok(())
 }
 
 unsafe fn finish_jit_slow_return(
@@ -1539,33 +1596,125 @@ unsafe fn finish_jit_slow_return(
     out_ptr: *mut u64,
     ret_type_code: u32,
 ) -> u8 {
-    let ret_type_code = ret_type_code & 0xF;
-    let ret_raw = if ret_type_code < 5 {
-        if matches!(vm.last_return_value, Value::Null) && ret_type_code != RegType::Boxed.to_code()
-        {
-            0
-        } else {
-            match value_to_jit_bits(vm.last_return_value, RegType::from_code(ret_type_code)) {
-                Ok(bits) => bits,
-                Err(trap) => {
-                    vm.register_stack.truncate(arg_start);
-                    ctx.set_trap(trap);
-                    return 1;
-                }
-            }
-        }
-    } else {
-        0
-    };
+    let ret_val = vm.last_return_value;
     vm.register_stack.truncate(arg_start);
-    if !out_ptr.is_null() {
-        // SAFETY: `out_ptr` points to a valid `u64` slot on caller stack.
-        unsafe {
-            *out_ptr = ret_raw;
+    if let Err(trap) = unsafe { write_jit_return_value(ctx, vm, ret_val, out_ptr, ret_type_code) } {
+        ctx.set_trap(trap);
+        return 1;
+    }
+    0
+}
+
+#[inline(always)]
+unsafe fn invoke_native_callback_from_jit(
+    ctx: &mut JitContext,
+    vm: &mut VirtualMachine,
+    native_callback: crate::native::NativeCallback,
+    args_ptr: *const u64,
+    count: usize,
+    out_ptr: *mut u64,
+    arg_types_mask: u64,
+    ret_type_code: u32,
+) -> u8 {
+    if vm.context.options.sandboxed
+        && matches!(native_callback, crate::native::NativeCallback::CAbi(_))
+    {
+        ctx.set_trap(VmTrap::from_error(
+            crate::exceptions::RuntimeError::SecurityViolation {
+                action: "invoking C-ABI native function".to_string(),
+            },
+        ));
+        return 1;
+    }
+    vm.record_native_call();
+    let bool_args_mask = ret_type_code >> 4;
+    let invoke_res = if count <= 16 {
+        let mut stack_args = [Value::Null; 16];
+        for arg_idx in 0..count {
+            let raw_word = unsafe { *args_ptr.add(arg_idx) };
+            stack_args[arg_idx] =
+                decode_jit_arg(raw_word, arg_idx, arg_types_mask, bool_args_mask);
+        }
+        native_callback.invoke(vm, &stack_args[..count])
+    } else {
+        let mut heap_args = Vec::with_capacity(count);
+        for arg_idx in 0..count {
+            let raw_word = unsafe { *args_ptr.add(arg_idx) };
+            heap_args.push(decode_jit_arg(
+                raw_word,
+                arg_idx,
+                arg_types_mask,
+                bool_args_mask,
+            ));
+        }
+        native_callback.invoke(vm, &heap_args)
+    };
+    match invoke_res {
+        Ok(ret_val) => {
+            if vm.halted {
+                ctx.refresh_heap(vm);
+                ctx.has_trap = 1;
+                ctx.pending_trap = None;
+                return 1;
+            }
+            vm.last_return_value = ret_val;
+            if let Err(trap) =
+                unsafe { write_jit_return_value(ctx, vm, ret_val, out_ptr, ret_type_code) }
+            {
+                ctx.set_trap(trap);
+                return 1;
+            }
+            0
+        }
+        Err(err) => {
+            ctx.set_trap(VmTrap::from_error(err));
+            1
         }
     }
-    ctx.refresh_heap(vm);
-    0
+}
+
+unsafe extern "C" fn rt_call_native_fast(
+    ctx_ptr: *mut JitContext,
+    func_id: u32,
+    args_ptr: *const u64,
+    arg_count: u32,
+    out_ptr: *mut u64,
+    arg_types_mask: u64,
+    ret_type_code: u32,
+) -> u8 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    if let Some(native_callback) = vm
+        .context
+        .function_meta
+        .get(func_id as usize)
+        .and_then(|m| m.native_fn)
+    {
+        return unsafe {
+            invoke_native_callback_from_jit(
+                ctx,
+                vm,
+                native_callback,
+                args_ptr,
+                arg_count as usize,
+                out_ptr,
+                arg_types_mask,
+                ret_type_code,
+            )
+        };
+    }
+    unsafe {
+        rt_call_slow(
+            ctx_ptr,
+            func_id,
+            args_ptr,
+            arg_count,
+            out_ptr,
+            arg_types_mask,
+            ret_type_code,
+        )
+    }
 }
 
 unsafe fn dispatch_func_from_jit_slow(
@@ -1647,6 +1796,23 @@ unsafe extern "C" fn rt_call_symbol_slow(
     let vm = unsafe { &mut *ctx.vm_ptr };
     ctx.sync_to_vm(vm);
     let count = arg_count as usize;
+    if let Some(&native_fn) = vm
+        .extern_call_cache
+        .get(&(binary_id as usize, sym_idx as usize))
+    {
+        return unsafe {
+            invoke_native_callback_from_jit(
+                ctx,
+                vm,
+                native_fn,
+                args_ptr,
+                count,
+                out_ptr,
+                arg_types_mask,
+                ret_type_code,
+            )
+        };
+    }
     let bool_args_mask = ret_type_code >> 4;
     let arg_start =
         unsafe { marshal_jit_args(vm, args_ptr, count, arg_types_mask, bool_args_mask) };
@@ -4777,5 +4943,84 @@ mod tests {
         vm.register_stack[0] = Value::FnPtr(42);
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).expect("jit compiled");
         assert!(res.is_err(), "forged FnPtr passed to ArrayLength must trap");
+    }
+
+    #[test]
+    fn test_tiered_small_native_wrapper_stays_interpreted() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        let native_idx = program
+            .constant_pool
+            .add_string("host_add_one")
+            .expect("const pool");
+
+        let mut wrapper_fn = CompiledFunction::new("Main::native_wrapper".to_string(), 1, 1, 2);
+        wrapper_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        wrapper_fn.instructions = vec![
+            Instruction::format_call(OpCode::CallExtern, 1, native_idx as u16, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(wrapper_fn);
+
+        let mut tiered_vm = VirtualMachine::new(
+            crate::RuntimeContext::new(
+                crate::RuntimeOptions::new()
+                    .with_binary(program.clone())
+                    .with_jit_override(Some(JitMode::Tiered))
+                    .with_native_function("host_add_one", |_vm, args| {
+                        let x = args[0].as_i32().unwrap_or(0);
+                        Ok(Value::I32(x + 1))
+                    }),
+            )
+            .expect("context"),
+        );
+        tiered_vm.register_stack.resize(1, Value::I32(10));
+        for _ in 0..600 {
+            assert!(try_invoke_jit(&mut tiered_vm, 0, u16::MAX, 0, 1).is_none());
+        }
+        assert_eq!(
+            tiered_vm.jit_shared.states[0].load(std::sync::atomic::Ordering::Acquire),
+            JitSharedTable::STATE_PENDING,
+            "small loop-free native wrapper should stay interpreted in Tiered mode"
+        );
+    }
+
+    #[test]
+    fn test_jit_call_native_fast_bypasses_jit_slow_calls() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        let mut native_stub = CompiledFunction::new("Host::add_one".to_string(), 0, 1, 1);
+        native_stub.return_type = Type::Primitive(PrimitiveKind::Int32);
+        native_stub.instructions = vec![Instruction::format_a(OpCode::Return, 0, 0, 0, 0)];
+        program.functions.push(native_stub);
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 3);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 41),
+            Instruction::format_call(OpCode::CallNativeDirect, 0, 0, 1, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(1);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Host::add_one", |_vm, args| {
+                let x = args[0].as_i32().unwrap_or(0);
+                Ok(Value::I32(x + 1))
+            });
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(42));
+        let telemetry = vm.telemetry();
+        assert_eq!(telemetry.jit_slow_calls, 0);
+        assert!(telemetry.native_calls_count >= 1);
     }
 }
