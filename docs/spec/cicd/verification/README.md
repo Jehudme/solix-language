@@ -40,7 +40,7 @@ The table below indexes all eleven leaf specifications in the verification categ
 | [Dependabot Update & Grouping Policy](dependabot_config.md) | [`.github/dependabot.yml`](../../../../.github/dependabot.yml) | Configures weekly Cargo and GitHub Actions dependency PRs targeting `dev`. |
 
 ### Rust Crate Test Split
-Single-crate unit and diagnostic suites live directly inside their owning crates (`crates/solix-compilation/tests/` and `crates/solix-runtime/tests/`), whereas `crates/solix-tests/tests/` is reserved exclusively for cross-crate compile-to-run E2E, concurrency, and `.slxp` consumer integration suites.
+Single-crate unit and diagnostic suites live directly inside their owning crates (`crates/solix-compilation/tests/` and `crates/solix-runtime/tests/`), whereas `crates/solix-tests/tests/` is reserved exclusively for cross-crate compile-to-run E2E, concurrency, `.slxp` consumer integration, the Cartesian Type x Operator x 4-Way Matrix (`cartesian_matrix_tests.rs`), and the conformance + deterministic 4-way differential fuzz suite (`conformance_and_differential_fuzz_tests.rs`).
 
 ---
 
