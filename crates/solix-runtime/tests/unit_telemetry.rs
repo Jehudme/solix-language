@@ -352,3 +352,45 @@ fn test_vm_telemetry_jit_unsupported_functions_counted_once() {
         assert_eq!(eager_vm.get_metric_by_id(59), 1);
     }
 }
+
+#[test]
+fn test_vm_run_releases_static_slots_before_leak_check() {
+    for multithreaded in [false, true] {
+        let mut program = BinaryProgram::new();
+        program.static_space_size = 1;
+
+        // Allocate an array, store it in static slot 0, and return 0.
+        let mut main_fn = CompiledFunction::new("Main::main", 0, 0, 3);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 4),
+            Instruction::format_a(OpCode::AllocArray, 0, 2, 1, 0),
+            Instruction::format_b(OpCode::SetStaticDirect, 0, 2, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 2, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let options = RuntimeOptions::new().with_binary(program);
+        let context = RuntimeContext::new(options).expect("RuntimeContext should succeed");
+        let mut vm = VirtualMachine::new(context);
+        if multithreaded {
+            vm.enable_multithreading();
+        }
+        assert_eq!(
+            vm.run().expect("VM run should succeed"),
+            Value::I32(0),
+            "multithreaded={multithreaded}"
+        );
+        assert_eq!(
+            vm.active_guest_objects(),
+            0,
+            "static slot object should be released during vm.run() shutdown (multithreaded={multithreaded})"
+        );
+        assert!(
+            vm.verify_clean_memory().is_ok(),
+            "heap should have zero leaked blocks after vm.run() (multithreaded={multithreaded})"
+        );
+    }
+}

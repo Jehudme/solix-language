@@ -1108,12 +1108,31 @@ impl VirtualMachine {
     /// # Errors
     /// Returns `RuntimeError` if a destructor fails during execution.
     pub fn shutdown(&mut self) -> Result<(), RuntimeError> {
+        self.shutdown_with_force(true)
+    }
+
+    pub(crate) fn shutdown_with_force(&mut self, force_stop_all: bool) -> Result<(), RuntimeError> {
         if self.is_shut_down {
             return Ok(());
         }
-        self.await_and_finalize_threads(true)?;
+        self.await_and_finalize_threads(force_stop_all)?;
         self.is_shut_down = true;
 
+        if self.heap.is_multithreaded() {
+            let shared_len = self.thread_manager.shared_static_slots.len();
+            for slot_idx in 0..shared_len {
+                let old_bits = self.thread_manager.shared_static_slots[slot_idx]
+                    .swap(Value::Null.to_raw_u64(), Ordering::AcqRel);
+                if slot_idx < self.static_slots.len() {
+                    self.static_slots[slot_idx] = Value::Null;
+                }
+                if let Value::Ref(addr) = Value::from_raw_u64(old_bits)
+                    && addr > 0
+                {
+                    let _ = self.release_reference(addr);
+                }
+            }
+        }
         for slot_idx in 0..self.static_slots.len() {
             if let Value::Ref(addr) = self.static_slots[slot_idx]
                 && addr > 0
@@ -1123,7 +1142,7 @@ impl VirtualMachine {
             }
         }
 
-        {
+        if self.heap.is_multithreaded() {
             let mut shared_purple = self
                 .thread_manager
                 .shared_deferred_purple
@@ -1136,6 +1155,7 @@ impl VirtualMachine {
         if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
             let _ = self.collect_cycles();
         }
+        self.heap.flush_thread_local_state();
 
         Ok(())
     }
@@ -2017,8 +2037,10 @@ impl VirtualMachine {
                 entry_args.push(Value::Ref(args_arr_addr));
             }
 
-            self.push_frame(entry_id, 0, &entry_args)?;
-            let loop_res = self.run_loop(0);
+            let loop_res = match self.push_frame(entry_id, 0, &entry_args) {
+                Ok(()) => self.run_loop(0),
+                Err(e) => Err(e),
+            };
 
             for arg in entry_args {
                 if let Ok(addr) = arg.as_ref()
@@ -2028,32 +2050,9 @@ impl VirtualMachine {
                 }
             }
 
-            self.await_and_finalize_threads(self.halted || loop_res.is_err())?;
-
-            for slot_idx in 0..self.static_slots.len() {
-                if let Value::Ref(addr) = self.static_slots[slot_idx]
-                    && addr > 0
-                {
-                    self.static_slots[slot_idx] = Value::Null;
-                    let _ = self.release_reference(addr);
-                }
-            }
-
-            if self.heap.is_multithreaded() {
-                let mut shared_purple = self
-                    .thread_manager
-                    .shared_deferred_purple
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if !shared_purple.is_empty() {
-                    self.purple_buffer.append(&mut *shared_purple);
-                }
-            }
-            if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
-                let _ = self.collect_cycles();
-            }
-
+            let shutdown_res = self.shutdown_with_force(self.halted || loop_res.is_err());
             loop_res?;
+            shutdown_res?;
 
             if let Some(code) = self.exit_code {
                 Ok(Value::I32(code))
