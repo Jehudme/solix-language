@@ -2066,7 +2066,7 @@ fn test_manifest_yaml_auto_detects_cargo_with_solix_native_feature() {
         .parent()
         .expect("repo root")
         .to_path_buf();
-    let ffi_rust_dir = repo_root.join("ffi").join("rust");
+    let ffi_rust_dir = repo_root.join("crates").join("solix-ffi");
     let ffi_rust_str = ffi_rust_dir.to_string_lossy().replace('\\', "/");
 
     let cargo_toml = format!(

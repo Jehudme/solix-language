@@ -5,14 +5,33 @@ option(BUILD_TESTING "Build Solix C/C++ embedding verification tests" ON)
 
 set(SOLIX_EMBED_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug" CACHE PATH "Directory containing libsolix")
 
-find_library(SOLIX_EMBED_LIBRARY
-    NAMES solix
-    PATHS "${SOLIX_EMBED_LIB_DIR}"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug"
-    NO_DEFAULT_PATH
-    REQUIRED
-)
+if(WIN32)
+    find_library(SOLIX_EMBED_LIBRARY
+        NAMES solix.dll.lib solix
+        PATHS "${SOLIX_EMBED_LIB_DIR}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug"
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
+    find_file(SOLIX_EMBED_DLL
+        NAMES solix.dll
+        PATHS "${SOLIX_EMBED_LIB_DIR}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug"
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
+else()
+    find_library(SOLIX_EMBED_LIBRARY
+        NAMES solix
+        PATHS "${SOLIX_EMBED_LIB_DIR}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug"
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
+endif()
 
 add_library(solix_embed INTERFACE)
 add_library(solix::embed ALIAS solix_embed)
@@ -39,6 +58,11 @@ if(BUILD_TESTING)
     else()
         target_compile_options(test_solix_embed_c PRIVATE -Wall -Wextra -Werror)
     endif()
+    if(WIN32)
+        add_custom_command(TARGET test_solix_embed_c POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SOLIX_EMBED_DLL}" "$<TARGET_FILE_DIR:test_solix_embed_c>"
+        )
+    endif()
     add_test(NAME solix_embed_c11_tests COMMAND test_solix_embed_c)
 
     add_executable(test_solix_embed_cpp tests/test_embed_cpp.cpp)
@@ -48,6 +72,11 @@ if(BUILD_TESTING)
         target_compile_options(test_solix_embed_cpp PRIVATE /W4 /WX)
     else()
         target_compile_options(test_solix_embed_cpp PRIVATE -Wall -Wextra -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET test_solix_embed_cpp POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SOLIX_EMBED_DLL}" "$<TARGET_FILE_DIR:test_solix_embed_cpp>"
+        )
     endif()
     add_test(NAME solix_embed_cpp17_tests COMMAND test_solix_embed_cpp)
 endif()
