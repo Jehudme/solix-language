@@ -472,7 +472,7 @@ class ReleaseTrainVersionCalculationTests(unittest.TestCase):
             updated_root = root_log.read_text(encoding="utf-8")
             self.assertLess(updated_root.index("---"), updated_root.index("## [1.5.0]"))
             self.assertLess(updated_root.index("## [1.5.0]"), updated_root.index("## [1.4.0]"))
-            self.assertIn("ffi/rust/CHANGELOG.md", prepare_release_train.CHANGELOG_FILES)
+            self.assertIn("crates/solix-ffi/CHANGELOG.md", prepare_release_train.CHANGELOG_FILES)
             self.assertIn("ffi/c/CHANGELOG.md", prepare_release_train.CHANGELOG_FILES)
             self.assertIn("CHANGELOG.md", prepare_release_train.CHANGELOG_FILES)
 
@@ -1127,7 +1127,7 @@ class SolixBenchCliTests(unittest.TestCase):
             manifest_text = (REPO_ROOT / crate_manifest).read_text(encoding="utf-8")
             self.assertIn("version.workspace = true", manifest_text, crate_manifest)
 
-        ffi_manifest_text = (REPO_ROOT / "ffi/rust/Cargo.toml").read_text(encoding="utf-8")
+        ffi_manifest_text = (REPO_ROOT / "crates/solix-ffi/Cargo.toml").read_text(encoding="utf-8")
         self.assertNotIn(".workspace = true", ffi_manifest_text)
         sys.path.insert(0, str(SCRIPTS_DIR / "release"))
         try:
@@ -1135,12 +1135,12 @@ class SolixBenchCliTests(unittest.TestCase):
 
             with tempfile.TemporaryDirectory() as tmp_dir:
                 sandbox = Path(tmp_dir)
-                (sandbox / "ffi" / "rust").mkdir(parents=True)
-                (sandbox / "ffi" / "rust" / "Cargo.toml").write_text(
+                (sandbox / "crates" / "solix-ffi").mkdir(parents=True)
+                (sandbox / "crates" / "solix-ffi" / "Cargo.toml").write_text(
                     ffi_manifest_text, encoding="utf-8"
                 )
                 prepare_release_train.update_rust_ffi_version(sandbox, "9.8.7")
-                bumped = (sandbox / "ffi" / "rust" / "Cargo.toml").read_text(encoding="utf-8")
+                bumped = (sandbox / "crates" / "solix-ffi" / "Cargo.toml").read_text(encoding="utf-8")
                 self.assertIn('version = "9.8.7"', bumped)
         finally:
             if str(SCRIPTS_DIR / "release") in sys.path:

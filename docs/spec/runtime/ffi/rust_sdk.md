@@ -5,27 +5,27 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`ffi/rust/Cargo.toml`](../../../../ffi/rust/Cargo.toml), [`ffi/rust/src/lib.rs`](../../../../ffi/rust/src/lib.rs), [`ffi/rust/src/context.rs`](../../../../ffi/rust/src/context.rs), [`ffi/rust/src/registry.rs`](../../../../ffi/rust/src/registry.rs), [`ffi/rust/src/value.rs`](../../../../ffi/rust/src/value.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Source Scope** | [`crates/solix-ffi/Cargo.toml`](../../../../crates/solix-ffi/Cargo.toml), [`crates/solix-ffi/src/lib.rs`](../../../../crates/solix-ffi/src/lib.rs), [`crates/solix-ffi/src/context.rs`](../../../../crates/solix-ffi/src/context.rs), [`crates/solix-ffi/src/registry.rs`](../../../../crates/solix-ffi/src/registry.rs), [`crates/solix-ffi/src/value.rs`](../../../../crates/solix-ffi/src/value.rs) |
+| **Last Verified** | `2026-12-14` |
 
 ## Summary
 
 The `solix-ffi` crate (`version = "3.4.0"`, `edition = "2024"`, zero external Cargo dependencies) is the official Rust SDK for authoring `cdylib` native extensions that integrate with the Solix `VirtualMachine`. Rather than forcing plugin authors to hand-write `#[repr(C)]` vtable structs, raw `std::panic::catch_unwind` shims, or manual `CString` conversions, `solix-ffi` provides binary-matched `SolixCValue` and `SolixVmContext` wrappers alongside the `solix_export!` macro.
 
-Inside the crate, `ffi/rust/src/value.rs` enforces `#![forbid(unsafe_code)]`, while `ffi/rust/src/context.rs` and `ffi/rust/src/registry.rs` isolate all raw pointer dereferences behind documented `# Safety` contracts. When a Rust plugin exports symbols with `solix_export!`, the macro generates `solix_register_natives` and wraps every registered callback in an `extern "C-unwind"` trampoline calling `invoke_caught`, ensuring that any Rust panic is caught cleanly and marshaled into `*out_error` as a guest `String` rather than unwinding across C frames.
+Inside the crate, `crates/solix-ffi/src/value.rs` enforces `#![forbid(unsafe_code)]`, while `crates/solix-ffi/src/context.rs` and `crates/solix-ffi/src/registry.rs` isolate all raw pointer dereferences behind documented `# Safety` contracts. When a Rust plugin exports symbols with `solix_export!`, the macro generates `solix_register_natives` and wraps every registered callback in an `extern "C-unwind"` trampoline calling `invoke_caught`, ensuring that any Rust panic is caught cleanly and marshaled into `*out_error` as a guest `String` rather than unwinding across C frames.
 
 > [!NOTE]
 > For a step-by-step walkthrough of configuring a Cargo `cdylib` crate with `solix-ffi` and packaging it into a `.slxp` bundle, see the [Native Rust Guide](../../../guide/11_native_rust.md).
 
-## `SolixCValue` & Safe Value Marshaling (`ffi/rust/src/value.rs`)
+## `SolixCValue` & Safe Value Marshaling (`crates/solix-ffi/src/value.rs`)
 
 Because `ffi/rust/src/value.rs` is compiled under `#![forbid(unsafe_code)]`, all value construction and extraction methods are pure safe Rust. `SolixCValue` mirrors the 16-byte `#[repr(C)]` layout defined in [ABI Contract](abi_contract.md), exporting tag constants `TAG_NULL` (`0`), `TAG_BOOL` (`1`), `TAG_I32` (`2`), `TAG_I64` (`3`), `TAG_F64` (`4`), `TAG_REF` (`5`), and `TAG_FNPTR` (`6`).
 
 Plugins construct return values using `const fn` constructors (`SolixCValue::null`, `from_bool`, `from_i32`, `from_i64`, `from_f64`, `from_ref`, `from_fn_ptr`) and unpack incoming arguments using `as_bool`, `as_i32`, `as_i64`, `as_f64`, `as_ref`, `as_fn_ptr`, and `is_null`. Note that `as_bool` verifies `self.tag == TAG_BOOL && self.payload != 0`, and `is_null` returns `true` for both `TAG_NULL` and `TAG_REF` with `payload == 0`.
 
-## `SolixVmContext` Validation & Heap Accessors (`ffi/rust/src/context.rs`)
+## `SolixVmContext` Validation & Heap Accessors (`crates/solix-ffi/src/context.rs`)
 
-To interact with guest strings, arrays, objects, or runtime metrics, a plugin validates the raw `*mut c_void` pointer passed to its callback by calling `unsafe { SolixVmContext::validate(vm_context) }`. `validate` checks that `raw_context` is non-null, properly aligned for `SolixVmContext`, has `magic == SOLIX_VM_CONTEXT_MAGIC` (`0x534F_4C49_5856_4D43`), and carries a non-null `vm_ptr`.
+To interact with guest strings, arrays, objects, or runtime metrics, a plugin validates the raw `*mut c_void` pointer passed to its callback by calling `unsafe { SolixVmContext::validate(vm_context) }`. `validate` checks that `raw_context` is non-null, properly aligned for `SolixVmContext`, has `magic == SOLIX_VM_CONTEXT_MAGIC` (`0x534F_4C49_5856_4D43`), matches `abi_version == SOLIX_FFI_ABI_VERSION` (`1`) with `struct_size >= size_of::<SolixVmContext>()`, and carries a non-null `vm_ptr`.
 
 Once validated, `&SolixVmContext` exposes Rust-ergonomic `unsafe` methods over all 25 host function pointers:
 

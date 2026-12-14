@@ -3,9 +3,9 @@
 use solix_common::bytecode::BinaryProgram;
 use solix_runtime::context::RuntimeContext;
 use solix_runtime::native::ffi::{
-    SOLIX_VM_CONTEXT_MAGIC, SolixVmContext, solix_vm_alloc_array, solix_vm_alloc_byte_array,
-    solix_vm_alloc_chars, solix_vm_alloc_object, solix_vm_alloc_string, solix_vm_array_get_u64,
-    solix_vm_array_len, solix_vm_array_set_u64, solix_vm_collect_cycles,
+    SOLIX_FFI_ABI_VERSION, SOLIX_VM_CONTEXT_MAGIC, SolixVmContext, solix_vm_alloc_array,
+    solix_vm_alloc_byte_array, solix_vm_alloc_chars, solix_vm_alloc_object, solix_vm_alloc_string,
+    solix_vm_array_get_u64, solix_vm_array_len, solix_vm_array_set_u64, solix_vm_collect_cycles,
     solix_vm_get_class_vtable_id, solix_vm_get_field_i32, solix_vm_get_field_i32_by_index,
     solix_vm_get_field_i32_by_offset, solix_vm_get_metric, solix_vm_read_bytes,
     solix_vm_read_field_u64, solix_vm_read_field_u64_by_index, solix_vm_read_field_u64_by_offset,
@@ -20,6 +20,8 @@ use std::ffi::c_void;
 fn make_test_context(vm_pointer: *mut c_void) -> SolixVmContext {
     SolixVmContext {
         magic: SOLIX_VM_CONTEXT_MAGIC,
+        abi_version: SOLIX_FFI_ABI_VERSION,
+        struct_size: std::mem::size_of::<SolixVmContext>() as u32,
         vm_ptr: vm_pointer,
         get_field_i32: solix_vm_get_field_i32,
         set_field_i32: solix_vm_set_field_i32,

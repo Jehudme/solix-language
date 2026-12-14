@@ -38,7 +38,7 @@ python3 scripts/tests/run_ffi_suite.py \
 
 ## Cross-Language FFI Pipeline
 
-In Stage 1, `run_cmake_ctest` configures `ffi/c` in standalone mode (`-DBUILD_TESTING=ON -DSOLIX_NATIVE_BUILD=OFF`), builds the `Release` configuration in parallel, and runs `ctest --output-on-failure` to verify the C11 and C++17 SDK tests. In Stage 2, `cargo test` runs against `ffi/rust/Cargo.toml` to validate `solix-ffi` crate types and marshalling helpers.
+In Stage 1, `run_cmake_ctest` configures `ffi/c` in standalone mode (`-DBUILD_TESTING=ON -DSOLIX_NATIVE_BUILD=OFF`), builds the `Release` configuration in parallel, and runs `ctest --output-on-failure` to verify the C11 and C++17 SDK tests. In Stage 2, `cargo test` runs against `crates/solix-ffi/Cargo.toml` to validate `solix-ffi` crate types and marshalling helpers.
 
 Stage 3 invokes `verify_new_native_smoke` to scaffold a fresh `smoke_polyglot_app` project with `solix new --no-native` and attach three host native modules (`mod_c`, `mod_cpp`, `mod_rust`) via `solix new native`. It validates each generated module standalone with CTest or `cargo test`, then writes a `Main` class in `src/main.slx` that calls `ModCNative::add`, `ModCppNative::add`, and `ModRustNative::add` simultaneously, asserting that `solix build --release` and `solix run` exit with status `0` when the combined result equals `42`.
 

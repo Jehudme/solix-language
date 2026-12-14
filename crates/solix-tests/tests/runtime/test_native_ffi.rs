@@ -245,6 +245,8 @@ pub struct SolixCValue {
 #[repr(C)]
 pub struct SolixVmContext {
     pub magic: u64,
+    pub abi_version: u32,
+    pub struct_size: u32,
     pub vm_ptr: *mut std::ffi::c_void,
     pub get_field_i32: unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32) -> i32,
     pub set_field_i32: unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, i32),
@@ -779,6 +781,8 @@ pub struct SolixCValue {
 #[repr(C)]
 pub struct SolixVmContext {
     pub magic: u64,
+    pub abi_version: u32,
+    pub struct_size: u32,
     pub vm_ptr: *mut c_void,
     pub get_field_i32: unsafe extern "C" fn(*mut c_void, u32, u32) -> i32,
     pub set_field_i32: unsafe extern "C" fn(*mut c_void, u32, u32, i32),

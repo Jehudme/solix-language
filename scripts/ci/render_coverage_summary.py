@@ -36,8 +36,8 @@ def classify_subsystem(file_path: str) -> str:
         return "crates/solix-dap"
     if normalized_path.startswith("crates/solix-tests/"):
         return "crates/solix-tests"
-    if normalized_path.startswith("ffi/rust/"):
-        return "ffi/rust"
+    if normalized_path.startswith("crates/solix-ffi/"):
+        return "crates/solix-ffi"
     if normalized_path.startswith("ffi/"):
         return "ffi"
     return "workspace-other"

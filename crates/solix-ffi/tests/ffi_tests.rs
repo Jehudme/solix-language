@@ -181,7 +181,8 @@ mod vm_context_wrapper_tests {
         SOLIX_ARRAY_TAG_BOOL, SOLIX_ARRAY_TAG_CHAR, SOLIX_ARRAY_TAG_F32, SOLIX_ARRAY_TAG_F64,
         SOLIX_ARRAY_TAG_I8, SOLIX_ARRAY_TAG_I16, SOLIX_ARRAY_TAG_I32, SOLIX_ARRAY_TAG_I64,
         SOLIX_ARRAY_TAG_REF, SOLIX_ARRAY_TAG_U8, SOLIX_ARRAY_TAG_U16, SOLIX_ARRAY_TAG_U32,
-        SOLIX_ARRAY_TAG_U64, SOLIX_VM_CONTEXT_MAGIC, SolixVmContext, TAG_FNPTR,
+        SOLIX_ARRAY_TAG_U64, SOLIX_FFI_ABI_VERSION, SOLIX_VM_CONTEXT_MAGIC, SolixVmContext,
+        TAG_FNPTR,
     };
 
     struct MockHostVm {
@@ -312,6 +313,8 @@ mod vm_context_wrapper_tests {
         }
         let mut ctx = SolixVmContext {
             magic: SOLIX_VM_CONTEXT_MAGIC,
+            abi_version: SOLIX_FFI_ABI_VERSION,
+            struct_size: std::mem::size_of::<SolixVmContext>() as u32,
             vm_ptr: (&mut host as *mut MockHostVm).cast::<c_void>(),
             get_field_i32: mock_get_i32,
             set_field_i32: mock_set_i32,

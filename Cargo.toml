@@ -7,8 +7,9 @@ members = [
     "crates/solix-toolchain",
     "crates/solix-lsp",
     "crates/solix-dap",
-    "ffi/rust",
+    "crates/solix-ffi",
     "crates/solix-tests",
+    "embed/c",
 ]
 exclude = [
     "crates/solix-toolchain/assets/templates/untitled-rust/natives/rust_bridge",

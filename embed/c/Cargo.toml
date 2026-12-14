@@ -1,0 +1,17 @@
+[package]
+name = "solix-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "C embedding library (libsolix) wrapping the Solix compiler and virtual machine"
+
+[lib]
+name = "solix"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+solix-common = { path = "../../crates/solix-common" }
+solix-compilation = { path = "../../crates/solix-compilation" }
+solix-runtime = { path = "../../crates/solix-runtime" }

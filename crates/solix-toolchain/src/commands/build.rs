@@ -1417,7 +1417,35 @@ fn resolve_ffi_c_source_dir(project_root: &Path) -> Option<PathBuf> {
 }
 
 fn resolve_ffi_rust_source_dir(project_root: &Path) -> Option<PathBuf> {
-    resolve_local_ffi_subdir(project_root, "SOLIX_FFI_RUST_DIR", "rust", "Cargo.toml")
+    if let Ok(explicit_dir) = std::env::var("SOLIX_FFI_RUST_DIR") {
+        let candidate = PathBuf::from(explicit_dir);
+        if candidate.join("Cargo.toml").is_file() {
+            return Some(candidate);
+        }
+    }
+
+    let mut search_roots = Vec::new();
+    search_roots.push(project_root.to_path_buf());
+    if let Ok(exe_path) = std::env::current_exe() {
+        search_roots.push(exe_path);
+    }
+    search_roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+
+    for start_path in search_roots {
+        let mut cursor = Some(start_path.as_path());
+        while let Some(current_dir) = cursor {
+            let crates_ffi = current_dir.join("crates").join("solix-ffi");
+            if crates_ffi.join("Cargo.toml").is_file() {
+                return Some(crates_ffi);
+            }
+            let legacy_ffi = current_dir.join("ffi").join("rust");
+            if legacy_ffi.join("Cargo.toml").is_file() {
+                return Some(legacy_ffi);
+            }
+            cursor = current_dir.parent();
+        }
+    }
+    None
 }
 
 fn cargo_uses_git_solix_ffi(cargo_manifest_path: &Path) -> bool {

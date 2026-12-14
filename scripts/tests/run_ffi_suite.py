@@ -3,7 +3,7 @@
 
 Executes across Linux, macOS, and Windows:
 1. Standalone C11 & C++17 CTest suite in `ffi/c`.
-2. Rust `solix-ffi` unit tests in `ffi/rust`.
+2. Rust `solix-ffi` unit tests in `crates/solix-ffi`.
 3. Standalone native unit tests in `examples/ffi_dual_backend/natives/{cmake_backend,rust_backend}`.
 4. Dual-backend Solix build and VM execution on `examples/ffi_dual_backend`
    (`--profile cmake_backend`, `--profile rust_backend`, and `--profile release`).
@@ -193,10 +193,18 @@ def main() -> None:
 
         # 2. Rust solix-ffi crate tests
         run_step(
-            ["cargo", "test", "--manifest-path", str(repo_root / "ffi" / "rust" / "Cargo.toml")],
+            ["cargo", "test", "--manifest-path", str(repo_root / "crates" / "solix-ffi" / "Cargo.toml")],
             cwd=repo_root,
-            label="ffi/rust: cargo test",
+            label="crates/solix-ffi: cargo test",
         )
+
+        # 2b. C/C++ Embedding library (embed/c) CMake CTest
+        run_step(
+            ["cargo", "build", "-p", "solix-embed"],
+            cwd=repo_root,
+            label="embed/c: cargo build -p solix-embed",
+        )
+        run_cmake_ctest(repo_root / "embed" / "c", scratch / "embed_c_build", "embed/c")
 
         # 3. `solix new` + `solix new native` cross-language dual-mode smoke test
         verify_new_native_smoke(repo_root, solix_cmd, scratch, standalone_only=args.standalone_only)

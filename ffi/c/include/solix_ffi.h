@@ -5,7 +5,7 @@
  * Provides the stable 16-byte C-ABI tagged value (`SolixCValue`), VM context
  * accessor table (`SolixVmContext`), safe marshaling helpers, and symbol
  * export macros (`SOLIX_EXPORT_NATIVES_BEGIN` / `SOLIX_REGISTER_MODULE`)
- * matching `ffi/rust` (`solix-ffi`) and `crates/solix-runtime/src/native/ffi.rs`.
+ * matching `crates/solix-ffi` (`solix-ffi`) and `crates/solix-runtime/src/native/ffi.rs`.
  */
 
 #ifndef SOLIX_FFI_H
@@ -71,6 +71,7 @@ extern "C" {
 #define SOLIX_ARRAY_TAG_REF  UINT8_C(13)
 
 #define SOLIX_VM_CONTEXT_MAGIC UINT64_C(0x534F4C4958564D43) /* "SOLIXVMC" */
+#define SOLIX_FFI_ABI_VERSION  UINT32_C(1)
 
 /* ------------------------------------------------------------------------- */
 /* Stable C-ABI Tagged Value                                                 */
@@ -131,10 +132,12 @@ typedef struct SolixNativeEntry {
  * @brief C-ABI function pointer table passed as `vm_context` to native callbacks.
  *
  * Field layout strictly matches `crates/solix-runtime/src/native/ffi.rs` and
- * `ffi/rust/src/context.rs`.
+ * `crates/solix-ffi/src/context.rs`.
  */
 typedef struct SolixVmContext {
     uint64_t magic;
+    uint32_t abi_version;
+    uint32_t struct_size;
     void* vm_ptr;
     int32_t (*get_field_i32)(void* vm_ptr, uint32_t object_address, uint32_t field_index);
     void (*set_field_i32)(
@@ -305,7 +308,10 @@ static inline const SolixVmContext* solix_vm_context_from_ptr(void* raw_vm_conte
         return NULL;
     }
     const SolixVmContext* ctx = (const SolixVmContext*)raw_vm_context;
-    if (ctx->magic != SOLIX_VM_CONTEXT_MAGIC || ctx->vm_ptr == NULL) {
+    if (ctx->magic != SOLIX_VM_CONTEXT_MAGIC
+        || ctx->abi_version != SOLIX_FFI_ABI_VERSION
+        || ctx->struct_size < (uint32_t)sizeof(SolixVmContext)
+        || ctx->vm_ptr == NULL) {
         return NULL;
     }
     return ctx;
