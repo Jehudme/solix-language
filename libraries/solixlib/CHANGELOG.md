@@ -2,6 +2,16 @@
 
 All notable changes to this Solix package are documented in this file.
 
+## [2.6.0] - 2026-12-14
+
+### Bug Fixes
+
+- *(runtime)* Harden ThreadPool worker exit, error reporting, and bounded wait
+
+### Features
+
+- *(runtime,solixlib)* Add heap_capacity_bytes and JIT live metrics 56..=59
+
 ## [2.5.0] - 2026-12-08
 
 ### Features

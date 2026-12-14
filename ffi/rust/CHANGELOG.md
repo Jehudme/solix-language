@@ -2,6 +2,151 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [3.9.0] - 2026-12-14
+
+### Bug Fixes
+
+- *(runtime)* Relocate CallVirtualDirect function targets in secondary binaries
+- *(runtime)* Unify vm.run() shutdown and release multithreaded static slots before leak checks
+- *(compiler)* Populate monomorphized itable_methods in interface slot order
+- *(runtime)* Drain shared_deferred_purple before final cycle collection in vm.run()
+- *(runtime)* Fix unaligned atomic swap, static CallVirtualDirect JIT, and thread sync/exception leaks
+- *(compiler)* Remap CallVirtualDirect in StaticLinker and keep ReturnValue after TailCallDirect
+- *(compiler)* Propagate inner try_temp_refs to enclosing try scopes
+- *(compiler)* Check AST terminator instead of last emitted opcode in emit_block_statement
+- *(dap)* Handle BlockTag::ArrayPrimitive in variable inspection
+- *(compiler)* Harden try_ref_regs reuse, closure leaks, generics, and linker
+- *(runtime)* Harden JIT 21-arg ABI, NaN canonicalization, bounds guards, and unwinds
+- *(runtime)* Harden MT slot-swap ARC, boxed ArrayRef/FnPtr, and shutdown strings
+- *(jit,compilation)* Preserve monomorphized types and fix unboxed type inference (Phase 3)
+- *(runtime)* Infer TailCallDirect return type from declared return_type for native wrappers
+- *(runtime)* Preserve freed_bits across reused TLAB slabs and clear per-object on alloc
+- *(runtime)* Clear dead ref var after JIT DecRef to prevent unwind_blk double-free
+- *(runtime)* Preserve interpreter caller frame.pc across jit_set_field_ref
+- *(runtime)* Use float32 array type tag 9 in JIT GetArray/SetArray
+- *(compiler,runtime)* Fix try-temp ARC cleanup, local var PC relocation, and runaway dtor abort
+- *(runtime)* Log uncaught worker thread exceptions without handler
+- *(runtime)* Route JIT AllocObject through rt_alloc_object
+- *(runtime)* Route JIT AllocArray through rt_alloc_array
+- *(runtime)* Zero JIT TLAB fast-path payloads and sync bump cursor on trap
+- *(compiler)* Guard leaf constructor param writes and binary recursion arg1 == 0
+- *(compiler)* Harden elide_borrowed_local_arc_ops against Mov escapes and unrelated IncRef
+- *(compiler)* Shadow catch variable in AST inliner and skip generic-class static methods
+- *(compiler)* Fix ARC leaks in string +=, implicit this.field assignment, and discarded ternary
+- *(runtime)* Keep sub-16B free fragments out of FreeListManager size_bins
+- *(compiler)* Enforce internal/private constructor visibility on ReadLock and WriteLock
+- *(runtime)* Make mark_thread_finished state transition atomic and idempotent
+- *(runtime)* Use SpinLockGuard RAII wrapper to prevent spinlock leak on error
+- *(runtime)* Clear single_wakeups credit in notify_all_wait_queue
+- *(runtime)* Re-verify writer owner_tid before recording deadlock wait-edge
+- *(runtime)* Set BIT_INTERRUPT_DELIVERED and abort budget on join_timeout interrupt
+- *(runtime)* Check active_destructors before atomic_dec_ref and skip stale catch_reg release
+- *(runtime)* Normalize 1-byte bool[] loads and stores in JIT fast paths
+- *(runtime)* Retain new reference before writing slot in jit_set_array_slow
+- *(runtime)* Map uninitialized Value::Null static slots to zero in JIT
+- *(runtime)* Guard JIT Mutex::native_read_lock fast path against READER_MASK overflow
+- *(runtime)* Include closure and tuple ops in JIT function_can_reallocate_heap
+- *(runtime)* Avoid stale Mov dst adoption and premature I32 locking in JIT type inference
+- *(runtime)* Propagate vm.halted from JIT slow symbol and closure calls
+- *(runtime)* Use atomic load and store for Mutex owner_ptr in JIT
+- *(runtime)* Normalize Atomic<bool> values to canonical 0 or 1 in JIT
+- *(runtime)* Preserve FnPtr elements in JIT GetArray fast path and ArrayRef release
+- *(runtime)* Clear non_null_mask when SetField or SetArray moves a reference
+- *(runtime)* Reset stale bool register tracking and box bool closure captures in JIT
+- *(runtime)* Infer Atomic/Mutex CallSymbol types and avoid truncating 64-bit bitwise ops in JIT
+- *(compiler)* Run superclass destructor on early return in subclass destructor
+- *(compiler)* Propagate loop_stack into inlined finally blocks
+- *(compiler)* Scan for-loop expression initializers in closure capture analysis
+- *(compiler)* Emit full numeric conversions in assignment, ternary, and block exprs
+- *(compiler)* Emit OpCode::ModF64 directly for floating-point modulo
+- *(compiler)* Scope switch case/default bodies and release owned switch temps
+- *(compiler)* Retain reassigned reference captures in expression-body lambdas
+- *(compiler)* Exclude static fields from generic layout and reuse override slots
+- *(compiler)* Prefer declared parameter type on AST-inlined bindings
+- *(compiler)* Allocate Expression::Block destination register before enter_scope
+- *(compiler)* Harden ARC elision against CallVirtualDirect, external jumps, and try throws
+- *(runtime)* Avoid SharedHeapBuffer slice aliasing and guard atomic_inc/dec_ref edges
+- *(runtime)* Hold shared_meta across WeakTracker header checks to prevent TOCTOU
+- *(runtime)* Cap thread-local quick_lists bins to prevent producer-consumer OOM
+- *(runtime)* Clear freed_bits across reused JIT TLAB slabs
+- *(runtime)* Clear Mutex WAITER_BIT when last waiting writer exits
+- *(runtime)* Prevent 250ms STW stalls on concurrent GC, start, and inline run
+- *(runtime)* Harden ThreadPool worker exit, error reporting, and bounded wait
+- *(runtime)* Restore external child refcounts before ending STW pause
+- *(runtime)* Eliminate STW Dekker races and premature detached thread removal
+- *(runtime)* Keep WriteLock state consistent across condvar wait and unwind
+- *(runtime)* Propagate traps and guard boundaries in jit atomic<ref>
+- *(runtime)* Validate monomorphic call site signatures in jit
+- *(runtime)* Validate sync symbol method before emitting jit ir
+- *(runtime)* Unwind owned jit reference registers on traps
+- *(runtime)* Guard jit bump_cursor commit with tlab_epoch
+- *(runtime)* Poll safepoints on array-jump and tail-call backedges
+- *(runtime)* Finalize recursive jit batch on outer compile failure
+- *(compiler)* Scope active reference registers and zero recycled slots
+- *(runtime)* Clear stale jit ref slot on non-ref register writes
+- *(jit,runtime)* Finish audit items 13-16 and fix thread/generic regressions
+- *(jit)* Reserve reference tag address range
+- *(runtime)* Propagate thread reference retain errors
+- *(runtime)* Avoid stale condition wake credits
+- *(runtime)* Release detached thread resources
+- *(runtime)* Keep terminated thread state final
+- *(runtime)* Synchronize thread settings with start
+- *(runtime)* Reserve thread limit atomically
+- *(runtime)* Finalize panicked worker threads
+- *(runtime)* Bound thread stop and shutdown waits
+- *(runtime)* Defer cycle collection when workers do not park
+- *(runtime)* Publish worker join handles before execution
+- *(runtime)* Release thread args when spawn fails
+- *(runtime)* Preserve oversized object allocation sizes
+- *(compiler)* Reject overflowing direct-call function IDs
+- *(runtime)* Reject overflowing atomic buffer offsets
+- *(runtime)* Avoid mutable slices over shared heap storage
+- *(jit)* Count tiered calls consistently
+- *(jit,heap)* Preserve FnPtr/Bool across JIT boundaries, fix WriteLock abort poisoning, and reuse TLAB slabs
+
+### Documentation
+
+- *(runtime,compiler)* Document P0-P2 JIT, ARC, STW, optimizer, and FFI updates
+
+### Features
+
+- *(runtime,toolchain)* Add type-aware leak reports, extended telemetry, and --jit-report
+- *(runtime,solixlib)* Add heap_capacity_bytes and JIT live metrics 56..=59
+- *(jit)* Support Switch, GetTuple, Instanceof, UnpackCaptures, weak fields, Exit, and try/catch (Phase 5)
+- *(jit)* Add per-register Boxed NaN-boxed fallback and >4 parameter ABI (Phase 4)
+- *(runtime)* Lower CallExtern, AllocObjectExtern, and Get/SetStatic directly to JIT fast paths
+- *(runtime,toolchain)* Add --jit-strict / SOLIX_JIT_STRICT mode with disqualification diagnostics
+- *(jit)* Implement Tier A + Tier B JIT coverage fixes
+- *(telemetry)* Add jit_unsupported_functions to runtime and CLI metrics
+
+### Miscellaneous Tasks
+
+- *(ci)* Satisfy strict production safety clippy lints
+- *(ci)* Fix clippy lints and rustfmt formatting
+- *(ci)* Format workspace and update dtolnay/rust-toolchain v1 pin
+- Fix JIT Boxed/Ref typing defaults, 21-arg calls, DecRef reachability, and frame window copy
+- Phase 6: verify full workspace JIT coverage and fix generic/type inference regressions
+- Revert "fix(runtime): infer TailCallDirect return type from declared return_type for native wrappers"
+- Reapply "Fix tiered JIT dispatch overhead"
+- Revert "Fix tiered JIT dispatch overhead"
+- Fix tiered JIT dispatch overhead
+
+### Performance
+
+- *(jit)* Add rt_call_native_fast trampoline and keep small native wrappers interpreted in Tiered mode
+- *(runtime)* Cache CallExtern resolution, stack-allocate FFI args, and reduce sync wakeups
+- *(compiler)* Emit CallVirtualDirect, UCE, 1-arg call propagation, and LICM
+- *(compiler)* Partition RegisterAllocator by RegClass and roll back call windows
+- *(runtime)* Inline MT JIT IncRef/DecRef atomic CAS and 8-byte TLAB zeroing
+- *(runtime)* Add lock-free JIT dispatch table and Tiered compile budget
+- *(runtime)* Make small dealloc lock-free, refill TLABs from free list, and use O(log N) bins
+- *(runtime)* Add ArrayPrimitive tag, MT acyclic filter, and pure-extern STW parking
+- *(runtime)* Re-enable inline JIT TLAB fast path for AllocObject and AllocArray
+
+### Testing
+
+- *(compiler)* Assert E0311 error code for FunctionIdOverflow
+
 ## [3.8.0] - 2026-12-09
 
 ### Bug Fixes
