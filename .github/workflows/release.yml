@@ -264,7 +264,7 @@ jobs:
           RELEASE_BRANCH="release/${TAG_NAME}"
           git config user.name "solix-release-bot"
           git config user.email "release-bot@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock CHANGELOG.md crates/*/CHANGELOG.md ffi/rust/Cargo.toml ffi/rust/CHANGELOG.md ffi/c/CHANGELOG.md ffi/c/CMakeLists.txt ffi/c/include/solix_ffi.h
+          git add Cargo.toml Cargo.lock CHANGELOG.md crates/*/CHANGELOG.md crates/solix-ffi/Cargo.toml crates/solix-ffi/CHANGELOG.md ffi/c/CHANGELOG.md ffi/c/CMakeLists.txt ffi/c/include/solix_ffi.h
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): prepare ${TAG_NAME}"
           fi

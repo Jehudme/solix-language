@@ -5,6 +5,9 @@ use std::ffi::{c_char, c_void};
 /// Magic identifier validating a valid `SolixVmContext` table (`"SOLIXVMC"`).
 pub const SOLIX_VM_CONTEXT_MAGIC: u64 = 0x534F_4C49_5856_4D43;
 
+/// Canonical ABI version for `SolixVmContext`.
+pub const SOLIX_FFI_ABI_VERSION: u32 = 1;
+
 /// Element tag for `int8[]` arrays passed to [`SolixVmContext::alloc_array`].
 pub const SOLIX_ARRAY_TAG_I8: u8 = 1;
 /// Element tag for `int16[]` arrays passed to [`SolixVmContext::alloc_array`].
@@ -37,6 +40,10 @@ pub const SOLIX_ARRAY_TAG_REF: u8 = 13;
 pub struct SolixVmContext {
     /// Validation magic number (`SOLIX_VM_CONTEXT_MAGIC`).
     pub magic: u64,
+    /// Canonical C-ABI version (`SOLIX_FFI_ABI_VERSION`).
+    pub abi_version: u32,
+    /// Byte size of the `SolixVmContext` struct (`size_of::<SolixVmContext>() as u32`).
+    pub struct_size: u32,
     /// Opaque pointer to the host `VirtualMachine` instance.
     pub vm_ptr: *mut c_void,
     /// Reads a 32-bit integer field from an object at the given offset.
@@ -234,7 +241,11 @@ impl SolixVmContext {
             return None;
         }
         let context_ref = unsafe { &*typed_ptr };
-        if context_ref.magic == SOLIX_VM_CONTEXT_MAGIC && !context_ref.vm_ptr.is_null() {
+        if context_ref.magic == SOLIX_VM_CONTEXT_MAGIC
+            && context_ref.abi_version == SOLIX_FFI_ABI_VERSION
+            && (context_ref.struct_size as usize) >= std::mem::size_of::<Self>()
+            && !context_ref.vm_ptr.is_null()
+        {
             Some(context_ref)
         } else {
             None

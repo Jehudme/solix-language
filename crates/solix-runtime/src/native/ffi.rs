@@ -130,6 +130,9 @@ impl SolixCValue {
 /// Magic identifier constant verifying a valid `SolixVmContext` structure.
 pub const SOLIX_VM_CONTEXT_MAGIC: u64 = 0x534F_4C49_5856_4D43; // "SOLIXVMC"
 
+/// Canonical ABI version for `SolixVmContext`.
+pub const SOLIX_FFI_ABI_VERSION: u32 = 1;
+
 /// Magic identifier constant verifying an internal `SolixVmHandle` wrapper.
 const SOLIX_VM_HANDLE_MAGIC: u64 = 0x534F_4C49_5856_4D48; // "SOLIXVMH"
 
@@ -144,6 +147,10 @@ struct SolixVmHandle {
 pub struct SolixVmContext {
     /// Magic verification tag (`SOLIX_VM_CONTEXT_MAGIC`).
     pub magic: u64,
+    /// Canonical C-ABI version (`SOLIX_FFI_ABI_VERSION`).
+    pub abi_version: u32,
+    /// Byte size of the `SolixVmContext` struct (`size_of::<SolixVmContext>() as u32`).
+    pub struct_size: u32,
     /// Opaque pointer to the executing `VirtualMachine`.
     pub vm_ptr: *mut c_void,
     /// Function pointer to read a 32-bit integer field from an object handle.
@@ -307,6 +314,8 @@ pub fn invoke_c_native(
     let vm_pointer = (&raw mut vm_handle).cast::<c_void>();
     let mut context_wrapper = SolixVmContext {
         magic: SOLIX_VM_CONTEXT_MAGIC,
+        abi_version: SOLIX_FFI_ABI_VERSION,
+        struct_size: std::mem::size_of::<SolixVmContext>() as u32,
         vm_ptr: vm_pointer,
         get_field_i32: solix_vm_get_field_i32,
         set_field_i32: solix_vm_set_field_i32,

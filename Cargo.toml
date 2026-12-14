@@ -7,7 +7,7 @@ members = [
     "crates/solix-toolchain",
     "crates/solix-lsp",
     "crates/solix-dap",
-    "ffi/rust",
+    "crates/solix-ffi",
     "crates/solix-tests",
 ]
 exclude = [

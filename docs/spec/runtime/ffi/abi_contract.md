@@ -5,17 +5,17 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-runtime/src/native/ffi.rs`](../../../../crates/solix-runtime/src/native/ffi.rs), [`ffi/rust/src/context.rs`](../../../../ffi/rust/src/context.rs), [`ffi/rust/src/value.rs`](../../../../ffi/rust/src/value.rs), [`ffi/c/include/solix_ffi.h`](../../../../ffi/c/include/solix_ffi.h) |
-| **Last Verified** | `2026-12-03` |
+| **Source Scope** | [`crates/solix-runtime/src/native/ffi.rs`](../../../../crates/solix-runtime/src/native/ffi.rs), [`crates/solix-ffi/src/context.rs`](../../../../crates/solix-ffi/src/context.rs), [`crates/solix-ffi/src/value.rs`](../../../../crates/solix-ffi/src/value.rs), [`ffi/c/include/solix_ffi.h`](../../../../ffi/c/include/solix_ffi.h) |
+| **Last Verified** | `2026-12-14` |
 
 ## Summary
 
 The C-ABI contract defines the binary-stable data structures exchanged across the boundary between the Solix `VirtualMachine` and dynamically loaded native shared libraries. Because the VM's internal `Value` representation uses compact 64-bit NaN-like tag masking and direct `VirtualHeap` offsets that may evolve across runtime releases, foreign code never touches raw VM stack slots or heap headers directly. Instead, every argument, return value, and error signal crosses the boundary inside a 16-byte `#[repr(C)]` `SolixCValue` struct, while all heap and object operations dispatch through a validated `SolixVmContext` function-pointer table.
 
-Both `crates/solix-runtime/src/native/ffi.rs` and the official SDKs (`ffi/c/include/solix_ffi.h` and `ffi/rust/`) enforce identical struct layouts, alignment, tag discriminators, and `SOLIX_VM_CONTEXT_MAGIC` sentinel checks. Compile-time static assertions in `solix_ffi.h` (`_Static_assert` in C11 and `static_assert` in C++17) guarantee that `sizeof(SolixCValue) == 16` and that field offsets match Rust's `#[repr(C)]` layout on every supported target architecture.
+Both `crates/solix-runtime/src/native/ffi.rs` and the official SDKs (`ffi/c/include/solix_ffi.h` and `crates/solix-ffi/`) enforce identical struct layouts, alignment, tag discriminators, `SOLIX_VM_CONTEXT_MAGIC`, `abi_version` (`SOLIX_FFI_ABI_VERSION`), and `struct_size` checks. Compile-time static assertions in `solix_ffi.h` (`_Static_assert` in C11 and `static_assert` in C++17) and automated parity tests in `crates/solix-ffi/tests/abi_parity_tests.rs` guarantee that `SolixCValue` and `SolixVmContext` match C and Rust 1-to-1 on every supported target architecture.
 
 > [!IMPORTANT]
-> Native callbacks receive `*mut c_void` as their first parameter. Callers must validate this pointer via `solix_vm_context_from_ptr` (C/C++) or `SolixVmContext::validate` (Rust) to verify alignment, non-null `vm_ptr`, and the `SOLIX_VM_CONTEXT_MAGIC` sentinel before invoking any host helper.
+> Native callbacks receive `*mut c_void` as their first parameter. Callers must validate this pointer via `solix_vm_context_from_ptr` (C/C++) or `SolixVmContext::validate` (Rust) to verify alignment, non-null `vm_ptr`, `SOLIX_VM_CONTEXT_MAGIC`, `abi_version == SOLIX_FFI_ABI_VERSION`, and `struct_size >= sizeof(SolixVmContext)` before invoking any host helper. New host function pointers are strictly append-only at the end of `SolixVmContext`.
 
 ## Memory-Safety Boundary & Calling Convention
 

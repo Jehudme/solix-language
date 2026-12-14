@@ -5,7 +5,7 @@
 | **Tier** | Leaf Specification |
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-runtime/src/native/ffi.rs`](../../../../crates/solix-runtime/src/native/ffi.rs), [`crates/solix-runtime/src/native/registry.rs`](../../../../crates/solix-runtime/src/native/registry.rs), [`crates/solix-runtime/src/vm/fast.rs`](../../../../crates/solix-runtime/src/vm/fast.rs), [`ffi/rust/src/registry.rs`](../../../../ffi/rust/src/registry.rs) |
+| **Source Scope** | [`crates/solix-runtime/src/native/ffi.rs`](../../../../crates/solix-runtime/src/native/ffi.rs), [`crates/solix-runtime/src/native/registry.rs`](../../../../crates/solix-runtime/src/native/registry.rs), [`crates/solix-runtime/src/vm/fast.rs`](../../../../crates/solix-runtime/src/vm/fast.rs), [`crates/solix-ffi/src/registry.rs`](../../../../crates/solix-ffi/src/registry.rs) |
 | **Last Verified** | `2026-12-03` |
 
 ## Summary

@@ -283,14 +283,16 @@ int main(void) {
     TEST_CHECK(SOLIX_ARRAY_TAG_CHAR == 12U);
     TEST_CHECK(SOLIX_ARRAY_TAG_REF == 13U);
 
-    /* 2. Verify SolixVmContext C-ABI layout size (28 pointers/u64 fields = 224 bytes on 64-bit) */
-    TEST_CHECK(sizeof(SolixVmContext) == sizeof(void*) * 28U);
+    /* 2. Verify SolixVmContext C-ABI layout size (magic + abi_version/struct_size + 27 pointers = 29 * 8 = 232 bytes on 64-bit) */
+    TEST_CHECK(sizeof(SolixVmContext) == sizeof(uint64_t) * 2U + sizeof(void*) * 27U);
 
     /* 3. Verify SolixVmContext helpers end-to-end */
     MockVmState state;
     memset(&state, 0, sizeof(state));
     SolixVmContext vm_ctx = {
         SOLIX_VM_CONTEXT_MAGIC,
+        SOLIX_FFI_ABI_VERSION,
+        (uint32_t)sizeof(SolixVmContext),
         &state,
         mock_get_field_i32,
         mock_set_field_i32,
@@ -322,6 +324,14 @@ int main(void) {
 
     const SolixVmContext* verified = solix_vm_context_from_ptr(&vm_ctx);
     TEST_CHECK(verified != NULL);
+
+    SolixVmContext bad_abi_ctx = vm_ctx;
+    bad_abi_ctx.abi_version = SOLIX_FFI_ABI_VERSION + 1U;
+    TEST_CHECK(solix_vm_context_from_ptr(&bad_abi_ctx) == NULL);
+
+    SolixVmContext small_ctx = vm_ctx;
+    small_ctx.struct_size = (uint32_t)(sizeof(SolixVmContext) - 8U);
+    TEST_CHECK(solix_vm_context_from_ptr(&small_ctx) == NULL);
 
     uint32_t str_addr = solix_vm_alloc_string(verified, "hello-c-ffi");
     TEST_CHECK(str_addr == 1024U);

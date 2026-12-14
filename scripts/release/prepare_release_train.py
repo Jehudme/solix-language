@@ -36,7 +36,7 @@ CHANGELOG_FILES = (
     "crates/solix-common/CHANGELOG.md",
     "crates/solix-compilation/CHANGELOG.md",
     "crates/solix-runtime/CHANGELOG.md",
-    "ffi/rust/CHANGELOG.md",
+    "crates/solix-ffi/CHANGELOG.md",
     "ffi/c/CHANGELOG.md",
 )
 
@@ -307,8 +307,8 @@ def update_c_ffi_version(repo_root: Path, new_version: str) -> None:
 
 
 def update_rust_ffi_version(repo_root: Path, new_version: str) -> None:
-    """Updates `ffi/rust/Cargo.toml` standalone package version in lockstep with the workspace."""
-    cargo_path = repo_root / "ffi" / "rust" / "Cargo.toml"
+    """Updates `crates/solix-ffi/Cargo.toml` standalone package version in lockstep with the workspace."""
+    cargo_path = repo_root / "crates" / "solix-ffi" / "Cargo.toml"
     if not cargo_path.is_file():
         return
     cargo_text = cargo_path.read_text(encoding="utf-8")
