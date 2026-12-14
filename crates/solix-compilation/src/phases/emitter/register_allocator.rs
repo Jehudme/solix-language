@@ -3,7 +3,35 @@
 #![forbid(unsafe_code)]
 
 use solix_common::diagnostics::EmissionError;
+use solix_common::types::{PrimitiveKind, Type};
 use std::collections::{BTreeSet, HashMap};
+
+/// Coarse register type partition matching JIT register classes (`Int`, `Float`, `Ref`, `Boxed`).
+///
+/// Keeping freed registers partitioned by `RegClass` prevents reusing an integer register for a
+/// reference (or vice versa), eliminating whole-function `RegType::Boxed` deoptimization in JIT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum RegClass {
+    Int = 0,
+    Float = 1,
+    Ref = 2,
+    #[default]
+    Boxed = 3,
+}
+
+impl RegClass {
+    /// Classifies a Solix `Type` into its `RegClass`.
+    #[must_use]
+    pub fn from_type(ty: &Type) -> Self {
+        match ty {
+            Type::Primitive(PrimitiveKind::Float32 | PrimitiveKind::Float64) => Self::Float,
+            Type::Primitive(_) => Self::Int,
+            ty if ty.is_reference_type() => Self::Ref,
+            _ => Self::Boxed,
+        }
+    }
+}
 
 /// Maximum register index allowed in a single function frame ($2^{16} - 1 = 65,535$).
 pub const MAX_REGISTERS_PER_FRAME: usize = u16::MAX as usize;
@@ -31,8 +59,10 @@ pub struct RegisterAllocator {
     scopes: Vec<ScopeLevel>,
     /// Next monotonic register index to allocate when no recycled registers are available.
     next_register: u16,
-    /// Pool of recycled temporary/local registers available for reuse.
-    free_registers: BTreeSet<u16>,
+    /// Pool of recycled temporary/local registers partitioned by `RegClass`.
+    free_by_class: [BTreeSet<u16>; 4],
+    /// Assigned `RegClass` for each register index (`0..next_register`).
+    reg_classes: Vec<RegClass>,
     /// Peak register count required by this frame (`max(register_index) + 1`).
     peak_count: u16,
     /// Chronological log of local variable register allocations for try-block unwind tracking.
@@ -51,7 +81,8 @@ impl RegisterAllocator {
             param_count,
             scopes: vec![ScopeLevel::default()],
             next_register: param_count,
-            free_registers: BTreeSet::new(),
+            free_by_class: std::array::from_fn(|_| BTreeSet::new()),
+            reg_classes: vec![RegClass::Boxed; param_count as usize],
             peak_count: param_count,
             local_alloc_history: Vec::new(),
             local_ref_alloc_history: Vec::new(),
@@ -119,14 +150,21 @@ impl RegisterAllocator {
         if let Some(top) = self.deferred_try_frees.last_mut() {
             top.push(reg);
         } else {
-            self.free_registers.insert(reg);
+            let cls = self
+                .reg_classes
+                .get(reg as usize)
+                .copied()
+                .unwrap_or(RegClass::Boxed);
+            self.free_by_class[cls as usize].insert(reg);
         }
     }
 
     /// Excludes specific registers from the free pool to prevent them from being reused immediately.
     pub fn exclude_from_free(&mut self, regs: &[u16]) {
         for reg in regs {
-            self.free_registers.remove(reg);
+            for bin in &mut self.free_by_class {
+                bin.remove(reg);
+            }
         }
     }
 
@@ -191,7 +229,19 @@ impl RegisterAllocator {
     /// # Errors
     /// Returns `EmissionError::RegisterOverflow` if register capacity is exceeded.
     pub fn alloc_local(&mut self, name: impl Into<String>) -> Result<u16, EmissionError> {
-        let reg = self.take_register()?;
+        self.alloc_local_typed(name, RegClass::Boxed)
+    }
+
+    /// Allocates a register of `class` for a local variable in the current scope.
+    ///
+    /// # Errors
+    /// Returns `EmissionError::RegisterOverflow` if register capacity is exceeded.
+    pub fn alloc_local_typed(
+        &mut self,
+        name: impl Into<String>,
+        class: RegClass,
+    ) -> Result<u16, EmissionError> {
+        let reg = self.take_register_in_class(class)?;
         self.local_alloc_history.push(reg);
         let var_name = name.into();
         if let Some(current_scope) = self.scopes.last_mut() {
@@ -274,7 +324,15 @@ impl RegisterAllocator {
     /// # Errors
     /// Returns `EmissionError::RegisterOverflow` if register capacity is exceeded.
     pub fn alloc_temp(&mut self) -> Result<u16, EmissionError> {
-        let reg = self.take_register()?;
+        self.alloc_temp_typed(RegClass::Boxed)
+    }
+
+    /// Allocates a temporary scratch register partitioned to `class`.
+    ///
+    /// # Errors
+    /// Returns `EmissionError::RegisterOverflow` if register capacity is exceeded.
+    pub fn alloc_temp_typed(&mut self, class: RegClass) -> Result<u16, EmissionError> {
+        let reg = self.take_register_in_class(class)?;
         self.update_peak(reg);
         Ok(reg)
     }
@@ -313,8 +371,14 @@ impl RegisterAllocator {
         }
 
         self.next_register = end as u16;
+        if self.reg_classes.len() < end {
+            self.reg_classes.resize(end, RegClass::Boxed);
+        }
         for reg in base..self.next_register {
-            self.free_registers.remove(&reg);
+            for bin in &mut self.free_by_class {
+                bin.remove(&reg);
+            }
+            self.reg_classes[reg as usize] = RegClass::Boxed;
             self.update_peak(reg);
         }
 
@@ -322,7 +386,21 @@ impl RegisterAllocator {
     }
 
     /// Releases a contiguous window of registers reserved by `alloc_window`.
+    ///
+    /// When the window sits at the top of `next_register` and no `try` deferral is active,
+    /// rolls `next_register` back in O(1) so sequential call sites reuse the same frame slots.
     pub fn free_window(&mut self, base: u16, arg_count: usize) {
+        if arg_count == 0 {
+            return;
+        }
+        if self.deferred_try_frees.is_empty()
+            && base as usize + arg_count == self.next_register as usize
+            && (base..self.next_register)
+                .all(|r| r >= self.param_count && !self.is_active_local_or_param(r))
+        {
+            self.next_register = base;
+            return;
+        }
         for offset in 0..arg_count {
             let reg = base + offset as u16;
             if reg >= self.param_count {
@@ -343,9 +421,9 @@ impl RegisterAllocator {
         self.param_count
     }
 
-    fn take_register(&mut self) -> Result<u16, EmissionError> {
-        while let Some(&recycled) = self.free_registers.iter().next() {
-            self.free_registers.remove(&recycled);
+    fn take_register_in_class(&mut self, class: RegClass) -> Result<u16, EmissionError> {
+        let idx = class as usize;
+        while let Some(recycled) = self.free_by_class[idx].pop_first() {
             if recycled >= self.param_count && !self.is_active_local_or_param(recycled) {
                 return Ok(recycled);
             }
@@ -359,6 +437,11 @@ impl RegisterAllocator {
             });
         }
         self.next_register = reg.saturating_add(1);
+        if (reg as usize) >= self.reg_classes.len() {
+            self.reg_classes.resize(reg as usize + 1, class);
+        } else {
+            self.reg_classes[reg as usize] = class;
+        }
         Ok(reg)
     }
 
@@ -387,5 +470,36 @@ mod tests {
         alloc.end_try_scope();
         let r2 = alloc.alloc_temp().expect("alloc temp after try");
         assert_eq!(r2, r0, "deferred register should be reusable once try ends");
+    }
+
+    #[test]
+    fn test_register_allocator_never_mixes_int_float_ref_classes() {
+        let mut alloc = RegisterAllocator::new(0);
+        alloc.enter_scope();
+        let r_int = alloc.alloc_local_typed("i", RegClass::Int).expect("int");
+        let r_flt = alloc.alloc_local_typed("f", RegClass::Float).expect("float");
+        let r_ref = alloc.alloc_local_typed("o", RegClass::Ref).expect("ref");
+        alloc.exit_scope();
+
+        let r_int2 = alloc.alloc_temp_typed(RegClass::Int).expect("int2");
+        let r_flt2 = alloc.alloc_temp_typed(RegClass::Float).expect("float2");
+        let r_ref2 = alloc.alloc_temp_typed(RegClass::Ref).expect("ref2");
+        assert_eq!(r_int2, r_int);
+        assert_eq!(r_flt2, r_flt);
+        assert_eq!(r_ref2, r_ref);
+    }
+
+    #[test]
+    fn test_register_allocator_reuses_call_windows_low_peak() {
+        let mut alloc = RegisterAllocator::new(0);
+        for _ in 0..50 {
+            let base = alloc.alloc_window(4).expect("window");
+            alloc.free_window(base, 4);
+        }
+        assert!(
+            alloc.peak_registers() <= 8,
+            "sequential 4-arg calls must reuse top-of-frame window, got peak={}",
+            alloc.peak_registers()
+        );
     }
 }

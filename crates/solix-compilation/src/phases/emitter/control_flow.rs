@@ -1011,9 +1011,9 @@ impl<'ctx> Emitter<'ctx> {
     ) -> Result<(), EmissionError> {
         let name = self.get_lexeme(var_decl.name_span).to_string();
         let tracked_name = name.clone();
-        let local_reg = self.allocator.alloc_local(name.clone())?;
-
         let var_type = self.query_type(var_decl.span);
+        let reg_class = crate::phases::emitter::register_allocator::RegClass::from_type(&var_type);
+        let local_reg = self.allocator.alloc_local_typed(name.clone(), reg_class)?;
         let type_name_string = self.get_lexeme(var_decl.var_type.span()).to_string();
 
         self.function
