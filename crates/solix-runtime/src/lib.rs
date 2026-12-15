@@ -32,4 +32,5 @@ pub use options::{
     DEFAULT_HEAP_SIZE, DEFAULT_MAX_CALL_STACK_DEPTH, JitMode, OutputSink, RuntimeOptions,
 };
 pub use value::Value;
+pub use vm::ScopedContainerEnvGuard;
 pub use vm::{DebugSignal, VirtualMachine, VmDebugHook, VmTelemetry};

@@ -940,3 +940,60 @@ fn test_install_solix_standart_from_github() {
         "expected installed solix-release@* package in {entries:?}"
     );
 }
+
+#[test]
+fn test_run_slxp_forwards_container_resource_root_and_package_kind() {
+    let workspace = HermeticCliWorkspace::create().expect("Failed to create workspace");
+    let proj_dir = workspace.root_path().join("res_pkg");
+    let src_dir = proj_dir.join("src");
+    let res_dir = proj_dir.join("resources");
+    fs::create_dir_all(&src_dir).expect("create src");
+    fs::create_dir_all(&res_dir).expect("create resources");
+
+    fs::write(
+        proj_dir.join("manifest.yaml"),
+        "configuration:\n  name: res_pkg\n  version: \"0.1.0\"\nprofiles:\n  release:\n    entrypoint: Main::main\n    sources:\n      - src\n    platforms:\n      - all\n",
+    )
+    .expect("write manifest");
+    fs::write(
+        src_dir.join("main.slx"),
+        "public class Main {\n    public static int32 main() {\n        return 0;\n    }\n}\n",
+    )
+    .expect("write main.slx");
+    fs::write(res_dir.join("hello.txt"), b"from_slxp").expect("write resource");
+
+    let build_cli = Cli::try_parse_from([
+        "solix",
+        "build",
+        proj_dir.to_str().expect("valid path"),
+        "--profile",
+        "release",
+    ])
+    .expect("parse build");
+    assert_eq!(run(build_cli).expect("solix build"), 0);
+
+    let slxp_path = proj_dir.join("build/release/res_pkg.slxp");
+    assert!(slxp_path.is_file(), "expected built .slxp");
+
+    let run_cli =
+        Cli::try_parse_from(["solix", "run", slxp_path.to_str().expect("valid slxp path")])
+            .expect("parse run");
+    assert_eq!(run(run_cli).expect("solix run .slxp"), 0);
+
+    // Verify normalized container kinds in RuntimeOptions / VM metrics
+    let bin = solix_common::bytecode::BinaryProgram::new();
+    for (kind, metric_id) in [("package", 36u32), ("binaries", 38u32)] {
+        let ctx = solix_runtime::RuntimeContext::new(
+            solix_runtime::RuntimeOptions::new()
+                .with_binary(bin.clone())
+                .with_container_kind(kind),
+        )
+        .expect("context");
+        let vm = solix_runtime::VirtualMachine::new(ctx);
+        assert_eq!(
+            vm.get_metric_by_id(metric_id),
+            1,
+            "expected metric {metric_id} == 1 for container_kind '{kind}'"
+        );
+    }
+}

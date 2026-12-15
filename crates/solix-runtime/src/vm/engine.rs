@@ -2498,9 +2498,14 @@ impl VirtualMachine {
 
             // Container & Environment Context (36..=43)
             36 => {
-                let is_slxpac = self.context.options.container_kind.as_deref() == Some("slxpac")
-                    || std::env::var("SOLIX_CONTAINER_KIND").as_deref() == Ok("slxpac");
-                if is_slxpac { 1 } else { 0 }
+                let is_package = matches!(
+                    self.context.options.container_kind.as_deref(),
+                    Some("package" | "slxpac" | "slxp")
+                ) || matches!(
+                    std::env::var("SOLIX_CONTAINER_KIND").as_deref(),
+                    Ok("package" | "slxpac" | "slxp")
+                );
+                if is_package { 1 } else { 0 }
             }
             37 => {
                 let is_slxarc = self.context.options.container_kind.as_deref() == Some("slxarc")
@@ -2508,9 +2513,14 @@ impl VirtualMachine {
                 if is_slxarc { 1 } else { 0 }
             }
             38 => {
-                let is_slxb = self.context.options.container_kind.as_deref() == Some("slxb")
-                    || std::env::var("SOLIX_CONTAINER_KIND").as_deref() == Ok("slxb");
-                if is_slxb { 1 } else { 0 }
+                let is_binaries = matches!(
+                    self.context.options.container_kind.as_deref(),
+                    Some("binaries" | "slxb")
+                ) || matches!(
+                    std::env::var("SOLIX_CONTAINER_KIND").as_deref(),
+                    Ok("binaries" | "slxb")
+                );
+                if is_binaries { 1 } else { 0 }
             }
             39 => {
                 if self.safe_mode {
