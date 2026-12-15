@@ -76,6 +76,43 @@ pub struct FunctionRuntimeMeta {
 }
 
 /// Central virtual machine execution context coordinating memory, loaded binaries, and symbols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitIntrinsic {
+    /// `float64` square root (`sqrt`).
+    SqrtF64,
+    /// Scalar absolute value (`int32` or `float64`, dispatched by operand/return `RegType`).
+    Abs,
+    /// `float64` floor (`floor`).
+    FloorF64,
+    /// `float64` ceiling (`ceil`).
+    CeilF64,
+    /// `float64` truncate toward zero (`trunc`).
+    TruncF64,
+    /// Scalar minimum (`int32` or `float64`, dispatched by operand/return `RegType`).
+    Min,
+    /// Scalar maximum (`int32` or `float64`, dispatched by operand/return `RegType`).
+    Max,
+}
+
+impl JitIntrinsic {
+    /// Resolves a built-in intrinsic classification from a function or native symbol name.
+    #[must_use]
+    pub fn from_symbol_name(symbol_name: &str) -> Option<Self> {
+        let base_name = symbol_name.split('(').next().unwrap_or(symbol_name);
+        match base_name {
+            "Math::sqrt" | "sqrt" | "solix::math::Math::sqrt" => Some(Self::SqrtF64),
+            "Math::abs" | "solix::math::Math::abs" => Some(Self::Abs),
+            "Math::floor" | "floor" | "solix::math::Math::floor" => Some(Self::FloorF64),
+            "Math::ceil" | "ceil" | "solix::math::Math::ceil" => Some(Self::CeilF64),
+            "Math::trunc" | "trunc" | "solix::math::Math::trunc" => Some(Self::TruncF64),
+            "Math::min" | "solix::math::Math::min" => Some(Self::Min),
+            "Math::max" | "solix::math::Math::max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
+/// Active runtime execution context and relocatable symbol/metadata tables.
 #[derive(Debug, Clone)]
 pub struct RuntimeContext {
     /// Active runtime configuration options.
@@ -106,6 +143,10 @@ pub struct RuntimeContext {
     pub flat_itables: Vec<Box<[Box<[u32]>]>>,
     /// Pre-computed static acyclicity flag per `vtable_id` (skips cycle collector purple push when `true`).
     pub class_acyclic: Vec<bool>,
+    /// Pre-computed JIT intrinsic classification indexed by `global_func_id` (`O(1)` lookup).
+    pub func_intrinsics: Vec<Option<JitIntrinsic>>,
+    /// Data-driven symbol-to-intrinsic table populated once when libraries/binaries load.
+    pub symbol_intrinsics: HashMap<String, JitIntrinsic>,
     /// Total static variable slots reserved across all loaded binaries.
     pub total_static_space: u32,
     /// Global function ID of the resolved program entry point, if available.
@@ -1073,6 +1114,34 @@ impl RuntimeContext {
             options.verify_checksums,
         );
 
+        let mut symbol_intrinsics = HashMap::new();
+        for (symbol, intrinsic) in [
+            ("Math::sqrt", JitIntrinsic::SqrtF64),
+            ("sqrt", JitIntrinsic::SqrtF64),
+            ("solix::math::Math::sqrt", JitIntrinsic::SqrtF64),
+            ("Math::abs", JitIntrinsic::Abs),
+            ("solix::math::Math::abs", JitIntrinsic::Abs),
+            ("Math::floor", JitIntrinsic::FloorF64),
+            ("floor", JitIntrinsic::FloorF64),
+            ("solix::math::Math::floor", JitIntrinsic::FloorF64),
+            ("Math::ceil", JitIntrinsic::CeilF64),
+            ("ceil", JitIntrinsic::CeilF64),
+            ("solix::math::Math::ceil", JitIntrinsic::CeilF64),
+            ("Math::trunc", JitIntrinsic::TruncF64),
+            ("trunc", JitIntrinsic::TruncF64),
+            ("solix::math::Math::trunc", JitIntrinsic::TruncF64),
+            ("Math::min", JitIntrinsic::Min),
+            ("solix::math::Math::min", JitIntrinsic::Min),
+            ("Math::max", JitIntrinsic::Max),
+            ("solix::math::Math::max", JitIntrinsic::Max),
+        ] {
+            symbol_intrinsics.insert(symbol.to_string(), intrinsic);
+        }
+        let func_intrinsics: Vec<Option<JitIntrinsic>> = all_functions
+            .iter()
+            .map(|func| JitIntrinsic::from_symbol_name(&func.symbol))
+            .collect();
+
         Ok(Self {
             options,
             shared_libraries,
@@ -1088,10 +1157,42 @@ impl RuntimeContext {
             flat_vtables,
             flat_itables,
             class_acyclic,
+            func_intrinsics,
+            symbol_intrinsics,
             total_static_space: current_static_offset,
             entry_point_function_id,
             init_function_ids,
         })
+    }
+
+    /// Returns the registered `JitIntrinsic` for `global_func_id` in `O(1)` time.
+    #[must_use]
+    pub fn lookup_func_intrinsic(&self, global_func_id: u32) -> Option<JitIntrinsic> {
+        self.func_intrinsics
+            .get(global_func_id as usize)
+            .copied()
+            .flatten()
+    }
+
+    /// Returns the registered `JitIntrinsic` for a symbol name, if any.
+    #[must_use]
+    pub fn lookup_symbol_intrinsic(&self, symbol_name: &str) -> Option<JitIntrinsic> {
+        let base_name = symbol_name.split('(').next().unwrap_or(symbol_name);
+        self.symbol_intrinsics
+            .get(symbol_name)
+            .or_else(|| self.symbol_intrinsics.get(base_name))
+            .copied()
+    }
+
+    /// Registers a library symbol-to-intrinsic substitution in the data-driven JIT table.
+    pub fn register_intrinsic(&mut self, symbol_name: &str, intrinsic: JitIntrinsic) {
+        self.symbol_intrinsics
+            .insert(symbol_name.to_string(), intrinsic);
+        if let Some(&func_id) = self.symbol_to_function_id.get(symbol_name)
+            && let Some(slot) = self.func_intrinsics.get_mut(func_id as usize)
+        {
+            *slot = Some(intrinsic);
+        }
     }
 
     /// Returns a reference to the `CompiledClass` associated with `vtable_id`, if registered.

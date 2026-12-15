@@ -5147,4 +5147,84 @@ mod tests {
             telemetry.cycle_collector_candidates
         );
     }
+
+    #[test]
+    fn test_phase1_intrinsic_table_and_inline_ir_opcodes() {
+        use crate::context::JitIntrinsic;
+
+        let mut program = BinaryProgram::new();
+        let idx_alpha = program
+            .constant_pool
+            .add_string("alpha")
+            .expect("add_string") as u32;
+        let idx_beta = program
+            .constant_pool
+            .add_string("beta")
+            .expect("add_string") as u32;
+        let idx_abs = program
+            .constant_pool
+            .add_string("Math::abs")
+            .expect("add_string") as u32;
+
+        // fn 0: lambda returning 42
+        let mut lambda_fn = CompiledFunction::new("Main::lambda0".to_string(), 0, 0, 1);
+        lambda_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        lambda_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 42),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(lambda_fn);
+
+        // fn 1: exercises inline PackClosure(cap=0), AllocTuple + GetTuple, Instanceof(flags=13 & vt),
+        // EqString(short), NeqString(short), and JitIntrinsic Math::abs(-17)
+        let mut entry_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 10);
+        entry_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        entry_fn.instructions = vec![
+            // r0 = PackClosure(fn 0, cap=0) -> JIT_FNPTR_BIT | 0
+            Instruction::format_call(OpCode::PackClosure, 0, 0, 0, 0),
+            // r1 = AllocTuple(count=2)
+            Instruction::format_b(OpCode::AllocTuple, 0, 1, 2),
+            // r2 = "alpha", r3 = "alpha" (distinct alloc check), r4 = "beta"
+            Instruction::format_b(OpCode::LoadConst, 0, 2, idx_alpha),
+            Instruction::format_b(OpCode::LoadConst, 0, 3, idx_alpha),
+            Instruction::format_b(OpCode::LoadConst, 0, 4, idx_beta),
+            // r5 = EqString(r2, r3) == 1
+            Instruction::format_a(OpCode::EqString, 0, 5, 2, 3),
+            // r6 = NeqString(r2, r4) == 1
+            Instruction::format_a(OpCode::NeqString, 0, 6, 2, 4),
+            // r7 = Instanceof(r2, flags=13) == 1 (string check)
+            Instruction::format_a(OpCode::Instanceof, 13, 7, 2, 0),
+            // r8 = -17; r9 = CallSymbol("Math::abs", r8) == 17 via JitIntrinsic
+            Instruction::format_b(OpCode::LoadI32, 0, 8, (-17i32) as u32),
+            Instruction::format_call(OpCode::CallSymbol, 9, idx_abs as u16, 8, 1),
+            // sum = r5 + r6 + r7 + r9 == 20
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 6),
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 7),
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 9),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(entry_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        assert_eq!(
+            ctx.lookup_symbol_intrinsic("Math::abs"),
+            Some(JitIntrinsic::Abs)
+        );
+        ctx.register_intrinsic("Custom::abs", JitIntrinsic::Abs);
+        assert_eq!(
+            ctx.lookup_symbol_intrinsic("Custom::abs"),
+            Some(JitIntrinsic::Abs)
+        );
+
+        let mut vm = VirtualMachine::new(ctx);
+        let res = try_invoke_jit(&mut vm, 1, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "strict JIT execution must succeed");
+        assert_eq!(vm.last_return_value, Value::I32(20));
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }

@@ -17,7 +17,7 @@ pub mod value;
 pub mod verifier;
 pub mod vm;
 
-pub use context::{LoadedBinary, RuntimeContext};
+pub use context::{JitIntrinsic, LoadedBinary, RuntimeContext};
 pub use exceptions::{RuntimeError, RuntimeErrorCode};
 pub use frame::CallFrame;
 pub use memory::{
