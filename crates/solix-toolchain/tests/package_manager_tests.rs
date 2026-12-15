@@ -934,7 +934,9 @@ fn test_install_solix_standart_from_github() {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        entries.iter().any(|name| name.starts_with("solix-release@")),
+        entries
+            .iter()
+            .any(|name| name.starts_with("solix-release@")),
         "expected installed solix-release@* package in {entries:?}"
     );
 }
