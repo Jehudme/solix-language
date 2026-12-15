@@ -20,63 +20,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-publish-dev-release:
-    name: Build Artifacts & Update Rolling Dev Pre-Release
+  build-linux-dev-artifact:
+    name: Build Linux Dev Artifacts
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      issues: write
+      contents: read
     steps:
       - name: Checkout integration trunk (dev)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: dev
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: false
 
-      - name: Set up Rust with llvm-tools, Cargo cache, and Python
+      - name: Set up Rust, Cargo cache, and Python
         id: setup
         uses: ./.github/actions/solix-setup # zizmor: ignore[self-repository] actionlint v1.7.12 lacks dollar-slash syntax support
         with:
-          rust-components: llvm-tools-preview
           rust-cache-shared-key: ci-linux
 
-      - name: Cache prebuilt cargo-llvm-cov binary
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/solix-ci-tools/cargo-llvm-cov
-          key: solix-ci-llvm-cov-0.9.1
-
-      - name: Install Linux build and benchmark dependencies
+      - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev lua5.4 luajit gcc
+          sudo apt-get install -y cmake libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev
 
-      - name: Install cargo-llvm-cov
-        run: |
-          mkdir -p ~/.cache/solix-ci-tools/cargo-llvm-cov
-          if [ ! -x ~/.cache/solix-ci-tools/cargo-llvm-cov/cargo-llvm-cov ]; then
-            curl --proto '=https' --tlsv1.2 -fsSL \
-              "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
-              -o "$RUNNER_TEMP/cargo-llvm-cov.tar.gz"
-            printf 'b3f68e625481fed9b16444174f3fa5ebcdbde4a1878803a35eabe2dcefcdc41a  %s\n' \
-              "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" | sha256sum -c -
-            tar -xzf "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" -C ~/.cache/solix-ci-tools/cargo-llvm-cov cargo-llvm-cov
-          fi
-          echo "$HOME/.cache/solix-ci-tools/cargo-llvm-cov" >> "$GITHUB_PATH"
-
-      - name: Install cross runner
-        run: |
-          rustup component add rust-src
-          if ! command -v cross >/dev/null 2>&1; then
-            curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin || true
-          fi
-
-      - name: Build release and debug Solix binaries
+      - name: Build release Solix binary
         run: |
           python3 scripts/docs/build_docs_site.py
           cargo build --release --bin solix
-          cargo build --bin solix
 
       - name: Package standalone binary archives and distribution artifacts
         run: |
@@ -126,12 +97,54 @@ jobs:
           sed -i 's/^          //' "$RUNNER_TEMP/dev-artifacts/solix-toolchain-installer.sh"
           chmod +x "$RUNNER_TEMP/dev-artifacts/solix-toolchain-installer.sh"
 
-      - name: Generate comprehensive Dev Release Telemetry Report
+      - name: Upload Linux dev artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dev-artifacts-linux
+          path: ${{ runner.temp }}/dev-artifacts/*
+          if-no-files-found: error
+
+      - name: Upload Linux solix binary for parallel telemetry
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: internal-linux-solix-bin
+          path: target/release/solix
+          if-no-files-found: error
+          retention-days: 1
+
+  dev-telemetry:
+    name: Collect Benchmarks & Assemble Release Notes
+    needs:
+      - build-linux-dev-artifact
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout integration trunk (dev)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download compiled Linux solix binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: internal-linux-solix-bin
+          path: ${{ runner.temp }}/solix-bin
+
+      - name: Install benchmark dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4 luajit gcc
+          chmod +x "$RUNNER_TEMP/solix-bin/solix"
+
+      - name: Generate Dev Release Telemetry Report
         env:
           GH_TOKEN: ${{ github.token }}
           REPO_NAME: ${{ github.repository }}
         run: |
-          mkdir -p "$RUNNER_TEMP/telemetry" "$RUNNER_TEMP/prev_release"
+          mkdir -p "$RUNNER_TEMP/telemetry" "$RUNNER_TEMP/prev_release" "$RUNNER_TEMP/pr_cov"
           SHORT_SHA=$(git rev-parse --short HEAD)
 
           # Find latest official stable (non-prerelease) release tag
@@ -144,7 +157,7 @@ jobs:
             --pin-cpu \
             --warmup 2 \
             --iterations 5 \
-            --solix-bin target/release/solix \
+            --solix-bin "$RUNNER_TEMP/solix-bin/solix" \
             --label "dev (${SHORT_SHA})" \
             --save-baseline "$RUNNER_TEMP/telemetry/dev_baseline.json"
 
@@ -192,14 +205,28 @@ jobs:
             printf '\n> [!WARNING]\n> **CI Benchmark Hardware Variance Notice:** Benchmark measurements executed on shared virtualized GitHub Actions runners are subject to CPU throttling, noisy neighbors, and hyperthread contention. They provide directional guidance rather than absolute bare-metal performance metrics.\n\n' >> "$RUNNER_TEMP/telemetry/benchmark_report.md"
           fi
 
-          # 2. Cumulative Code Coverage
-          export PATH="$HOME/.cache/solix-ci-tools/cargo-llvm-cov:$PATH"
-          SOLIX_BIN="$(pwd)/target/debug/solix"
-          export SOLIX_BIN
-          cargo llvm-cov --workspace --all-targets --ignore-filename-regex '(/rustc/|/tests/)' --fail-under-lines 55 --summary-only | tee "$RUNNER_TEMP/coverage_summary.txt"
-          python3 scripts/ci/render_coverage_summary.py \
-            --input "$RUNNER_TEMP/coverage_summary.txt" \
-            --output "$RUNNER_TEMP/telemetry/coverage_report.md"
+          # 2. Reuse PR Code Coverage from merged PR's ci.yml run (no redundant test re-run)
+          PR_NUM=$(gh api "repos/${REPO_NAME}/commits/${GITHUB_SHA}/pulls" --jq '.[0].number // empty' 2>/dev/null || true)
+          if [ -n "$PR_NUM" ]; then
+            PR_HEAD_SHA=$(gh api "repos/${REPO_NAME}/pulls/${PR_NUM}" --jq '.head.sha // empty' 2>/dev/null || true)
+            if [ -n "$PR_HEAD_SHA" ]; then
+              CI_RUN_ID=$(gh run list --repo "$REPO_NAME" --workflow ci.yml --commit "$PR_HEAD_SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+              if [ -n "$CI_RUN_ID" ]; then
+                gh run download "$CI_RUN_ID" --repo "$REPO_NAME" --name pr-coverage-report --dir "$RUNNER_TEMP/pr_cov" 2>/dev/null || true
+              fi
+            fi
+            COV_FILE=$(find "$RUNNER_TEMP/pr_cov" -type f -name '*.md' | head -n 1 || true)
+            if [ -n "$COV_FILE" ]; then
+              cp "$COV_FILE" "$RUNNER_TEMP/telemetry/coverage_report.md"
+            else
+              gh api --paginate "repos/${REPO_NAME}/issues/${PR_NUM}/comments" \
+                --jq '[.[] | select((.body // "") | contains("<!-- solix-pr-coverage -->"))][0].body // empty' \
+                > "$RUNNER_TEMP/telemetry/coverage_report.md" 2>/dev/null || true
+            fi
+          fi
+          if [ ! -s "$RUNNER_TEMP/telemetry/coverage_report.md" ]; then
+            printf '_Coverage was gated on the PR CI pipeline and not re-run during dev release._\n' > "$RUNNER_TEMP/telemetry/coverage_report.md"
+          fi
 
           # 3. Sensitive Path Risk Audit since latest stable tag
           if [ -n "$LATEST_STABLE_TAG" ]; then
@@ -241,14 +268,13 @@ jobs:
             --changelog-preview "${CHANGELOG_PREVIEW:-}" \
             --output "$RUNNER_TEMP/dev_release_notes.md"
 
-      - name: Upload Linux dev artifacts and release notes
+      - name: Upload dev release notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: dev-artifacts-linux
-          path: |
-            ${{ runner.temp }}/dev-artifacts/*
-            ${{ runner.temp }}/dev_release_notes.md
+          name: dev-release-notes
+          path: ${{ runner.temp }}/dev_release_notes.md
           if-no-files-found: error
+          retention-days: 1
 
   build-windows-dev-artifact:
     name: Build Windows Dev Artifact & PowerShell Installer
@@ -334,8 +360,9 @@ jobs:
   publish-dev-release:
     name: Publish Rolling Dev Pre-Release
     needs:
-      - build-and-publish-dev-release
+      - build-linux-dev-artifact
       - build-windows-dev-artifact
+      - dev-telemetry
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -347,9 +374,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Download Linux and Windows dev artifacts
+      - name: Download Linux, Windows, and telemetry dev artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: dev-*
           path: ${{ runner.temp }}/dev-artifacts
           merge-multiple: true
 

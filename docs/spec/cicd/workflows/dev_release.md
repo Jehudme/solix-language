@@ -10,9 +10,9 @@
 
 ## Summary
 
-The Rolling Dev Pre-Release workflow (`.github/workflows/dev-release.yml`, named `Dev Release`) maintains the continuous nightly distribution channel for the Solix toolchain. Every time a commit lands on the `dev` integration trunk (or when a maintainer triggers `workflow_dispatch`), the workflow compiles fresh `x86_64-unknown-linux-gnu` release/debug binaries and `x86_64-pc-windows-msvc` release binaries in parallel, packages standalone `.tar.gz`/`.tar.xz` (Linux) and `.zip` (Windows) archives alongside SHA-256 checksums plus `solix-toolchain-installer.sh` and `solix-toolchain-installer.ps1`, collects cross-language benchmark telemetry, code coverage, and sensitive-path audits, and force-updates the rolling `dev` Git tag and GitHub Pre-Release via `publish-dev-release`.
+The Rolling Dev Pre-Release workflow (`.github/workflows/dev-release.yml`, named `Dev Release`) maintains the continuous nightly distribution channel for the Solix toolchain. Every time a commit lands on the `dev` integration trunk (or when a maintainer triggers `workflow_dispatch`), the workflow compiles fresh `x86_64-unknown-linux-gnu` release binaries (`build-linux-dev-artifact`) and `x86_64-pc-windows-msvc` release binaries (`build-windows-dev-artifact`) in parallel, runs `dev-telemetry` in parallel with the Windows build using the compiled Linux `solix` binary to collect cross-language benchmark telemetry, reuse the merged PR's `pr-coverage-report` (without re-running `cargo test` or `cargo llvm-cov`), and run sensitive-path audits, and then force-updates the rolling `dev` Git tag and GitHub Pre-Release via `publish-dev-release`.
 
-Unlike pull request CI, `dev-release.yml` requires write access to repository tags and releases, so it restricts top-level `permissions:` to `contents: read` and elevates `contents: write` solely on `publish-dev-release` (with `issues: write` on `build-and-publish-dev-release`). It pins `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, and `actions/cache` to immutable 40-character commit SHAs enforced by `zizmor`, and uses `persist-credentials: true` on `actions/checkout` (alongside explicit `x-access-token:${GH_TOKEN}` push authentication) so `publish-dev-release` can force-push `refs/tags/dev`.
+Unlike pull request CI, `dev-release.yml` requires write access to repository tags and releases, so it restricts top-level `permissions:` to `contents: read` and elevates `contents: write` solely on `publish-dev-release` (with `actions: read` on `dev-telemetry` to download `pr-coverage-report`). It pins `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, and `actions/cache` to immutable 40-character commit SHAs enforced by `zizmor`, and uses `persist-credentials: true` on `actions/checkout` (alongside explicit `x-access-token:${GH_TOKEN}` push authentication) in `publish-dev-release` so it can force-push `refs/tags/dev`.
 
 > [!NOTE]
 > The rolling `dev` pre-release is intentionally mutable and covers Linux (`x86_64-unknown-linux-gnu`) and Windows (`x86_64-pc-windows-msvc`) for rapid nightly validation; immutable multi-platform SemVer releases and crates.io publications are handled exclusively by [Production Release Workflow (`release.yml`)](production_release.md).
@@ -35,27 +35,27 @@ concurrency:
   cancel-in-progress: false
 ```
 
-The single `build-and-publish-dev-release` job (`ubuntu-latest`) elevates `contents: write` and `issues: write`. All GitHub tag pushes and release API mutations use `${{ github.token }}`; no custom secrets are required.
+The workflow splits work across four jobs: `build-linux-dev-artifact` and `build-windows-dev-artifact` compile platform binaries in parallel, `dev-telemetry` runs as soon as `build-linux-dev-artifact` finishes (in parallel with Windows), and `publish-dev-release` elevates `contents: write` to update the `dev` tag and pre-release. All GitHub tag pushes and release API mutations use `${{ github.token }}`; no custom secrets are required.
 
 ## Job Execution, Artifacts & Telemetry Pipeline
 
-`build-and-publish-dev-release` checks out `dev` with `fetch-depth: 0` and `persist-credentials: true`, provisions Rust (`llvm-tools-preview`, `ci-linux` cache), Python, and `solix-bundled-dev-all` via [Composite Setup Action (`solix-setup`)](solix_setup.md), restores SHA-256-verified `cargo-llvm-cov` v0.9.1, and unconditionally installs `rust-src` plus `cross` so containerized native builds during workspace tests succeed even on a bundled-libs cache hit.
+`build-linux-dev-artifact` checks out `dev` with `fetch-depth: 0`, provisions Rust, Python, and `solix-bundled-dev-all` via [Composite Setup Action (`solix-setup`)](solix_setup.md), builds the embedded docs site and release `solix` binary, packages `dev-artifacts-linux`, and uploads `internal-linux-solix-bin` for `dev-telemetry`.
 
 | Stage | Key Commands / Tools | Outputs / Artifacts |
 | :--- | :--- | :--- |
-| **Build & Bundle** | `scripts/docs/build_docs_site.py`, `cargo build --release --bin solix`, `cargo build --bin solix`, `build_default_libraries.py --profiles release,debug --target host` (on cache miss) | Release and debug `solix` binaries with embedded offline wiki and default packages |
+| **Build & Bundle** | `scripts/docs/build_docs_site.py`, `cargo build --release --bin solix`, `build_default_libraries.py` (on cache miss) | Release `solix` binary with embedded offline wiki and default packages (`internal-linux-solix-bin`) |
 | **Package Archives** | `tar -czf` / `tar -cJf`, `sha256sum`, heredoc installer script | `solix-toolchain-x86_64-unknown-linux-gnu.tar.{gz,xz}` + `.sha256`, `solix-toolchain-installer.sh` |
-| **Benchmarks** | `scripts/bench/solix_bench.py run --pin-cpu --warmup 2 --iterations 5` + `compare --same-host --cross-language --min-delta-ms 0.5` | `$RUNNER_TEMP/telemetry/benchmark_report.md` (with CI hardware variance notice) |
-| **Coverage & Risk** | `cargo llvm-cov --fail-under-lines 55`, `render_coverage_summary.py`, `pr_risk_audit.py --base-ref "$LATEST_STABLE_TAG" --head-ref HEAD` | `coverage_report.md`, `sensitive_audit.md` |
-| **Release Notes** | `scripts/release/assemble_dev_release_notes.py` (with UTC timestamp, merge title, and 40-commit changelog preview) | `$RUNNER_TEMP/dev_release_notes.md` |
-| **Publish Pre-Release** | `git tag -f dev HEAD`, `git push ... refs/tags/dev --force`, `gh release edit`/`create dev --prerelease` + `gh release upload --clobber` | Updated rolling `dev` Git tag and `Solix Dev (Nightly) Build` pre-release |
+| **Benchmarks (`dev-telemetry`)** | `scripts/bench/solix_bench.py run --pin-cpu --warmup 2 --iterations 5` + `compare --same-host --cross-language --min-delta-ms 0.5` | `$RUNNER_TEMP/telemetry/benchmark_report.md` (with CI hardware variance notice) |
+| **Coverage Reuse & Risk (`dev-telemetry`)** | `gh run download` (`pr-coverage-report` from merged PR's `ci.yml` run, or sticky PR comment fallback), `pr_risk_audit.py --base-ref "$LATEST_STABLE_TAG" --head-ref HEAD` | `coverage_report.md`, `sensitive_audit.md` |
+| **Release Notes (`dev-telemetry`)** | `scripts/release/assemble_dev_release_notes.py` (with UTC timestamp, merge title, and 40-commit changelog preview) | `dev-release-notes` (`$RUNNER_TEMP/dev_release_notes.md`) |
+| **Publish Pre-Release (`publish-dev-release`)** | `git tag -f dev HEAD`, `git push ... refs/tags/dev --force`, `gh release edit`/`create dev --prerelease` + `gh release upload --clobber` | Updated rolling `dev` Git tag and `Solix Dev (Nightly) Build` pre-release |
 
 ## Publishing & Failure Modes
 
-In the final step, the job configures `github-actions[bot]` Git identity, force-tags `dev` at `HEAD`, pushes `refs/tags/dev --force`, and either edits the existing `dev` GitHub Pre-Release (`gh release edit dev --prerelease` + `gh release upload dev --clobber`) or creates it if absent.
+In `publish-dev-release`, the job configures `github-actions[bot]` Git identity, force-tags `dev` at `HEAD`, pushes `refs/tags/dev --force`, and either edits the existing `dev` GitHub Pre-Release (`gh release edit dev --prerelease` + `gh release upload dev --clobber`) or creates it if absent.
 
-> [!WARNING]
-> Because `cargo llvm-cov --fail-under-lines 55` executes before the tag push and release upload, any commit merged to `dev` that drops workspace line coverage below 55% or breaks `solix_bench.py` aborts the rolling `dev` release update while leaving the previous `dev` pre-release intact.
+> [!NOTE]
+> Code coverage (`cargo llvm-cov --fail-under-lines 55`) is enforced on the PR CI pipeline (`ci.yml`) and reused by `dev-telemetry` via the `pr-coverage-report` artifact (or sticky PR comment fallback) rather than re-running the test suite during `dev-release.yml`.
 
 If `LATEST_STABLE_TAG` has no downloadable Linux archive (for example, before the first stable release), the telemetry step gracefully falls back to `--no-fallback --cross-language` single-host benchmarking and skips the `pr_risk_audit.py` diff (`|| true`).
 
