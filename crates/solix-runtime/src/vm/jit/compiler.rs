@@ -6029,7 +6029,7 @@ fn translate_function(
                 let val_ty = inst_ty.src_ty.unwrap_or(RegType::Boxed);
                 let val = vars.use_val(&mut builder, inst.src2(), val_ty);
 
-                if matches!(val_ty, RegType::Ref | RegType::Boxed) || inst_ty.bool_args != 0 {
+                if matches!(val_ty, RegType::Ref | RegType::Boxed) {
                     let idx_i64 = builder.ins().sextend(types::I64, idx_i32);
                     let raw_val = encode_raw_word(&mut builder, val, val_ty);
                     let ty_code_val = builder.ins().iconst(
@@ -6102,17 +6102,27 @@ fn translate_function(
                                 .brif(in_bounds, bounds_ok_blk, &[], oob_blk, &[]);
 
                             builder.switch_to_block(bounds_ok_blk);
-                            let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
-                            let not_f32 =
-                                builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
-                            let is_4b_int = builder.ins().band(is_4b, not_f32);
-                            let check_1b_blk = builder.create_block();
-                            builder
-                                .ins()
-                                .brif(is_4b_int, fast_store_blk, &[], check_1b_blk, &[]);
-                            builder.switch_to_block(check_1b_blk);
-                            let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
-                            builder.ins().brif(is_1b, fast_1b_blk, &[], slow_blk, &[]);
+                            if inst_ty.bool_args != 0 {
+                                let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
+                                let is_bool_tag =
+                                    builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 11);
+                                let is_bool_arr = builder.ins().band(is_1b, is_bool_tag);
+                                builder
+                                    .ins()
+                                    .brif(is_bool_arr, fast_1b_blk, &[], slow_blk, &[]);
+                            } else {
+                                let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
+                                let not_f32 =
+                                    builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
+                                let is_4b_int = builder.ins().band(is_4b, not_f32);
+                                let check_1b_blk = builder.create_block();
+                                builder
+                                    .ins()
+                                    .brif(is_4b_int, fast_store_blk, &[], check_1b_blk, &[]);
+                                builder.switch_to_block(check_1b_blk);
+                                let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
+                                builder.ins().brif(is_1b, fast_1b_blk, &[], slow_blk, &[]);
+                            }
 
                             builder.switch_to_block(fast_store_blk);
                             let idx_ext4 = builder.ins().uextend(ptr_ty, idx_i32);
@@ -6184,9 +6194,10 @@ fn translate_function(
                     builder.switch_to_block(slow_blk);
                     let idx_i64_slow = builder.ins().sextend(types::I64, idx_i32);
                     let raw_val = encode_raw_word(&mut builder, val, val_ty);
-                    let ty_code_val = builder
-                        .ins()
-                        .iconst(types::I32, i64::from(val_ty.to_code()));
+                    let ty_code_val = builder.ins().iconst(
+                        types::I32,
+                        i64::from(val_ty.to_code()) | (i64::from(inst_ty.bool_args) << 16),
+                    );
                     let is_move =
                         (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0;
                     let move_val = builder
