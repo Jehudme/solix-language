@@ -9427,29 +9427,29 @@ fn try_emit_direct_native_call(
     if let Some((fn_ptr_addr, unboxed_sig)) = context
         .native_registry
         .resolve_unboxed_c(sym_name, !sym_name.is_empty())
-        && arg_count == unboxed_sig.params.len()
-        && arg_count <= 8
+        && arg_count <= crate::vm::jit::MAX_JIT_CALL_ARGS
     {
         use crate::native::UnboxedAbiType;
         use crate::vm::jit::JitContext;
         use cranelift_codegen::ir::{AbiParam, Signature};
 
-        for (arg_idx, &abi_ty) in unboxed_sig.params.iter().enumerate() {
-            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::Boxed);
-            let ok = match abi_ty {
-                UnboxedAbiType::Void => false,
-                UnboxedAbiType::Bool | UnboxedAbiType::I32 => reg_ty == RegType::I32,
-                UnboxedAbiType::I64 => reg_ty == RegType::I64,
-                UnboxedAbiType::F32 | UnboxedAbiType::F64 => reg_ty == RegType::F64,
-                UnboxedAbiType::Ref => reg_ty == RegType::Ref,
-            };
-            if !ok {
+        let expected_solix_args = unboxed_sig.params.len()
+            + usize::from(unboxed_sig.passes_this_ref && unboxed_sig.is_instance);
+        if arg_count != expected_solix_args {
+            return false;
+        }
+        for &abi_ty in &unboxed_sig.params {
+            if abi_ty == UnboxedAbiType::Void {
                 return false;
             }
         }
 
         let mut clif_sig = Signature::new(call_conv);
-        let mut call_args = Vec::with_capacity(arg_count + usize::from(unboxed_sig.takes_vm_ctx));
+        let mut call_args = Vec::with_capacity(
+            arg_count
+                + usize::from(unboxed_sig.takes_vm_ctx)
+                + usize::from(unboxed_sig.passes_this_ref),
+        );
         if unboxed_sig.takes_vm_ctx {
             let c_ctx_off = std::mem::offset_of!(JitContext, c_vm_context_ptr) as i32;
             let alloc_cnt_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
@@ -9488,45 +9488,42 @@ fn try_emit_direct_native_call(
             call_args.push(vm_ctx_arg);
         }
 
-        for (arg_idx, &abi_ty) in unboxed_sig.params.iter().enumerate() {
+        let mut solix_arg_offset = 0usize;
+        if unboxed_sig.passes_this_ref {
+            clif_sig.params.push(AbiParam::new(types::I32));
+            let this_val = if unboxed_sig.is_instance {
+                solix_arg_offset = 1;
+                vars.use_val(builder, arg_base as u16, RegType::Ref)
+            } else {
+                builder.ins().iconst(types::I32, 0)
+            };
+            call_args.push(this_val);
+        }
+
+        for (param_idx, &abi_ty) in unboxed_sig.params.iter().enumerate() {
+            let src_reg = (arg_base + solix_arg_offset + param_idx) as u16;
             match abi_ty {
                 UnboxedAbiType::Void => return false,
                 UnboxedAbiType::Bool | UnboxedAbiType::I32 => {
                     clif_sig.params.push(AbiParam::new(types::I32));
-                    call_args.push(vars.use_val(
-                        builder,
-                        (arg_base + arg_idx) as u16,
-                        RegType::I32,
-                    ));
+                    call_args.push(vars.use_val(builder, src_reg, RegType::I32));
                 }
                 UnboxedAbiType::I64 => {
                     clif_sig.params.push(AbiParam::new(types::I64));
-                    call_args.push(vars.use_val(
-                        builder,
-                        (arg_base + arg_idx) as u16,
-                        RegType::I64,
-                    ));
+                    call_args.push(vars.use_val(builder, src_reg, RegType::I64));
                 }
                 UnboxedAbiType::F32 => {
                     clif_sig.params.push(AbiParam::new(types::F32));
-                    let f64_val = vars.use_val(builder, (arg_base + arg_idx) as u16, RegType::F64);
+                    let f64_val = vars.use_val(builder, src_reg, RegType::F64);
                     call_args.push(builder.ins().fdemote(types::F32, f64_val));
                 }
                 UnboxedAbiType::F64 => {
                     clif_sig.params.push(AbiParam::new(types::F64));
-                    call_args.push(vars.use_val(
-                        builder,
-                        (arg_base + arg_idx) as u16,
-                        RegType::F64,
-                    ));
+                    call_args.push(vars.use_val(builder, src_reg, RegType::F64));
                 }
                 UnboxedAbiType::Ref => {
                     clif_sig.params.push(AbiParam::new(types::I32));
-                    call_args.push(vars.use_val(
-                        builder,
-                        (arg_base + arg_idx) as u16,
-                        RegType::Ref,
-                    ));
+                    call_args.push(vars.use_val(builder, src_reg, RegType::Ref));
                 }
             }
         }
@@ -9543,6 +9540,9 @@ fn try_emit_direct_native_call(
         let sig_ref = builder.import_signature(clif_sig);
         let target_ptr = builder.ins().iconst(ptr_ty, fn_ptr_addr as i64);
         let call = builder.ins().call_indirect(sig_ref, target_ptr, &call_args);
+        if unboxed_sig.takes_vm_ctx {
+            emit_trap_return_check(builder, ctx_ptr, unwind_blk);
+        }
         let tail_raw = match unboxed_sig.ret {
             UnboxedAbiType::Void => {
                 if !is_tail {

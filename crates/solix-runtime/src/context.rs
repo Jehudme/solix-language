@@ -1029,6 +1029,14 @@ impl RuntimeContext {
             for (symbol, function_ptr) in loader.registered_functions {
                 native_registry.register_c(symbol, function_ptr);
             }
+            for (symbol, c_abi_shim, unboxed_ptr, unboxed_sig) in
+                loader.registered_unboxed_functions
+            {
+                if let Some(shim_ptr) = c_abi_shim {
+                    native_registry.register_c(symbol.clone(), shim_ptr);
+                }
+                native_registry.register_unboxed_c(symbol, unboxed_ptr, unboxed_sig);
+            }
             for library in loader.loaded_libraries {
                 shared_libraries.push(LoadedSharedLibrary(std::sync::Arc::new(library)));
             }

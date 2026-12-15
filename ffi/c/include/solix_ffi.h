@@ -119,6 +119,31 @@ typedef void (*SolixRegisterCallback)(
 
 typedef SolixRegisterCallback RegisterNativeCallback;
 
+typedef enum SolixUnboxedAbiType {
+    SOLIX_UNBOXED_VOID = 0,
+    SOLIX_UNBOXED_BOOL = 1,
+    SOLIX_UNBOXED_I32 = 2,
+    SOLIX_UNBOXED_I64 = 3,
+    SOLIX_UNBOXED_F32 = 4,
+    SOLIX_UNBOXED_F64 = 5,
+    SOLIX_UNBOXED_REF = 6
+} SolixUnboxedAbiType;
+
+#define SOLIX_UNBOXED_FLAG_VM_CTX 1u
+#define SOLIX_UNBOXED_FLAG_THIS_REF 2u
+#define SOLIX_UNBOXED_FLAG_INSTANCE 4u
+
+typedef void (*SolixRegisterUnboxedCallback)(
+    void* collector_context,
+    const char* symbol_name,
+    SolixNativeFunctionPtr c_abi_shim,
+    const void* unboxed_fn_ptr,
+    const uint8_t* param_abi_types,
+    uint32_t param_count,
+    uint8_t ret_abi_type,
+    uint32_t abi_flags
+);
+
 typedef struct SolixNativeEntry {
     const char* symbol;
     SolixNativeFunctionPtr function_pointer;

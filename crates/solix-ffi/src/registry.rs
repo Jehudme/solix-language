@@ -20,6 +20,88 @@ pub type RegisterNativeCallback = unsafe extern "C" fn(
     function_pointer: NativeCFunctionPtr,
 );
 
+/// Unified unboxed + C-ABI ABI type tags matching `solix-runtime`'s `UnboxedAbiType`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnboxedAbiType {
+    Void = 0,
+    Bool = 1,
+    I32 = 2,
+    I64 = 3,
+    F32 = 4,
+    F64 = 5,
+    Ref = 6,
+}
+
+/// Bitflag indicating the unboxed C function expects `*mut c_void` (`SolixVmContext*`) as arg 0.
+pub const SOLIX_UNBOXED_FLAG_VM_CTX: u32 = 1;
+/// Bitflag indicating the unboxed C function expects `this_ref: u32` after `vm_ctx`.
+pub const SOLIX_UNBOXED_FLAG_THIS_REF: u32 = 2;
+/// Bitflag indicating `arg 0` of the Solix call is passed as `this_ref` (instance method).
+pub const SOLIX_UNBOXED_FLAG_INSTANCE: u32 = 4;
+
+/// Unified host callback registering both the interpreter `CAbi` shim and JIT unboxed C pointer.
+pub type RegisterUnboxedNativeCallback = unsafe extern "C" fn(
+    collector_context: *mut c_void,
+    symbol_name_pointer: *const c_char,
+    c_abi_shim: Option<NativeCFunctionPtr>,
+    unboxed_fn_ptr: *const u8,
+    param_abi_types: *const u8,
+    param_count: u32,
+    ret_abi_type: u8,
+    abi_flags: u32,
+);
+
+/// Registration builder for `solix_register_unboxed_natives`.
+pub struct UnboxedNativeRegistry {
+    collector_context: *mut c_void,
+    register_callback: RegisterUnboxedNativeCallback,
+}
+
+impl UnboxedNativeRegistry {
+    /// Creates a new unified registration scope from host callback pointers.
+    #[must_use]
+    pub fn new(
+        collector_context: *mut c_void,
+        register_callback: RegisterUnboxedNativeCallback,
+    ) -> Self {
+        Self {
+            collector_context,
+            register_callback,
+        }
+    }
+
+    /// Registers a native function with both an optional `CAbi` interpreter shim and an unboxed JIT pointer.
+    ///
+    /// # Safety
+    /// `unboxed_fn_ptr` must be a valid C-ABI function pointer matching `(params, ret, abi_flags)`.
+    pub unsafe fn register_unboxed(
+        &self,
+        symbol: &str,
+        c_abi_shim: Option<NativeCFunctionPtr>,
+        unboxed_fn_ptr: *const u8,
+        params: &[UnboxedAbiType],
+        ret: UnboxedAbiType,
+        abi_flags: u32,
+    ) {
+        if let Ok(c_sym) = CString::new(symbol) {
+            let param_codes: Vec<u8> = params.iter().map(|&ty| ty as u8).collect();
+            unsafe {
+                (self.register_callback)(
+                    self.collector_context,
+                    c_sym.as_ptr(),
+                    c_abi_shim,
+                    unboxed_fn_ptr,
+                    param_codes.as_ptr(),
+                    param_codes.len() as u32,
+                    ret as u8,
+                    abi_flags,
+                );
+            }
+        }
+    }
+}
+
 /// Extracts a human-readable panic description and records it in `out_error`.
 fn report_panic_error(
     vm_context: *mut c_void,

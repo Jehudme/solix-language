@@ -68,16 +68,22 @@ pub struct UnboxedNativeSignature {
     pub ret: UnboxedAbiType,
     /// When `true`, prepends `*mut SolixVmContext` as the first C-ABI argument.
     pub takes_vm_ctx: bool,
+    /// When `true`, prepends `this_ref: u32` (`0` for static functions, `arg 0` for instance methods).
+    pub passes_this_ref: bool,
+    /// When `true` (and `passes_this_ref` is `true`), `arg 0` of the Solix call is `this_ref`.
+    pub is_instance: bool,
 }
 
 impl UnboxedNativeSignature {
-    /// Creates an unboxed signature without a `SolixVmContext*` prefix.
+    /// Creates an unboxed signature without `SolixVmContext*` or `this_ref` prefixes.
     #[must_use]
     pub fn new(params: Vec<UnboxedAbiType>, ret: UnboxedAbiType) -> Self {
         Self {
             params,
             ret,
             takes_vm_ctx: false,
+            passes_this_ref: false,
+            is_instance: false,
         }
     }
 
@@ -85,6 +91,18 @@ impl UnboxedNativeSignature {
     #[must_use]
     pub fn with_vm_ctx(mut self) -> Self {
         self.takes_vm_ctx = true;
+        self
+    }
+
+    /// Uses the uniform `(vm_ctx, this_ref, ...args...)` C-ABI convention.
+    ///
+    /// For static functions (`is_instance = false`), `this_ref = 0` is passed automatically.
+    /// For instance methods (`is_instance = true`), `arg 0` of the Solix call is passed as `this_ref`.
+    #[must_use]
+    pub fn with_uniform_c_abi(mut self, is_instance: bool) -> Self {
+        self.takes_vm_ctx = true;
+        self.passes_this_ref = true;
+        self.is_instance = is_instance;
         self
     }
 }

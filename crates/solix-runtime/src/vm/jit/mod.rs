@@ -4913,7 +4913,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack[0] = Value::Null;
@@ -4963,7 +4965,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5000,7 +5004,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack[0] = Value::Null;
@@ -5060,7 +5066,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5113,7 +5121,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5160,7 +5170,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5277,7 +5289,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.enable_multithreading();
@@ -5321,7 +5335,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack.resize(1, Value::Null);
@@ -5520,7 +5536,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let mut ctx = crate::RuntimeContext::new(opts).expect("context");
         assert_eq!(
             ctx.lookup_symbol_intrinsic("Math::abs"),
@@ -5599,7 +5617,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         let res = try_invoke_jit(&mut vm, 2, u16::MAX, 0, 0).expect("must compile");
@@ -5665,7 +5685,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let mut ctx = crate::RuntimeContext::new(opts).expect("context");
         ctx.native_registry
             .register_c("TestNative::cabi_add", cabi_add_i32);
@@ -5778,7 +5800,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(0));
@@ -5823,7 +5847,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(42));
@@ -6008,7 +6034,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
         let mut ctx = crate::RuntimeContext::new(opts).expect("context");
         ctx.native_registry.register_unboxed_c(
             "Native::id_ref",
@@ -6018,6 +6046,116 @@ mod tests {
         );
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(-7));
+        assert_eq!(vm.telemetry().jit_slow_calls, 0);
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_uniform_c_abi_ten_args_and_boxed_unboxing_bypass_slow_calls() {
+        use crate::native::{UnboxedAbiType, UnboxedNativeSignature};
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+        use solix_common::types::{PrimitiveKind, Type};
+
+        extern "C" fn uniform_static_sum10(
+            vm_ctx: *mut std::ffi::c_void,
+            this_ref: u32,
+            a0: i32,
+            a1: i32,
+            a2: i32,
+            a3: i32,
+            a4: i32,
+            a5: i32,
+            a6: i32,
+            a7: i32,
+            a8: i32,
+            a9: i32,
+        ) -> i32 {
+            assert!(!vm_ctx.is_null(), "vm_ctx must be passed");
+            assert_eq!(this_ref, 0, "static uniform C ABI must pass this_ref = 0");
+            a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9
+        }
+
+        extern "C" fn uniform_instance_add(
+            vm_ctx: *mut std::ffi::c_void,
+            this_ref: u32,
+            delta: i32,
+        ) -> i32 {
+            assert!(!vm_ctx.is_null(), "vm_ctx must be passed");
+            assert_ne!(
+                this_ref, 0,
+                "instance uniform C ABI must pass non-null this_ref"
+            );
+            delta + 100
+        }
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(CompiledClass::new("Widget".to_string(), 1, None, 16));
+
+        // Func 0: Native::sum10 (10 i32 args, static uniform C ABI)
+        let mut fn_sum10 = CompiledFunction::new("Native::sum10".to_string(), 0, 10, 10);
+        fn_sum10.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_sum10.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_sum10);
+
+        // Func 1: Widget::add(self, delta) (instance uniform C ABI)
+        let mut fn_widget_add = CompiledFunction::new("Widget::add".to_string(), 1, 2, 2);
+        fn_widget_add.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_widget_add.reference_registers = vec![0];
+        fn_widget_add.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0)];
+        program.functions.push(fn_widget_add);
+
+        // Func 2: Main::main()
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 13);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![10];
+        let mut insts = Vec::new();
+        for idx in 0..10u16 {
+            insts.push(Instruction::format_b(
+                OpCode::LoadI32,
+                0,
+                idx,
+                u32::from(idx + 1),
+            ));
+        }
+        insts.push(Instruction::format_call(OpCode::CallDirect, 11, 0, 0, 10)); // sum(1..=10) = 55
+        insts.push(Instruction::format_a(OpCode::AllocObject, 0, 10, 1, 16));
+        insts.push(Instruction::format_b(OpCode::LoadI32, 0, 11, 5)); // delta = 5 (wait: save 55 in r12)
+        // Store 55 in r12 before overwriting r11
+        let save_idx = insts.len() - 1;
+        insts.insert(save_idx, Instruction::format_a(OpCode::Mov, 0, 12, 11, 0));
+        insts.push(Instruction::format_call(OpCode::CallDirect, 11, 1, 10, 2)); // 5 + 100 = 105
+        insts.push(Instruction::format_a(OpCode::AddI32, 0, 12, 12, 11)); // 55 + 105 = 160
+        insts.push(Instruction::format_a(OpCode::DecRef, 0, 10, 0, 0));
+        insts.push(Instruction::format_a(OpCode::ReturnValue, 0, 12, 0, 0));
+        main_fn.instructions = insts;
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(2);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
+            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.native_registry.register_unboxed_c(
+            "Native::sum10",
+            uniform_static_sum10 as *const u8,
+            UnboxedNativeSignature::new(vec![UnboxedAbiType::I32; 10], UnboxedAbiType::I32)
+                .with_uniform_c_abi(false),
+        );
+        ctx.native_registry.register_unboxed_c(
+            "Widget::add",
+            uniform_instance_add as *const u8,
+            UnboxedNativeSignature::new(vec![UnboxedAbiType::I32], UnboxedAbiType::I32)
+                .with_uniform_c_abi(true),
+        );
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(160));
         assert_eq!(vm.telemetry().jit_slow_calls, 0);
         vm.verify_clean_memory().expect("clean memory");
     }

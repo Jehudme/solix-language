@@ -255,6 +255,24 @@ pub type RegisterNativeCallback = unsafe extern "C" fn(
 pub type SolixRegisterNativesHook =
     unsafe extern "C" fn(collector_context: *mut c_void, register_callback: RegisterNativeCallback);
 
+/// Unified unboxed + C-ABI registration callback provided to `solix_register_unboxed_natives`.
+pub type RegisterUnboxedNativeCallback = unsafe extern "C" fn(
+    collector_context: *mut c_void,
+    symbol: *const c_char,
+    c_abi_shim: Option<NativeCFunctionPtr>,
+    unboxed_fn_ptr: *const u8,
+    param_abi_types: *const u8,
+    param_count: u32,
+    ret_abi_type: u8,
+    abi_flags: u32,
+);
+
+/// Optional unified registration hook exported by a shared library (`solix_register_unboxed_natives`).
+pub type SolixRegisterUnboxedNativesHook = unsafe extern "C" fn(
+    collector_context: *mut c_void,
+    register_callback: RegisterUnboxedNativeCallback,
+);
+
 /// Safely validates that a requested library path conforms to the host platform format.
 pub fn validate_platform_library_path(library_path: &Path) -> Result<(), RuntimeError> {
     let extension = library_path
@@ -467,6 +485,75 @@ unsafe extern "C" fn collect_registration_callback(
     }
 }
 
+fn decode_unboxed_abi_type(code: u8) -> Option<crate::native::UnboxedAbiType> {
+    use crate::native::UnboxedAbiType;
+    match code {
+        0 => Some(UnboxedAbiType::Void),
+        1 => Some(UnboxedAbiType::Bool),
+        2 => Some(UnboxedAbiType::I32),
+        3 => Some(UnboxedAbiType::I64),
+        4 => Some(UnboxedAbiType::F32),
+        5 => Some(UnboxedAbiType::F64),
+        6 => Some(UnboxedAbiType::Ref),
+        _ => None,
+    }
+}
+
+unsafe extern "C" fn collect_unboxed_registration_callback(
+    collector_context: *mut c_void,
+    symbol_ptr: *const c_char,
+    c_abi_shim: Option<NativeCFunctionPtr>,
+    unboxed_fn_ptr: *const u8,
+    param_abi_types: *const u8,
+    param_count: u32,
+    ret_abi_type: u8,
+    abi_flags: u32,
+) {
+    if collector_context.is_null() || symbol_ptr.is_null() || unboxed_fn_ptr.is_null() {
+        return;
+    }
+    let Some(ret) = decode_unboxed_abi_type(ret_abi_type) else {
+        return;
+    };
+    let count = param_count as usize;
+    if count > crate::vm::jit::MAX_JIT_CALL_ARGS {
+        return;
+    }
+    let mut params = Vec::with_capacity(count);
+    if count > 0 {
+        if param_abi_types.is_null() {
+            return;
+        }
+        let raw_slice = unsafe { std::slice::from_raw_parts(param_abi_types, count) };
+        for &code in raw_slice {
+            let Some(abi_ty) = decode_unboxed_abi_type(code) else {
+                return;
+            };
+            params.push(abi_ty);
+        }
+    }
+    let c_str = unsafe { CStr::from_ptr(symbol_ptr) };
+    let Ok(symbol_string) = c_str.to_str() else {
+        return;
+    };
+    let sig = crate::native::UnboxedNativeSignature {
+        params,
+        ret,
+        takes_vm_ctx: (abi_flags & 1) != 0,
+        passes_this_ref: (abi_flags & 2) != 0,
+        is_instance: (abi_flags & 4) != 0,
+    };
+    let collector = unsafe {
+        &mut *collector_context.cast::<Vec<(
+            String,
+            Option<NativeCFunctionPtr>,
+            *const u8,
+            crate::native::UnboxedNativeSignature,
+        )>>()
+    };
+    collector.push((symbol_string.to_string(), c_abi_shim, unboxed_fn_ptr, sig));
+}
+
 /// Thread-safe reference-counted wrapper around an open dynamic shared library handle.
 #[derive(Clone)]
 pub struct LoadedSharedLibrary(pub std::sync::Arc<libloading::Library>);
@@ -532,6 +619,13 @@ pub struct SharedLibraryLoader {
     pub loaded_libraries: Vec<libloading::Library>,
     /// Discovered native functions mapped by registered symbol names.
     pub registered_functions: Vec<(String, NativeCFunctionPtr)>,
+    /// Discovered unified unboxed + C-ABI native functions.
+    pub registered_unboxed_functions: Vec<(
+        String,
+        Option<NativeCFunctionPtr>,
+        *const u8,
+        crate::native::UnboxedNativeSignature,
+    )>,
 }
 
 impl Default for SharedLibraryLoader {
@@ -547,6 +641,7 @@ impl SharedLibraryLoader {
         Self {
             loaded_libraries: Vec::new(),
             registered_functions: Vec::new(),
+            registered_unboxed_functions: Vec::new(),
         }
     }
 
@@ -580,6 +675,14 @@ impl SharedLibraryLoader {
                     &mut collected_entries as *mut Vec<(String, NativeCFunctionPtr)> as *mut c_void;
                 init_hook(collector_ptr, collect_registration_callback);
                 self.registered_functions.extend(collected_entries);
+            }
+            if let Ok(unboxed_hook) = loaded_lib
+                .get::<SolixRegisterUnboxedNativesHook>(b"solix_register_unboxed_natives\0")
+            {
+                let mut collected_unboxed = Vec::new();
+                let collector_ptr = (&raw mut collected_unboxed).cast::<c_void>();
+                unboxed_hook(collector_ptr, collect_unboxed_registration_callback);
+                self.registered_unboxed_functions.extend(collected_unboxed);
             }
         }
 
