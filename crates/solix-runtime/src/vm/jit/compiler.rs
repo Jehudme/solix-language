@@ -9505,7 +9505,24 @@ fn try_emit_direct_native_call(
                 }
                 UnboxedAbiType::Any => {
                     clif_sig.params.push(AbiParam::new(types::I64));
-                    call_args.push(vars.use_val(builder, src_reg, RegType::Boxed));
+                    let arg_slot = solix_arg_offset + param_idx;
+                    let arg_ty = _inst_ty
+                        .call_args
+                        .get(arg_slot)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(RegType::Boxed);
+                    let is_bool_arg = arg_ty == RegType::I32
+                        && arg_slot < 32
+                        && (_inst_ty.bool_args & (1u32 << arg_slot)) != 0;
+                    let typed_val = vars.use_val(builder, src_reg, arg_ty);
+                    call_args.push(emit_box_value(
+                        builder,
+                        typed_val,
+                        arg_ty,
+                        is_bool_arg,
+                        vars.rt_box_i64,
+                    ));
                 }
             }
         }
