@@ -9489,7 +9489,10 @@ fn try_emit_direct_native_call(
         }
         match unboxed_sig.ret {
             UnboxedAbiType::Void => {}
-            UnboxedAbiType::Bool | UnboxedAbiType::I32 | UnboxedAbiType::Ref => {
+            UnboxedAbiType::Bool => {
+                clif_sig.returns.push(AbiParam::new(types::I8));
+            }
+            UnboxedAbiType::I32 | UnboxedAbiType::Ref => {
                 clif_sig.returns.push(AbiParam::new(types::I32));
             }
             UnboxedAbiType::I64 => clif_sig.returns.push(AbiParam::new(types::I64)),
@@ -9511,8 +9514,8 @@ fn try_emit_direct_native_call(
                 builder.ins().iconst(types::I64, 0)
             }
             UnboxedAbiType::Bool => {
-                let raw_i32 = builder.inst_results(call)[0];
-                let non_zero = builder.ins().icmp_imm_s(IntCC::NotEqual, raw_i32, 0);
+                let raw_i8 = builder.inst_results(call)[0];
+                let non_zero = builder.ins().icmp_imm_s(IntCC::NotEqual, raw_i8, 0);
                 let norm_i32 = builder.ins().uextend(types::I32, non_zero);
                 if !is_tail {
                     vars.def(builder, call_dst as u16, RegType::I32, norm_i32);
