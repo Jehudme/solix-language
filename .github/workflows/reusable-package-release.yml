@@ -13,6 +13,31 @@ on:
         required: false
         type: string
         default: latest
+      target_version:
+        description: Target package version for the release asset name (defaults to tag without leading 'v')
+        required: false
+        type: string
+        default: ""
+      apt_packages:
+        description: Optional space-separated apt packages to install on Ubuntu before building
+        required: false
+        type: string
+        default: ""
+      platform:
+        description: Optional --platform override passed to solix build (e.g. host)
+        required: false
+        type: string
+        default: ""
+      run_tests:
+        description: Whether to run 'solix test' before building the release package
+        required: false
+        type: boolean
+        default: false
+      extra_build_args:
+        description: Optional extra arguments passed to 'solix build'
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -58,23 +83,55 @@ jobs:
           chmod +x "$HOME/.solix/bin/solix"
           echo "$HOME/.solix/bin" >> "$GITHUB_PATH"
 
-      - name: Build Solix package
+      - name: Install build dependencies
         env:
-          BUILD_PROFILE: ${{ inputs.profile }}
+          APT_PACKAGES: ${{ inputs.apt_packages }}
         shell: bash
         run: |
           set -euo pipefail
-          solix build --profile "$BUILD_PROFILE"
+          if [ -n "$APT_PACKAGES" ]; then
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install -y $APT_PACKAGES
+          fi
+          if ! command -v cross >/dev/null 2>&1; then
+            curl -fsSL https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-musl.tar.gz \
+              | sudo tar -xz -C /usr/local/bin || true
+          fi
+
+      - name: Run Solix tests
+        if: inputs.run_tests
+        shell: bash
+        run: solix test
+
+      - name: Build Solix package
+        env:
+          BUILD_PROFILE: ${{ inputs.profile }}
+          BUILD_PLATFORM: ${{ inputs.platform }}
+          EXTRA_BUILD_ARGS: ${{ inputs.extra_build_args }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_ARGS=(--profile "$BUILD_PROFILE")
+          if [ -n "$BUILD_PLATFORM" ]; then
+            BUILD_ARGS+=(--platform "$BUILD_PLATFORM")
+          fi
+          if [ -n "$EXTRA_BUILD_ARGS" ]; then
+            # shellcheck disable=SC2206
+            BUILD_ARGS+=($EXTRA_BUILD_ARGS)
+          fi
+          solix build "${BUILD_ARGS[@]}"
 
       - name: Prepare versioned release asset
         id: pkg
         env:
           BUILD_PROFILE: ${{ inputs.profile }}
           TAG_NAME: ${{ github.ref_name }}
+          TARGET_VERSION: ${{ inputs.target_version }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG_VER="${TAG_NAME#v}"
+          TAG_VER="${TARGET_VERSION:-${TAG_NAME#v}}"
           SLXP_PATH=$(find "build/$BUILD_PROFILE" -maxdepth 1 -name '*.slxp' | head -n1)
           if [ -z "$SLXP_PATH" ]; then
             echo "No .slxp package produced in build/$BUILD_PROFILE" >&2

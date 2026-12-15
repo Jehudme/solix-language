@@ -496,6 +496,9 @@ fn render_project_manifest_yaml(spec: &ProjectManifestRenderSpec<'_>) -> String 
             lines.push(format!("    {}:", yaml_key_scalar(dep_name)));
             lines.push(format!("      version: {}", yaml_quoted_scalar(dep_ver)));
             lines.push("      profile: release".to_string());
+            if dep_name == "solix" {
+                lines.push("      github: \"Jehudme/solix-standart\"".to_string());
+            }
         }
     }
     lines.push(String::new());
