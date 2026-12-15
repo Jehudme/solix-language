@@ -47,6 +47,8 @@ pub enum UnboxedAbiType {
     F64,
     /// Raw 32-bit VM heap reference handle (`0` = `null`).
     Ref,
+    /// NaN-boxed 64-bit `Value` bits (accepts any runtime type).
+    Any,
 }
 
 /// Unboxed C-ABI signature for direct `call_indirect` native functions without `SolixCValue` boxing.

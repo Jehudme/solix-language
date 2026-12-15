@@ -9485,6 +9485,10 @@ fn try_emit_direct_native_call(
                     clif_sig.params.push(AbiParam::new(types::I32));
                     call_args.push(vars.use_val(builder, src_reg, RegType::Ref));
                 }
+                UnboxedAbiType::Any => {
+                    clif_sig.params.push(AbiParam::new(types::I64));
+                    call_args.push(vars.use_val(builder, src_reg, RegType::Boxed));
+                }
             }
         }
         match unboxed_sig.ret {
@@ -9495,7 +9499,9 @@ fn try_emit_direct_native_call(
             UnboxedAbiType::I32 | UnboxedAbiType::Ref => {
                 clif_sig.returns.push(AbiParam::new(types::I32));
             }
-            UnboxedAbiType::I64 => clif_sig.returns.push(AbiParam::new(types::I64)),
+            UnboxedAbiType::I64 | UnboxedAbiType::Any => {
+                clif_sig.returns.push(AbiParam::new(types::I64));
+            }
             UnboxedAbiType::F32 => clif_sig.returns.push(AbiParam::new(types::F32)),
             UnboxedAbiType::F64 => clif_sig.returns.push(AbiParam::new(types::F64)),
         }
@@ -9557,6 +9563,25 @@ fn try_emit_direct_native_call(
                     vars.def(builder, call_dst as u16, RegType::Ref, res_val);
                 }
                 encode_raw_word(builder, res_val, RegType::Ref)
+            }
+            UnboxedAbiType::Any => {
+                let res_val = builder.inst_results(call)[0];
+                if !is_tail {
+                    if vars.is_boxed(call_dst as u16) {
+                        vars.def(builder, call_dst as u16, RegType::Boxed, res_val);
+                    } else if let Some(dst_ty) = _inst_ty.dst_ty {
+                        let unboxed = emit_unbox_value(
+                            builder,
+                            ctx_ptr,
+                            res_val,
+                            dst_ty,
+                            vars.rt_trap_type_mismatch,
+                            unwind_blk,
+                        );
+                        vars.def(builder, call_dst as u16, dst_ty, unboxed);
+                    }
+                }
+                res_val
             }
         };
         if is_tail {
