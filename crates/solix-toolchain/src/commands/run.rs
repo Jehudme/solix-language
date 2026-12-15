@@ -19,7 +19,6 @@ use solix_common::project::SlxarcArchive;
 use solix_common::solver::PackageVersion;
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
 use solix_compilation::pipeline::CompilationPipeline;
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::{RuntimeContext, RuntimeOptions, VirtualMachine};
 use std::fs;
 use std::path::PathBuf;
@@ -371,10 +370,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         .with_thread_stop_timeout_ms(args.thread_stop_timeout_ms)
         .with_thread_stop_budget(args.thread_stop_budget)
         .with_solver(solver.clone())
-        .with_native_function("println", builtin_println)
-        .with_native_function("print", builtin_print)
-        .with_native_function("Console::println", builtin_println)
-        .with_native_function("Console::print", builtin_print)
         .with_verify_checksums(!args.no_verify);
 
     if let Some(budget_us) = args.cycle_budget_us {

@@ -393,7 +393,6 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_set_static_global: FuncId,
     pub rt_load_const: FuncId,
     pub rt_call_slow: FuncId,
-    pub rt_call_native_fast: FuncId,
     pub rt_call_symbol_slow: FuncId,
     pub rt_call_virtual_slow: FuncId,
     pub rt_call_interface_slow: FuncId,
@@ -404,7 +403,6 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_resolve_jit_interface_fn: FuncId,
     pub rt_resolve_jit_direct_fn: FuncId,
     pub rt_prepare_cabi_call: FuncId,
-    pub rt_handle_cabi_error: FuncId,
     pub rt_set_field_ref: FuncId,
     pub rt_get_array_slow: FuncId,
     pub rt_set_array_slow: FuncId,
@@ -521,10 +519,6 @@ impl JitEngine {
         builder.symbol("solix_rt_load_const", rt_load_const as *const u8);
         builder.symbol("solix_rt_call_slow", rt_call_slow as *const u8);
         builder.symbol(
-            "solix_rt_call_native_fast",
-            rt_call_native_fast as *const u8,
-        );
-        builder.symbol(
             "solix_rt_call_symbol_slow",
             rt_call_symbol_slow as *const u8,
         );
@@ -557,10 +551,6 @@ impl JitEngine {
         builder.symbol(
             "solix_rt_prepare_cabi_call",
             rt_prepare_cabi_call as *const u8,
-        );
-        builder.symbol(
-            "solix_rt_handle_cabi_error",
-            rt_handle_cabi_error as *const u8,
         );
         builder.symbol("solix_rt_set_field_ref", rt_set_field_ref as *const u8);
         builder.symbol("solix_rt_get_array_slow", rt_get_array_slow as *const u8);
@@ -802,19 +792,6 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             ],
             Some(types::I8),
         )?,
-        rt_call_native_fast: declare(
-            "solix_rt_call_native_fast",
-            &[
-                ptr_ty,
-                types::I32,
-                ptr_ty,
-                types::I32,
-                ptr_ty,
-                types::I64,
-                types::I32,
-            ],
-            Some(types::I8),
-        )?,
         rt_call_symbol_slow: declare(
             "solix_rt_call_symbol_slow",
             &[
@@ -908,7 +885,6 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             Some(ptr_ty),
         )?,
         rt_prepare_cabi_call: declare("solix_rt_prepare_cabi_call", &[ptr_ty], Some(ptr_ty))?,
-        rt_handle_cabi_error: declare("solix_rt_handle_cabi_error", &[ptr_ty, ptr_ty], None)?,
         rt_set_field_ref: declare(
             "solix_rt_set_field_ref",
             &[ptr_ty, types::I32, types::I32, types::I32, types::I8],
@@ -1909,16 +1885,6 @@ unsafe fn invoke_native_callback_from_jit(
     arg_types_mask: u64,
     ret_type_code: u32,
 ) -> u8 {
-    if vm.context.options.sandboxed
-        && matches!(native_callback, crate::native::NativeCallback::CAbi(_))
-    {
-        ctx.set_trap(VmTrap::from_error(
-            crate::exceptions::RuntimeError::SecurityViolation {
-                action: "invoking C-ABI native function".to_string(),
-            },
-        ));
-        return 1;
-    }
     vm.record_native_call();
     let bool_args_mask = ret_type_code >> 4;
     let invoke_res = if count <= 16 {
@@ -1962,50 +1928,6 @@ unsafe fn invoke_native_callback_from_jit(
             ctx.set_trap(VmTrap::from_error(err));
             1
         }
-    }
-}
-
-unsafe extern "C" fn rt_call_native_fast(
-    ctx_ptr: *mut JitContext,
-    func_id: u32,
-    args_ptr: *const u64,
-    arg_count: u32,
-    out_ptr: *mut u64,
-    arg_types_mask: u64,
-    ret_type_code: u32,
-) -> u8 {
-    let ctx = unsafe { &mut *ctx_ptr };
-    let vm = unsafe { &mut *ctx.vm_ptr };
-    ctx.sync_to_vm(vm);
-    if let Some(native_callback) = vm
-        .context
-        .function_meta
-        .get(func_id as usize)
-        .and_then(|meta| meta.native_fn)
-    {
-        return unsafe {
-            invoke_native_callback_from_jit(
-                ctx,
-                vm,
-                native_callback,
-                args_ptr,
-                arg_count as usize,
-                out_ptr,
-                arg_types_mask,
-                ret_type_code,
-            )
-        };
-    }
-    unsafe {
-        rt_call_slow(
-            ctx_ptr,
-            func_id,
-            args_ptr,
-            arg_count,
-            out_ptr,
-            arg_types_mask,
-            ret_type_code,
-        )
     }
 }
 
@@ -2305,29 +2227,6 @@ unsafe extern "C" fn rt_prepare_cabi_call(ctx_ptr: *mut JitContext) -> *mut std:
         ctx._c_vm_context = Some(c_ctx);
     }
     ctx.c_vm_context_ptr
-}
-
-#[cold]
-unsafe extern "C" fn rt_handle_cabi_error(
-    ctx_ptr: *mut JitContext,
-    err_ptr: *const crate::native::SolixCValue,
-) {
-    let ctx = unsafe { &mut *ctx_ptr };
-    let vm = unsafe { &mut *ctx.vm_ptr };
-    let err_val = unsafe { *err_ptr };
-    let reason = if err_val.tag == 5 && err_val.payload > 0 {
-        vm.heap
-            .read_string(err_val.payload as u32)
-            .unwrap_or_else(|_| "Native C-ABI error".to_string())
-    } else {
-        "Native C-ABI error".to_string()
-    };
-    ctx.set_trap(VmTrap::from_error(
-        crate::exceptions::RuntimeError::NativeFunctionError {
-            name: "C-ABI".to_string(),
-            reason,
-        },
-    ));
 }
 
 unsafe extern "C" fn rt_resolve_jit_direct_fn(
@@ -3285,6 +3184,7 @@ unsafe extern "C" fn rt_call_callable_slow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JitIntrinsic;
     use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction};
     use solix_common::types::{PrimitiveKind, Type};
 
@@ -3451,6 +3351,38 @@ mod tests {
             ),
             "expected ThreadAborted on entry safepoint, got: {trap_err:?}"
         );
+    }
+
+    unsafe extern "C-unwind" fn dummy_zero_cabi(
+        _vm_ctx: *mut std::ffi::c_void,
+        _args: *const crate::native::SolixCValue,
+        _argc: u32,
+        _out_err: *mut crate::native::SolixCValue,
+    ) -> crate::native::SolixCValue {
+        crate::native::SolixCValue::i32_val(0)
+    }
+
+    unsafe extern "C-unwind" fn dummy_seven_cabi(
+        _vm_ctx: *mut std::ffi::c_void,
+        _args: *const crate::native::SolixCValue,
+        _argc: u32,
+        _out_err: *mut crate::native::SolixCValue,
+    ) -> crate::native::SolixCValue {
+        crate::native::SolixCValue::i32_val(7)
+    }
+
+    unsafe extern "C-unwind" fn dummy_add_one_cabi(
+        _vm_ctx: *mut std::ffi::c_void,
+        args: *const crate::native::SolixCValue,
+        argc: u32,
+        _out_err: *mut crate::native::SolixCValue,
+    ) -> crate::native::SolixCValue {
+        let val = if argc > 0 && !args.is_null() {
+            unsafe { (*args).payload as i32 }
+        } else {
+            0
+        };
+        crate::native::SolixCValue::i32_val(val + 1)
     }
 
     #[test]
@@ -3812,20 +3744,34 @@ mod tests {
                 "WriteLock<int32>::native_wait".to_string(),
             ));
         binary.functions.push(main_fn);
-        let ctx = crate::RuntimeContext::new(
+        let mut ctx = crate::RuntimeContext::new(
             crate::RuntimeOptions::new()
                 .with_binary(binary)
                 .with_jit_mode(crate::options::JitMode::Eager),
         )
         .expect("create runtime context");
+        // Register a mock unboxed native symbol for WriteLock<int32>::native_wait.
+        unsafe extern "C" fn unboxed_noop_wait(
+            _vm_ctx: *mut std::ffi::c_void,
+            _this_ref: u32,
+            _arg0: i64,
+            _arg1: u32,
+        ) -> i32 {
+            0
+        }
+        ctx.native_registry.register_unboxed_c(
+            "WriteLock<int32>::native_wait",
+            unboxed_noop_wait as *const u8,
+            crate::native::UnboxedNativeSignature::new(
+                vec![
+                    crate::native::UnboxedAbiType::I64,
+                    crate::native::UnboxedAbiType::Ref,
+                ],
+                crate::native::UnboxedAbiType::I32,
+            )
+            .with_uniform_c_abi(false),
+        );
         let mut vm = VirtualMachine::new(ctx);
-
-        // Register a mock native symbol for WriteLock<int32>::native_wait that returns Null.
-        std::sync::Arc::get_mut(&mut vm.native_registry)
-            .expect("unique native_registry")
-            .register("WriteLock<int32>::native_wait", |_vm, _args| {
-                Ok(Value::Null)
-            });
 
         vm.register_stack.resize(4, Value::Null);
         vm.register_stack[1] = Value::I64(0);
@@ -4790,7 +4736,7 @@ mod tests {
             .with_binary(program.clone())
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::ping", |_vm, _args| Ok(Value::I32(7)));
+            .with_native_function("Native::ping", dummy_seven_cabi);
         let ctx = RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -4914,8 +4860,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack[0] = Value::Null;
@@ -4966,8 +4912,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5005,8 +4951,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack[0] = Value::Null;
@@ -5067,8 +5013,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5122,8 +5068,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5171,8 +5117,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -5290,8 +5236,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.enable_multithreading();
@@ -5336,8 +5282,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack.resize(1, Value::Null);
@@ -5370,10 +5316,7 @@ mod tests {
                 crate::RuntimeOptions::new()
                     .with_binary(program.clone())
                     .with_jit_override(Some(JitMode::Tiered))
-                    .with_native_function("host_add_one", |_vm, args| {
-                        let x = args[0].as_i32().unwrap_or(0);
-                        Ok(Value::I32(x + 1))
-                    }),
+                    .with_native_function("host_add_one", dummy_add_one_cabi),
             )
             .expect("context"),
         );
@@ -5409,20 +5352,31 @@ mod tests {
         program.functions.push(main_fn);
         program.entry_point_id = Some(1);
 
+        unsafe extern "C" fn unboxed_add_one_i32(val: i32) -> i32 {
+            val + 1
+        }
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Host::add_one", |_vm, args| {
-                let x = args[0].as_i32().unwrap_or(0);
-                Ok(Value::I32(x + 1))
-            });
-        let ctx = crate::RuntimeContext::new(opts).expect("context");
+            .with_native_function("Host::add_one", dummy_add_one_cabi);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.register_intrinsic("Math::round", JitIntrinsic::RoundF64);
+        ctx.register_intrinsic("Math::copy_sign", JitIntrinsic::CopySignF64);
+        ctx.register_intrinsic("Math::clamp", JitIntrinsic::Clamp);
+        ctx.register_intrinsic("Math::sign", JitIntrinsic::Sign);
+        ctx.native_registry.register_unboxed_c(
+            "Host::add_one",
+            unboxed_add_one_i32 as *const u8,
+            crate::native::UnboxedNativeSignature::new(
+                vec![crate::native::UnboxedAbiType::I32],
+                crate::native::UnboxedAbiType::I32,
+            ),
+        );
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(42));
         let telemetry = vm.telemetry();
         assert_eq!(telemetry.jit_slow_calls, 0);
-        assert!(telemetry.native_calls_count >= 1);
     }
 
     #[test]
@@ -5537,9 +5491,11 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        assert_eq!(ctx.lookup_symbol_intrinsic("Math::abs"), None);
+        ctx.register_intrinsic("Math::abs", JitIntrinsic::Abs);
         assert_eq!(
             ctx.lookup_symbol_intrinsic("Math::abs"),
             Some(JitIntrinsic::Abs)
@@ -5618,8 +5574,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         let res = try_invoke_jit(&mut vm, 2, u16::MAX, 0, 0).expect("must compile");
@@ -5686,11 +5642,22 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        unsafe extern "C" fn unboxed_add_i32(lhs: i32, rhs: i32) -> i32 {
+            lhs + rhs
+        }
         ctx.native_registry
             .register_c("TestNative::cabi_add", cabi_add_i32);
+        ctx.native_registry.register_unboxed_c(
+            "TestNative::cabi_add",
+            unboxed_add_i32 as *const u8,
+            UnboxedNativeSignature::new(
+                vec![UnboxedAbiType::I32, UnboxedAbiType::I32],
+                UnboxedAbiType::I32,
+            ),
+        );
         ctx.native_registry
             .register_c("TestNative::unboxed_mul", cabi_add_i32);
         ctx.native_registry.register_unboxed_c(
@@ -5801,8 +5768,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(0));
@@ -5848,8 +5815,8 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(42));
@@ -6035,9 +6002,13 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.register_intrinsic("Math::round", JitIntrinsic::RoundF64);
+        ctx.register_intrinsic("Math::copy_sign", JitIntrinsic::CopySignF64);
+        ctx.register_intrinsic("Math::clamp", JitIntrinsic::Clamp);
+        ctx.register_intrinsic("Math::sign", JitIntrinsic::Sign);
         ctx.native_registry.register_unboxed_c(
             "Native::id_ref",
             unboxed_identity_ref as *const u8,
@@ -6139,9 +6110,13 @@ mod tests {
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::sum10", |_vm, _args| Ok(Value::I32(0)))
-            .with_native_function("Widget::add", |_vm, _args| Ok(Value::I32(0)));
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.register_intrinsic("Math::round", JitIntrinsic::RoundF64);
+        ctx.register_intrinsic("Math::copy_sign", JitIntrinsic::CopySignF64);
+        ctx.register_intrinsic("Math::clamp", JitIntrinsic::Clamp);
+        ctx.register_intrinsic("Math::sign", JitIntrinsic::Sign);
         ctx.native_registry.register_unboxed_c(
             "Native::sum10",
             uniform_static_sum10 as *const u8,

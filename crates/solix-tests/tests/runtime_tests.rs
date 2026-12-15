@@ -1,6 +1,6 @@
 //! Cross-crate compile-to-runtime E2E integration tests.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[path = "runtime/test_native_ffi.rs"]
 mod test_native_ffi;

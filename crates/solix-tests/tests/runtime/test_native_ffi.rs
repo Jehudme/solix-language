@@ -7,13 +7,18 @@ use solix_runtime::{RuntimeContext, RuntimeError, RuntimeOptions, Value, Virtual
 use std::path::PathBuf;
 use std::process::Command;
 
-fn custom_host_multiply(
-    _vm: &mut VirtualMachine,
-    arguments: &[Value],
-) -> Result<Value, RuntimeError> {
-    let first = arguments[0].as_i32()?;
-    let second = arguments[1].as_i32()?;
-    Ok(Value::I32(first * second))
+unsafe extern "C-unwind" fn custom_host_multiply(
+    _vm_ctx: *mut std::ffi::c_void,
+    arguments: *const solix_runtime::SolixCValue,
+    arg_count: u32,
+    _out_err: *mut solix_runtime::SolixCValue,
+) -> solix_runtime::SolixCValue {
+    if arg_count < 2 || arguments.is_null() {
+        return solix_runtime::SolixCValue::null();
+    }
+    let first = unsafe { (*arguments.add(0)).payload as i32 };
+    let second = unsafe { (*arguments.add(1)).payload as i32 };
+    solix_runtime::SolixCValue::i32_val(first * second)
 }
 
 fn compile_solix_source(source_text: &str) -> BinaryProgram {
@@ -324,7 +329,12 @@ pub type NativeCFunctionPtr = unsafe extern "C" fn(
 pub type RegisterNativeCallback = unsafe extern "C" fn(
     *mut std::ffi::c_void,
     *const std::ffi::c_char,
-    NativeCFunctionPtr,
+    Option<NativeCFunctionPtr>,
+    *const u8,
+    *const u8,
+    u32,
+    u8,
+    u32,
 );
 
 #[unsafe(no_mangle)]
@@ -370,12 +380,22 @@ pub unsafe extern "C" fn solix_register_natives(
         register_callback(
             collector_context,
             multiply_symbol.as_ptr(),
-            batch_multiply_hook,
+            Some(batch_multiply_hook),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
         );
         register_callback(
             collector_context,
             subtract_symbol.as_ptr(),
-            batch_subtract_hook,
+            Some(batch_subtract_hook),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
         );
     }
 }

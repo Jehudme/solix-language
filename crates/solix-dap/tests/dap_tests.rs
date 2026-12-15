@@ -16,7 +16,6 @@ use solix_dap::evaluator::{
 use solix_dap::state::{
     BreakpointEntry, SteppingState, VariableReferenceManager, VariableScopeType,
 };
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::value::Value;
 use solix_runtime::vm::debug::DebugSignal;
 use solix_runtime::{RuntimeContext, RuntimeOptions, VirtualMachine};
@@ -422,8 +421,6 @@ void main() {
     // Configure runtime
     let runtime_options = RuntimeOptions::new()
         .with_heap_size(16 * 1024 * 1024)
-        .with_native_function("println", builtin_println)
-        .with_native_function("print", builtin_print)
         .with_binary(deserialized_program);
 
     let runtime_context = RuntimeContext::new(runtime_options).expect("RuntimeContext creation");

@@ -1,6 +1,6 @@
 //! Integration tests for Milestone 023 Pillar 3: Dual-Mode Linking and Static DCE Reachability.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
 use solix_compilation::CompilationContext::{
@@ -245,13 +245,23 @@ public int32 main() {
         binary.constant_pool.len()
     );
 
-    fn mock_bridge_add(
-        _vm: &mut VirtualMachine,
-        args: &[Value],
-    ) -> Result<Value, solix_runtime::RuntimeError> {
-        let left = args.first().and_then(|val| val.as_i32().ok()).unwrap_or(0);
-        let right = args.get(1).and_then(|val| val.as_i32().ok()).unwrap_or(0);
-        Ok(Value::I32(left + right))
+    unsafe extern "C-unwind" fn mock_bridge_add(
+        _vm_ctx: *mut std::ffi::c_void,
+        args: *const solix_runtime::SolixCValue,
+        argc: u32,
+        _out_err: *mut solix_runtime::SolixCValue,
+    ) -> solix_runtime::SolixCValue {
+        let left = if argc > 0 && !args.is_null() {
+            unsafe { (*args.add(0)).payload as i32 }
+        } else {
+            0
+        };
+        let right = if argc > 1 && !args.is_null() {
+            unsafe { (*args.add(1)).payload as i32 }
+        } else {
+            0
+        };
+        solix_runtime::SolixCValue::i32_val(left + right)
     }
 
     let runtime_options = RuntimeOptions::new()

@@ -561,20 +561,19 @@ fn test_ffi_utf8_char_array_and_array_checked_overflow_guards() {
 #[test]
 fn test_issue_391_native_vtable_lookup_prefers_active_call_frame_binary() {
     use solix_common::bytecode::{CompiledClass, CompiledFunction, Instruction, OpCode};
-    use solix_runtime::exceptions::RuntimeError;
+    use solix_runtime::SolixCValue;
     use solix_runtime::value::Value;
 
-    fn probe_widget_vtable(
-        vm: &mut VirtualMachine,
-        _args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        let vm_pointer = vm as *mut VirtualMachine as *mut c_void;
-        let mut ffi_ctx = make_test_context(vm_pointer);
-        let ffi_ctx_ptr = &mut ffi_ctx as *mut SolixVmContext as *mut c_void;
+    unsafe extern "C-unwind" fn probe_widget_vtable(
+        vm_context: *mut c_void,
+        _args: *const SolixCValue,
+        _arg_count: u32,
+        _out_error: *mut SolixCValue,
+    ) -> SolixCValue {
         let class_name = std::ffi::CString::new("Widget").expect("valid cstr");
         let resolved_vtable =
-            unsafe { solix_vm_get_class_vtable_id(ffi_ctx_ptr, class_name.as_ptr()) };
-        Ok(Value::I32(resolved_vtable as i32))
+            unsafe { solix_vm_get_class_vtable_id(vm_context, class_name.as_ptr()) };
+        SolixCValue::i32_val(resolved_vtable as i32)
     }
 
     let mut alpha_bin = BinaryProgram::new();

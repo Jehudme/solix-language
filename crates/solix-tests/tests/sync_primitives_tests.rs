@@ -5,7 +5,6 @@
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
 use solix_compilation::pipeline::CompilationPipeline;
 use solix_compilation::{BuildProfile, CompilationDiagnostic};
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::{JitMode, RuntimeContext, RuntimeOptions, VirtualMachine};
 
 fn compile_solix(
@@ -35,8 +34,6 @@ fn run_solix_with_mode(
         .with_binary(binary)
         .with_jit_override(Some(jit_mode))
         .with_safe_mode(safe_mode)
-        .with_native_function("println", builtin_println)
-        .with_native_function("print", builtin_print)
         .with_thread_stop_timeout_ms(100)
         .with_thread_stop_budget(500);
     let context = RuntimeContext::new(runtime_options).expect("runtime context");
@@ -1201,20 +1198,20 @@ public class Main {
             .take()
             .expect("emission artifacts")
             .program;
-        fn native_millis(
-            _vm: &mut VirtualMachine,
-            _args: &[solix_runtime::Value],
-        ) -> Result<solix_runtime::Value, solix_runtime::RuntimeError> {
+        unsafe extern "C-unwind" fn native_millis(
+            _vm_ctx: *mut std::ffi::c_void,
+            _args: *const solix_runtime::SolixCValue,
+            _argc: u32,
+            _out_err: *mut solix_runtime::SolixCValue,
+        ) -> solix_runtime::SolixCValue {
             static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
             let start = EPOCH.get_or_init(std::time::Instant::now);
-            Ok(solix_runtime::Value::I64(start.elapsed().as_millis() as i64))
+            solix_runtime::SolixCValue::i64_val(start.elapsed().as_millis() as i64)
         }
         let runtime_options = RuntimeOptions::new()
             .with_binary(binary)
             .with_jit_override(Some(jit_mode))
             .with_safe_mode(safe_mode)
-            .with_native_function("println", builtin_println)
-            .with_native_function("print", builtin_print)
             .with_native_function("Instant::native_millis", native_millis)
             .with_thread_stop_timeout_ms(100)
             .with_thread_stop_budget(500);

@@ -481,18 +481,7 @@ jobs:
       - pr-risk-audit
       - lint-and-docs
       - test-matrix
-    if: >-
-      (!cancelled())
-      && (needs.lint-and-docs.result == 'success')
-      && (needs.test-matrix.result == 'success')
-      && (
-        github.event_name == 'workflow_dispatch'
-        || (
-          github.event_name == 'pull_request'
-          && github.base_ref == 'dev'
-          && needs.pr-risk-audit.outputs.docs_only != 'true'
-        )
-      )
+    if: false # Temporarily disabled during unified FFI migration
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

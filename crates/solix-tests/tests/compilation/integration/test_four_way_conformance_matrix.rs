@@ -12,7 +12,6 @@
 use solix_common::JitMode;
 use solix_compilation::CompilationContext::{BuildProfile, CompilationContext, CompilationOptions};
 use solix_compilation::CompilationPipeline;
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::{RuntimeContext, RuntimeOptions, Value, VirtualMachine};
 
 const CONFORMANCE_MATRIX: [(BuildProfile, JitMode); 4] = [
@@ -51,11 +50,7 @@ pub fn assert_runs_identically_across_modes(source: &str, expected: i32) {
         let runtime_options = RuntimeOptions::default()
             .with_binary(artifacts.program.clone())
             .with_jit_mode(jit_mode)
-            .with_entry_point("Main::main")
-            .with_native_function("println", builtin_println)
-            .with_native_function("print", builtin_print)
-            .with_native_function("Console::println", builtin_println)
-            .with_native_function("Console::print", builtin_print);
+            .with_entry_point("Main::main");
 
         let runtime_context = RuntimeContext::new(runtime_options).unwrap_or_else(|error| {
             panic!("RuntimeContext creation failed under ({profile:?}, {jit_mode:?}): {error:?}")

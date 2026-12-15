@@ -15,8 +15,8 @@ pub use context::{
     SOLIX_ARRAY_TAG_U64, SOLIX_FFI_ABI_VERSION, SOLIX_VM_CONTEXT_MAGIC, SolixVmContext,
 };
 pub use registry::{
-    NativeCFunctionPtr, NativeRegistry, RegisterNativeCallback, RegisterUnboxedNativeCallback,
-    SOLIX_UNBOXED_FLAG_INSTANCE, SOLIX_UNBOXED_FLAG_THIS_REF, SOLIX_UNBOXED_FLAG_VM_CTX,
-    UnboxedAbiType, UnboxedNativeRegistry, invoke_caught,
+    AbiType, JitIntrinsic, JitIntrinsicRegistry, NativeCFunctionPtr, NativeRegistry,
+    RegisterJitIntrinsicCallback, RegisterNativeCallback, SOLIX_ABI_FLAG_INSTANCE,
+    SOLIX_ABI_FLAG_THIS_REF, SOLIX_ABI_FLAG_VM_CTX, invoke_caught,
 };
 pub use value::{SolixCValue, TAG_BOOL, TAG_F64, TAG_FNPTR, TAG_I32, TAG_I64, TAG_NULL, TAG_REF};

@@ -8,14 +8,9 @@ use crate::value::Value;
 use crate::vm::engine::VirtualMachine;
 use std::collections::HashMap;
 
-/// Type signature of a host native Rust callback invokable by the virtual machine.
-pub type NativeFunction = fn(&mut VirtualMachine, &[Value]) -> Result<Value, RuntimeError>;
-
-/// Unified native callback representation encompassing host Rust function pointers and loaded C-ABI function pointers.
+/// Native callback representation for C-ABI function pointers.
 #[derive(Clone, Copy, Debug)]
 pub enum NativeCallback {
-    /// Host Rust function pointer callback.
-    Rust(NativeFunction),
     /// Dynamic C-ABI function pointer callback.
     CAbi(NativeCFunctionPtr),
 }
@@ -28,17 +23,10 @@ impl NativeCallback {
         arguments: &[Value],
     ) -> Result<Value, RuntimeError> {
         match self {
-            Self::Rust(rust_function) => rust_function(vm, arguments),
             Self::CAbi(c_function) => {
                 crate::native::ffi::invoke_c_native(*c_function, vm, arguments)
             }
         }
-    }
-}
-
-impl From<NativeFunction> for NativeCallback {
-    fn from(rust_function: NativeFunction) -> Self {
-        Self::Rust(rust_function)
     }
 }
 
@@ -110,10 +98,12 @@ impl UnboxedNativeSignature {
 /// Central repository of host native callbacks and core language builtins.
 #[derive(Default, Clone, Debug)]
 pub struct NativeRegistry {
-    /// Maps canonical native symbol name to its host Rust or dynamic C callback.
+    /// Maps canonical native symbol name to its dynamic C-ABI callback.
     pub functions: HashMap<String, NativeCallback>,
     /// Optional unboxed C-ABI entry points (`(fn_ptr_addr, signature)`) for zero-boxing JIT calls.
     pub unboxed_c_functions: HashMap<String, (usize, UnboxedNativeSignature)>,
+    /// Optional JIT intrinsics registered by native libraries (e.g., `solix-standart`).
+    pub jit_intrinsics: HashMap<String, crate::context::JitIntrinsic>,
 }
 
 impl NativeRegistry {
@@ -123,19 +113,19 @@ impl NativeRegistry {
         Self {
             functions: HashMap::new(),
             unboxed_c_functions: HashMap::new(),
+            jit_intrinsics: HashMap::new(),
         }
     }
 
-    /// Registers a custom host native Rust callback.
-    pub fn register(&mut self, symbol: impl Into<String>, callback: NativeFunction) {
+    /// Registers a C-ABI native callback.
+    pub fn register(&mut self, symbol: impl Into<String>, callback: NativeCFunctionPtr) {
         self.functions
-            .insert(symbol.into(), NativeCallback::Rust(callback));
+            .insert(symbol.into(), NativeCallback::CAbi(callback));
     }
 
     /// Registers a dynamic C-ABI callback.
     pub fn register_c(&mut self, symbol: impl Into<String>, callback: NativeCFunctionPtr) {
-        self.functions
-            .insert(symbol.into(), NativeCallback::CAbi(callback));
+        self.register(symbol, callback);
     }
 
     /// Registers an unboxed scalar/void C-ABI entry point for zero-boxing JIT calls.
@@ -162,6 +152,22 @@ impl NativeRegistry {
             allow_unqualified_fallback,
         )
         .map(|(ptr_addr, sig)| (*ptr_addr, sig))
+    }
+
+    /// Registers a JIT intrinsic mapping for `symbol`.
+    pub fn register_jit_intrinsic(
+        &mut self,
+        symbol: impl Into<String>,
+        intrinsic: crate::context::JitIntrinsic,
+    ) {
+        self.jit_intrinsics.insert(symbol.into(), intrinsic);
+    }
+
+    /// Resolves a JIT intrinsic classification by symbol name.
+    #[must_use]
+    pub fn resolve_jit_intrinsic(&self, symbol: &str) -> Option<crate::context::JitIntrinsic> {
+        let base_name = symbol.split('(').next().unwrap_or(symbol);
+        resolve_map_symbol(&self.jit_intrinsics, base_name, false).copied()
     }
 
     /// Registers a generic native callback.

@@ -75,56 +75,56 @@ pub struct FunctionRuntimeMeta {
     pub jit_mode: crate::options::JitMode,
 }
 
-/// Central virtual machine execution context coordinating memory, loaded binaries, and symbols.
+/// JIT-inlined intrinsic operations registered by native libraries (e.g., `solix-standart`).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JitIntrinsic {
     /// `float64` square root (`sqrt`).
-    SqrtF64,
+    SqrtF64 = 0,
     /// Scalar absolute value (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
-    Abs,
+    Abs = 1,
     /// `float64` floor (`floor`).
-    FloorF64,
+    FloorF64 = 2,
     /// `float64` ceiling (`ceil`).
-    CeilF64,
+    CeilF64 = 3,
     /// `float64` truncate toward zero (`trunc`).
-    TruncF64,
+    TruncF64 = 4,
     /// `float64` round to nearest (`round`).
-    RoundF64,
+    RoundF64 = 5,
     /// `float64` copy sign (`copy_sign`).
-    CopySignF64,
+    CopySignF64 = 6,
     /// Scalar minimum (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
-    Min,
+    Min = 7,
     /// Scalar maximum (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
-    Max,
+    Max = 8,
     /// Scalar clamp (`int32`, `int64`, or `float64`: `min(max(val, lo), hi)`).
-    Clamp,
+    Clamp = 9,
     /// Scalar sign (`int32`, `int64`, or `float64`: `-1`, `0`, or `1`).
-    Sign,
+    Sign = 10,
     /// `float64` degrees-to-radians conversion (`val * (PI / 180.0)`).
-    ToRadiansF64,
+    ToRadiansF64 = 11,
     /// `float64` radians-to-degrees conversion (`val * (180.0 / PI)`).
-    ToDegreesF64,
+    ToDegreesF64 = 12,
 }
 
 impl JitIntrinsic {
-    /// Resolves a built-in intrinsic classification from a function or native symbol name.
+    /// Decodes a `JitIntrinsic` discriminant from its C-ABI `u8` tag.
     #[must_use]
-    pub fn from_symbol_name(symbol_name: &str) -> Option<Self> {
-        let base_name = symbol_name.split('(').next().unwrap_or(symbol_name);
-        match base_name {
-            "Math::sqrt" | "sqrt" | "solix::math::Math::sqrt" => Some(Self::SqrtF64),
-            "Math::abs" | "solix::math::Math::abs" => Some(Self::Abs),
-            "Math::floor" | "floor" | "solix::math::Math::floor" => Some(Self::FloorF64),
-            "Math::ceil" | "ceil" | "solix::math::Math::ceil" => Some(Self::CeilF64),
-            "Math::trunc" | "trunc" | "solix::math::Math::trunc" => Some(Self::TruncF64),
-            "Math::round" | "round" | "solix::math::Math::round" => Some(Self::RoundF64),
-            "Math::copy_sign" | "solix::math::Math::copy_sign" => Some(Self::CopySignF64),
-            "Math::min" | "solix::math::Math::min" => Some(Self::Min),
-            "Math::max" | "solix::math::Math::max" => Some(Self::Max),
-            "Math::clamp" | "solix::math::Math::clamp" => Some(Self::Clamp),
-            "Math::sign" | "solix::math::Math::sign" => Some(Self::Sign),
-            "Math::to_radians" | "solix::math::Math::to_radians" => Some(Self::ToRadiansF64),
-            "Math::to_degrees" | "solix::math::Math::to_degrees" => Some(Self::ToDegreesF64),
+    pub const fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::SqrtF64),
+            1 => Some(Self::Abs),
+            2 => Some(Self::FloorF64),
+            3 => Some(Self::CeilF64),
+            4 => Some(Self::TruncF64),
+            5 => Some(Self::RoundF64),
+            6 => Some(Self::CopySignF64),
+            7 => Some(Self::Min),
+            8 => Some(Self::Max),
+            9 => Some(Self::Clamp),
+            10 => Some(Self::Sign),
+            11 => Some(Self::ToRadiansF64),
+            12 => Some(Self::ToDegreesF64),
             _ => None,
         }
     }
@@ -1026,16 +1026,18 @@ impl RuntimeContext {
 
             let mut loader = crate::native::ffi::SharedLibraryLoader::new();
             loader.load_library(library_path)?;
-            for (symbol, function_ptr) in loader.registered_functions {
-                native_registry.register_c(symbol, function_ptr);
-            }
-            for (symbol, c_abi_shim, unboxed_ptr, unboxed_sig) in
-                loader.registered_unboxed_functions
-            {
+            for (symbol, c_abi_shim, unboxed_ptr, unboxed_sig) in loader.registered_natives {
                 if let Some(shim_ptr) = c_abi_shim {
                     native_registry.register_c(symbol.clone(), shim_ptr);
                 }
-                native_registry.register_unboxed_c(symbol, unboxed_ptr, unboxed_sig);
+                if !unboxed_ptr.is_null()
+                    && let Some(sig) = unboxed_sig
+                {
+                    native_registry.register_unboxed_c(symbol, unboxed_ptr, sig);
+                }
+            }
+            for (symbol, intrinsic) in loader.registered_intrinsics {
+                native_registry.register_jit_intrinsic(symbol, intrinsic);
             }
             for library in loader.loaded_libraries {
                 shared_libraries.push(LoadedSharedLibrary(std::sync::Arc::new(library)));
@@ -1140,44 +1142,10 @@ impl RuntimeContext {
             options.verify_checksums,
         );
 
-        let mut symbol_intrinsics = HashMap::new();
-        for (symbol, intrinsic) in [
-            ("Math::sqrt", JitIntrinsic::SqrtF64),
-            ("sqrt", JitIntrinsic::SqrtF64),
-            ("solix::math::Math::sqrt", JitIntrinsic::SqrtF64),
-            ("Math::abs", JitIntrinsic::Abs),
-            ("solix::math::Math::abs", JitIntrinsic::Abs),
-            ("Math::floor", JitIntrinsic::FloorF64),
-            ("floor", JitIntrinsic::FloorF64),
-            ("solix::math::Math::floor", JitIntrinsic::FloorF64),
-            ("Math::ceil", JitIntrinsic::CeilF64),
-            ("ceil", JitIntrinsic::CeilF64),
-            ("solix::math::Math::ceil", JitIntrinsic::CeilF64),
-            ("Math::trunc", JitIntrinsic::TruncF64),
-            ("trunc", JitIntrinsic::TruncF64),
-            ("solix::math::Math::trunc", JitIntrinsic::TruncF64),
-            ("Math::min", JitIntrinsic::Min),
-            ("solix::math::Math::min", JitIntrinsic::Min),
-            ("Math::max", JitIntrinsic::Max),
-            ("solix::math::Math::max", JitIntrinsic::Max),
-            ("Math::round", JitIntrinsic::RoundF64),
-            ("solix::math::Math::round", JitIntrinsic::RoundF64),
-            ("Math::copy_sign", JitIntrinsic::CopySignF64),
-            ("solix::math::Math::copy_sign", JitIntrinsic::CopySignF64),
-            ("Math::clamp", JitIntrinsic::Clamp),
-            ("solix::math::Math::clamp", JitIntrinsic::Clamp),
-            ("Math::sign", JitIntrinsic::Sign),
-            ("solix::math::Math::sign", JitIntrinsic::Sign),
-            ("Math::to_radians", JitIntrinsic::ToRadiansF64),
-            ("solix::math::Math::to_radians", JitIntrinsic::ToRadiansF64),
-            ("Math::to_degrees", JitIntrinsic::ToDegreesF64),
-            ("solix::math::Math::to_degrees", JitIntrinsic::ToDegreesF64),
-        ] {
-            symbol_intrinsics.insert(symbol.to_string(), intrinsic);
-        }
+        let symbol_intrinsics = native_registry.jit_intrinsics.clone();
         let func_intrinsics: Vec<Option<JitIntrinsic>> = all_functions
             .iter()
-            .map(|func| JitIntrinsic::from_symbol_name(&func.symbol))
+            .map(|func| native_registry.resolve_jit_intrinsic(&func.symbol))
             .collect();
 
         Ok(Self {

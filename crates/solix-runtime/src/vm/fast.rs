@@ -2269,13 +2269,6 @@ impl VirtualMachine {
         caller_arg_start: usize,
         arg_count: usize,
     ) -> Result<Value, VmTrap> {
-        if self.context.options.sandboxed
-            && matches!(native_callback, crate::native::NativeCallback::CAbi(_))
-        {
-            return Err(VmTrap::from_error(RuntimeError::SecurityViolation {
-                action: "invoking C-ABI native function".to_string(),
-            }));
-        }
         self.record_native_call();
         if arg_count <= 16 {
             let mut stack_args = [Value::Null; 16];

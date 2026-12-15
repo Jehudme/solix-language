@@ -14,7 +14,6 @@ use solix_common::{DependencyVisibility, TargetKind};
 use solix_compilation::CompilationContext::{
     BuildProfile, CompilationContext, CompilationOptions, LinkMode,
 };
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::{RuntimeContext, RuntimeOptions, Value, VirtualMachine};
 use solix_tests::common::compile_and_run_multi;
 use solix_toolchain::{
@@ -71,11 +70,7 @@ fn run_with_dependencies(
     }
     runtime_options = runtime_options
         .with_binary(consumer_program)
-        .with_entry_point(entry_point)
-        .with_native_function("println", builtin_println)
-        .with_native_function("print", builtin_print)
-        .with_native_function("Console::println", builtin_println)
-        .with_native_function("Console::print", builtin_print);
+        .with_entry_point(entry_point);
 
     let runtime_context =
         RuntimeContext::new(runtime_options).expect("RuntimeContext creation failed");

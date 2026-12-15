@@ -6,7 +6,6 @@ use solix_common::bytecode::BinaryProgram;
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
 use solix_compilation::CompilationDiagnostic;
 use solix_runtime::exceptions::errors::RuntimeErrorCode;
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::{RuntimeContext, RuntimeOptions, Value, VirtualMachine};
 
 /// Compiles a single Solix source file into an executable [`BinaryProgram`].
@@ -52,12 +51,7 @@ pub fn compile_multi_sources(sources: &[(&str, &str)]) -> BinaryProgram {
 /// # Panics
 /// Panics if VM execution fails or memory leaks are detected.
 pub fn run_binary(program: BinaryProgram, entry_point: Option<&str>) -> (Value, VirtualMachine) {
-    let mut options = RuntimeOptions::new()
-        .with_binary(program)
-        .with_native_function("println", builtin_println)
-        .with_native_function("print", builtin_print)
-        .with_native_function("Console::println", builtin_println)
-        .with_native_function("Console::print", builtin_print);
+    let mut options = RuntimeOptions::new().with_binary(program);
 
     if let Some(entry) = entry_point {
         options = options.with_entry_point(entry);

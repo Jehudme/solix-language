@@ -4045,9 +4045,6 @@ fn translate_function(
     let rt_call_slow_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_call_slow, builder.func);
-    let rt_call_native_fast_ref = engine
-        .module
-        .declare_func_in_func(engine.rt_symbols.rt_call_native_fast, builder.func);
     let rt_call_symbol_slow_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_call_symbol_slow, builder.func);
@@ -4069,9 +4066,6 @@ fn translate_function(
     let rt_prepare_cabi_call_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_prepare_cabi_call, builder.func);
-    let rt_handle_cabi_error_ref = engine
-        .module
-        .declare_func_in_func(engine.rt_symbols.rt_handle_cabi_error, builder.func);
     let jit_call_sig_ref = {
         let mut sig = Signature::new(engine.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(ptr_ty));
@@ -6763,9 +6757,7 @@ fn translate_function(
                             engine.module.isa().default_call_conv(),
                             context,
                             target_sym,
-                            native_cb,
                             rt_prepare_cabi_call_ref,
-                            rt_handle_cabi_error_ref,
                             ctx_ptr,
                             ptr_ty,
                             arg_base,
@@ -6780,15 +6772,12 @@ fn translate_function(
                             if opcode == OpCode::TailCallDirect {
                                 block_terminated = true;
                             }
+                        } else if native_cb.is_some() {
+                            return Err(());
                         } else {
-                            let slow_callee = if native_cb.is_some() {
-                                rt_call_native_fast_ref
-                            } else {
-                                rt_call_slow_ref
-                            };
                             emit_slow_call_dispatch(
                                 &mut builder,
-                                slow_callee,
+                                rt_call_slow_ref,
                                 ctx_ptr,
                                 ptr_ty,
                                 None,
@@ -6836,11 +6825,6 @@ fn translate_function(
                 let arg_base = inst.arg_base() as usize;
                 let arg_count = inst.arg_count() as usize;
                 let call_dst = inst.call_dst() as usize;
-                let is_dst_used = is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
-                let native_cb = context
-                    .function_meta
-                    .get(target_id as usize)
-                    .and_then(|meta| meta.native_fn);
                 let target_sym = context
                     .all_functions
                     .get(target_id as usize)
@@ -6850,9 +6834,7 @@ fn translate_function(
                     engine.module.isa().default_call_conv(),
                     context,
                     target_sym,
-                    native_cb,
                     rt_prepare_cabi_call_ref,
-                    rt_handle_cabi_error_ref,
                     ctx_ptr,
                     ptr_ty,
                     arg_base,
@@ -6865,23 +6847,7 @@ fn translate_function(
                 ) {
                     opt_state.invalidate_heap();
                 } else {
-                    emit_slow_call_dispatch(
-                        &mut builder,
-                        rt_call_native_fast_ref,
-                        ctx_ptr,
-                        ptr_ty,
-                        None,
-                        target_id,
-                        None,
-                        arg_base,
-                        arg_count,
-                        call_dst,
-                        is_dst_used,
-                        false,
-                        &vars,
-                        inst_ty,
-                        unwind_blk,
-                    );
+                    return Err(());
                 }
             }
             OpCode::CallSymbol => {
@@ -6930,9 +6896,7 @@ fn translate_function(
                         engine.module.isa().default_call_conv(),
                         context,
                         sym_name,
-                        native_cb,
                         rt_prepare_cabi_call_ref,
-                        rt_handle_cabi_error_ref,
                         ctx_ptr,
                         ptr_ty,
                         arg_base,
@@ -6944,6 +6908,8 @@ fn translate_function(
                         unwind_blk,
                     ) {
                         opt_state.invalidate_heap();
+                    } else if native_cb.is_some() {
+                        return Err(());
                     } else {
                         let is_dst_used =
                             is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
@@ -9406,9 +9372,7 @@ fn try_emit_direct_native_call(
     call_conv: cranelift_codegen::isa::CallConv,
     context: &crate::context::RuntimeContext,
     sym_name: &str,
-    native_cb: Option<crate::native::NativeCallback>,
     rt_prepare_cabi_call_ref: cranelift_codegen::ir::FuncRef,
-    rt_handle_cabi_error_ref: cranelift_codegen::ir::FuncRef,
     ctx_ptr: ClifVal,
     ptr_ty: types::Type,
     arg_base: usize,
@@ -9416,13 +9380,9 @@ fn try_emit_direct_native_call(
     call_dst: usize,
     is_tail: bool,
     vars: &VarTable,
-    inst_ty: InstTypeInfo,
+    _inst_ty: InstTypeInfo,
     unwind_blk: cranelift_codegen::ir::Block,
 ) -> bool {
-    if context.options.sandboxed {
-        return false;
-    }
-
     // 3B. Unboxed scalar/void/Ref C-ABI fast path (zero SolixCValue boxing)
     if let Some((fn_ptr_addr, unboxed_sig)) = context
         .native_registry
@@ -9598,217 +9558,6 @@ fn try_emit_direct_native_call(
         };
         if is_tail {
             builder.ins().return_(&[tail_raw]);
-        }
-        return true;
-    }
-
-    if is_tail {
-        return false;
-    }
-
-    // 3A. Direct C-ABI call_indirect for NativeCallback::CAbi (bypasses rt_call_native_fast)
-    #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
-    if arg_count <= 8
-        && let Some(crate::native::NativeCallback::CAbi(c_fn_ptr)) = native_cb
-    {
-        use crate::native::SolixCValue;
-        use crate::vm::jit::JitContext;
-        use cranelift_codegen::ir::{AbiParam, Signature};
-
-        for arg_ty_opt in inst_ty.call_args.iter().take(arg_count) {
-            if matches!(arg_ty_opt, None | Some(RegType::Boxed)) {
-                return false;
-            }
-        }
-        if matches!(inst_ty.dst_ty, Some(RegType::Boxed)) {
-            return false;
-        }
-
-        let c_ctx_off = std::mem::offset_of!(JitContext, c_vm_context_ptr) as i32;
-        let alloc_cnt_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
-        let cached_c_ctx = builder
-            .ins()
-            .load(ptr_ty, MemFlagsData::new(), ctx_ptr, c_ctx_off);
-        let cur_alloc_cnt =
-            builder
-                .ins()
-                .load(types::I64, MemFlagsData::new(), ctx_ptr, alloc_cnt_off);
-        let has_c_ctx = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_c_ctx, 0);
-        let no_pending_alloc = builder.ins().icmp_imm_s(IntCC::Equal, cur_alloc_cnt, 0);
-        let fast_ready = builder.ins().band(has_c_ctx, no_pending_alloc);
-
-        let prep_blk = builder.create_block();
-        let ready_blk = builder.create_block();
-        builder.append_block_param(ready_blk, ptr_ty);
-        builder.ins().brif(
-            fast_ready,
-            ready_blk,
-            &[BlockArg::Value(cached_c_ctx)],
-            prep_blk,
-            &[],
-        );
-
-        builder.switch_to_block(prep_blk);
-        let prep_call = builder.ins().call(rt_prepare_cabi_call_ref, &[ctx_ptr]);
-        let prepared_c_ctx = builder.inst_results(prep_call)[0];
-        builder
-            .ins()
-            .jump(ready_blk, &[BlockArg::Value(prepared_c_ctx)]);
-
-        builder.switch_to_block(ready_blk);
-        let vm_ctx_arg = builder.block_params(ready_blk)[0];
-
-        let args_slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-            (arg_count.max(1) * std::mem::size_of::<SolixCValue>()) as u32,
-            3,
-        ));
-        let err_slot = builder.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-            std::mem::size_of::<SolixCValue>() as u32,
-            3,
-        ));
-        let zero_i64 = builder.ins().iconst(types::I64, 0);
-        builder.ins().stack_store(types::I64, zero_i64, err_slot, 0);
-        builder.ins().stack_store(types::I64, zero_i64, err_slot, 8);
-
-        for arg_idx in 0..arg_count {
-            let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::I32);
-            let reg_val = vars.use_val(builder, (arg_base + arg_idx) as u16, reg_ty);
-            let base_off = (arg_idx * 16) as i32;
-            let is_bool = (inst_ty.bool_args & (1u32 << arg_idx)) != 0;
-            match reg_ty {
-                RegType::I32 => {
-                    let tag_id = if is_bool { 1 } else { 2 };
-                    let tag_word = builder.ins().iconst(types::I64, tag_id);
-                    let payload_i64 = if is_bool {
-                        let nz = builder.ins().icmp_imm_s(IntCC::NotEqual, reg_val, 0);
-                        builder.ins().uextend(types::I64, nz)
-                    } else {
-                        builder.ins().uextend(types::I64, reg_val)
-                    };
-                    builder
-                        .ins()
-                        .stack_store(types::I64, tag_word, args_slot, base_off);
-                    builder
-                        .ins()
-                        .stack_store(types::I64, payload_i64, args_slot, base_off + 8);
-                }
-                RegType::I64 => {
-                    let tag_word = builder.ins().iconst(types::I64, 3);
-                    builder
-                        .ins()
-                        .stack_store(types::I64, tag_word, args_slot, base_off);
-                    builder
-                        .ins()
-                        .stack_store(types::I64, reg_val, args_slot, base_off + 8);
-                }
-                RegType::F64 => {
-                    let tag_word = builder.ins().iconst(types::I64, 4);
-                    let payload_i64 =
-                        builder
-                            .ins()
-                            .bitcast(types::I64, MemFlagsData::new(), reg_val);
-                    builder
-                        .ins()
-                        .stack_store(types::I64, tag_word, args_slot, base_off);
-                    builder
-                        .ins()
-                        .stack_store(types::I64, payload_i64, args_slot, base_off + 8);
-                }
-                RegType::Ref => {
-                    let is_null = builder.ins().icmp_imm_s(IntCC::Equal, reg_val, 0);
-                    let is_fnptr = builder
-                        .ins()
-                        .band_imm_u(reg_val, i64::from(crate::vm::jit::JIT_FNPTR_BIT as i32));
-                    let has_fn_bit = builder.ins().icmp_imm_s(IntCC::NotEqual, is_fnptr, 0);
-                    let tag_null = builder.ins().iconst(types::I64, 0);
-                    let tag_ref = builder.ins().iconst(types::I64, 5);
-                    let tag_fn = builder.ins().iconst(types::I64, 6);
-                    let tag_non_null = builder.ins().select(has_fn_bit, tag_fn, tag_ref);
-                    let tag_word = builder.ins().select(is_null, tag_null, tag_non_null);
-                    let payload_ref = builder.ins().uextend(types::I64, reg_val);
-                    let stripped_fn = builder
-                        .ins()
-                        .band_imm_u(reg_val, i64::from(!(crate::vm::jit::JIT_FNPTR_BIT as i32)));
-                    let payload_fn = builder.ins().uextend(types::I64, stripped_fn);
-                    let payload_non_null =
-                        builder.ins().select(has_fn_bit, payload_fn, payload_ref);
-                    let payload_i64 = builder.ins().select(is_null, zero_i64, payload_non_null);
-                    builder
-                        .ins()
-                        .stack_store(types::I64, tag_word, args_slot, base_off);
-                    builder
-                        .ins()
-                        .stack_store(types::I64, payload_i64, args_slot, base_off + 8);
-                }
-                RegType::Boxed => return false,
-            }
-        }
-
-        let args_addr = builder.ins().stack_addr(ptr_ty, args_slot, 0);
-        let cnt_i32 = builder.ins().iconst(types::I32, arg_count as i64);
-        let err_addr = builder.ins().stack_addr(ptr_ty, err_slot, 0);
-
-        let mut cabi_sig = Signature::new(call_conv);
-        cabi_sig.params.push(AbiParam::new(ptr_ty));
-        cabi_sig.params.push(AbiParam::new(ptr_ty));
-        cabi_sig.params.push(AbiParam::new(types::I32));
-        cabi_sig.params.push(AbiParam::new(ptr_ty));
-        cabi_sig.returns.push(AbiParam::new(types::I64));
-        cabi_sig.returns.push(AbiParam::new(types::I64));
-        let cabi_sig_ref = builder.import_signature(cabi_sig);
-
-        let c_fn_addr = builder.ins().iconst(ptr_ty, (c_fn_ptr as usize) as i64);
-        let call = builder.ins().call_indirect(
-            cabi_sig_ref,
-            c_fn_addr,
-            &[vm_ctx_arg, args_addr, cnt_i32, err_addr],
-        );
-        let ret_word0 = builder.inst_results(call)[0];
-        let ret_payload = builder.inst_results(call)[1];
-
-        let err_tag = builder
-            .ins()
-            .load(types::I32, MemFlagsData::new(), err_addr, 0);
-        let has_err = builder.ins().icmp_imm_s(IntCC::NotEqual, err_tag, 0);
-        let err_blk = builder.create_block();
-        let ok_blk = builder.create_block();
-        builder.ins().brif(has_err, err_blk, &[], ok_blk, &[]);
-
-        builder.switch_to_block(err_blk);
-        builder
-            .ins()
-            .call(rt_handle_cabi_error_ref, &[ctx_ptr, err_addr]);
-        builder.ins().jump(unwind_blk, &[]);
-
-        builder.switch_to_block(ok_blk);
-        match inst_ty.dst_ty {
-            None => vars.clear_ref_if_present(builder, call_dst as u16),
-            Some(RegType::I32) => {
-                let res_i32 = builder.ins().ireduce(types::I32, ret_payload);
-                vars.def(builder, call_dst as u16, RegType::I32, res_i32);
-            }
-            Some(RegType::I64) => {
-                vars.def(builder, call_dst as u16, RegType::I64, ret_payload);
-            }
-            Some(RegType::F64) => {
-                let res_f64 = builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), ret_payload);
-                vars.def(builder, call_dst as u16, RegType::F64, res_f64);
-            }
-            Some(RegType::Ref) => {
-                let ret_tag = builder.ins().band_imm_u(ret_word0, 0xFFFF_FFFF);
-                let is_fn = builder.ins().icmp_imm_s(IntCC::Equal, ret_tag, 6);
-                let raw_i32 = builder.ins().ireduce(types::I32, ret_payload);
-                let fn_i32 = builder
-                    .ins()
-                    .bor_imm_u(raw_i32, i64::from(crate::vm::jit::JIT_FNPTR_BIT as i32));
-                let res_ref = builder.ins().select(is_fn, fn_i32, raw_i32);
-                vars.def(builder, call_dst as u16, RegType::Ref, res_ref);
-            }
-            Some(RegType::Boxed) => {}
         }
         return true;
     }

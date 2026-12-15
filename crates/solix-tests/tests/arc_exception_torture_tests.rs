@@ -4,7 +4,7 @@
 //! across deep object DAGs, cyclic graphs, capturing closures, early `return`/`break`/`continue`,
 //! exceptions thrown mid-constructor and mid-array construction, and multi-frame native callbacks.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
 use solix_compilation::CompilationContext::{BuildProfile, CompilationContext, CompilationOptions};
@@ -334,9 +334,26 @@ fn test_multi_frame_native_ffi_callback_exception_unwinds_without_leaks() {
     binary.functions.push(main_fn);
     binary.entry_point_id = Some(2);
 
+    unsafe extern "C-unwind" fn host_alloc_and_invoke_c(
+        vm_ctx: *mut std::ffi::c_void,
+        args: *const solix_runtime::SolixCValue,
+        argc: u32,
+        out_err: *mut solix_runtime::SolixCValue,
+    ) -> solix_runtime::SolixCValue {
+        unsafe {
+            solix_runtime::native::ffi::dispatch_internal_c_builtin(
+                vm_ctx,
+                args,
+                argc,
+                out_err,
+                host_alloc_and_invoke,
+            )
+        }
+    }
+
     let options = RuntimeOptions::new()
         .with_binary(binary)
-        .with_native_function("host_alloc_and_invoke", host_alloc_and_invoke);
+        .with_native_function("host_alloc_and_invoke", host_alloc_and_invoke_c);
     let context = RuntimeContext::new(options).expect("RuntimeContext failed");
     let mut vm = VirtualMachine::new(context);
     let run_result = vm.run();

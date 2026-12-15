@@ -1,6 +1,6 @@
 //! Pure virtual machine and memory runtime unit test suites.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[path = "vm_unit/test_virtual_heap.rs"]
 mod test_virtual_heap;

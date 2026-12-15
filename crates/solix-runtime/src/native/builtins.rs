@@ -1,25 +1,76 @@
 //! Core language built-in functions: print, println, assert, clock.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::exceptions::RuntimeError;
-use crate::native::registry::NativeRegistry;
+use crate::native::registry::{NativeRegistry, UnboxedAbiType, UnboxedNativeSignature};
+use crate::register_c_builtin;
 use crate::value::Value;
 use crate::vm::engine::VirtualMachine;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Registers all standard built-in functions into the target `NativeRegistry`.
 pub fn register_all_builtins(registry: &mut NativeRegistry) {
-    registry.register("print", builtin_print);
-    registry.register("println", builtin_println);
-    registry.register("Console::print", builtin_print);
-    registry.register("Console::println", builtin_println);
-    registry.register("assert", builtin_assert);
-    registry.register("clock", builtin_clock);
-    registry.register("now", builtin_clock);
-    registry.register("__builtin_str_concat", builtin_str_concat);
+    register_c_builtin!(registry, "print", builtin_print);
+    register_c_builtin!(registry, "println", builtin_println);
+    register_c_builtin!(registry, "Console::print", builtin_print);
+    register_c_builtin!(registry, "Console::println", builtin_println);
+    register_c_builtin!(registry, "assert", builtin_assert);
+    register_c_builtin!(registry, "clock", builtin_clock);
+    register_c_builtin!(registry, "now", builtin_clock);
+    register_c_builtin!(registry, "__builtin_str_concat", builtin_str_concat);
+
+    let clock_sig =
+        UnboxedNativeSignature::new(Vec::new(), UnboxedAbiType::I64).with_uniform_c_abi(false);
+    registry.register_unboxed_c(
+        "clock",
+        unboxed_clock as *const () as *const u8,
+        clock_sig.clone(),
+    );
+    registry.register_unboxed_c("now", unboxed_clock as *const () as *const u8, clock_sig);
+    registry.register_unboxed_c(
+        "__builtin_str_concat",
+        unboxed_str_concat as *const () as *const u8,
+        UnboxedNativeSignature::new(
+            vec![UnboxedAbiType::Ref, UnboxedAbiType::Ref],
+            UnboxedAbiType::Ref,
+        )
+        .with_uniform_c_abi(false),
+    );
+
     crate::native::thread_builtins::register_thread_builtins(registry);
     crate::native::sync_builtins::register_sync_builtins(registry);
+}
+
+unsafe extern "C" fn unboxed_str_concat(
+    vm_ctx: *mut std::ffi::c_void,
+    _this_ref: u32,
+    lhs_ref: u32,
+    rhs_ref: u32,
+) -> u32 {
+    let Some(mut vm) = (unsafe { crate::native::ffi::resolve_vm(vm_ctx) }) else {
+        return 0;
+    };
+    let lhs_val = if lhs_ref == 0 {
+        Value::Null
+    } else {
+        Value::Ref(lhs_ref)
+    };
+    let rhs_val = if rhs_ref == 0 {
+        Value::Null
+    } else {
+        Value::Ref(rhs_ref)
+    };
+    match builtin_str_concat(&mut vm, &[lhs_val, rhs_val]) {
+        Ok(Value::Ref(addr)) => addr,
+        _ => 0,
+    }
+}
+
+unsafe extern "C" fn unboxed_clock(_vm_ctx: *mut std::ffi::c_void, _this_ref: u32) -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |dur| dur.as_millis() as i64)
 }
 
 fn format_vm_value(vm: &VirtualMachine, val: &Value) -> String {
