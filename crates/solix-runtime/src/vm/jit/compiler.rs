@@ -341,6 +341,7 @@ struct InferredFunctionTypes {
 
 struct VarTable {
     slots: Vec<[Option<Variable>; 5]>,
+    raw_i64_slots: Vec<Option<(Variable, Variable)>>,
     ctx_ptr: ClifVal,
     unwind_blk: Block,
     rt_trap_type_mismatch: cranelift_codegen::ir::FuncRef,
@@ -367,6 +368,62 @@ impl VarTable {
     /// Reads `(reg, reg_ty)`, unboxing from the `Boxed` slot when `reg` is dynamically boxed.
     fn use_val(&self, builder: &mut FunctionBuilder<'_>, reg: u16, reg_ty: RegType) -> ClifVal {
         if let Some(boxed_var) = self.get_opt(reg, RegType::Boxed) {
+            if let Some(Some((i64_var, is_i64_var))) = self.raw_i64_slots.get(reg as usize) {
+                let is_raw = builder.use_var(*is_i64_var);
+                if reg_ty == RegType::I64 {
+                    let raw_blk = builder.create_block();
+                    let unbox_blk = builder.create_block();
+                    let join_blk = builder.create_block();
+                    builder.append_block_param(join_blk, types::I64);
+                    builder.ins().brif(is_raw, raw_blk, &[], unbox_blk, &[]);
+                    builder.switch_to_block(raw_blk);
+                    let raw_i64 = builder.use_var(*i64_var);
+                    builder.ins().jump(join_blk, &[BlockArg::Value(raw_i64)]);
+                    builder.switch_to_block(unbox_blk);
+                    let boxed = builder.use_var(boxed_var);
+                    let unboxed = emit_unbox_value(
+                        builder,
+                        self.ctx_ptr,
+                        boxed,
+                        RegType::I64,
+                        self.rt_trap_type_mismatch,
+                        self.unwind_blk,
+                    );
+                    builder.ins().jump(join_blk, &[BlockArg::Value(unboxed)]);
+                    builder.switch_to_block(join_blk);
+                    return builder.block_params(join_blk)[0];
+                }
+                let raw_blk = builder.create_block();
+                let boxed_blk = builder.create_block();
+                let join_blk = builder.create_block();
+                builder.append_block_param(join_blk, types::I64);
+                builder.ins().brif(is_raw, raw_blk, &[], boxed_blk, &[]);
+                builder.switch_to_block(raw_blk);
+                let raw_i64 = builder.use_var(*i64_var);
+                let boxed_from_i64 =
+                    emit_box_value(builder, raw_i64, RegType::I64, false, self.rt_box_i64);
+                builder
+                    .ins()
+                    .jump(join_blk, &[BlockArg::Value(boxed_from_i64)]);
+                builder.switch_to_block(boxed_blk);
+                let boxed_existing = builder.use_var(boxed_var);
+                builder
+                    .ins()
+                    .jump(join_blk, &[BlockArg::Value(boxed_existing)]);
+                builder.switch_to_block(join_blk);
+                let boxed = builder.block_params(join_blk)[0];
+                if reg_ty == RegType::Boxed {
+                    return boxed;
+                }
+                return emit_unbox_value(
+                    builder,
+                    self.ctx_ptr,
+                    boxed,
+                    reg_ty,
+                    self.rt_trap_type_mismatch,
+                    self.unwind_blk,
+                );
+            }
             let boxed = builder.use_var(boxed_var);
             if reg_ty == RegType::Boxed {
                 return boxed;
@@ -416,6 +473,10 @@ impl VarTable {
     /// interpreter's single-tagged-slot `Value` overwrite on non-`Ref` or void writes.
     fn clear_ref_if_present(&self, builder: &mut FunctionBuilder<'_>, reg: u16) {
         if let Some(boxed_var) = self.get_opt(reg, RegType::Boxed) {
+            if let Some(Some((_, is_i64_var))) = self.raw_i64_slots.get(reg as usize) {
+                let zero_flag = builder.ins().iconst(types::I8, 0);
+                builder.def_var(*is_i64_var, zero_flag);
+            }
             let null_boxed = builder
                 .ins()
                 .iconst(types::I64, crate::Value::TAG_NULL as i64);
@@ -432,6 +493,20 @@ impl VarTable {
     /// or clearing any stale `(reg, RegType::Ref)` slot when `reg_ty != RegType::Ref`.
     fn def(&self, builder: &mut FunctionBuilder<'_>, reg: u16, reg_ty: RegType, val: ClifVal) {
         if let Some(boxed_var) = self.get_opt(reg, RegType::Boxed) {
+            if let Some(Some((i64_var, is_i64_var))) = self.raw_i64_slots.get(reg as usize) {
+                if reg_ty == RegType::I64 {
+                    builder.def_var(*i64_var, val);
+                    let one_flag = builder.ins().iconst(types::I8, 1);
+                    builder.def_var(*is_i64_var, one_flag);
+                    let null_boxed = builder
+                        .ins()
+                        .iconst(types::I64, crate::Value::TAG_NULL as i64);
+                    builder.def_var(boxed_var, null_boxed);
+                    return;
+                }
+                let zero_flag = builder.ins().iconst(types::I8, 0);
+                builder.def_var(*is_i64_var, zero_flag);
+            }
             let boxed = emit_box_value(builder, val, reg_ty, false, self.rt_box_i64);
             builder.def_var(boxed_var, boxed);
             return;
@@ -3582,6 +3657,7 @@ fn translate_function(
     let unwind_blk = builder.create_block();
     let mut vars = VarTable {
         slots: vec![[None; 5]; types_info.used_masks.len()],
+        raw_i64_slots: vec![None; types_info.used_masks.len()],
         ctx_ptr,
         unwind_blk,
         rt_trap_type_mismatch,
@@ -3616,6 +3692,15 @@ fn translate_function(
             }
             let var = builder.declare_var(reg_type_to_clif(reg_ty));
             vars.slots[reg_idx][code] = Some(var);
+            if is_boxed && reg_ty == RegType::Boxed {
+                let i64_var = builder.declare_var(types::I64);
+                let is_i64_var = builder.declare_var(types::I8);
+                let zero_i64 = builder.ins().iconst(types::I64, 0);
+                let zero_flag = builder.ins().iconst(types::I8, 0);
+                builder.def_var(i64_var, zero_i64);
+                builder.def_var(is_i64_var, zero_flag);
+                vars.raw_i64_slots[reg_idx] = Some((i64_var, is_i64_var));
+            }
             if let Some(pty) = param_ty
                 && (reg_ty == pty || (is_boxed && reg_ty == RegType::Boxed))
             {

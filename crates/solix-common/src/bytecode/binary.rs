@@ -19,7 +19,7 @@ pub const MAGIC: &[u8; 4] = b"SLXB";
 pub const VERSION_MAJOR: u16 = 1;
 
 /// Container format minor version number.
-pub const VERSION_MINOR: u16 = 1;
+pub const VERSION_MINOR: u16 = 2;
 
 /// SLXB header flag bit indicating the binary was compiled as a reusable `library`
 /// target (`kind: library`) rather than an `executable` target (`kind: executable`).
@@ -151,6 +151,9 @@ pub struct BinaryProgram {
     pub version_minor: u16,
     /// Binary flags (bitmask for debug info, optimizations, etc.).
     pub flags: u32,
+    /// Compiler version `(major, minor, patch)` that produced this binary (`(0, 0, 0)` for legacy SLXB 1.0/1.1).
+    #[serde(default)]
+    pub compiler_version: (u16, u16, u16),
     /// Function table index of the `main` entry point, if an executable.
     pub entry_point_id: Option<u32>,
     /// Fully qualified symbol of the entry point, if present.
@@ -208,6 +211,7 @@ impl BinaryProgram {
             version_major: VERSION_MAJOR,
             version_minor: VERSION_MINOR,
             flags: 0,
+            compiler_version: Self::current_compiler_version(),
             entry_point_id: None,
             entry_point_symbol: None,
             static_space_size: 0,
@@ -227,6 +231,36 @@ impl BinaryProgram {
             source_files: Vec::new(),
             content_sha256: String::new(),
         }
+    }
+
+    /// Returns the active Solix compiler `(major, minor, patch)` tuple from Cargo package metadata.
+    #[must_use]
+    pub const fn current_compiler_version() -> (u16, u16, u16) {
+        (
+            const_parse_u16(env!("CARGO_PKG_VERSION_MAJOR")),
+            const_parse_u16(env!("CARGO_PKG_VERSION_MINOR")),
+            const_parse_u16(env!("CARGO_PKG_VERSION_PATCH")),
+        )
+    }
+
+    /// Verifies that this binary was not compiled by a newer Solix compiler than the active toolchain.
+    ///
+    /// # Errors
+    /// Returns [`EmissionError::IncompatibleCompilerVersion`] when `self.compiler_version` is
+    /// strictly greater than [`Self::current_compiler_version`].
+    pub fn check_compiler_compatibility(&self) -> Result<(), EmissionError> {
+        let current = Self::current_compiler_version();
+        if self.compiler_version > current {
+            return Err(EmissionError::IncompatibleCompilerVersion {
+                found_major: self.compiler_version.0,
+                found_minor: self.compiler_version.1,
+                found_patch: self.compiler_version.2,
+                current_major: current.0,
+                current_minor: current.1,
+                current_patch: current.2,
+            });
+        }
+        Ok(())
     }
 
     /// Returns the cached single-pass SHA-256 digest when available, otherwise computes it from serialized bytes.
@@ -307,6 +341,11 @@ impl BinaryProgram {
         buffer.extend_from_slice(&self.version_major.to_le_bytes());
         buffer.extend_from_slice(&self.version_minor.to_le_bytes());
         buffer.extend_from_slice(&self.flags.to_le_bytes());
+        if self.version_minor >= 2 {
+            buffer.extend_from_slice(&self.compiler_version.0.to_le_bytes());
+            buffer.extend_from_slice(&self.compiler_version.1.to_le_bytes());
+            buffer.extend_from_slice(&self.compiler_version.2.to_le_bytes());
+        }
 
         // Entry point
         match self.entry_point_id {
@@ -609,6 +648,15 @@ impl BinaryProgram {
         }
 
         let flags = reader.read_u32("Header")?;
+        let compiler_version = if version_minor >= 2 {
+            (
+                reader.read_u16("Header")?,
+                reader.read_u16("Header")?,
+                reader.read_u16("Header")?,
+            )
+        } else {
+            (0, 0, 0)
+        };
 
         let has_entry_point_id = reader.read_flag_bool("Header")?;
         let entry_point_id = if has_entry_point_id {
@@ -953,6 +1001,7 @@ impl BinaryProgram {
             version_major,
             version_minor,
             flags,
+            compiler_version,
             entry_point_id,
             entry_point_symbol,
             static_space_size,
@@ -1009,6 +1058,15 @@ impl BinaryProgram {
         }
 
         let flags = reader.read_u32("Header")?;
+        let compiler_version = if version_minor >= 2 {
+            (
+                reader.read_u16("Header")?,
+                reader.read_u16("Header")?,
+                reader.read_u16("Header")?,
+            )
+        } else {
+            (0, 0, 0)
+        };
         let entry_point_id = if reader.read_flag_bool("Header")? {
             Some(reader.read_u32("Header")?)
         } else {
@@ -1171,6 +1229,7 @@ impl BinaryProgram {
             version_major,
             version_minor,
             flags,
+            compiler_version,
             entry_point_id,
             entry_point_symbol,
             static_space_size,
@@ -1194,6 +1253,20 @@ impl BinaryProgram {
 }
 
 const MAX_INSTANCE_SIZE_BYTES: usize = 64 * 1024 * 1024;
+
+const fn const_parse_u16(input: &str) -> u16 {
+    let bytes = input.as_bytes();
+    let mut idx = 0;
+    let mut val = 0u16;
+    while idx < bytes.len() {
+        let byte = bytes[idx];
+        if byte >= b'0' && byte <= b'9' {
+            val = val.saturating_mul(10).saturating_add((byte - b'0') as u16);
+        }
+        idx += 1;
+    }
+    val
+}
 
 fn checked_u32_len(len: usize, section: &str) -> Result<u32, EmissionError> {
     u32::try_from(len).map_err(|_| EmissionError::CorruptBinaryContainer {

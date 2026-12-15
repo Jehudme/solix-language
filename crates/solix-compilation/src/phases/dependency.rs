@@ -248,6 +248,17 @@ fn resolve_dependency_seeds(
             continue;
         }
 
+        if let Err(compat_err) = program.check_compiler_compatibility() {
+            accumulated_diagnostics.push(CompilationDiagnostic::from(
+                BindingError::IncompatibleDependencyVersion {
+                    name: item.requirement.name.clone(),
+                    reason: compat_err.to_string(),
+                    span: diagnostic_span,
+                },
+            ));
+            continue;
+        }
+
         let actual_sha256 = program.compute_sha256();
         if context.options.verify_checksums
             && !item.requirement.sha256.is_empty()
@@ -414,6 +425,16 @@ fn ingest_package_api_source(
     import_span: SourceSpan,
     context: &mut CompilationContext,
 ) -> Result<(), Vec<CompilationDiagnostic>> {
+    if let Err(compat_err) = program.check_compiler_compatibility() {
+        return Err(vec![CompilationDiagnostic::from(
+            BindingError::IncompatibleDependencyVersion {
+                name: package_name.to_string(),
+                reason: compat_err.to_string(),
+                span: import_span,
+            },
+        )]);
+    }
+
     if !program.has_export_ast() {
         return Err(vec![CompilationDiagnostic::from(
             BindingError::DependencyMissingExportedAst {

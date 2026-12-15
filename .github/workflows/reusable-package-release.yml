@@ -103,7 +103,6 @@ jobs:
         if: inputs.run_tests
         shell: bash
         run: solix test
-
       - name: Build Solix package
         env:
           BUILD_PROFILE: ${{ inputs.profile }}

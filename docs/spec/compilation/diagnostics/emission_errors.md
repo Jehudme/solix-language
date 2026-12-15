@@ -81,6 +81,10 @@ Custom compilation phases—such as lint passes, policy gates, or instrumentatio
 
 `E0314` (`solix::emitter::container_serialization_failed`) is emitted when reading or writing a `.slxp` project archive or container fails (`{reason}`). To resolve `E0314`, verify project directory permissions, `manifest.yaml` validity, and archive container integrity.
 
+### `E0335` — IncompatibleCompilerVersion
+
+`E0335` (`solix::emitter::incompatible_compiler_version`) is emitted when loading or linking a `.slxb` container whose recorded `compiler_version` exceeds the active Solix toolchain version. To resolve `E0335`, upgrade your Solix toolchain to the reported version or newer.
+
 ### `E9001` — CustomPhaseError
 
 `E9001` (`solix::custom`) is the standardized diagnostic code used by custom `CompilationPhase` plugins when aborting compilation with `PhaseDecision::Halt` via `CompilationDiagnostic::custom("E9001", message, span)`. Because custom phases execute against `CompilationContext` at arbitrary points in a customized `CompilationPipeline`, `E9001` provides a uniform halt code for critical plugin or policy failures. To resolve `E9001`, inspect the custom phase's diagnostic message and fix the reported source or plugin configuration issue.
