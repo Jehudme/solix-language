@@ -63,6 +63,20 @@ pub enum EscapeCategory {
     GlobalEscape,
 }
 
+#[inline]
+fn is_get_field_opcode(raw: u8) -> bool {
+    raw == OpCode::GetField as u8
+        || raw == OpCode::GetFieldI32 as u8
+        || raw == OpCode::GetFieldF64 as u8
+}
+
+#[inline]
+fn is_set_field_opcode(raw: u8) -> bool {
+    raw == OpCode::SetField as u8
+        || raw == OpCode::SetFieldI32 as u8
+        || raw == OpCode::SetFieldF64 as u8
+}
+
 /// Identifies whether an instruction causes the target register (or its aliases) to escape.
 #[must_use]
 pub fn evaluate_instruction_escape(
@@ -82,11 +96,7 @@ pub fn evaluate_instruction_escape(
     }
 
     // 3. SetField: if candidate is the value being stored into a field -> GlobalEscape
-    if (raw_opcode == OpCode::SetField as u8
-        || raw_opcode == OpCode::SetFieldI32 as u8
-        || raw_opcode == OpCode::SetFieldF64 as u8)
-        && target_registers.contains(&instruction.dst())
-    {
+    if is_set_field_opcode(raw_opcode) && target_registers.contains(&instruction.dst()) {
         return Some(EscapeCategory::GlobalEscape);
     }
 
@@ -188,7 +198,7 @@ fn analyze_forwarding_constructor(
             }
             continue;
         }
-        if raw_opcode == OpCode::SetField as u8 && instruction.src1() == 0 {
+        if is_set_field_opcode(raw_opcode) && instruction.src1() == 0 {
             let param_register = instruction.dst();
             let field_offset = instruction.src2();
             if param_register > 0 {
@@ -223,10 +233,7 @@ fn analyze_forwarding_getter(getter_function: &CompiledFunction) -> Option<u16> 
         if raw_opcode == OpCode::Nop as u8 {
             continue;
         }
-        if raw_opcode == OpCode::GetField as u8
-            && instruction.src1() == 0
-            && tracked_offset.is_none()
-        {
+        if is_get_field_opcode(raw_opcode) && instruction.src1() == 0 && tracked_offset.is_none() {
             tracked_reg = Some(instruction.dst());
             tracked_offset = Some(instruction.src2());
             continue;
@@ -306,7 +313,7 @@ pub fn instruction_write_dst(instruction: &Instruction) -> Option<u16> {
         || raw == OpCode::MulAddF64 as u8
         || raw == OpCode::AllocObject as u8
         || raw == OpCode::AllocObjectExtern as u8
-        || raw == OpCode::GetField as u8
+        || is_get_field_opcode(raw)
         || raw == OpCode::GetStatic as u8
         || raw == OpCode::GetStaticDirect as u8
         || raw == OpCode::GetStaticGlobal as u8
@@ -405,7 +412,7 @@ pub fn instruction_reads_reg(instruction: &Instruction, target_reg: u16) -> bool
         || raw == OpCode::NegI32 as u8
         || raw == OpCode::NegI64 as u8
         || raw == OpCode::NegF64 as u8
-        || raw == OpCode::GetField as u8
+        || is_get_field_opcode(raw)
         || raw == OpCode::GetFieldI32 as u8
         || raw == OpCode::GetFieldF64 as u8
         || raw == OpCode::ArrayLength as u8
@@ -570,7 +577,7 @@ fn rewrite_any_write_dst(instruction: &Instruction, new_dst: u16) -> Option<Inst
         || raw == OpCode::ModI32Imm as u8
         || raw == OpCode::AddBandI32 as u8
         || raw == OpCode::MulAddF64 as u8
-        || raw == OpCode::GetField as u8
+        || is_get_field_opcode(raw)
         || raw == OpCode::GetArray as u8
         || raw == OpCode::GetTuple as u8
         || raw == OpCode::ArrayLength as u8
@@ -782,7 +789,12 @@ pub fn classify_allocations(
             }
 
             // Exception handlers crossing an enclosing allocation require conservative heap preservation
-            if !function.exception_handlers.is_empty() && enclosing_outer_hdr.is_some() {
+            if let (Some(outer_hdr), Some(outer_back)) = (enclosing_outer_hdr, enclosing_outer_back)
+                && function.exception_handlers.iter().any(|handler| {
+                    (handler.try_start_pc as usize) <= outer_back
+                        && outer_hdr < (handler.try_end_pc as usize)
+                })
+            {
                 allocation_categories.insert(
                     instruction_index,
                     (allocated_register, EscapeCategory::GlobalEscape),
@@ -1210,11 +1222,11 @@ fn try_scalar_replace_one(
                     cur_may.remove(&inst.dst());
                     cur_must.remove(&inst.dst());
                 }
-            } else if raw_opcode == OpCode::SetField as u8 && cur_must.contains(&inst.src1()) {
+            } else if is_set_field_opcode(raw_opcode) && cur_must.contains(&inst.src1()) {
                 cur_known.insert(inst.src2());
                 sim_known_fields.insert(inst.src2());
                 last_use_or_write_pc = last_use_or_write_pc.max(inspection_index);
-            } else if raw_opcode == OpCode::GetField as u8 && cur_must.contains(&inst.src1()) {
+            } else if is_get_field_opcode(raw_opcode) && cur_must.contains(&inst.src1()) {
                 if !cur_known.contains(&inst.src2()) {
                     return false;
                 }
@@ -1470,8 +1482,7 @@ fn try_scalar_replace_one(
             continue;
         }
 
-        if raw_opcode == OpCode::SetField as u8
-            && pc_must_aliases.contains(&current_instruction.src1())
+        if is_set_field_opcode(raw_opcode) && pc_must_aliases.contains(&current_instruction.src1())
         {
             let offset = current_instruction.src2();
             let value_register = current_instruction.dst();
@@ -1490,8 +1501,7 @@ fn try_scalar_replace_one(
             continue;
         }
 
-        if raw_opcode == OpCode::GetField as u8
-            && pc_must_aliases.contains(&current_instruction.src1())
+        if is_get_field_opcode(raw_opcode) && pc_must_aliases.contains(&current_instruction.src1())
         {
             let offset = current_instruction.src2();
             let destination_register = current_instruction.dst();
@@ -1692,7 +1702,7 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
                     || forward_raw == OpCode::CallSymbol as u8
                     || forward_raw == OpCode::CallExtern as u8
                     || forward_raw == OpCode::PackClosure as u8
-                    || forward_raw == OpCode::SetField as u8
+                    || is_set_field_opcode(forward_raw)
                     || forward_raw == OpCode::SetArray as u8
                     || forward_raw == OpCode::SetStatic as u8
                     || forward_raw == OpCode::SetStaticDirect as u8
@@ -1725,7 +1735,7 @@ fn instruction_can_throw_arc_elision(raw: u8) -> bool {
         || raw == OpCode::GetArrayJumpIfFalse as u8
         || raw == OpCode::GetArrayJumpIfTrue as u8
         || raw == OpCode::ArrayLength as u8
-        || raw == OpCode::GetField as u8
+        || is_get_field_opcode(raw)
         || raw == OpCode::GetFieldI32 as u8
         || raw == OpCode::GetFieldF64 as u8
         || raw == OpCode::SetFieldI32 as u8

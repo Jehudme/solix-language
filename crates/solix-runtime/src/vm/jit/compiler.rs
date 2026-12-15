@@ -6312,9 +6312,33 @@ fn translate_function(
                         .ins()
                         .load(types::I8, MemFlagsData::new(), ctx_ptr, cc_off);
                 let cc_off_flag = builder.ins().icmp_imm_s(IntCC::Equal, cc_enabled, 0);
+                let check_acyclic_blk = builder.create_block();
                 builder
                     .ins()
-                    .brif(cc_off_flag, fast_blk, &[], slow_blk, &[]);
+                    .brif(cc_off_flag, fast_blk, &[], check_acyclic_blk, &[]);
+
+                builder.switch_to_block(check_acyclic_blk);
+                let st_tag = builder.ins().ushr_imm_u(word, 28);
+                let st_is_prim = builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    st_tag,
+                    i64::from(crate::memory::BlockTag::ArrayPrimitive.to_u8()),
+                );
+                let st_is_pod = builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    st_tag,
+                    i64::from(crate::memory::BlockTag::ObjectPod.to_u8()),
+                );
+                let st_is_str = builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    st_tag,
+                    i64::from(crate::memory::BlockTag::String.to_u8()),
+                );
+                let st_ac1 = builder.ins().bor(st_is_prim, st_is_pod);
+                let st_is_acyclic = builder.ins().bor(st_ac1, st_is_str);
+                builder
+                    .ins()
+                    .brif(st_is_acyclic, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
                 let updated = builder.ins().iadd_imm_s(word, -1);

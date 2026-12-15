@@ -2332,3 +2332,67 @@ fn test_leaf_ctor_param_mutation_and_binary_rec_arg1_zero_skipped() {
         "binary recursion with arg1 == 0 must not be transformed into iterative loop"
     );
 }
+
+#[test]
+fn test_escape_analysis_sra_loop_with_disjoint_exception_handler() {
+    use solix_common::bytecode::{CompiledClass, CompiledFunction, ExceptionHandlerEntry};
+    use solix_compilation::phases::optimizer::escape_analysis::{
+        EscapeFunctionSummaries, apply_scalar_replacement,
+    };
+
+    let point_class = CompiledClass::new("Point".to_string(), 1, None, 16);
+
+    // Func 0: Point::@ctor(this=r0, x=r1, y=r2)
+    let mut ctor_fn = CompiledFunction::new("Point::@ctor".to_string(), 1, 3, 3);
+    ctor_fn.reference_registers = vec![0];
+    ctor_fn.instructions = vec![
+        Instruction::format_a(OpCode::SetFieldI32, 0, 1, 0, 8),
+        Instruction::format_a(OpCode::SetFieldI32, 0, 2, 0, 12),
+        Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+    ];
+
+    // Func 1: loop allocating Point(i, 1) at PC 2..9, followed by a disjoint try/catch at PC 10..12.
+    let mut loop_fn = CompiledFunction::new("Main::loop_alloc".to_string(), 0, 0, 8);
+    loop_fn.reference_registers = vec![2];
+    loop_fn.instructions = vec![
+        Instruction::format_b(OpCode::LoadI32, 0, 0, 0), // 0: sum = 0
+        Instruction::format_b(OpCode::LoadI32, 0, 1, 10), // 1: i = 10
+        Instruction::format_a(OpCode::AllocObject, 0, 2, 1, 16), // 2: r2 = new Point
+        Instruction::format_a(OpCode::Mov, 0, 3, 2, 0),  // 3: arg0 = r2
+        Instruction::format_a(OpCode::Mov, 0, 4, 1, 0),  // 4: arg1 = i
+        Instruction::format_b(OpCode::LoadI32, 0, 5, 1), // 5: arg2 = 1
+        Instruction::format_call(OpCode::CallDirect, 6, 0, 3, 3), // 6: Point::@ctor
+        Instruction::format_a(OpCode::GetFieldI32, 0, 7, 2, 12), // 7: r7 = p.y
+        Instruction::format_a(OpCode::AddI32, 0, 0, 0, 7), // 8: sum += r7
+        Instruction::format_a(OpCode::SubI32Imm, 0, 1, 1, 1), // 9: i -= 1
+        Instruction::format_c(OpCode::JumpIfTrue, 0, 1, -8), // 10: loop back to PC 2
+        // Disjoint try/catch region at PC 11..13
+        Instruction::format_b(OpCode::LoadI32, 0, 7, 0), // 11
+        Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0), // 12
+    ];
+    loop_fn.exception_handlers.push(ExceptionHandlerEntry {
+        try_start_pc: 11,
+        try_end_pc: 13,
+        handler_pc: 12,
+        finally_pc: None,
+        catch_reg: 7,
+        catch_type_symbol: None,
+        try_ref_regs: Vec::new(),
+    });
+
+    let funcs = vec![ctor_fn, loop_fn];
+    let summaries = EscapeFunctionSummaries::from_functions(&funcs);
+    let mut target_fn = funcs[1].clone();
+    let replaced = apply_scalar_replacement(&mut target_fn, &[point_class], &summaries);
+    assert_eq!(
+        replaced, 1,
+        "disjoint exception handler outside loop must not block SRA"
+    );
+    assert!(
+        !target_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::AllocObject as u8),
+        "AllocObject inside loop must be scalar-replaced"
+    );
+}

@@ -5548,4 +5548,55 @@ mod tests {
         assert_eq!(vm.run().expect("tiered run must succeed"), Value::I32(77));
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn test_phase4_acyclic_single_thread_decref_bypasses_slow_call() {
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+
+        let mut program = BinaryProgram::new();
+        // POD class (no ref fields, no destructor -> BlockTag::ObjectPod -> acyclic).
+        program
+            .classes
+            .push(CompiledClass::new("PodPoint".to_string(), 1, None, 16));
+
+        // Allocate PodPoint, keep one root in r1 (rc=1 -> 2), then IncRef/DecRef r1 2,000 times
+        // in JIT Eager strict mode with cycle collector enabled. Acyclic DecRef must stay inline.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.reference_registers = vec![0, 1];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16),
+            Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 2000),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 1),
+            Instruction::format_a(OpCode::IncRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::SubI32, 0, 2, 2, 3),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 2, -3),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(0));
+        assert_eq!(
+            vm.telemetry().jit_slow_calls,
+            0,
+            "acyclic single-thread DecRef with rc>=2 must not fall back to rt_dec_ref"
+        );
+        assert!(
+            vm.purple_buffer.is_empty(),
+            "acyclic PodPoint must never enter purple_buffer"
+        );
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
