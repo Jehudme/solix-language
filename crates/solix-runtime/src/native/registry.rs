@@ -8,14 +8,9 @@ use crate::value::Value;
 use crate::vm::engine::VirtualMachine;
 use std::collections::HashMap;
 
-/// Type signature of a host native Rust callback invokable by the virtual machine.
-pub type NativeFunction = fn(&mut VirtualMachine, &[Value]) -> Result<Value, RuntimeError>;
-
-/// Unified native callback representation encompassing host Rust function pointers and loaded C-ABI function pointers.
+/// Native callback representation for C-ABI function pointers.
 #[derive(Clone, Copy, Debug)]
 pub enum NativeCallback {
-    /// Host Rust function pointer callback.
-    Rust(NativeFunction),
     /// Dynamic C-ABI function pointer callback.
     CAbi(NativeCFunctionPtr),
 }
@@ -28,17 +23,10 @@ impl NativeCallback {
         arguments: &[Value],
     ) -> Result<Value, RuntimeError> {
         match self {
-            Self::Rust(rust_function) => rust_function(vm, arguments),
             Self::CAbi(c_function) => {
                 crate::native::ffi::invoke_c_native(*c_function, vm, arguments)
             }
         }
-    }
-}
-
-impl From<NativeFunction> for NativeCallback {
-    fn from(rust_function: NativeFunction) -> Self {
-        Self::Rust(rust_function)
     }
 }
 
@@ -48,11 +36,74 @@ impl From<NativeCFunctionPtr> for NativeCallback {
     }
 }
 
+/// Scalar/void/reference C-ABI types supported by the zero-boxing unboxed native fast path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnboxedAbiType {
+    Void,
+    Bool,
+    I32,
+    I64,
+    F32,
+    F64,
+    /// Raw 32-bit VM heap reference handle (`0` = `null`).
+    Ref,
+}
+
+/// Unboxed C-ABI signature for direct `call_indirect` native functions without `SolixCValue` boxing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnboxedNativeSignature {
+    pub params: Vec<UnboxedAbiType>,
+    pub ret: UnboxedAbiType,
+    /// When `true`, prepends `*mut SolixVmContext` as the first C-ABI argument.
+    pub takes_vm_ctx: bool,
+    /// When `true`, prepends `this_ref: u32` (`0` for static functions, `arg 0` for instance methods).
+    pub passes_this_ref: bool,
+    /// When `true` (and `passes_this_ref` is `true`), `arg 0` of the Solix call is `this_ref`.
+    pub is_instance: bool,
+}
+
+impl UnboxedNativeSignature {
+    /// Creates an unboxed signature without `SolixVmContext*` or `this_ref` prefixes.
+    #[must_use]
+    pub fn new(params: Vec<UnboxedAbiType>, ret: UnboxedAbiType) -> Self {
+        Self {
+            params,
+            ret,
+            takes_vm_ctx: false,
+            passes_this_ref: false,
+            is_instance: false,
+        }
+    }
+
+    /// Marks this unboxed signature as expecting `*mut SolixVmContext` as its first argument.
+    #[must_use]
+    pub fn with_vm_ctx(mut self) -> Self {
+        self.takes_vm_ctx = true;
+        self
+    }
+
+    /// Uses the uniform `(vm_ctx, this_ref, ...args...)` C-ABI convention.
+    ///
+    /// For static functions (`is_instance = false`), `this_ref = 0` is passed automatically.
+    /// For instance methods (`is_instance = true`), `arg 0` of the Solix call is passed as `this_ref`.
+    #[must_use]
+    pub fn with_uniform_c_abi(mut self, is_instance: bool) -> Self {
+        self.takes_vm_ctx = true;
+        self.passes_this_ref = true;
+        self.is_instance = is_instance;
+        self
+    }
+}
+
 /// Central repository of host native callbacks and core language builtins.
 #[derive(Default, Clone, Debug)]
 pub struct NativeRegistry {
-    /// Maps canonical native symbol name to its host Rust or dynamic C callback.
+    /// Maps canonical native symbol name to its dynamic C-ABI callback.
     pub functions: HashMap<String, NativeCallback>,
+    /// Optional unboxed C-ABI entry points (`(fn_ptr_addr, signature)`) for zero-boxing JIT calls.
+    pub unboxed_c_functions: HashMap<String, (usize, UnboxedNativeSignature)>,
+    /// Optional JIT intrinsics registered by native libraries (e.g., `solix-standart`).
+    pub jit_intrinsics: HashMap<String, crate::context::JitIntrinsic>,
 }
 
 impl NativeRegistry {
@@ -61,19 +112,62 @@ impl NativeRegistry {
     pub fn new() -> Self {
         Self {
             functions: HashMap::new(),
+            unboxed_c_functions: HashMap::new(),
+            jit_intrinsics: HashMap::new(),
         }
     }
 
-    /// Registers a custom host native Rust callback.
-    pub fn register(&mut self, symbol: impl Into<String>, callback: NativeFunction) {
+    /// Registers a C-ABI native callback.
+    pub fn register(&mut self, symbol: impl Into<String>, callback: NativeCFunctionPtr) {
         self.functions
-            .insert(symbol.into(), NativeCallback::Rust(callback));
+            .insert(symbol.into(), NativeCallback::CAbi(callback));
     }
 
     /// Registers a dynamic C-ABI callback.
     pub fn register_c(&mut self, symbol: impl Into<String>, callback: NativeCFunctionPtr) {
-        self.functions
-            .insert(symbol.into(), NativeCallback::CAbi(callback));
+        self.register(symbol, callback);
+    }
+
+    /// Registers an unboxed scalar/void C-ABI entry point for zero-boxing JIT calls.
+    pub fn register_unboxed_c(
+        &mut self,
+        symbol: impl Into<String>,
+        function_ptr: *const u8,
+        signature: UnboxedNativeSignature,
+    ) {
+        self.unboxed_c_functions
+            .insert(symbol.into(), (function_ptr as usize, signature));
+    }
+
+    /// Resolves an unboxed scalar/void C-ABI entry point by symbol.
+    #[must_use]
+    pub fn resolve_unboxed_c(
+        &self,
+        symbol: &str,
+        allow_unqualified_fallback: bool,
+    ) -> Option<(usize, &UnboxedNativeSignature)> {
+        resolve_map_symbol(
+            &self.unboxed_c_functions,
+            symbol,
+            allow_unqualified_fallback,
+        )
+        .map(|(ptr_addr, sig)| (*ptr_addr, sig))
+    }
+
+    /// Registers a JIT intrinsic mapping for `symbol`.
+    pub fn register_jit_intrinsic(
+        &mut self,
+        symbol: impl Into<String>,
+        intrinsic: crate::context::JitIntrinsic,
+    ) {
+        self.jit_intrinsics.insert(symbol.into(), intrinsic);
+    }
+
+    /// Resolves a JIT intrinsic classification by symbol name.
+    #[must_use]
+    pub fn resolve_jit_intrinsic(&self, symbol: &str) -> Option<crate::context::JitIntrinsic> {
+        let base_name = symbol.split('(').next().unwrap_or(symbol);
+        resolve_map_symbol(&self.jit_intrinsics, base_name, false).copied()
     }
 
     /// Registers a generic native callback.
@@ -96,57 +190,7 @@ impl NativeRegistry {
         symbol: &str,
         allow_unqualified_fallback: bool,
     ) -> Option<NativeCallback> {
-        if let Some(callback) = self.functions.get(symbol) {
-            return Some(*callback);
-        }
-        let clean = symbol.split(['(', '/']).next().unwrap_or(symbol);
-        if let Some(callback) = self.functions.get(clean) {
-            return Some(*callback);
-        }
-
-        let unhashed_str = solix_common::strip_hashed_symbol_prefixes(clean);
-        let unhashed = unhashed_str.as_str();
-        if unhashed != clean
-            && let Some(callback) = self.functions.get(unhashed)
-        {
-            return Some(*callback);
-        }
-
-        let mangled = unhashed.replace("::", "_");
-        if let Some(callback) = self.functions.get(&mangled) {
-            return Some(*callback);
-        }
-
-        if let Some(tail) = two_segment_tail(unhashed) {
-            if let Some(callback) = self.functions.get(tail) {
-                return Some(*callback);
-            }
-            let tail_mangled = tail.replace("::", "_");
-            if let Some(callback) = self.functions.get(&tail_mangled) {
-                return Some(*callback);
-            }
-        }
-
-        if unhashed.contains('<') {
-            let ungeneric = strip_generic_type_args(unhashed);
-            if let Some(callback) = self.functions.get(ungeneric.as_str()) {
-                return Some(*callback);
-            }
-            if let Some(tail) = two_segment_tail(ungeneric.as_str())
-                && let Some(callback) = self.functions.get(tail)
-            {
-                return Some(*callback);
-            }
-        }
-
-        if allow_unqualified_fallback || !unhashed.contains("::") {
-            let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
-            if let Some(callback) = self.functions.get(simple) {
-                return Some(*callback);
-            }
-        }
-
-        None
+        resolve_map_symbol(&self.functions, symbol, allow_unqualified_fallback).copied()
     }
 
     /// Creates a registry pre-populated with standard built-in functions.
@@ -156,6 +200,64 @@ impl NativeRegistry {
         crate::native::builtins::register_all_builtins(&mut registry);
         registry
     }
+}
+
+fn resolve_map_symbol<'a, Val>(
+    map: &'a HashMap<String, Val>,
+    symbol: &str,
+    allow_unqualified_fallback: bool,
+) -> Option<&'a Val> {
+    if let Some(val) = map.get(symbol) {
+        return Some(val);
+    }
+    let clean = symbol.split(['(', '/']).next().unwrap_or(symbol);
+    if let Some(val) = map.get(clean) {
+        return Some(val);
+    }
+
+    let unhashed_str = solix_common::strip_hashed_symbol_prefixes(clean);
+    let unhashed = unhashed_str.as_str();
+    if unhashed != clean
+        && let Some(val) = map.get(unhashed)
+    {
+        return Some(val);
+    }
+
+    let mangled = unhashed.replace("::", "_");
+    if let Some(val) = map.get(&mangled) {
+        return Some(val);
+    }
+
+    if let Some(tail) = two_segment_tail(unhashed) {
+        if let Some(val) = map.get(tail) {
+            return Some(val);
+        }
+        let tail_mangled = tail.replace("::", "_");
+        if let Some(val) = map.get(&tail_mangled) {
+            return Some(val);
+        }
+    }
+
+    if unhashed.contains('<') {
+        let ungeneric = strip_generic_type_args(unhashed);
+        if let Some(val) = map.get(ungeneric.as_str()) {
+            return Some(val);
+        }
+        if let Some(tail) = two_segment_tail(ungeneric.as_str())
+            && let Some(val) = map.get(tail)
+        {
+            return Some(val);
+        }
+    }
+
+    if allow_unqualified_fallback || !unhashed.contains("::") {
+        let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
+        if let Some(val) = map.get(simple) {
+            return Some(val);
+        }
+    }
+
+    None
 }
 
 fn two_segment_tail(qualified: &str) -> Option<&str> {

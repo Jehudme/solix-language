@@ -111,17 +111,63 @@ typedef SolixCValue (*SolixNativeFunctionPtr)(
 
 typedef SolixNativeFunctionPtr NativeCFunctionPtr;
 
+typedef enum SolixAbiType {
+    SOLIX_ABI_VOID = 0,
+    SOLIX_ABI_BOOL = 1,
+    SOLIX_ABI_I32 = 2,
+    SOLIX_ABI_I64 = 3,
+    SOLIX_ABI_F32 = 4,
+    SOLIX_ABI_F64 = 5,
+    SOLIX_ABI_REF = 6
+} SolixAbiType;
+
+#define SOLIX_ABI_FLAG_VM_CTX 1u
+#define SOLIX_ABI_FLAG_THIS_REF 2u
+#define SOLIX_ABI_FLAG_INSTANCE 4u
+
+typedef enum SolixJitIntrinsic {
+    SOLIX_JIT_INTRINSIC_SQRT_F64 = 0,
+    SOLIX_JIT_INTRINSIC_ABS = 1,
+    SOLIX_JIT_INTRINSIC_FLOOR_F64 = 2,
+    SOLIX_JIT_INTRINSIC_CEIL_F64 = 3,
+    SOLIX_JIT_INTRINSIC_TRUNC_F64 = 4,
+    SOLIX_JIT_INTRINSIC_ROUND_F64 = 5,
+    SOLIX_JIT_INTRINSIC_COPY_SIGN_F64 = 6,
+    SOLIX_JIT_INTRINSIC_MIN = 7,
+    SOLIX_JIT_INTRINSIC_MAX = 8,
+    SOLIX_JIT_INTRINSIC_CLAMP = 9,
+    SOLIX_JIT_INTRINSIC_SIGN = 10,
+    SOLIX_JIT_INTRINSIC_TO_RADIANS_F64 = 11,
+    SOLIX_JIT_INTRINSIC_TO_DEGREES_F64 = 12
+} SolixJitIntrinsic;
+
 typedef void (*SolixRegisterCallback)(
     void* collector_context,
     const char* symbol_name,
-    SolixNativeFunctionPtr function_pointer
+    SolixNativeFunctionPtr c_abi_shim,
+    const void* fn_ptr,
+    const uint8_t* param_abi_types,
+    uint32_t param_count,
+    uint8_t ret_abi_type,
+    uint32_t abi_flags
 );
 
 typedef SolixRegisterCallback RegisterNativeCallback;
 
+typedef void (*SolixRegisterJitIntrinsicCallback)(
+    void* collector_context,
+    const char* symbol_name,
+    uint8_t intrinsic_id
+);
+
 typedef struct SolixNativeEntry {
     const char* symbol;
     SolixNativeFunctionPtr function_pointer;
+    const void* fn_ptr;
+    const uint8_t* param_abi_types;
+    uint32_t param_count;
+    uint8_t ret_abi_type;
+    uint32_t abi_flags;
 } SolixNativeEntry;
 
 /* ------------------------------------------------------------------------- */
@@ -665,11 +711,17 @@ static inline void solix_vm_set_error(
         size_t entry_count = sizeof(table_array) / sizeof((table_array)[0]);          \
         for (size_t entry_index = 0; entry_index < entry_count; ++entry_index) {      \
             if ((table_array)[entry_index].symbol != NULL &&                          \
-                (table_array)[entry_index].function_pointer != NULL) {                \
+                ((table_array)[entry_index].function_pointer != NULL ||               \
+                 (table_array)[entry_index].fn_ptr != NULL)) {                        \
                 register_callback(                                                    \
                     collector_context,                                                \
                     (table_array)[entry_index].symbol,                                \
-                    (table_array)[entry_index].function_pointer                       \
+                    (table_array)[entry_index].function_pointer,                      \
+                    (table_array)[entry_index].fn_ptr,                                \
+                    (table_array)[entry_index].param_abi_types,                       \
+                    (table_array)[entry_index].param_count,                           \
+                    (table_array)[entry_index].ret_abi_type,                          \
+                    (table_array)[entry_index].abi_flags                              \
                 );                                                                    \
             }                                                                         \
         }                                                                             \
@@ -690,11 +742,44 @@ static inline void solix_vm_set_error(
             SolixNativeFunctionPtr solix_export_fn_ = (fn_ptr);                       \
             if (solix_export_sym_ != NULL && solix_export_fn_ != NULL) {              \
                 register_callback(collector_context, solix_export_sym_,               \
-                                  solix_export_fn_);                                  \
+                                  solix_export_fn_, NULL, NULL, 0, 0, 0);             \
+            }                                                                         \
+        }
+
+#define SOLIX_EXPORT_NATIVE_ABI(                                                      \
+    symbol_name, c_abi_shim, unboxed_ptr, param_types, param_cnt, ret_type, flags     \
+)                                                                                     \
+        {                                                                             \
+            const char* solix_export_sym_ = (symbol_name);                            \
+            if (solix_export_sym_ != NULL) {                                          \
+                register_callback(collector_context, solix_export_sym_,               \
+                                  (c_abi_shim), (unboxed_ptr), (param_types),         \
+                                  (param_cnt), (ret_type), (flags));                  \
             }                                                                         \
         }
 
 #define SOLIX_EXPORT_NATIVES_END()                                                    \
+    }
+
+#define SOLIX_EXPORT_JIT_INTRINSICS_BEGIN()                                           \
+    SOLIX_FFI_EXTERN_C SOLIX_FFI_EXPORT void solix_register_jit_intrinsics(           \
+        void* collector_context,                                                      \
+        SolixRegisterJitIntrinsicCallback register_callback                           \
+    ) {                                                                               \
+        if (collector_context == NULL || register_callback == NULL) {                 \
+            return;                                                                   \
+        }
+
+#define SOLIX_EXPORT_JIT_INTRINSIC(symbol_name, intrinsic_id)                         \
+        {                                                                             \
+            const char* solix_intr_sym_ = (symbol_name);                              \
+            if (solix_intr_sym_ != NULL) {                                            \
+                register_callback(collector_context, solix_intr_sym_,                 \
+                                  (uint8_t)(intrinsic_id));                           \
+            }                                                                         \
+        }
+
+#define SOLIX_EXPORT_JIT_INTRINSICS_END()                                             \
     }
 
 #ifdef __cplusplus

@@ -350,9 +350,14 @@ fn test_runtime_options_native_function_registration_and_stdout() {
     binary.functions.push(func);
     binary.entry_point_id = Some(0);
 
-    let custom_callback = |_vm: &mut VirtualMachine,
-                           _args: &[Value]|
-     -> Result<Value, RuntimeError> { Ok(Value::I32(777)) };
+    extern "C-unwind" fn custom_callback(
+        _vm_ctx: *mut std::ffi::c_void,
+        _args: *const solix_runtime::SolixCValue,
+        _argc: u32,
+        _out_err: *mut solix_runtime::SolixCValue,
+    ) -> solix_runtime::SolixCValue {
+        solix_runtime::SolixCValue::i32_val(777)
+    }
 
     let options = RuntimeOptions::new()
         .with_binary(binary)

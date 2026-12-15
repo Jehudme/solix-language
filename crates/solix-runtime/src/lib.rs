@@ -17,7 +17,7 @@ pub mod value;
 pub mod verifier;
 pub mod vm;
 
-pub use context::{LoadedBinary, RuntimeContext};
+pub use context::{JitIntrinsic, LoadedBinary, RuntimeContext};
 pub use exceptions::{RuntimeError, RuntimeErrorCode};
 pub use frame::CallFrame;
 pub use memory::{
@@ -25,8 +25,8 @@ pub use memory::{
     LiveAllocationInfo, MAX_REF_COUNT, VirtualHeap, align_up, dec_ref, inc_ref,
 };
 pub use native::{
-    LoadedSharedLibrary, NativeCFunctionPtr, NativeCallback, NativeFunction, NativeRegistry,
-    SharedLibraryLoader, SolixCValue, SolixVmContext,
+    LoadedSharedLibrary, NativeCFunctionPtr, NativeCallback, NativeRegistry, SharedLibraryLoader,
+    SolixCValue, SolixVmContext,
 };
 pub use options::{
     DEFAULT_HEAP_SIZE, DEFAULT_MAX_CALL_STACK_DEPTH, JitMode, OutputSink, RuntimeOptions,

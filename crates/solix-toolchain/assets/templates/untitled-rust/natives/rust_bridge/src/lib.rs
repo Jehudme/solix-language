@@ -18,7 +18,12 @@ pub type NativeCFunctionPtr = unsafe extern "C-unwind" fn(
 pub type RegisterNativeCallback = unsafe extern "C" fn(
     *mut std::ffi::c_void,
     *const std::ffi::c_char,
-    NativeCFunctionPtr,
+    Option<NativeCFunctionPtr>,
+    *const u8,
+    *const u8,
+    u32,
+    u8,
+    u32,
 );
 
 #[unsafe(no_mangle)]
@@ -54,7 +59,12 @@ pub unsafe extern "C" fn solix_register_natives(
         register_callback(
             collector_context,
             add_symbol.as_ptr(),
-            MathBridge_fast_add,
+            Some(MathBridge_fast_add),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
         );
     }
 }

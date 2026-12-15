@@ -29,7 +29,6 @@ use solix_common::solver::{ClientModuleSolver, resolve_package_store_dir};
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
 use solix_compilation::pipeline::CompilationPipeline;
 use solix_runtime::memory::BlockTag;
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::value::Value;
 use solix_runtime::vm::debug::DebugSignal;
 use solix_runtime::{JitMode, OutputSink, RuntimeContext, RuntimeOptions, VirtualMachine};
@@ -1579,11 +1578,7 @@ pub fn setup_runtime_for_target_with_profile(
         .with_heap_size(32 * 1024 * 1024)
         .with_max_call_stack_depth(1024)
         .with_jit_mode(JitMode::Off)
-        .with_solver(solver.clone())
-        .with_native_function("println", builtin_println)
-        .with_native_function("print", builtin_print)
-        .with_native_function("Console::println", builtin_println)
-        .with_native_function("Console::print", builtin_print);
+        .with_solver(solver.clone());
 
     if !is_tcp_terminal_mode {
         let output_queue = pending_console_outputs.clone();

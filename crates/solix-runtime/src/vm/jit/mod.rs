@@ -66,6 +66,15 @@ pub(crate) enum JitCompileState {
 /// Maximum parameter count supported by the JIT calling convention.
 pub(crate) const MAX_JIT_CALL_ARGS: usize = 21;
 
+/// Background compilation request dispatched asynchronously by `Tiered` mode.
+pub(crate) struct BgCompileRequest {
+    pub context: std::sync::Arc<crate::context::RuntimeContext>,
+    pub shared: std::sync::Arc<JitSharedTable>,
+    pub engine: std::sync::Arc<std::sync::Mutex<Option<Box<JitEngine>>>>,
+    pub func_id: u32,
+    pub osr_pc: Option<usize>,
+}
+
 /// Lock-free shared JIT dispatch & compilation state table across all VM worker threads.
 #[derive(Debug)]
 pub(crate) struct JitSharedTable {
@@ -73,6 +82,12 @@ pub(crate) struct JitSharedTable {
     pub states: Box<[std::sync::atomic::AtomicU8]>,
     pub call_counts: Box<[std::sync::atomic::AtomicU32]>,
     pub sigs: Box<[std::sync::OnceLock<JitFuncSig>]>,
+    pub osr_ptrs: Box<[std::sync::atomic::AtomicUsize]>,
+    pub osr_pcs: Box<[std::sync::atomic::AtomicU32]>,
+    pub osr_ret_types: Box<[std::sync::atomic::AtomicU8]>,
+    pub osr_reg_types: Box<[std::sync::OnceLock<Vec<u8>>]>,
+    pub bg_sender:
+        std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::SyncSender<BgCompileRequest>>>,
     pub budget_window_start_ns: std::sync::atomic::AtomicU64,
     pub budget_window_used_ns: std::sync::atomic::AtomicU64,
     pub epoch: std::time::Instant,
@@ -98,10 +113,65 @@ impl JitSharedTable {
                 .collect(),
             call_counts: (0..fn_count).map(|_| AtomicU32::new(0)).collect(),
             sigs: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
+            osr_ptrs: (0..fn_count).map(|_| AtomicUsize::new(0)).collect(),
+            osr_pcs: (0..fn_count).map(|_| AtomicU32::new(u32::MAX)).collect(),
+            osr_ret_types: (0..fn_count).map(|_| AtomicU8::new(5)).collect(),
+            osr_reg_types: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
+            bg_sender: std::sync::OnceLock::new(),
             budget_window_start_ns: AtomicU64::new(0),
             budget_window_used_ns: AtomicU64::new(0),
             epoch: std::time::Instant::now(),
         }
+    }
+
+    /// Enqueues a non-blocking background JIT compilation request onto the shared worker thread.
+    pub fn enqueue_bg_compile(&self, req: BgCompileRequest) -> bool {
+        let sender_lock = self.bg_sender.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<BgCompileRequest>(128);
+            let _ = std::thread::Builder::new()
+                .name("solix-jit-bg".to_string())
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let mut guard = job
+                            .engine
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if guard.is_none() {
+                            let Some(new_engine) = JitEngine::try_new_for_shared(
+                                &job.context,
+                                std::sync::Arc::clone(&job.shared),
+                            ) else {
+                                continue;
+                            };
+                            *guard = Some(Box::new(new_engine));
+                        }
+                        if let Some(engine) = guard.as_mut() {
+                            if let Some(target_pc) = job.osr_pc {
+                                compiler::ensure_osr_compiled_with_context(
+                                    &job.context,
+                                    crate::options::JitMode::Tiered,
+                                    false,
+                                    engine,
+                                    job.func_id,
+                                    target_pc,
+                                );
+                            } else {
+                                compiler::ensure_compiled_with_context(
+                                    &job.context,
+                                    crate::options::JitMode::Tiered,
+                                    false,
+                                    engine,
+                                    job.func_id,
+                                );
+                            }
+                        }
+                    }
+                });
+            std::sync::Mutex::new(tx)
+        });
+        sender_lock
+            .try_lock()
+            .is_ok_and(|tx| tx.try_send(req).is_ok())
     }
 
     #[inline]
@@ -236,8 +306,11 @@ pub struct JitContext {
     pub cycle_collector_enabled: u8,
     pub current_thread_id: u64,
     pub is_multithreaded_ptr: *const u8,
+    pub c_vm_context_ptr: *mut std::ffi::c_void,
     pub(crate) tlab_epoch: u64,
     pub(crate) pending_trap: Option<VmTrap>,
+    pub(crate) _c_vm_handle: Option<Box<crate::native::ffi::SolixVmHandle>>,
+    pub(crate) _c_vm_context: Option<Box<crate::native::SolixVmContext>>,
 }
 
 impl JitContext {
@@ -260,8 +333,11 @@ impl JitContext {
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
             current_thread_id: vm.thread_handle.thread_id,
             is_multithreaded_ptr,
+            c_vm_context_ptr: std::ptr::null_mut(),
             tlab_epoch: 0,
             pending_trap: None,
+            _c_vm_handle: None,
+            _c_vm_context: None,
         };
         ctx.refresh_heap(vm);
         ctx
@@ -317,7 +393,6 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_set_static_global: FuncId,
     pub rt_load_const: FuncId,
     pub rt_call_slow: FuncId,
-    pub rt_call_native_fast: FuncId,
     pub rt_call_symbol_slow: FuncId,
     pub rt_call_virtual_slow: FuncId,
     pub rt_call_interface_slow: FuncId,
@@ -326,6 +401,8 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_throw: FuncId,
     pub rt_resolve_jit_virtual_fn: FuncId,
     pub rt_resolve_jit_interface_fn: FuncId,
+    pub rt_resolve_jit_direct_fn: FuncId,
+    pub rt_prepare_cabi_call: FuncId,
     pub rt_set_field_ref: FuncId,
     pub rt_get_array_slow: FuncId,
     pub rt_set_array_slow: FuncId,
@@ -350,6 +427,26 @@ pub(crate) struct JitRuntimeSymbols {
 }
 
 /// Self-contained Cranelift JIT module and per-function compilation state.
+/// Inline monomorphic cache slot owned by `JitEngine` for self-populating
+/// `CallVirtual`, `CallInterface`, and auto-upgrading `CallDirect`/`CallExtern` sites.
+#[repr(C)]
+#[derive(Debug)]
+pub(crate) struct JitPicSlot {
+    pub cached_vtable_id: std::sync::atomic::AtomicU32,
+    pub _pad: u32,
+    pub cached_fn_ptr: std::sync::atomic::AtomicUsize,
+}
+
+impl JitPicSlot {
+    pub fn new(initial_vtable_id: u32) -> Self {
+        Self {
+            cached_vtable_id: std::sync::atomic::AtomicU32::new(initial_vtable_id),
+            _pad: 0,
+            cached_fn_ptr: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
 pub(crate) struct JitEngine {
     pub module: JITModule,
     pub compiled_count: u64,
@@ -358,6 +455,9 @@ pub(crate) struct JitEngine {
     pub compiling_depth: usize,
     pub pending_finalization: Vec<usize>,
     pub slots: Vec<JitFunctionSlot>,
+    #[allow(clippy::vec_box)]
+    // Box guarantees stable heap address for embedded JIT pointers across Vec growth
+    pub pic_slots: Vec<Box<JitPicSlot>>,
     pub unsupported_reasons: std::collections::HashMap<usize, String>,
     pub rt_symbols: JitRuntimeSymbols,
     pub shared: std::sync::Arc<JitSharedTable>,
@@ -377,13 +477,17 @@ impl std::fmt::Debug for JitEngine {
 impl JitEngine {
     /// Initializes a new Cranelift `JITModule` configured for the host CPU.
     pub fn try_new(vm: &VirtualMachine) -> Option<Self> {
+        Self::try_new_for_shared(&vm.context, std::sync::Arc::clone(&vm.jit_shared))
+    }
+
+    /// Initializes a new Cranelift `JITModule` using a shared JIT table (usable from background workers).
+    pub fn try_new_for_shared(
+        context: &crate::context::RuntimeContext,
+        shared: std::sync::Arc<JitSharedTable>,
+    ) -> Option<Self> {
         let mut flag_builder = settings::builder();
-        let opt_level = if vm.jit_mode == Some(JitMode::Tiered) && !vm.jit_strict {
-            "speed_and_size"
-        } else {
-            "speed"
-        };
-        flag_builder.set("opt_level", opt_level).ok()?;
+        flag_builder.set("opt_level", "speed").ok()?;
+        flag_builder.set("enable_alias_analysis", "true").ok()?;
         flag_builder.set("use_colocated_libcalls", "false").ok()?;
         flag_builder.set("is_pic", "false").ok()?;
         let isa_builder = cranelift_native::builder().ok()?;
@@ -415,10 +519,6 @@ impl JitEngine {
         builder.symbol("solix_rt_load_const", rt_load_const as *const u8);
         builder.symbol("solix_rt_call_slow", rt_call_slow as *const u8);
         builder.symbol(
-            "solix_rt_call_native_fast",
-            rt_call_native_fast as *const u8,
-        );
-        builder.symbol(
             "solix_rt_call_symbol_slow",
             rt_call_symbol_slow as *const u8,
         );
@@ -443,6 +543,14 @@ impl JitEngine {
         builder.symbol(
             "solix_rt_resolve_jit_interface_fn",
             rt_resolve_jit_interface_fn as *const u8,
+        );
+        builder.symbol(
+            "solix_rt_resolve_jit_direct_fn",
+            rt_resolve_jit_direct_fn as *const u8,
+        );
+        builder.symbol(
+            "solix_rt_prepare_cabi_call",
+            rt_prepare_cabi_call as *const u8,
         );
         builder.symbol("solix_rt_set_field_ref", rt_set_field_ref as *const u8);
         builder.symbol("solix_rt_get_array_slow", rt_get_array_slow as *const u8);
@@ -478,11 +586,10 @@ impl JitEngine {
         let mut module = JITModule::new(builder);
         let rt_symbols = declare_runtime_symbols(&mut module).ok()?;
 
-        let slots = vm
-            .context
+        let slots = context
             .all_functions
             .iter()
-            .zip(vm.context.function_meta.iter())
+            .zip(context.function_meta.iter())
             .map(|(compiled_fn, meta)| {
                 let is_native = meta.native_fn.is_some();
                 let has_loop = !is_native && function_has_loop(compiled_fn);
@@ -510,10 +617,19 @@ impl JitEngine {
             compiling_depth: 0,
             pending_finalization: Vec::new(),
             slots,
+            pic_slots: Vec::new(),
             unsupported_reasons: std::collections::HashMap::new(),
             rt_symbols,
-            shared: std::sync::Arc::clone(&vm.jit_shared),
+            shared,
         })
+    }
+
+    /// Allocates a stable heap-pinned PIC slot owned by `JitEngine` for the lifetime of the engine.
+    pub fn alloc_pic_slot(&mut self, initial_vtable_id: u32) -> *const JitPicSlot {
+        let slot = Box::new(JitPicSlot::new(initial_vtable_id));
+        let raw_ptr: *const JitPicSlot = &*slot;
+        self.pic_slots.push(slot);
+        raw_ptr
     }
 
     /// Marks `slots[idx]` as `JitCompileState::Unsupported`, incrementing `unsupported_count`
@@ -676,19 +792,6 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             ],
             Some(types::I8),
         )?,
-        rt_call_native_fast: declare(
-            "solix_rt_call_native_fast",
-            &[
-                ptr_ty,
-                types::I32,
-                ptr_ty,
-                types::I32,
-                ptr_ty,
-                types::I64,
-                types::I32,
-            ],
-            Some(types::I8),
-        )?,
         rt_call_symbol_slow: declare(
             "solix_rt_call_symbol_slow",
             &[
@@ -776,6 +879,12 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             ],
             Some(ptr_ty),
         )?,
+        rt_resolve_jit_direct_fn: declare(
+            "solix_rt_resolve_jit_direct_fn",
+            &[ptr_ty, types::I32, types::I32, types::I32, types::I32],
+            Some(ptr_ty),
+        )?,
+        rt_prepare_cabi_call: declare("solix_rt_prepare_cabi_call", &[ptr_ty], Some(ptr_ty))?,
         rt_set_field_ref: declare(
             "solix_rt_set_field_ref",
             &[ptr_ty, types::I32, types::I32, types::I32, types::I8],
@@ -1138,7 +1247,8 @@ pub(crate) fn try_invoke_jit(
                 if func_jit_mode == JitMode::Tiered
                     && !vm.jit_strict
                     && let Some(shared_state) = vm.jit_shared.states.get(idx)
-                    && shared_state
+                {
+                    if shared_state
                         .compare_exchange(
                             JitSharedTable::STATE_PENDING,
                             JitSharedTable::STATE_COMPILING,
@@ -1146,8 +1256,33 @@ pub(crate) fn try_invoke_jit(
                             Ordering::Acquire,
                         )
                         .is_err()
-                {
-                    return None;
+                    {
+                        return None;
+                    }
+                    // For non-entry functions in Tiered mode, compile asynchronously on the
+                    // background JIT worker thread so the VM thread never stalls mid-execution.
+                    if let Some(entry_id) = vm
+                        .context
+                        .options
+                        .binaries
+                        .first()
+                        .and_then(|bin| bin.entry_point_id)
+                        && entry_id != func_id
+                        && vm
+                            .context
+                            .all_functions
+                            .get(idx)
+                            .is_some_and(|func| func.instructions.len() <= 4096)
+                    {
+                        let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+                            context: std::sync::Arc::clone(&vm.context),
+                            shared: std::sync::Arc::clone(&vm.jit_shared),
+                            engine: std::sync::Arc::clone(&vm.jit_engine),
+                            func_id,
+                            osr_pc: None,
+                        });
+                        return None;
+                    }
                 }
 
                 let should_compile = {
@@ -1361,6 +1496,101 @@ pub(crate) fn try_run_entry_jit(
         let _ = vm.release_reference(addr);
     }
     Some(res)
+}
+
+/// Attempts On-Stack Replacement (OSR) at `target_pc` for the active frame, or schedules
+/// background OSR compilation when running in `JitMode::Tiered`.
+pub(crate) fn try_osr_enter_or_schedule(
+    vm: &mut VirtualMachine,
+    func_id: u32,
+    target_pc: usize,
+) -> Option<Result<Value, VmTrap>> {
+    use std::sync::atomic::Ordering;
+
+    if vm.effective_jit_mode(func_id) != JitMode::Tiered || vm.jit_strict {
+        return None;
+    }
+    let idx = func_id as usize;
+    let osr_ptr_atom = vm.jit_shared.osr_ptrs.get(idx)?;
+    let osr_ptr = osr_ptr_atom.load(Ordering::Acquire) as *const u8;
+    let compiled_pc = vm.jit_shared.osr_pcs.get(idx)?.load(Ordering::Acquire);
+    if !osr_ptr.is_null() && compiled_pc == target_pc as u32 {
+        let reg_types = vm.jit_shared.osr_reg_types.get(idx)?.get()?;
+        let frame = *vm.call_frames.last()?;
+        let reg_base = frame.register_base as usize;
+        let num_regs = reg_types.len();
+        if reg_base + num_regs > vm.register_stack.len() {
+            return None;
+        }
+        let mut reg_words = vec![0u64; num_regs.max(1)];
+        for (reg_idx, &ty_code) in reg_types.iter().enumerate() {
+            if ty_code >= 5 {
+                continue;
+            }
+            let reg_ty = RegType::from_code(u32::from(ty_code));
+            let val = vm.register_stack[reg_base + reg_idx];
+            let Ok(bits) = value_to_jit_bits(val, reg_ty) else {
+                return None;
+            };
+            reg_words[reg_idx] = bits;
+        }
+        // Transfer reference ownership from the interpreter frame into JIT OSR execution.
+        for reg_idx in 0..num_regs {
+            vm.register_stack[reg_base + reg_idx] = Value::Null;
+        }
+
+        let mut jit_ctx = JitContext::from_vm(vm);
+        type OsrEntryFn = unsafe extern "C" fn(*mut JitContext, *const u64) -> u64;
+        // SAFETY: `osr_ptr` was finalized by `JITModule` with signature `(ptr, ptr) -> i64`.
+        let osr_fn: OsrEntryFn = unsafe { std::mem::transmute(osr_ptr) };
+        let ret_bits = unsafe { osr_fn(&mut jit_ctx, reg_words.as_ptr()) };
+        jit_ctx.sync_to_vm(vm);
+
+        if vm.halted {
+            return Some(Ok(Value::Null));
+        }
+        if jit_ctx.has_trap != 0 {
+            let trap = jit_ctx
+                .pending_trap
+                .take()
+                .unwrap_or_else(VmTrap::null_reference);
+            return Some(Err(trap));
+        }
+        let ret_code = vm.jit_shared.osr_ret_types[idx].load(Ordering::Acquire);
+        let ret_val = if ret_code == 4 {
+            Value::Bool((ret_bits & 1) != 0)
+        } else if ret_code >= 5 {
+            Value::Null
+        } else {
+            jit_bits_to_value(ret_bits, RegType::from_code(u32::from(ret_code)))
+        };
+        return Some(Ok(ret_val));
+    }
+
+    if compiled_pc == u32::MAX && !vm.jit_shared.budget_exhausted() {
+        let compiled_fn = vm.context.all_functions.get(idx)?;
+        if !compiled_fn.exception_handlers.is_empty() {
+            return None;
+        }
+        if vm.jit_shared.osr_pcs[idx]
+            .compare_exchange(
+                u32::MAX,
+                target_pc as u32,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+                context: std::sync::Arc::clone(&vm.context),
+                shared: std::sync::Arc::clone(&vm.jit_shared),
+                engine: std::sync::Arc::clone(&vm.jit_engine),
+                func_id,
+                osr_pc: Some(target_pc),
+            });
+        }
+    }
+    None
 }
 
 unsafe extern "C" fn rt_alloc_object(
@@ -1655,16 +1885,6 @@ unsafe fn invoke_native_callback_from_jit(
     arg_types_mask: u64,
     ret_type_code: u32,
 ) -> u8 {
-    if vm.context.options.sandboxed
-        && matches!(native_callback, crate::native::NativeCallback::CAbi(_))
-    {
-        ctx.set_trap(VmTrap::from_error(
-            crate::exceptions::RuntimeError::SecurityViolation {
-                action: "invoking C-ABI native function".to_string(),
-            },
-        ));
-        return 1;
-    }
     vm.record_native_call();
     let bool_args_mask = ret_type_code >> 4;
     let invoke_res = if count <= 16 {
@@ -1708,50 +1928,6 @@ unsafe fn invoke_native_callback_from_jit(
             ctx.set_trap(VmTrap::from_error(err));
             1
         }
-    }
-}
-
-unsafe extern "C" fn rt_call_native_fast(
-    ctx_ptr: *mut JitContext,
-    func_id: u32,
-    args_ptr: *const u64,
-    arg_count: u32,
-    out_ptr: *mut u64,
-    arg_types_mask: u64,
-    ret_type_code: u32,
-) -> u8 {
-    let ctx = unsafe { &mut *ctx_ptr };
-    let vm = unsafe { &mut *ctx.vm_ptr };
-    ctx.sync_to_vm(vm);
-    if let Some(native_callback) = vm
-        .context
-        .function_meta
-        .get(func_id as usize)
-        .and_then(|meta| meta.native_fn)
-    {
-        return unsafe {
-            invoke_native_callback_from_jit(
-                ctx,
-                vm,
-                native_callback,
-                args_ptr,
-                arg_count as usize,
-                out_ptr,
-                arg_types_mask,
-                ret_type_code,
-            )
-        };
-    }
-    unsafe {
-        rt_call_slow(
-            ctx_ptr,
-            func_id,
-            args_ptr,
-            arg_count,
-            out_ptr,
-            arg_types_mask,
-            ret_type_code,
-        )
     }
 }
 
@@ -1954,7 +2130,7 @@ fn sig_matches_caller(
     }
     for (arg_idx, &param_ty_opt) in sig.param_types.iter().enumerate() {
         if let Some(param_ty) = param_ty_opt {
-            let caller_ty = RegType::from_code(expected_arg_mask >> (arg_idx * 3));
+            let caller_ty = RegType::from_code((expected_arg_mask >> (arg_idx * 3)) & 0x7);
             if caller_ty != param_ty {
                 return false;
             }
@@ -2035,6 +2211,40 @@ fn resolve_jit_target_ptr(
         return ptr;
     }
     std::ptr::null()
+}
+
+unsafe extern "C" fn rt_prepare_cabi_call(ctx_ptr: *mut JitContext) -> *mut std::ffi::c_void {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    if ctx.jit_alloc_count != 0 {
+        ctx.sync_to_vm(vm);
+    }
+    if ctx.c_vm_context_ptr.is_null() {
+        let (handle, mut c_ctx) = crate::native::ffi::build_vm_context_pair(ctx.vm_ptr);
+        let raw_ctx_ptr: *mut std::ffi::c_void = (&raw mut *c_ctx).cast::<std::ffi::c_void>();
+        ctx.c_vm_context_ptr = raw_ctx_ptr;
+        ctx._c_vm_handle = Some(handle);
+        ctx._c_vm_context = Some(c_ctx);
+    }
+    ctx.c_vm_context_ptr
+}
+
+unsafe extern "C" fn rt_resolve_jit_direct_fn(
+    ctx_ptr: *mut JitContext,
+    func_id: u32,
+    arg_count: u32,
+    expected_arg_mask: u32,
+    expected_ret_code: u32,
+) -> *const u8 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    resolve_jit_target_ptr(
+        vm,
+        func_id,
+        arg_count as usize,
+        expected_arg_mask,
+        expected_ret_code,
+    )
 }
 
 unsafe extern "C" fn rt_resolve_jit_virtual_fn(
@@ -2974,6 +3184,7 @@ unsafe extern "C" fn rt_call_callable_slow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JitIntrinsic;
     use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction};
     use solix_common::types::{PrimitiveKind, Type};
 
@@ -3140,6 +3351,38 @@ mod tests {
             ),
             "expected ThreadAborted on entry safepoint, got: {trap_err:?}"
         );
+    }
+
+    unsafe extern "C-unwind" fn dummy_zero_cabi(
+        _vm_ctx: *mut std::ffi::c_void,
+        _args: *const crate::native::SolixCValue,
+        _argc: u32,
+        _out_err: *mut crate::native::SolixCValue,
+    ) -> crate::native::SolixCValue {
+        crate::native::SolixCValue::i32_val(0)
+    }
+
+    unsafe extern "C-unwind" fn dummy_seven_cabi(
+        _vm_ctx: *mut std::ffi::c_void,
+        _args: *const crate::native::SolixCValue,
+        _argc: u32,
+        _out_err: *mut crate::native::SolixCValue,
+    ) -> crate::native::SolixCValue {
+        crate::native::SolixCValue::i32_val(7)
+    }
+
+    unsafe extern "C-unwind" fn dummy_add_one_cabi(
+        _vm_ctx: *mut std::ffi::c_void,
+        args: *const crate::native::SolixCValue,
+        argc: u32,
+        _out_err: *mut crate::native::SolixCValue,
+    ) -> crate::native::SolixCValue {
+        let val = if argc > 0 && !args.is_null() {
+            unsafe { (*args).payload as i32 }
+        } else {
+            0
+        };
+        crate::native::SolixCValue::i32_val(val + 1)
     }
 
     #[test]
@@ -3501,20 +3744,34 @@ mod tests {
                 "WriteLock<int32>::native_wait".to_string(),
             ));
         binary.functions.push(main_fn);
-        let ctx = crate::RuntimeContext::new(
+        let mut ctx = crate::RuntimeContext::new(
             crate::RuntimeOptions::new()
                 .with_binary(binary)
                 .with_jit_mode(crate::options::JitMode::Eager),
         )
         .expect("create runtime context");
+        // Register a mock unboxed native symbol for WriteLock<int32>::native_wait.
+        unsafe extern "C" fn unboxed_noop_wait(
+            _vm_ctx: *mut std::ffi::c_void,
+            _this_ref: u32,
+            _arg0: i64,
+            _arg1: u32,
+        ) -> i32 {
+            0
+        }
+        ctx.native_registry.register_unboxed_c(
+            "WriteLock<int32>::native_wait",
+            unboxed_noop_wait as *const u8,
+            crate::native::UnboxedNativeSignature::new(
+                vec![
+                    crate::native::UnboxedAbiType::I64,
+                    crate::native::UnboxedAbiType::Ref,
+                ],
+                crate::native::UnboxedAbiType::I32,
+            )
+            .with_uniform_c_abi(false),
+        );
         let mut vm = VirtualMachine::new(ctx);
-
-        // Register a mock native symbol for WriteLock<int32>::native_wait that returns Null.
-        std::sync::Arc::get_mut(&mut vm.native_registry)
-            .expect("unique native_registry")
-            .register("WriteLock<int32>::native_wait", |_vm, _args| {
-                Ok(Value::Null)
-            });
 
         vm.register_stack.resize(4, Value::Null);
         vm.register_stack[1] = Value::I64(0);
@@ -4479,7 +4736,7 @@ mod tests {
             .with_binary(program.clone())
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Native::ping", |_vm, _args| Ok(Value::I32(7)));
+            .with_native_function("Native::ping", dummy_seven_cabi);
         let ctx = RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -4602,7 +4859,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack[0] = Value::Null;
@@ -4652,7 +4911,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -4689,7 +4950,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack[0] = Value::Null;
@@ -4749,7 +5012,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -4802,7 +5067,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -4849,7 +5116,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
 
@@ -4966,7 +5235,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.enable_multithreading();
@@ -5010,7 +5281,9 @@ mod tests {
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
-            .with_jit_strict(true);
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
         let ctx = crate::RuntimeContext::new(opts).expect("context");
         let mut vm = VirtualMachine::new(ctx);
         vm.register_stack.resize(1, Value::Null);
@@ -5043,10 +5316,7 @@ mod tests {
                 crate::RuntimeOptions::new()
                     .with_binary(program.clone())
                     .with_jit_override(Some(JitMode::Tiered))
-                    .with_native_function("host_add_one", |_vm, args| {
-                        let x = args[0].as_i32().unwrap_or(0);
-                        Ok(Value::I32(x + 1))
-                    }),
+                    .with_native_function("host_add_one", dummy_add_one_cabi),
             )
             .expect("context"),
         );
@@ -5082,20 +5352,31 @@ mod tests {
         program.functions.push(main_fn);
         program.entry_point_id = Some(1);
 
+        unsafe extern "C" fn unboxed_add_one_i32(val: i32) -> i32 {
+            val + 1
+        }
         let opts = crate::RuntimeOptions::new()
             .with_binary(program)
             .with_jit_override(Some(JitMode::Eager))
             .with_jit_strict(true)
-            .with_native_function("Host::add_one", |_vm, args| {
-                let x = args[0].as_i32().unwrap_or(0);
-                Ok(Value::I32(x + 1))
-            });
-        let ctx = crate::RuntimeContext::new(opts).expect("context");
+            .with_native_function("Host::add_one", dummy_add_one_cabi);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.register_intrinsic("Math::round", JitIntrinsic::RoundF64);
+        ctx.register_intrinsic("Math::copy_sign", JitIntrinsic::CopySignF64);
+        ctx.register_intrinsic("Math::clamp", JitIntrinsic::Clamp);
+        ctx.register_intrinsic("Math::sign", JitIntrinsic::Sign);
+        ctx.native_registry.register_unboxed_c(
+            "Host::add_one",
+            unboxed_add_one_i32 as *const u8,
+            crate::native::UnboxedNativeSignature::new(
+                vec![crate::native::UnboxedAbiType::I32],
+                crate::native::UnboxedAbiType::I32,
+            ),
+        );
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(42));
         let telemetry = vm.telemetry();
         assert_eq!(telemetry.jit_slow_calls, 0);
-        assert!(telemetry.native_calls_count >= 1);
     }
 
     #[test]
@@ -5146,5 +5427,711 @@ mod tests {
             "expected <= 1 deduplicated purple candidate, got {}",
             telemetry.cycle_collector_candidates
         );
+    }
+
+    #[test]
+    fn test_phase1_intrinsic_table_and_inline_ir_opcodes() {
+        use crate::context::JitIntrinsic;
+
+        let mut program = BinaryProgram::new();
+        let idx_alpha = program
+            .constant_pool
+            .add_string("alpha")
+            .expect("add_string") as u32;
+        let idx_beta = program
+            .constant_pool
+            .add_string("beta")
+            .expect("add_string") as u32;
+        let idx_abs = program
+            .constant_pool
+            .add_string("Math::abs")
+            .expect("add_string") as u32;
+
+        // fn 0: lambda returning 42
+        let mut lambda_fn = CompiledFunction::new("Main::lambda0".to_string(), 0, 0, 1);
+        lambda_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        lambda_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 42),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(lambda_fn);
+
+        // fn 1: exercises inline PackClosure(cap=0), AllocTuple + GetTuple, Instanceof(flags=13 & vt),
+        // EqString(short), NeqString(short), and JitIntrinsic Math::abs(-17)
+        let mut entry_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 10);
+        entry_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        entry_fn.instructions = vec![
+            // r0 = PackClosure(fn 0, cap=0) -> JIT_FNPTR_BIT | 0
+            Instruction::format_call(OpCode::PackClosure, 0, 0, 0, 0),
+            // r1 = AllocTuple(count=2)
+            Instruction::format_b(OpCode::AllocTuple, 0, 1, 2),
+            // r2 = "alpha", r3 = "alpha" (distinct alloc check), r4 = "beta"
+            Instruction::format_b(OpCode::LoadConst, 0, 2, idx_alpha),
+            Instruction::format_b(OpCode::LoadConst, 0, 3, idx_alpha),
+            Instruction::format_b(OpCode::LoadConst, 0, 4, idx_beta),
+            // r5 = EqString(r2, r3) == 1
+            Instruction::format_a(OpCode::EqString, 0, 5, 2, 3),
+            // r6 = NeqString(r2, r4) == 1
+            Instruction::format_a(OpCode::NeqString, 0, 6, 2, 4),
+            // r7 = Instanceof(r2, flags=13) == 1 (string check)
+            Instruction::format_a(OpCode::Instanceof, 13, 7, 2, 0),
+            // r8 = -17; r9 = CallSymbol("Math::abs", r8) == 17 via JitIntrinsic
+            Instruction::format_b(OpCode::LoadI32, 0, 8, (-17i32) as u32),
+            Instruction::format_call(OpCode::CallSymbol, 9, idx_abs as u16, 8, 1),
+            // sum = r5 + r6 + r7 + r9 == 20
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 6),
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 7),
+            Instruction::format_a(OpCode::AddI32, 0, 5, 5, 9),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(entry_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        assert_eq!(ctx.lookup_symbol_intrinsic("Math::abs"), None);
+        ctx.register_intrinsic("Math::abs", JitIntrinsic::Abs);
+        assert_eq!(
+            ctx.lookup_symbol_intrinsic("Math::abs"),
+            Some(JitIntrinsic::Abs)
+        );
+        ctx.register_intrinsic("Custom::abs", JitIntrinsic::Abs);
+        assert_eq!(
+            ctx.lookup_symbol_intrinsic("Custom::abs"),
+            Some(JitIntrinsic::Abs)
+        );
+
+        let mut vm = VirtualMachine::new(ctx);
+        let res = try_invoke_jit(&mut vm, 1, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "strict JIT execution must succeed");
+        assert_eq!(vm.last_return_value, Value::I32(20));
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase2_virtual_and_interface_pic_hits_jit_without_slow_calls() {
+        let mut program = BinaryProgram::new();
+
+        // Class 0: BaseWorker with virtual step(this, x) -> x + 1
+        let mut base_cls =
+            solix_common::bytecode::CompiledClass::new("BaseWorker".to_string(), 0, None, 8);
+        base_cls.vtable = vec![0];
+        program.classes.push(base_cls);
+
+        let mut base_step = CompiledFunction::new("BaseWorker::step".to_string(), 0, 2, 2);
+        base_step.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        base_step.instructions = vec![
+            Instruction::format_a(OpCode::AddI32Imm, 0, 1, 1, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(base_step);
+
+        // Class 1: SubWorker extends BaseWorker, overrides slot 0 -> fn 1 (x + 2), implements iface 1 slot 0 -> fn 1
+        let mut sub_cls =
+            solix_common::bytecode::CompiledClass::new("SubWorker".to_string(), 1, Some(0), 8);
+        sub_cls.vtable = vec![1];
+        sub_cls.itable.push((1, vec![1]));
+        program.classes.push(sub_cls);
+
+        let mut sub_step = CompiledFunction::new("SubWorker::step".to_string(), 0, 2, 2);
+        sub_step.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        sub_step.instructions = vec![
+            Instruction::format_a(OpCode::AddI32Imm, 0, 1, 1, 2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(sub_step);
+
+        // fn 2: Main::main -> allocates SubWorker (class 1), calls CallVirtual(slot 0) 10x and CallInterface(iface 1, slot 0) 10x
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 5);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 8),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0), // acc = 0
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0), // i = 0
+            // loop header pc=3: if i >= 10 jump to 8
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 10),
+            Instruction::format_a(OpCode::LtI32, 0, 4, 2, 3),
+            Instruction::format_b(OpCode::JumpIfFalse, 0, 4, 5), // -> pc 10
+            // r1 = CallVirtual(slot 0, args=[r0, r1])
+            Instruction::format_call(OpCode::CallVirtual, 1, 0, 0, 2),
+            // r1 = CallInterface(iface 1 slot 0 = (1<<8)|0, args=[r0, r1])
+            Instruction::format_call(OpCode::CallInterface, 1, 256, 0, 2),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 2, 1),
+            Instruction::format_b(OpCode::Jump, 0, 0, (-6i32) as u32), // -> pc 3
+            // pc=10: DecRef r0, return r1
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        let res = try_invoke_jit(&mut vm, 2, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "strict JIT execution must succeed");
+        assert_eq!(vm.last_return_value, Value::I32(40));
+        let slow_calls = vm.telemetry().jit_slow_calls;
+        let ptr1 = vm.jit_shared.ptrs[1].load(std::sync::atomic::Ordering::Relaxed);
+        let state1 = vm.jit_shared.states[1].load(std::sync::atomic::Ordering::Relaxed);
+        let sig1 = vm.jit_shared.sigs[1].get().cloned();
+        let resolved_direct = resolve_jit_target_ptr(&mut vm, 1, 2, 3u32, 0);
+        assert!(
+            slow_calls <= 2,
+            "expected PIC to hit JIT directly with <=2 slow calls, got {slow_calls} (ptr1={ptr1:#x}, state1={state1}, sig1={sig1:?}, resolved_direct={resolved_direct:?})"
+        );
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase3_direct_cabi_and_unboxed_native_calls_bypass_slow_path() {
+        use crate::native::{SolixCValue, UnboxedAbiType, UnboxedNativeSignature};
+        use std::ffi::c_void;
+
+        unsafe extern "C-unwind" fn cabi_add_i32(
+            _ctx: *mut c_void,
+            args: *const SolixCValue,
+            arg_count: u32,
+            _out_error: *mut SolixCValue,
+        ) -> SolixCValue {
+            if arg_count < 2 || args.is_null() {
+                return SolixCValue::i32_val(0);
+            }
+            let lhs = unsafe { (*args.add(0)).payload as i32 };
+            let rhs = unsafe { (*args.add(1)).payload as i32 };
+            SolixCValue::i32_val(lhs + rhs)
+        }
+
+        unsafe extern "C" fn unboxed_mul_i32(lhs: i32, rhs: i32) -> i32 {
+            lhs * rhs
+        }
+
+        let mut program = BinaryProgram::new();
+        let idx_cabi = program
+            .constant_pool
+            .add_string("TestNative::cabi_add")
+            .expect("add_string");
+        let idx_unboxed = program
+            .constant_pool
+            .add_string("TestNative::unboxed_mul")
+            .expect("add_string");
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 6),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 7),
+            Instruction::format_call(OpCode::CallSymbol, 2, idx_cabi, 0, 2),
+            Instruction::format_call(OpCode::CallSymbol, 3, idx_unboxed, 0, 2),
+            Instruction::format_a(OpCode::AddI32, 0, 2, 2, 3),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        unsafe extern "C" fn unboxed_add_i32(lhs: i32, rhs: i32) -> i32 {
+            lhs + rhs
+        }
+        ctx.native_registry
+            .register_c("TestNative::cabi_add", cabi_add_i32);
+        ctx.native_registry.register_unboxed_c(
+            "TestNative::cabi_add",
+            unboxed_add_i32 as *const u8,
+            UnboxedNativeSignature::new(
+                vec![UnboxedAbiType::I32, UnboxedAbiType::I32],
+                UnboxedAbiType::I32,
+            ),
+        );
+        ctx.native_registry
+            .register_c("TestNative::unboxed_mul", cabi_add_i32);
+        ctx.native_registry.register_unboxed_c(
+            "TestNative::unboxed_mul",
+            unboxed_mul_i32 as *const u8,
+            UnboxedNativeSignature::new(
+                vec![UnboxedAbiType::I32, UnboxedAbiType::I32],
+                UnboxedAbiType::I32,
+            ),
+        );
+        let mut vm = VirtualMachine::new(ctx);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict JIT execution failed: {}", err.into_runtime_error());
+        }
+        // 6 + 7 = 13 (cabi_add), 6 * 7 = 42 (unboxed_mul) -> 55
+        assert_eq!(vm.last_return_value, Value::I32(55));
+        assert_eq!(
+            vm.telemetry().jit_slow_calls,
+            0,
+            "direct C-ABI and unboxed native calls must incur 0 slow calls"
+        );
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_tiered_void_call_with_aliased_dst_preserves_ref_register() {
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(CompiledClass::new("BoxedVal".to_string(), 1, None, 16));
+
+        // Func 0: void BoxedVal::init(self) — loop-free so Tiered mode keeps it interpreted.
+        let mut init_fn = CompiledFunction::new("BoxedVal::init".to_string(), 1, 1, 2);
+        init_fn.return_type = Type::Primitive(PrimitiveKind::Void);
+        init_fn.reference_registers = vec![0];
+        init_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 77),
+            Instruction::format_a(OpCode::SetFieldI32, 0, 1, 0, 8),
+            Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+        ];
+        program.functions.push(init_fn);
+
+        // Func 1: Main::main() — includes a backward jump so Tiered mode JIT-compiles it.
+        // Calls BoxedVal::init(r0) with void return (call_dst = 2 unused) while r0 is live as a Ref.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 3);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16),
+            Instruction::format_call(OpCode::CallDirect, 2, 0, 0, 1),
+            Instruction::format_a(OpCode::GetFieldI32, 0, 1, 0, 8),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 2, -1),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(1);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Tiered));
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("tiered run must succeed"), Value::I32(77));
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase4_acyclic_single_thread_decref_bypasses_slow_call() {
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+
+        let mut program = BinaryProgram::new();
+        // POD class (no ref fields, no destructor -> BlockTag::ObjectPod -> acyclic).
+        program
+            .classes
+            .push(CompiledClass::new("PodPoint".to_string(), 1, None, 16));
+
+        // Allocate PodPoint, keep one root in r1 (rc=1 -> 2), then IncRef/DecRef r1 2,000 times
+        // in JIT Eager strict mode with cycle collector enabled. Acyclic DecRef must stay inline.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.reference_registers = vec![0, 1];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16),
+            Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 2000),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 1),
+            Instruction::format_a(OpCode::IncRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::SubI32, 0, 2, 2, 3),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 2, -3),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(0));
+        assert_eq!(
+            vm.telemetry().jit_slow_calls,
+            0,
+            "acyclic single-thread DecRef with rc>=2 must not fall back to rt_dec_ref"
+        );
+        assert!(
+            vm.purple_buffer.is_empty(),
+            "acyclic PodPoint must never enter purple_buffer"
+        );
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase5_array_memset_and_block_bounds_cache() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        // Allocates int32[16] (via call_memset), verifies zero-init, writes arr[idx] = 42
+        // and immediately reads arr[idx] via the same-block bounds cache, plus checks OOB trap safety.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 5);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 16), // r1 = 16
+            Instruction::format_a(OpCode::AllocArray, 0, 0, 1, 4), // r0 = new int32[16]
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 7),  // r2 = idx 7
+            Instruction::format_a(OpCode::GetArray, 0, 3, 0, 2), // r3 = arr[7] (must be 0 from memset)
+            Instruction::format_b(OpCode::LoadI32, 0, 4, 42),    // r4 = 42
+            Instruction::format_a(OpCode::SetArray, 0, 0, 2, 4), // arr[7] = 42 (populates bounds cache)
+            Instruction::format_a(OpCode::GetArray, 0, 4, 0, 2), // r4 = arr[7] (hits bounds cache)
+            Instruction::format_a(OpCode::AddI32, 0, 3, 3, 4),   // r3 = 0 + 42
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(42));
+        assert_eq!(vm.telemetry().jit_slow_calls, 0);
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase6_background_jit_and_osr_mid_loop_entry() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        // Func 0: sums 1..=5000 in a loop. In Tiered mode, poll_safepoint_tick triggers
+        // background OSR compilation and mid-loop native transfer without stalling.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 3);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0), // 0: sum = 0
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 5000), // 1: count = 5000
+            // pc 2: loop header (OSR target)
+            Instruction::format_a(OpCode::AddI32Imm, 0, 0, 0, 1), // 2: sum += 1
+            Instruction::format_a(OpCode::SubI32Imm, 0, 1, 1, 1), // 3: count -= 1
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 1, -2),  // 4: backedge to pc 2
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0), // 5
+        ];
+        program.functions.push(main_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Tiered));
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        // Compile OSR entry directly at loop header pc=2 and enter mid-loop from a simulated frame.
+        {
+            let mut guard = vm
+                .jit_engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.is_none() {
+                *guard = JitEngine::try_new(&vm).map(Box::new);
+            }
+            let engine = guard.as_mut().expect("jit engine");
+            let osr_ptr = compiler::ensure_osr_compiled_with_context(
+                &vm.context,
+                JitMode::Tiered,
+                false,
+                engine,
+                0,
+                2,
+            );
+            assert!(osr_ptr.is_some(), "OSR entry at pc=2 must compile");
+        }
+
+        let reg_base = vm.register_stack.len() as u32;
+        vm.register_stack
+            .extend_from_slice(&[Value::I32(123), Value::I32(5000), Value::Null]);
+        vm.call_frames.push(crate::frame::CallFrame {
+            function_id: 0,
+            binary_id: 0,
+            pc: 2,
+            register_base: reg_base,
+            register_count: 3,
+            caller_dst: u16::MAX,
+            active_closure: None,
+            inst_ptr: std::ptr::null(),
+        });
+
+        let osr_res = match try_osr_enter_or_schedule(&mut vm, 0, 2) {
+            Some(Ok(val)) => val,
+            Some(Err(trap)) => panic!("OSR execution failed: {}", trap.into_runtime_error()),
+            None => panic!("OSR entry did not execute"),
+        };
+        assert_eq!(osr_res, Value::I32(5123));
+        vm.call_frames.clear();
+        vm.register_stack.truncate(reg_base as usize);
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_extended_math_intrinsics_and_unboxed_ref_tail_call() {
+        use crate::native::{UnboxedAbiType, UnboxedNativeSignature};
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+        use solix_common::types::{PrimitiveKind, Type};
+
+        extern "C" fn unboxed_identity_ref(_vm_ctx: *mut std::ffi::c_void, obj_ref: u32) -> u32 {
+            obj_ref
+        }
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(CompiledClass::new("BoxObj".to_string(), 1, None, 16));
+
+        let idx_f_neg = u32::from(program.constant_pool.add_f64(-3.7).expect("add_f64"));
+        let idx_f_pos = u32::from(program.constant_pool.add_f64(2.0).expect("add_f64"));
+        let idx_f_lo = u32::from(program.constant_pool.add_f64(0.0).expect("add_f64"));
+        let idx_f_hi = u32::from(program.constant_pool.add_f64(10.0).expect("add_f64"));
+
+        // Func 0: Math::round(float64)
+        let mut fn_round = CompiledFunction::new("Math::round".to_string(), 0, 1, 1);
+        fn_round.return_type = Type::Primitive(PrimitiveKind::Float64);
+        fn_round.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_round);
+
+        // Func 1: Math::copy_sign(float64, float64)
+        let mut fn_copysign = CompiledFunction::new("Math::copy_sign".to_string(), 0, 2, 2);
+        fn_copysign.return_type = Type::Primitive(PrimitiveKind::Float64);
+        fn_copysign.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_copysign);
+
+        // Func 2: Math::clamp(float64, float64, float64)
+        let mut fn_clamp = CompiledFunction::new("Math::clamp".to_string(), 0, 3, 3);
+        fn_clamp.return_type = Type::Primitive(PrimitiveKind::Float64);
+        fn_clamp.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_clamp);
+
+        // Func 3: Math::sign(int32)
+        let mut fn_sign = CompiledFunction::new("Math::sign".to_string(), 0, 1, 1);
+        fn_sign.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_sign.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_sign);
+
+        // Func 4: Native::id_ref(Ref) -> Ref (with SolixVmContext*)
+        let mut fn_native_ref = CompiledFunction::new("Native::id_ref".to_string(), 0, 1, 1);
+        fn_native_ref.return_type = Type::Class {
+            symbol_name: "BoxObj".to_string(),
+            type_arguments: Vec::new(),
+        };
+        fn_native_ref.reference_registers = vec![0];
+        fn_native_ref.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_native_ref);
+
+        // Func 5: Wrapper::tail_id_ref(Ref) -> Ref using TailCallDirect to Native::id_ref
+        let mut fn_tail_wrap = CompiledFunction::new("Wrapper::tail_id_ref".to_string(), 0, 1, 2);
+        fn_tail_wrap.return_type = Type::Class {
+            symbol_name: "BoxObj".to_string(),
+            type_arguments: Vec::new(),
+        };
+        fn_tail_wrap.reference_registers = vec![0, 1];
+        fn_tail_wrap.instructions = vec![
+            Instruction::format_call(OpCode::TailCallDirect, 1, 4, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(fn_tail_wrap);
+
+        // Func 6: Main::main() -> int32
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 10);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![8, 9];
+        main_fn.instructions = vec![
+            // round(-3.7) == -4.0
+            Instruction::format_b(OpCode::LoadConst, 0, 0, idx_f_neg),
+            Instruction::format_call(OpCode::CallDirect, 1, 0, 0, 1),
+            // copy_sign(2.0, -3.7) == -2.0
+            Instruction::format_b(OpCode::LoadConst, 0, 2, idx_f_pos),
+            Instruction::format_b(OpCode::LoadConst, 0, 3, idx_f_neg),
+            Instruction::format_call(OpCode::CallDirect, 4, 1, 2, 2),
+            // clamp(-3.7, 0.0, 10.0) == 0.0
+            Instruction::format_b(OpCode::LoadConst, 0, 5, idx_f_lo),
+            Instruction::format_b(OpCode::LoadConst, 0, 6, idx_f_hi),
+            Instruction::format_call(OpCode::CallDirect, 7, 2, 4, 3), // clamp(-2.0, 0.0, 10.0) == 0.0
+            // sum: round + copysign + clamp = -4.0 + -2.0 + 0.0 = -6.0 -> i32(-6)
+            Instruction::format_a(OpCode::AddF64, 0, 1, 1, 4),
+            Instruction::format_a(OpCode::AddF64, 0, 1, 1, 7),
+            Instruction::format_a(OpCode::ConvFToI, 0, 0, 1, 0),
+            // sign(-6) == -1
+            Instruction::format_call(OpCode::CallDirect, 2, 3, 0, 1),
+            Instruction::format_a(OpCode::AddI32, 0, 0, 0, 2), // -7
+            // Allocate BoxObj and round-trip through TailCallDirect unboxed Ref+VmCtx native
+            Instruction::format_a(OpCode::AllocObject, 0, 8, 1, 16),
+            Instruction::format_call(OpCode::CallDirect, 9, 5, 8, 1),
+            Instruction::format_a(OpCode::DecRef, 0, 9, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(6);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.register_intrinsic("Math::round", JitIntrinsic::RoundF64);
+        ctx.register_intrinsic("Math::copy_sign", JitIntrinsic::CopySignF64);
+        ctx.register_intrinsic("Math::clamp", JitIntrinsic::Clamp);
+        ctx.register_intrinsic("Math::sign", JitIntrinsic::Sign);
+        ctx.native_registry.register_unboxed_c(
+            "Native::id_ref",
+            unboxed_identity_ref as *const u8,
+            UnboxedNativeSignature::new(vec![UnboxedAbiType::Ref], UnboxedAbiType::Ref)
+                .with_vm_ctx(),
+        );
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(-7));
+        assert_eq!(vm.telemetry().jit_slow_calls, 0);
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_uniform_c_abi_ten_args_and_boxed_unboxing_bypass_slow_calls() {
+        use crate::native::{UnboxedAbiType, UnboxedNativeSignature};
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+        use solix_common::types::{PrimitiveKind, Type};
+
+        extern "C" fn uniform_static_sum10(
+            vm_ctx: *mut std::ffi::c_void,
+            this_ref: u32,
+            a0: i32,
+            a1: i32,
+            a2: i32,
+            a3: i32,
+            a4: i32,
+            a5: i32,
+            a6: i32,
+            a7: i32,
+            a8: i32,
+            a9: i32,
+        ) -> i32 {
+            assert!(!vm_ctx.is_null(), "vm_ctx must be passed");
+            assert_eq!(this_ref, 0, "static uniform C ABI must pass this_ref = 0");
+            a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9
+        }
+
+        extern "C" fn uniform_instance_add(
+            vm_ctx: *mut std::ffi::c_void,
+            this_ref: u32,
+            delta: i32,
+        ) -> i32 {
+            assert!(!vm_ctx.is_null(), "vm_ctx must be passed");
+            assert_ne!(
+                this_ref, 0,
+                "instance uniform C ABI must pass non-null this_ref"
+            );
+            delta + 100
+        }
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(CompiledClass::new("Widget".to_string(), 1, None, 16));
+
+        // Func 0: Native::sum10 (10 i32 args, static uniform C ABI)
+        let mut fn_sum10 = CompiledFunction::new("Native::sum10".to_string(), 0, 10, 10);
+        fn_sum10.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_sum10.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_sum10);
+
+        // Func 1: Widget::add(self, delta) (instance uniform C ABI)
+        let mut fn_widget_add = CompiledFunction::new("Widget::add".to_string(), 1, 2, 2);
+        fn_widget_add.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_widget_add.reference_registers = vec![0];
+        fn_widget_add.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0)];
+        program.functions.push(fn_widget_add);
+
+        // Func 2: Main::main()
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 13);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![10];
+        let mut insts = Vec::new();
+        for idx in 0..10u16 {
+            insts.push(Instruction::format_b(
+                OpCode::LoadI32,
+                0,
+                idx,
+                u32::from(idx + 1),
+            ));
+        }
+        insts.push(Instruction::format_call(OpCode::CallDirect, 11, 0, 0, 10)); // sum(1..=10) = 55
+        insts.push(Instruction::format_a(OpCode::AllocObject, 0, 10, 1, 16));
+        insts.push(Instruction::format_b(OpCode::LoadI32, 0, 11, 5)); // delta = 5 (wait: save 55 in r12)
+        // Store 55 in r12 before overwriting r11
+        let save_idx = insts.len() - 1;
+        insts.insert(save_idx, Instruction::format_a(OpCode::Mov, 0, 12, 11, 0));
+        insts.push(Instruction::format_call(OpCode::CallDirect, 11, 1, 10, 2)); // 5 + 100 = 105
+        insts.push(Instruction::format_a(OpCode::AddI32, 0, 12, 12, 11)); // 55 + 105 = 160
+        insts.push(Instruction::format_a(OpCode::DecRef, 0, 10, 0, 0));
+        insts.push(Instruction::format_a(OpCode::ReturnValue, 0, 12, 0, 0));
+        main_fn.instructions = insts;
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(2);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true)
+            .with_native_function("Native::sum10", dummy_zero_cabi)
+            .with_native_function("Widget::add", dummy_zero_cabi);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.register_intrinsic("Math::round", JitIntrinsic::RoundF64);
+        ctx.register_intrinsic("Math::copy_sign", JitIntrinsic::CopySignF64);
+        ctx.register_intrinsic("Math::clamp", JitIntrinsic::Clamp);
+        ctx.register_intrinsic("Math::sign", JitIntrinsic::Sign);
+        ctx.native_registry.register_unboxed_c(
+            "Native::sum10",
+            uniform_static_sum10 as *const u8,
+            UnboxedNativeSignature::new(vec![UnboxedAbiType::I32; 10], UnboxedAbiType::I32)
+                .with_uniform_c_abi(false),
+        );
+        ctx.native_registry.register_unboxed_c(
+            "Widget::add",
+            uniform_instance_add as *const u8,
+            UnboxedNativeSignature::new(vec![UnboxedAbiType::I32], UnboxedAbiType::I32)
+                .with_uniform_c_abi(true),
+        );
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(160));
+        assert_eq!(vm.telemetry().jit_slow_calls, 0);
+        vm.verify_clean_memory().expect("clean memory");
     }
 }

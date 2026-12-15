@@ -4,7 +4,6 @@
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
 use solix_compilation::pipeline::CompilationPipeline;
 use solix_compilation::{BuildProfile, CompilationDiagnostic};
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::{JitMode, RuntimeContext, RuntimeOptions, VirtualMachine};
 
 fn compile_solix(
@@ -34,8 +33,6 @@ fn run_solix_with_mode(
         .with_binary(binary)
         .with_jit_override(Some(jit_mode))
         .with_safe_mode(safe_mode)
-        .with_native_function("println", builtin_println)
-        .with_native_function("print", builtin_print)
         .with_thread_stop_timeout_ms(200)
         .with_thread_stop_budget(500);
     let context = RuntimeContext::new(runtime_options).expect("runtime context");

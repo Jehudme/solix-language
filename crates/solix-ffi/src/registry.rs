@@ -13,12 +13,112 @@ pub type NativeCFunctionPtr = unsafe extern "C-unwind" fn(
     out_error: *mut SolixCValue,
 ) -> SolixCValue;
 
-/// Host callback function invoked during extension initialization to bind exported symbols.
+/// Unified host callback registering both the interpreter `CAbi` shim and unboxed JIT C pointer.
 pub type RegisterNativeCallback = unsafe extern "C" fn(
     collector_context: *mut c_void,
     symbol_name_pointer: *const c_char,
-    function_pointer: NativeCFunctionPtr,
+    c_abi_shim: Option<NativeCFunctionPtr>,
+    unboxed_fn_ptr: *const u8,
+    param_abi_types: *const u8,
+    param_count: u32,
+    ret_abi_type: u8,
+    abi_flags: u32,
 );
+
+/// C-ABI scalar/void/reference types for direct JIT `call_indirect` dispatch.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiType {
+    Void = 0,
+    Bool = 1,
+    I32 = 2,
+    I64 = 3,
+    F32 = 4,
+    F64 = 5,
+    Ref = 6,
+}
+
+/// Bitflag indicating the unboxed C function expects `*mut c_void` (`SolixVmContext*`) as arg 0.
+pub const SOLIX_ABI_FLAG_VM_CTX: u32 = 1;
+/// Bitflag indicating the unboxed C function expects `this_ref: u32` after `vm_ctx`.
+pub const SOLIX_ABI_FLAG_THIS_REF: u32 = 2;
+/// Bitflag indicating `arg 0` of the Solix call is passed as `this_ref` (instance method).
+pub const SOLIX_ABI_FLAG_INSTANCE: u32 = 4;
+
+/// JIT-inlined intrinsic operations that a native library can bind to its symbols.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitIntrinsic {
+    SqrtF64 = 0,
+    Abs = 1,
+    FloorF64 = 2,
+    CeilF64 = 3,
+    TruncF64 = 4,
+    RoundF64 = 5,
+    CopySignF64 = 6,
+    Min = 7,
+    Max = 8,
+    Clamp = 9,
+    Sign = 10,
+    ToRadiansF64 = 11,
+    ToDegreesF64 = 12,
+}
+
+/// Host callback function invoked during `solix_register_jit_intrinsics`.
+pub type RegisterJitIntrinsicCallback = unsafe extern "C" fn(
+    collector_context: *mut c_void,
+    symbol_name_pointer: *const c_char,
+    intrinsic_id: u8,
+);
+
+/// Safe registration builder provided to native modules during `solix_register_jit_intrinsics`.
+pub struct JitIntrinsicRegistry {
+    collector_context: *mut c_void,
+    register_callback: RegisterJitIntrinsicCallback,
+}
+
+impl JitIntrinsicRegistry {
+    /// Creates a new intrinsic registration scope from host callback pointers.
+    #[must_use]
+    pub fn new(
+        collector_context: *mut c_void,
+        register_callback: RegisterJitIntrinsicCallback,
+    ) -> Self {
+        Self {
+            collector_context,
+            register_callback,
+        }
+    }
+
+    /// Validates optional host registration arguments and creates a registry when non-null.
+    #[must_use]
+    pub fn from_raw(
+        collector_context: *mut c_void,
+        register_callback: Option<RegisterJitIntrinsicCallback>,
+    ) -> Option<Self> {
+        if collector_context.is_null() {
+            return None;
+        }
+        let callback = register_callback?;
+        Some(Self::new(collector_context, callback))
+    }
+
+    /// Registers a JIT intrinsic for `symbol_name`.
+    pub fn register(&mut self, symbol_name: &str, intrinsic: JitIntrinsic) {
+        if self.collector_context.is_null() {
+            return;
+        }
+        if let Ok(c_symbol) = CString::new(symbol_name) {
+            unsafe {
+                (self.register_callback)(
+                    self.collector_context,
+                    c_symbol.as_ptr(),
+                    intrinsic as u8,
+                );
+            }
+        }
+    }
+}
 
 /// Extracts a human-readable panic description and records it in `out_error`.
 fn report_panic_error(
@@ -96,22 +196,73 @@ impl NativeRegistry {
         Some(Self::new(collector_context, callback))
     }
 
-    /// Registers a native function symbol with the Solix virtual machine.
-    /// Symbols containing embedded interior null bytes or a null collector context are ignored.
-    pub fn register(&mut self, symbol_name: &str, function_pointer: NativeCFunctionPtr) {
+    /// Registers a native function with both an optional `CAbi` interpreter shim and an unboxed JIT pointer.
+    ///
+    /// # Safety
+    /// If `fn_ptr` is non-null, it must be a valid C-ABI function pointer matching `(params, ret, abi_flags)`.
+    pub unsafe fn register(
+        &mut self,
+        symbol_name: &str,
+        c_abi_shim: Option<NativeCFunctionPtr>,
+        fn_ptr: *const u8,
+        params: &[AbiType],
+        ret: AbiType,
+        abi_flags: u32,
+    ) {
         if self.collector_context.is_null() {
             return;
         }
         if let Ok(c_symbol) = CString::new(symbol_name) {
+            let param_codes: Vec<u8> = params.iter().map(|&ty| ty as u8).collect();
             unsafe {
                 (self.register_callback)(
                     self.collector_context,
                     c_symbol.as_ptr(),
-                    function_pointer,
+                    c_abi_shim,
+                    fn_ptr,
+                    param_codes.as_ptr(),
+                    param_codes.len() as u32,
+                    ret as u8,
+                    abi_flags,
                 );
             }
         }
     }
+
+    /// Registers a `CAbi`-only native function symbol with the Solix virtual machine.
+    pub fn register_c(&mut self, symbol_name: &str, function_pointer: NativeCFunctionPtr) {
+        unsafe {
+            self.register(
+                symbol_name,
+                Some(function_pointer),
+                std::ptr::null(),
+                &[],
+                AbiType::Void,
+                0,
+            );
+        }
+    }
+}
+
+/// Convenience macro for declaring and exporting `solix_register_jit_intrinsics`.
+#[macro_export]
+macro_rules! solix_export_intrinsics {
+    ($($symbol:expr => $intrinsic:expr),* $(,)?) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn solix_register_jit_intrinsics(
+            collector_context: *mut std::ffi::c_void,
+            register_callback: Option<$crate::RegisterJitIntrinsicCallback>,
+        ) {
+            let Some(mut registry) =
+                $crate::JitIntrinsicRegistry::from_raw(collector_context, register_callback)
+            else {
+                return;
+            };
+            $(
+                registry.register($symbol, $intrinsic);
+            )*
+        }
+    };
 }
 
 /// Convenience macro for declaring and exporting the `solix_register_natives` entrypoint.
@@ -168,7 +319,7 @@ macro_rules! solix_export {
                             })
                         }
                     }
-                    registry.register($symbol, __solix_export_trampoline);
+                    registry.register_c($symbol, __solix_export_trampoline);
                 }
             )*
         }

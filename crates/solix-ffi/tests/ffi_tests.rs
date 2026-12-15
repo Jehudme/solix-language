@@ -59,7 +59,12 @@ struct TestCollector {
 unsafe extern "C" fn mock_collector_callback(
     collector: *mut c_void,
     symbol_pointer: *const c_char,
-    _function: NativeCFunctionPtr,
+    _c_abi_shim: Option<NativeCFunctionPtr>,
+    _fn_ptr: *const u8,
+    _param_types: *const u8,
+    _param_count: u32,
+    _ret_type: u8,
+    _abi_flags: u32,
 ) {
     let collector_reference = unsafe { &mut *(collector as *mut TestCollector) };
     let symbol_string = unsafe { CStr::from_ptr(symbol_pointer) }
@@ -86,8 +91,8 @@ fn test_native_registry_symbol_registration() {
     let collector_pointer = (&mut collector as *mut TestCollector).cast::<c_void>();
     let mut registry = NativeRegistry::new(collector_pointer, mock_collector_callback);
 
-    registry.register("Math::add", test_native_dummy_function);
-    registry.register("Math::multiply", test_native_dummy_function);
+    registry.register_c("Math::add", test_native_dummy_function);
+    registry.register_c("Math::multiply", test_native_dummy_function);
 
     assert_eq!(collector.symbols.len(), 2);
     assert_eq!(collector.symbols[0], "Math::add");
@@ -105,8 +110,16 @@ mod export_test_module {
     unsafe extern "C" fn collect_export_entry(
         collector: *mut c_void,
         symbol_pointer: *const c_char,
-        function_ptr: NativeCFunctionPtr,
+        c_abi_shim: Option<NativeCFunctionPtr>,
+        _fn_ptr: *const u8,
+        _param_types: *const u8,
+        _param_count: u32,
+        _ret_type: u8,
+        _abi_flags: u32,
     ) {
+        let Some(function_ptr) = c_abi_shim else {
+            return;
+        };
         let collector_ref = unsafe { &mut *(collector as *mut ExportEntryCollector) };
         let symbol_string = unsafe { CStr::from_ptr(symbol_pointer) }
             .to_str()

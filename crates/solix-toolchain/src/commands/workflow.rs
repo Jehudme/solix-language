@@ -10,7 +10,6 @@ use crate::solver::{ClientModuleSolver, resolve_package_store_dir};
 use anyhow::{Context, Result, bail};
 use solix_common::ModuleSolver;
 use solix_common::project::{DependencySpec, ProjectManifest, SlxarcArchive, find_manifest_path};
-use solix_runtime::native::builtins::{builtin_print, builtin_println};
 use solix_runtime::{RuntimeContext, RuntimeOptions, VirtualMachine};
 use std::collections::BTreeMap;
 use std::fs;
@@ -181,10 +180,6 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         let mut runtime_options = RuntimeOptions::new()
             .with_heap_size(32 * 1024 * 1024)
             .with_solver(solver.clone())
-            .with_native_function("println", builtin_println)
-            .with_native_function("print", builtin_print)
-            .with_native_function("Console::println", builtin_println)
-            .with_native_function("Console::print", builtin_print)
             .with_jit_override(jit_override)
             .with_verify_checksums(!args.no_verify);
 

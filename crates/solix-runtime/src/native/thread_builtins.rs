@@ -1,10 +1,11 @@
 //! Auto-registered VM native functions backing `solix.core.Thread`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::exceptions::RuntimeError;
 use crate::memory::BlockTag;
 use crate::native::registry::NativeRegistry;
+use crate::register_c_builtin;
 use crate::value::Value;
 use crate::vm::engine::VirtualMachine;
 use crate::vm::fast::alloc_array_trap;
@@ -23,75 +24,123 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Registers all `solix.core.Thread` native methods into `registry`.
 pub fn register_thread_builtins(registry: &mut NativeRegistry) {
-    registry.register("Thread::native_create", native_create);
-    registry.register(
+    register_c_builtin!(registry, "Thread::native_create", native_create);
+    register_c_builtin!(
+        registry,
         "Thread::native_destructor_cleanup",
-        native_destructor_cleanup,
+        native_destructor_cleanup
     );
-    registry.register("Thread::native_start", native_start);
-    registry.register("Thread::native_run", native_run);
-    registry.register("Thread::native_join", native_join);
-    registry.register("Thread::native_join_timeout", native_join_timeout);
-    registry.register("Thread::native_detach", native_detach);
-    registry.register("Thread::native_request_stop", native_request_stop);
-    registry.register(
+    register_c_builtin!(registry, "Thread::native_start", native_start);
+    register_c_builtin!(registry, "Thread::native_run", native_run);
+    register_c_builtin!(registry, "Thread::native_join", native_join);
+    register_c_builtin!(registry, "Thread::native_join_timeout", native_join_timeout);
+    register_c_builtin!(registry, "Thread::native_detach", native_detach);
+    register_c_builtin!(registry, "Thread::native_request_stop", native_request_stop);
+    register_c_builtin!(
+        registry,
         "Thread::native_request_stop_with_timeout",
-        native_request_stop_with_timeout,
+        native_request_stop_with_timeout
     );
-    registry.register("Thread::native_force_abort", native_force_abort);
-    registry.register("Thread::native_stop", native_stop);
-    registry.register("Thread::native_is_stop_requested", native_is_stop_requested);
-    registry.register("Thread::native_is_aborting", native_is_aborting);
-    registry.register("Thread::native_get_name", native_get_name);
-    registry.register("Thread::native_set_name", native_set_name);
-    registry.register("Thread::native_get_priority", native_get_priority);
-    registry.register("Thread::native_set_priority", native_set_priority);
-    registry.register("Thread::native_set_affinity", native_set_affinity);
-    registry.register("Thread::native_get_cpu_time_ns", native_get_cpu_time_ns);
-    registry.register("Thread::native_get_state", native_get_state);
-    registry.register("Thread::native_is_alive", native_is_alive);
-    registry.register("Thread::native_is_joinable", native_is_joinable);
-    registry.register("Thread::native_is_daemon", native_is_daemon);
-    registry.register("Thread::native_set_daemon", native_set_daemon);
-    registry.register("Thread::native_set_stack_size", native_set_stack_size);
-    registry.register("Thread::native_set_stop_timeout", native_set_stop_timeout);
-    registry.register("Thread::native_get_stop_timeout", native_get_stop_timeout);
-    registry.register("Thread::native_set_stop_budget", native_set_stop_budget);
-    registry.register("Thread::native_get_stop_budget", native_get_stop_budget);
-    registry.register("Thread::native_get_exception", native_get_exception);
-    registry.register(
+    register_c_builtin!(registry, "Thread::native_force_abort", native_force_abort);
+    register_c_builtin!(registry, "Thread::native_stop", native_stop);
+    register_c_builtin!(
+        registry,
+        "Thread::native_is_stop_requested",
+        native_is_stop_requested
+    );
+    register_c_builtin!(registry, "Thread::native_is_aborting", native_is_aborting);
+    register_c_builtin!(registry, "Thread::native_get_name", native_get_name);
+    register_c_builtin!(registry, "Thread::native_set_name", native_set_name);
+    register_c_builtin!(registry, "Thread::native_get_priority", native_get_priority);
+    register_c_builtin!(registry, "Thread::native_set_priority", native_set_priority);
+    register_c_builtin!(registry, "Thread::native_set_affinity", native_set_affinity);
+    register_c_builtin!(
+        registry,
+        "Thread::native_get_cpu_time_ns",
+        native_get_cpu_time_ns
+    );
+    register_c_builtin!(registry, "Thread::native_get_state", native_get_state);
+    register_c_builtin!(registry, "Thread::native_is_alive", native_is_alive);
+    register_c_builtin!(registry, "Thread::native_is_joinable", native_is_joinable);
+    register_c_builtin!(registry, "Thread::native_is_daemon", native_is_daemon);
+    register_c_builtin!(registry, "Thread::native_set_daemon", native_set_daemon);
+    register_c_builtin!(
+        registry,
+        "Thread::native_set_stack_size",
+        native_set_stack_size
+    );
+    register_c_builtin!(
+        registry,
+        "Thread::native_set_stop_timeout",
+        native_set_stop_timeout
+    );
+    register_c_builtin!(
+        registry,
+        "Thread::native_get_stop_timeout",
+        native_get_stop_timeout
+    );
+    register_c_builtin!(
+        registry,
+        "Thread::native_set_stop_budget",
+        native_set_stop_budget
+    );
+    register_c_builtin!(
+        registry,
+        "Thread::native_get_stop_budget",
+        native_get_stop_budget
+    );
+    register_c_builtin!(
+        registry,
+        "Thread::native_get_exception",
+        native_get_exception
+    );
+    register_c_builtin!(
+        registry,
         "Thread::native_set_uncaught_handler",
-        native_set_uncaught_handler,
+        native_set_uncaught_handler
     );
-    registry.register("Thread::native_current_id", native_current_id);
-    registry.register("Thread::native_exists", native_exists);
-    registry.register("Thread::native_sleep_ms", native_sleep_ms);
-    registry.register("Thread::native_sleep_ns", native_sleep_ns);
-    registry.register("Thread::native_sleep_until", native_sleep_until);
-    registry.register("Thread::native_yield_now", native_yield_now);
-    registry.register("Thread::native_check_interrupted", native_check_interrupted);
-    registry.register(
+    register_c_builtin!(registry, "Thread::native_current_id", native_current_id);
+    register_c_builtin!(registry, "Thread::native_exists", native_exists);
+    register_c_builtin!(registry, "Thread::native_sleep_ms", native_sleep_ms);
+    register_c_builtin!(registry, "Thread::native_sleep_ns", native_sleep_ns);
+    register_c_builtin!(registry, "Thread::native_sleep_until", native_sleep_until);
+    register_c_builtin!(registry, "Thread::native_yield_now", native_yield_now);
+    register_c_builtin!(
+        registry,
+        "Thread::native_check_interrupted",
+        native_check_interrupted
+    );
+    register_c_builtin!(
+        registry,
         "Thread::native_is_current_stop_requested",
-        native_is_current_stop_requested,
+        native_is_current_stop_requested
     );
-    registry.register(
+    register_c_builtin!(
+        registry,
         "Thread::native_hardware_concurrency",
-        native_hardware_concurrency,
+        native_hardware_concurrency
     );
-    registry.register("Thread::native_active_count", native_active_count);
-    registry.register("Thread::native_all_thread_ids", native_all_thread_ids);
-    registry.register("Thread::native_stop_all", native_stop_all);
-    registry.register(
+    register_c_builtin!(registry, "Thread::native_active_count", native_active_count);
+    register_c_builtin!(
+        registry,
+        "Thread::native_all_thread_ids",
+        native_all_thread_ids
+    );
+    register_c_builtin!(registry, "Thread::native_stop_all", native_stop_all);
+    register_c_builtin!(
+        registry,
         "Thread::native_set_default_uncaught_handler",
-        native_set_default_uncaught_handler,
+        native_set_default_uncaught_handler
     );
-    registry.register(
+    register_c_builtin!(
+        registry,
         "Thread::native_set_default_stop_timeout",
-        native_set_default_stop_timeout,
+        native_set_default_stop_timeout
     );
-    registry.register(
+    register_c_builtin!(
+        registry,
         "Thread::native_set_default_stop_budget",
-        native_set_default_stop_budget,
+        native_set_default_stop_budget
     );
 }
 

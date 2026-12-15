@@ -5,6 +5,7 @@ use crate::exceptions::RuntimeError;
 use crate::memory::shared_buffer::SharedHeapBuffer;
 use crate::native::registry::NativeRegistry;
 use crate::native::thread_builtins::check_current_safepoint_for_blocking;
+use crate::register_c_builtin;
 use crate::value::Value;
 use crate::vm::engine::VirtualMachine;
 use crate::vm::thread::ThreadState;
@@ -32,38 +33,70 @@ const WAIT_SLICE: Duration = Duration::from_millis(5);
 
 /// Registers all `Atomic`, `Mutex`, and `ConditionVariable` native built-ins.
 pub fn register_sync_builtins(registry: &mut NativeRegistry) {
-    registry.register("Atomic::native_load", atomic_load);
-    registry.register("Atomic::native_store", atomic_store);
-    registry.register("Atomic::native_exchange", atomic_exchange);
-    registry.register("Atomic::native_compare_exchange", atomic_compare_exchange);
-    registry.register("Atomic::native_fetch_add", atomic_fetch_add);
-    registry.register("Atomic::native_fetch_sub", atomic_fetch_sub);
-    registry.register("Atomic::native_fetch_and", atomic_fetch_and);
-    registry.register("Atomic::native_fetch_or", atomic_fetch_or);
-    registry.register("Atomic::native_fetch_xor", atomic_fetch_xor);
-    registry.register("Atomic::native_destroy", atomic_destroy);
+    register_c_builtin!(registry, "Atomic::native_load", atomic_load);
+    register_c_builtin!(registry, "Atomic::native_store", atomic_store);
+    register_c_builtin!(registry, "Atomic::native_exchange", atomic_exchange);
+    register_c_builtin!(
+        registry,
+        "Atomic::native_compare_exchange",
+        atomic_compare_exchange
+    );
+    register_c_builtin!(registry, "Atomic::native_fetch_add", atomic_fetch_add);
+    register_c_builtin!(registry, "Atomic::native_fetch_sub", atomic_fetch_sub);
+    register_c_builtin!(registry, "Atomic::native_fetch_and", atomic_fetch_and);
+    register_c_builtin!(registry, "Atomic::native_fetch_or", atomic_fetch_or);
+    register_c_builtin!(registry, "Atomic::native_fetch_xor", atomic_fetch_xor);
+    register_c_builtin!(registry, "Atomic::native_destroy", atomic_destroy);
 
-    registry.register("Mutex::native_read_lock", mutex_read_lock);
-    registry.register("Mutex::native_try_read_lock", mutex_try_read_lock);
-    registry.register("Mutex::native_try_read_lock_for", mutex_try_read_lock_for);
-    registry.register("ReadLock::native_read_unlock", mutex_read_unlock);
-    registry.register("Mutex::native_write_lock", mutex_write_lock);
-    registry.register("Mutex::native_try_write_lock", mutex_try_write_lock);
-    registry.register("Mutex::native_try_write_lock_for", mutex_try_write_lock_for);
-    registry.register("WriteLock::native_write_unlock", mutex_write_unlock);
-    registry.register("Mutex::native_is_poisoned", mutex_is_poisoned);
-    registry.register("Mutex::native_clear_poison", mutex_clear_poison);
-    registry.register("Mutex::native_destroy", mutex_destroy);
-    registry.register("ReadLock::native_read_value", mutex_read_value);
-    registry.register("WriteLock::native_read_value", mutex_read_value);
-    registry.register("WriteLock::native_write_value", mutex_write_value);
+    register_c_builtin!(registry, "Mutex::native_read_lock", mutex_read_lock);
+    register_c_builtin!(registry, "Mutex::native_try_read_lock", mutex_try_read_lock);
+    register_c_builtin!(
+        registry,
+        "Mutex::native_try_read_lock_for",
+        mutex_try_read_lock_for
+    );
+    register_c_builtin!(registry, "ReadLock::native_read_unlock", mutex_read_unlock);
+    register_c_builtin!(registry, "Mutex::native_write_lock", mutex_write_lock);
+    register_c_builtin!(
+        registry,
+        "Mutex::native_try_write_lock",
+        mutex_try_write_lock
+    );
+    register_c_builtin!(
+        registry,
+        "Mutex::native_try_write_lock_for",
+        mutex_try_write_lock_for
+    );
+    register_c_builtin!(
+        registry,
+        "WriteLock::native_write_unlock",
+        mutex_write_unlock
+    );
+    register_c_builtin!(registry, "Mutex::native_is_poisoned", mutex_is_poisoned);
+    register_c_builtin!(registry, "Mutex::native_clear_poison", mutex_clear_poison);
+    register_c_builtin!(registry, "Mutex::native_destroy", mutex_destroy);
+    register_c_builtin!(registry, "ReadLock::native_read_value", mutex_read_value);
+    register_c_builtin!(registry, "WriteLock::native_read_value", mutex_read_value);
+    register_c_builtin!(registry, "WriteLock::native_write_value", mutex_write_value);
 
-    registry.register("ConditionVariable::native_create", condvar_create);
-    registry.register("ConditionVariable::native_destroy", condvar_destroy);
-    registry.register("WriteLock::native_wait", condvar_wait);
-    registry.register("WriteLock::native_wait_for", condvar_wait_for);
-    registry.register("ConditionVariable::native_notify_one", condvar_notify_one);
-    registry.register("ConditionVariable::native_notify_all", condvar_notify_all);
+    register_c_builtin!(registry, "ConditionVariable::native_create", condvar_create);
+    register_c_builtin!(
+        registry,
+        "ConditionVariable::native_destroy",
+        condvar_destroy
+    );
+    register_c_builtin!(registry, "WriteLock::native_wait", condvar_wait);
+    register_c_builtin!(registry, "WriteLock::native_wait_for", condvar_wait_for);
+    register_c_builtin!(
+        registry,
+        "ConditionVariable::native_notify_one",
+        condvar_notify_one
+    );
+    register_c_builtin!(
+        registry,
+        "ConditionVariable::native_notify_all",
+        condvar_notify_all
+    );
 }
 
 #[derive(Clone, Copy)]

@@ -1,15 +1,15 @@
 //! Real VM & RuntimeContext execution tests covering every active `R0000`–`R0027` trap
 //! and `InvalidVTableAccess`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use solix_common::bytecode::{
     BinaryProgram, CompiledClass, CompiledFunction, ConstantPoolValue, Instruction, OpCode,
 };
 use solix_common::solver::{DependencyRequirement, PackageVersion};
 use solix_runtime::{
-    NativeCFunctionPtr, RuntimeContext, RuntimeError, RuntimeErrorCode, RuntimeOptions,
-    SolixCValue, Value, VirtualMachine,
+    RuntimeContext, RuntimeError, RuntimeErrorCode, RuntimeOptions, SolixCValue, Value,
+    VirtualMachine,
 };
 use std::ffi::c_void;
 use std::io::Write;
@@ -290,14 +290,19 @@ fn test_trap_r0014_user_exception() {
     assert_eq!(err.error_code().code_str(), "R0014");
 }
 
-fn failing_native_callback(
-    _vm: &mut VirtualMachine,
-    _args: &[Value],
-) -> Result<Value, RuntimeError> {
-    Err(RuntimeError::NativeFunctionError {
-        name: "fail_fn".to_string(),
-        reason: "simulated native failure".to_string(),
-    })
+extern "C-unwind" fn failing_native_callback(
+    vm_ctx: *mut c_void,
+    _args: *const SolixCValue,
+    _arg_count: u32,
+    out_error: *mut SolixCValue,
+) -> SolixCValue {
+    let ctx = unsafe { &*(vm_ctx.cast::<solix_runtime::SolixVmContext>()) };
+    let msg = b"simulated native failure";
+    let err_str = unsafe { (ctx.alloc_string)(vm_ctx, msg.as_ptr(), msg.len() as u32) };
+    unsafe {
+        *out_error = SolixCValue::ref_val(err_str);
+    }
+    SolixCValue::null()
 }
 
 #[test]
@@ -327,60 +332,15 @@ fn test_trap_r0015_native_function_error() {
     assert_eq!(err.error_code().code_str(), "R0015");
 }
 
-extern "C-unwind" fn dummy_c_abi_callback(
-    _ctx: *mut c_void,
-    _args: *const SolixCValue,
-    _arg_count: u32,
-    _out_error: *mut SolixCValue,
-) -> SolixCValue {
-    SolixCValue {
-        tag: 0,
-        flags: 0,
-        payload: 0,
-    }
-}
-
 #[test]
 fn test_trap_r0016_security_violation_sandboxed() {
-    // 1. Loading a native shared library in sandboxed mode is prohibited.
+    // Loading a native shared library in sandboxed mode is prohibited.
     let err = RuntimeContext::new(
         RuntimeOptions::new()
             .with_sandboxed(true)
             .with_native_library("/tmp/nonexistent_sandbox_test.so"),
     )
     .expect_err("expected SecurityViolation for native_library in sandboxed mode");
-    assert!(matches!(err, RuntimeError::SecurityViolation { .. }));
-    assert_eq!(err.error_code().code_str(), "R0016");
-
-    // 2. Invoking a C-ABI native callback in sandboxed mode is prohibited.
-    let mut binary = BinaryProgram::new();
-    binary
-        .constant_pool
-        .values
-        .push(ConstantPoolValue::String("c_ext_fn".to_string()));
-
-    let mut func = CompiledFunction::new("main", 0, 0, 2);
-    func.instructions
-        .push(Instruction::format_call(OpCode::CallSymbol, 0, 0, 0, 0));
-    func.instructions
-        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
-
-    binary.functions.push(func);
-    binary.entry_point_id = Some(0);
-
-    let context = RuntimeContext::new(
-        RuntimeOptions::new()
-            .with_binary(binary)
-            .with_sandboxed(true),
-    )
-    .expect("valid sandboxed context");
-    let mut vm = VirtualMachine::new(context);
-    let c_ptr: NativeCFunctionPtr = dummy_c_abi_callback;
-    std::sync::Arc::make_mut(&mut vm.native_registry).register_c("c_ext_fn", c_ptr);
-
-    let err = vm
-        .run()
-        .expect_err("expected SecurityViolation for C-ABI call in sandboxed mode");
     assert!(matches!(err, RuntimeError::SecurityViolation { .. }));
     assert_eq!(err.error_code().code_str(), "R0016");
 }

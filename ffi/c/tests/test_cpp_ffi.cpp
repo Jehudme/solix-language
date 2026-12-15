@@ -36,8 +36,18 @@ SolixCValue cpp_multiply(
 void cpp_collect_symbol(
     void* collector_context,
     const char* symbol_name,
-    SolixNativeFunctionPtr function_pointer
+    SolixNativeFunctionPtr function_pointer,
+    const void* fn_ptr,
+    const uint8_t* param_abi_types,
+    uint32_t param_count,
+    uint8_t ret_abi_type,
+    uint32_t abi_flags
 ) {
+    (void)fn_ptr;
+    (void)param_abi_types;
+    (void)param_count;
+    (void)ret_abi_type;
+    (void)abi_flags;
     TEST_CHECK(function_pointer != nullptr);
     auto* registered = static_cast<std::vector<std::string>*>(collector_context);
     registered->emplace_back(symbol_name);

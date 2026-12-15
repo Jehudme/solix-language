@@ -536,9 +536,18 @@ fn test_issue_444_nan_boxing_heap_vtable_and_sandboxed_r0016() {
     binary.functions.push(func);
     binary.entry_point_id = Some(0);
 
+    extern "C-unwind" fn restricted_noop(
+        _vm_ctx: *mut std::ffi::c_void,
+        _args: *const solix_runtime::SolixCValue,
+        _argc: u32,
+        _out_err: *mut solix_runtime::SolixCValue,
+    ) -> solix_runtime::SolixCValue {
+        solix_runtime::SolixCValue::null()
+    }
+
     let opts = RuntimeOptions::new()
         .with_binary(binary)
-        .with_native_function("std::fs::read_file", |_vm, _args| Ok(Value::Null))
+        .with_native_function("std::fs::read_file", restricted_noop)
         .with_sandboxed(true);
     let ctx = RuntimeContext::new(opts).expect("RuntimeContext creation should succeed");
     let mut vm = VirtualMachine::new(ctx);

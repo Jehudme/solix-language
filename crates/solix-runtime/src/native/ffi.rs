@@ -137,7 +137,7 @@ pub const SOLIX_FFI_ABI_VERSION: u32 = 1;
 const SOLIX_VM_HANDLE_MAGIC: u64 = 0x534F_4C49_5856_4D48; // "SOLIXVMH"
 
 #[repr(C)]
-struct SolixVmHandle {
+pub(crate) struct SolixVmHandle {
     magic: u64,
     vm_ptr: *mut VirtualMachine,
 }
@@ -244,16 +244,31 @@ pub type NativeCFunctionPtr = unsafe extern "C-unwind" fn(
     out_error: *mut SolixCValue,
 ) -> SolixCValue;
 
-/// Registration callback provided to `solix_register_natives`.
+/// Unified native registration callback provided to `solix_register_natives`.
 pub type RegisterNativeCallback = unsafe extern "C" fn(
     collector_context: *mut c_void,
     symbol: *const c_char,
-    function_ptr: Option<NativeCFunctionPtr>,
+    c_abi_shim: Option<NativeCFunctionPtr>,
+    unboxed_fn_ptr: *const u8,
+    param_abi_types: *const u8,
+    param_count: u32,
+    ret_abi_type: u8,
+    abi_flags: u32,
 );
 
-/// Optional batch registration hook exported by a shared library.
+/// Optional batch registration hook exported by a shared library (`solix_register_natives`).
 pub type SolixRegisterNativesHook =
     unsafe extern "C" fn(collector_context: *mut c_void, register_callback: RegisterNativeCallback);
+
+/// Registration callback provided to `solix_register_jit_intrinsics`.
+pub type RegisterJitIntrinsicCallback =
+    unsafe extern "C" fn(collector_context: *mut c_void, symbol: *const c_char, intrinsic_id: u8);
+
+/// Optional JIT intrinsic registration hook exported by a shared library (`solix_register_jit_intrinsics`).
+pub type SolixRegisterJitIntrinsicsHook = unsafe extern "C" fn(
+    collector_context: *mut c_void,
+    register_callback: RegisterJitIntrinsicCallback,
+);
 
 /// Safely validates that a requested library path conforms to the host platform format.
 pub fn validate_platform_library_path(library_path: &Path) -> Result<(), RuntimeError> {
@@ -290,6 +305,51 @@ pub fn validate_platform_library_path(library_path: &Path) -> Result<(), Runtime
 }
 
 /// Invokes a stable C-ABI native function pointer using high-level runtime values.
+/// Builds a reusable `(SolixVmHandle, SolixVmContext)` pair for JIT direct C-ABI calls.
+pub(crate) fn build_vm_context_pair(
+    vm_ptr: *mut VirtualMachine,
+) -> (Box<SolixVmHandle>, Box<SolixVmContext>) {
+    let mut vm_handle = Box::new(SolixVmHandle {
+        magic: SOLIX_VM_HANDLE_MAGIC,
+        vm_ptr,
+    });
+    let vm_pointer = (&raw mut *vm_handle).cast::<c_void>();
+    let context_wrapper = Box::new(SolixVmContext {
+        magic: SOLIX_VM_CONTEXT_MAGIC,
+        abi_version: SOLIX_FFI_ABI_VERSION,
+        struct_size: std::mem::size_of::<SolixVmContext>() as u32,
+        vm_ptr: vm_pointer,
+        get_field_i32: solix_vm_get_field_i32,
+        set_field_i32: solix_vm_set_field_i32,
+        read_bytes: solix_vm_read_bytes,
+        alloc_string: solix_vm_alloc_string,
+        alloc_chars: solix_vm_alloc_chars,
+        alloc_byte_array: solix_vm_alloc_byte_array,
+        alloc_array: solix_vm_alloc_array,
+        array_len: solix_vm_array_len,
+        array_get_u64: solix_vm_array_get_u64,
+        array_set_u64: solix_vm_array_set_u64,
+        alloc_object: solix_vm_alloc_object,
+        read_field_u64: solix_vm_read_field_u64,
+        write_field_u64: solix_vm_write_field_u64,
+        get_class_vtable_id: solix_vm_get_class_vtable_id,
+        get_vm_metric: solix_vm_get_metric,
+        collect_cycles: solix_vm_collect_cycles,
+        set_cycle_threshold: solix_vm_set_cycle_threshold,
+        get_field_i32_by_index: solix_vm_get_field_i32_by_index,
+        set_field_i32_by_index: solix_vm_set_field_i32_by_index,
+        get_field_i32_by_offset: solix_vm_get_field_i32_by_offset,
+        set_field_i32_by_offset: solix_vm_set_field_i32_by_offset,
+        read_field_u64_by_index: solix_vm_read_field_u64_by_index,
+        write_field_u64_by_index: solix_vm_write_field_u64_by_index,
+        read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
+        write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
+        is_stop_requested: solix_vm_is_stop_requested,
+    });
+    (vm_handle, context_wrapper)
+}
+
+/// Invokes a dynamically loaded C-ABI function (`NativeCFunctionPtr`).
 pub fn invoke_c_native(
     function_ptr: NativeCFunctionPtr,
     vm: &mut VirtualMachine,
@@ -382,6 +442,10 @@ pub fn invoke_c_native(
         }
     };
 
+    if let Some(pending_err) = vm.pending_native_error.take() {
+        return Err(pending_err);
+    }
+
     if out_error.tag != 0 {
         let reason_text = if out_error.tag == 5 && out_error.payload != 0 {
             let error_address = out_error.payload as u32;
@@ -403,22 +467,156 @@ pub fn invoke_c_native(
     Ok(result.to_value())
 }
 
+/// Dispatches an internal runtime builtin through the C-ABI boundary while preserving exact `RuntimeError`s.
+///
+/// # Safety
+/// `vm_context`, `args` (when `arg_count > 0`), and `out_error` must be valid pointers
+/// supplied by `invoke_c_native`.
+pub unsafe fn dispatch_internal_c_builtin(
+    vm_context: *mut c_void,
+    args: *const SolixCValue,
+    arg_count: u32,
+    out_error: *mut SolixCValue,
+    func: fn(&mut VirtualMachine, &[Value]) -> Result<Value, RuntimeError>,
+) -> SolixCValue {
+    let Some(mut vm) = (unsafe { resolve_vm(vm_context) }) else {
+        if !out_error.is_null() {
+            unsafe {
+                *out_error = SolixCValue::i32_val(1);
+            }
+        }
+        return SolixCValue::null();
+    };
+    let count = arg_count as usize;
+    let mut stack_vals = [Value::Null; 16];
+    let heap_vals: Vec<Value>;
+    let slice: &[Value] = if count == 0 {
+        &[]
+    } else if count <= 16 {
+        for (idx, slot) in stack_vals.iter_mut().enumerate().take(count) {
+            *slot = unsafe { (*args.add(idx)).to_value() };
+        }
+        &stack_vals[..count]
+    } else {
+        heap_vals = (0..count)
+            .map(|idx| unsafe { (*args.add(idx)).to_value() })
+            .collect();
+        &heap_vals
+    };
+    match func(&mut vm, slice) {
+        Ok(val) => SolixCValue::from_value(&val),
+        Err(err) => {
+            vm.pending_native_error = Some(err);
+            if !out_error.is_null() {
+                unsafe {
+                    *out_error = SolixCValue::i32_val(1);
+                }
+            }
+            SolixCValue::null()
+        }
+    }
+}
+
+fn decode_unboxed_abi_type(code: u8) -> Option<crate::native::UnboxedAbiType> {
+    use crate::native::UnboxedAbiType;
+    match code {
+        0 => Some(UnboxedAbiType::Void),
+        1 => Some(UnboxedAbiType::Bool),
+        2 => Some(UnboxedAbiType::I32),
+        3 => Some(UnboxedAbiType::I64),
+        4 => Some(UnboxedAbiType::F32),
+        5 => Some(UnboxedAbiType::F64),
+        6 => Some(UnboxedAbiType::Ref),
+        _ => None,
+    }
+}
+
+type CollectedNativeEntry = (
+    String,
+    Option<NativeCFunctionPtr>,
+    *const u8,
+    Option<crate::native::UnboxedNativeSignature>,
+);
+
 /// Internal C callback for collecting registered symbols from `solix_register_natives`.
 unsafe extern "C" fn collect_registration_callback(
     collector_context: *mut c_void,
     symbol_ptr: *const c_char,
-    function_ptr: Option<NativeCFunctionPtr>,
+    c_abi_shim: Option<NativeCFunctionPtr>,
+    unboxed_fn_ptr: *const u8,
+    param_abi_types: *const u8,
+    param_count: u32,
+    ret_abi_type: u8,
+    abi_flags: u32,
 ) {
-    let Some(valid_fn_ptr) = function_ptr else {
-        return;
-    };
     if collector_context.is_null() || symbol_ptr.is_null() {
         return;
     }
-    let collector = unsafe { &mut *(collector_context as *mut Vec<(String, NativeCFunctionPtr)>) };
+    if c_abi_shim.is_none() && unboxed_fn_ptr.is_null() {
+        return;
+    }
+    let c_str = unsafe { CStr::from_ptr(symbol_ptr) };
+    let Ok(symbol_string) = c_str.to_str() else {
+        return;
+    };
+    let unboxed_sig = if unboxed_fn_ptr.is_null() {
+        None
+    } else {
+        let Some(ret) = decode_unboxed_abi_type(ret_abi_type) else {
+            return;
+        };
+        let count = param_count as usize;
+        if count > crate::vm::jit::MAX_JIT_CALL_ARGS {
+            return;
+        }
+        let mut params = Vec::with_capacity(count);
+        if count > 0 {
+            if param_abi_types.is_null() {
+                return;
+            }
+            let raw_slice = unsafe { std::slice::from_raw_parts(param_abi_types, count) };
+            for &code in raw_slice {
+                let Some(abi_ty) = decode_unboxed_abi_type(code) else {
+                    return;
+                };
+                params.push(abi_ty);
+            }
+        }
+        Some(crate::native::UnboxedNativeSignature {
+            params,
+            ret,
+            takes_vm_ctx: (abi_flags & 1) != 0,
+            passes_this_ref: (abi_flags & 2) != 0,
+            is_instance: (abi_flags & 4) != 0,
+        })
+    };
+    let collector = unsafe { &mut *collector_context.cast::<Vec<CollectedNativeEntry>>() };
+    collector.push((
+        symbol_string.to_string(),
+        c_abi_shim,
+        unboxed_fn_ptr,
+        unboxed_sig,
+    ));
+}
+
+/// Internal C callback for collecting registered JIT intrinsics from `solix_register_jit_intrinsics`.
+unsafe extern "C" fn collect_jit_intrinsic_callback(
+    collector_context: *mut c_void,
+    symbol_ptr: *const c_char,
+    intrinsic_id: u8,
+) {
+    if collector_context.is_null() || symbol_ptr.is_null() {
+        return;
+    }
+    let Some(intrinsic) = crate::context::JitIntrinsic::from_u8(intrinsic_id) else {
+        return;
+    };
     let c_str = unsafe { CStr::from_ptr(symbol_ptr) };
     if let Ok(symbol_string) = c_str.to_str() {
-        collector.push((symbol_string.to_string(), valid_fn_ptr));
+        let collector = unsafe {
+            &mut *collector_context.cast::<Vec<(String, crate::context::JitIntrinsic)>>()
+        };
+        collector.push((symbol_string.to_string(), intrinsic));
     }
 }
 
@@ -486,7 +684,9 @@ pub struct SharedLibraryLoader {
     /// Open shared library handles held alive for the lifetime of execution.
     pub loaded_libraries: Vec<libloading::Library>,
     /// Discovered native functions mapped by registered symbol names.
-    pub registered_functions: Vec<(String, NativeCFunctionPtr)>,
+    pub registered_natives: Vec<CollectedNativeEntry>,
+    /// Discovered JIT intrinsics mapped by registered symbol names.
+    pub registered_intrinsics: Vec<(String, crate::context::JitIntrinsic)>,
 }
 
 impl Default for SharedLibraryLoader {
@@ -501,7 +701,8 @@ impl SharedLibraryLoader {
     pub fn new() -> Self {
         Self {
             loaded_libraries: Vec::new(),
-            registered_functions: Vec::new(),
+            registered_natives: Vec::new(),
+            registered_intrinsics: Vec::new(),
         }
     }
 
@@ -525,16 +726,23 @@ impl SharedLibraryLoader {
                 }
             })?;
 
-        // Query optional batch registration hook: solix_register_natives
+        // Query optional batch registration hooks: solix_register_natives & solix_register_jit_intrinsics
         unsafe {
             if let Ok(init_hook) =
                 loaded_lib.get::<SolixRegisterNativesHook>(b"solix_register_natives\0")
             {
-                let mut collected_entries = Vec::<(String, NativeCFunctionPtr)>::new();
-                let collector_ptr =
-                    &mut collected_entries as *mut Vec<(String, NativeCFunctionPtr)> as *mut c_void;
+                let mut collected_entries = Vec::<CollectedNativeEntry>::new();
+                let collector_ptr = (&raw mut collected_entries).cast::<c_void>();
                 init_hook(collector_ptr, collect_registration_callback);
-                self.registered_functions.extend(collected_entries);
+                self.registered_natives.extend(collected_entries);
+            }
+            if let Ok(intrinsic_hook) =
+                loaded_lib.get::<SolixRegisterJitIntrinsicsHook>(b"solix_register_jit_intrinsics\0")
+            {
+                let mut collected_intrinsics = Vec::<(String, crate::context::JitIntrinsic)>::new();
+                let collector_ptr = (&raw mut collected_intrinsics).cast::<c_void>();
+                intrinsic_hook(collector_ptr, collect_jit_intrinsic_callback);
+                self.registered_intrinsics.extend(collected_intrinsics);
             }
         }
 
@@ -891,7 +1099,7 @@ pub unsafe extern "C" fn solix_vm_set_field_i32_by_offset(
     write_field_i32_resolved(vm_instance, object_address, actual_offset, field_tag, value);
 }
 
-struct VmCallbackGuard<'vm> {
+pub(crate) struct VmCallbackGuard<'vm> {
     vm: &'vm mut VirtualMachine,
 }
 
@@ -959,7 +1167,7 @@ impl Drop for VmCallbackGuard<'_> {
 }
 
 /// Safely resolves a `*mut c_void` context pointer into an optional guarded `VirtualMachine` reference.
-unsafe fn resolve_vm<'vm>(vm_context: *mut c_void) -> Option<VmCallbackGuard<'vm>> {
+pub(crate) unsafe fn resolve_vm<'vm>(vm_context: *mut c_void) -> Option<VmCallbackGuard<'vm>> {
     if vm_context.is_null() {
         return None;
     }

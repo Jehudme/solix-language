@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use crate::exceptions::RuntimeError;
-use crate::native::NativeFunction;
+use crate::native::NativeCFunctionPtr;
 pub use solix_common::JitMode;
 use solix_common::bytecode::BinaryProgram;
 use solix_common::solver::ModuleSolver;
@@ -65,8 +65,8 @@ pub struct RuntimeOptions {
     pub container_resource_count: u32,
     /// Total byte length of bundled resources in the active container.
     pub container_resource_bytes: u64,
-    /// Custom host native Rust functions registered for execution.
-    pub native_functions: HashMap<String, NativeFunction>,
+    /// Custom host C-ABI native functions registered for execution.
+    pub native_functions: HashMap<String, NativeCFunctionPtr>,
     /// Optional pluggable module solver for auto-fetching dependencies on PC B.
     pub solver: Option<Arc<dyn ModuleSolver>>,
     /// Whether to verify cryptographic SHA-256 checksums on dependencies and native libraries (default true; false when --no-verify).
@@ -169,9 +169,13 @@ impl RuntimeOptions {
         Self::default()
     }
 
-    /// Registers a custom host native function.
+    /// Registers a custom host C-ABI native function.
     #[must_use]
-    pub fn with_native_function(mut self, name: impl Into<String>, func: NativeFunction) -> Self {
+    pub fn with_native_function(
+        mut self,
+        name: impl Into<String>,
+        func: NativeCFunctionPtr,
+    ) -> Self {
         self.native_functions.insert(name.into(), func);
         self
     }

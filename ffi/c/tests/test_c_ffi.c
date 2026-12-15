@@ -21,8 +21,18 @@ typedef struct MockCollector {
 static void mock_register_callback(
     void* collector_context,
     const char* symbol_name,
-    SolixNativeFunctionPtr function_pointer
+    SolixNativeFunctionPtr function_pointer,
+    const void* fn_ptr,
+    const uint8_t* param_abi_types,
+    uint32_t param_count,
+    uint8_t ret_abi_type,
+    uint32_t abi_flags
 ) {
+    (void)fn_ptr;
+    (void)param_abi_types;
+    (void)param_count;
+    (void)ret_abi_type;
+    (void)abi_flags;
     TEST_CHECK(function_pointer != NULL);
     MockCollector* collector = (MockCollector*)collector_context;
     TEST_CHECK(collector->count < 8U);
@@ -239,7 +249,7 @@ static SolixCValue native_sample_add(
 }
 
 static const SolixNativeEntry TEST_ENTRIES[] = {
-    { "CTestBridge::add", native_sample_add },
+    { "CTestBridge::add", native_sample_add, NULL, NULL, 0U, 0U, 0U },
 };
 
 SOLIX_REGISTER_MODULE(TEST_ENTRIES)

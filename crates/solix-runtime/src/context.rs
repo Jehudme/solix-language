@@ -75,7 +75,62 @@ pub struct FunctionRuntimeMeta {
     pub jit_mode: crate::options::JitMode,
 }
 
-/// Central virtual machine execution context coordinating memory, loaded binaries, and symbols.
+/// JIT-inlined intrinsic operations registered by native libraries (e.g., `solix-standart`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitIntrinsic {
+    /// `float64` square root (`sqrt`).
+    SqrtF64 = 0,
+    /// Scalar absolute value (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
+    Abs = 1,
+    /// `float64` floor (`floor`).
+    FloorF64 = 2,
+    /// `float64` ceiling (`ceil`).
+    CeilF64 = 3,
+    /// `float64` truncate toward zero (`trunc`).
+    TruncF64 = 4,
+    /// `float64` round to nearest (`round`).
+    RoundF64 = 5,
+    /// `float64` copy sign (`copy_sign`).
+    CopySignF64 = 6,
+    /// Scalar minimum (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
+    Min = 7,
+    /// Scalar maximum (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
+    Max = 8,
+    /// Scalar clamp (`int32`, `int64`, or `float64`: `min(max(val, lo), hi)`).
+    Clamp = 9,
+    /// Scalar sign (`int32`, `int64`, or `float64`: `-1`, `0`, or `1`).
+    Sign = 10,
+    /// `float64` degrees-to-radians conversion (`val * (PI / 180.0)`).
+    ToRadiansF64 = 11,
+    /// `float64` radians-to-degrees conversion (`val * (180.0 / PI)`).
+    ToDegreesF64 = 12,
+}
+
+impl JitIntrinsic {
+    /// Decodes a `JitIntrinsic` discriminant from its C-ABI `u8` tag.
+    #[must_use]
+    pub const fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::SqrtF64),
+            1 => Some(Self::Abs),
+            2 => Some(Self::FloorF64),
+            3 => Some(Self::CeilF64),
+            4 => Some(Self::TruncF64),
+            5 => Some(Self::RoundF64),
+            6 => Some(Self::CopySignF64),
+            7 => Some(Self::Min),
+            8 => Some(Self::Max),
+            9 => Some(Self::Clamp),
+            10 => Some(Self::Sign),
+            11 => Some(Self::ToRadiansF64),
+            12 => Some(Self::ToDegreesF64),
+            _ => None,
+        }
+    }
+}
+
+/// Active runtime execution context and relocatable symbol/metadata tables.
 #[derive(Debug, Clone)]
 pub struct RuntimeContext {
     /// Active runtime configuration options.
@@ -106,6 +161,10 @@ pub struct RuntimeContext {
     pub flat_itables: Vec<Box<[Box<[u32]>]>>,
     /// Pre-computed static acyclicity flag per `vtable_id` (skips cycle collector purple push when `true`).
     pub class_acyclic: Vec<bool>,
+    /// Pre-computed JIT intrinsic classification indexed by `global_func_id` (`O(1)` lookup).
+    pub func_intrinsics: Vec<Option<JitIntrinsic>>,
+    /// Data-driven symbol-to-intrinsic table populated once when libraries/binaries load.
+    pub symbol_intrinsics: HashMap<String, JitIntrinsic>,
     /// Total static variable slots reserved across all loaded binaries.
     pub total_static_space: u32,
     /// Global function ID of the resolved program entry point, if available.
@@ -967,8 +1026,18 @@ impl RuntimeContext {
 
             let mut loader = crate::native::ffi::SharedLibraryLoader::new();
             loader.load_library(library_path)?;
-            for (symbol, function_ptr) in loader.registered_functions {
-                native_registry.register_c(symbol, function_ptr);
+            for (symbol, c_abi_shim, unboxed_ptr, unboxed_sig) in loader.registered_natives {
+                if let Some(shim_ptr) = c_abi_shim {
+                    native_registry.register_c(symbol.clone(), shim_ptr);
+                }
+                if !unboxed_ptr.is_null()
+                    && let Some(sig) = unboxed_sig
+                {
+                    native_registry.register_unboxed_c(symbol, unboxed_ptr, sig);
+                }
+            }
+            for (symbol, intrinsic) in loader.registered_intrinsics {
+                native_registry.register_jit_intrinsic(symbol, intrinsic);
             }
             for library in loader.loaded_libraries {
                 shared_libraries.push(LoadedSharedLibrary(std::sync::Arc::new(library)));
@@ -1073,6 +1142,12 @@ impl RuntimeContext {
             options.verify_checksums,
         );
 
+        let symbol_intrinsics = native_registry.jit_intrinsics.clone();
+        let func_intrinsics: Vec<Option<JitIntrinsic>> = all_functions
+            .iter()
+            .map(|func| native_registry.resolve_jit_intrinsic(&func.symbol))
+            .collect();
+
         Ok(Self {
             options,
             shared_libraries,
@@ -1088,10 +1163,42 @@ impl RuntimeContext {
             flat_vtables,
             flat_itables,
             class_acyclic,
+            func_intrinsics,
+            symbol_intrinsics,
             total_static_space: current_static_offset,
             entry_point_function_id,
             init_function_ids,
         })
+    }
+
+    /// Returns the registered `JitIntrinsic` for `global_func_id` in `O(1)` time.
+    #[must_use]
+    pub fn lookup_func_intrinsic(&self, global_func_id: u32) -> Option<JitIntrinsic> {
+        self.func_intrinsics
+            .get(global_func_id as usize)
+            .copied()
+            .flatten()
+    }
+
+    /// Returns the registered `JitIntrinsic` for a symbol name, if any.
+    #[must_use]
+    pub fn lookup_symbol_intrinsic(&self, symbol_name: &str) -> Option<JitIntrinsic> {
+        let base_name = symbol_name.split('(').next().unwrap_or(symbol_name);
+        self.symbol_intrinsics
+            .get(symbol_name)
+            .or_else(|| self.symbol_intrinsics.get(base_name))
+            .copied()
+    }
+
+    /// Registers a library symbol-to-intrinsic substitution in the data-driven JIT table.
+    pub fn register_intrinsic(&mut self, symbol_name: &str, intrinsic: JitIntrinsic) {
+        self.symbol_intrinsics
+            .insert(symbol_name.to_string(), intrinsic);
+        if let Some(&func_id) = self.symbol_to_function_id.get(symbol_name)
+            && let Some(slot) = self.func_intrinsics.get_mut(func_id as usize)
+        {
+            *slot = Some(intrinsic);
+        }
     }
 
     /// Returns a reference to the `CompiledClass` associated with `vtable_id`, if registered.
