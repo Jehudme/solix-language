@@ -32,7 +32,7 @@ pub fn register_all_builtins(registry: &mut NativeRegistry) {
         "__builtin_str_concat",
         unboxed_str_concat as *const () as *const u8,
         UnboxedNativeSignature::new(
-            vec![UnboxedAbiType::Ref, UnboxedAbiType::Ref],
+            vec![UnboxedAbiType::Any, UnboxedAbiType::Any],
             UnboxedAbiType::Ref,
         )
         .with_uniform_c_abi(false),
@@ -45,22 +45,14 @@ pub fn register_all_builtins(registry: &mut NativeRegistry) {
 unsafe extern "C" fn unboxed_str_concat(
     vm_ctx: *mut std::ffi::c_void,
     _this_ref: u32,
-    lhs_ref: u32,
-    rhs_ref: u32,
+    lhs_bits: u64,
+    rhs_bits: u64,
 ) -> u32 {
     let Some(mut vm) = (unsafe { crate::native::ffi::resolve_vm(vm_ctx) }) else {
         return 0;
     };
-    let lhs_val = if lhs_ref == 0 {
-        Value::Null
-    } else {
-        Value::Ref(lhs_ref)
-    };
-    let rhs_val = if rhs_ref == 0 {
-        Value::Null
-    } else {
-        Value::Ref(rhs_ref)
-    };
+    let lhs_val = Value::from_raw_u64(lhs_bits);
+    let rhs_val = Value::from_raw_u64(rhs_bits);
     match builtin_str_concat(&mut vm, &[lhs_val, rhs_val]) {
         Ok(Value::Ref(addr)) => addr,
         _ => 0,

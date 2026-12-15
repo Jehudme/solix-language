@@ -527,6 +527,7 @@ fn decode_unboxed_abi_type(code: u8) -> Option<crate::native::UnboxedAbiType> {
         4 => Some(UnboxedAbiType::F32),
         5 => Some(UnboxedAbiType::F64),
         6 => Some(UnboxedAbiType::Ref),
+        7 => Some(UnboxedAbiType::Any),
         _ => None,
     }
 }
