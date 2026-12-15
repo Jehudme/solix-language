@@ -1111,6 +1111,12 @@ fn infer_signature_and_types_inner(
             return false;
         }
         used[idx] |= 1 << ty.to_code();
+        if cur[idx].is_some_and(|prev| prev != ty)
+            || (cur[idx].is_none() && (idx >= params.len() || written[idx]))
+            || (idx < params.len() && !written[idx] && params[idx].is_some_and(|p| p != ty))
+        {
+            used[idx] |= 1 << RegType::Boxed.to_code();
+        }
         if idx < params.len() && !written[idx] && params[idx].is_none() {
             params[idx] = Some(ty);
         }
@@ -3362,7 +3368,7 @@ fn infer_signature_and_types_inner(
     }
 
     for (reg, mask) in used_masks.iter_mut().enumerate() {
-        let is_boxed = (*mask & (1 << RegType::Boxed.to_code())) != 0 || mask.count_ones() > 1;
+        let is_boxed = (*mask & (1 << RegType::Boxed.to_code())) != 0;
         if is_boxed {
             *mask = 1 << RegType::Boxed.to_code();
             if reg < param_count && declared_param_types[reg].is_none() {
@@ -3859,7 +3865,8 @@ fn translate_function(
             .get(reg_idx)
             .copied()
             .flatten();
-        let is_boxed = (mask & (1u8 << RegType::Boxed.to_code())) != 0;
+        let is_boxed = (mask & (1u8 << RegType::Boxed.to_code())) != 0
+            || (osr_pc.is_some() && mask.count_ones() > 1);
         let effective_mask = if is_boxed {
             1u8 << RegType::Boxed.to_code()
         } else if let Some(pty) = param_ty {
