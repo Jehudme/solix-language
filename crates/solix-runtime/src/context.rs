@@ -80,7 +80,7 @@ pub struct FunctionRuntimeMeta {
 pub enum JitIntrinsic {
     /// `float64` square root (`sqrt`).
     SqrtF64,
-    /// Scalar absolute value (`int32` or `float64`, dispatched by operand/return `RegType`).
+    /// Scalar absolute value (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
     Abs,
     /// `float64` floor (`floor`).
     FloorF64,
@@ -88,10 +88,22 @@ pub enum JitIntrinsic {
     CeilF64,
     /// `float64` truncate toward zero (`trunc`).
     TruncF64,
-    /// Scalar minimum (`int32` or `float64`, dispatched by operand/return `RegType`).
+    /// `float64` round to nearest (`round`).
+    RoundF64,
+    /// `float64` copy sign (`copy_sign`).
+    CopySignF64,
+    /// Scalar minimum (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
     Min,
-    /// Scalar maximum (`int32` or `float64`, dispatched by operand/return `RegType`).
+    /// Scalar maximum (`int32`, `int64`, or `float64`, dispatched by operand/return `RegType`).
     Max,
+    /// Scalar clamp (`int32`, `int64`, or `float64`: `min(max(val, lo), hi)`).
+    Clamp,
+    /// Scalar sign (`int32`, `int64`, or `float64`: `-1`, `0`, or `1`).
+    Sign,
+    /// `float64` degrees-to-radians conversion (`val * (PI / 180.0)`).
+    ToRadiansF64,
+    /// `float64` radians-to-degrees conversion (`val * (180.0 / PI)`).
+    ToDegreesF64,
 }
 
 impl JitIntrinsic {
@@ -105,8 +117,14 @@ impl JitIntrinsic {
             "Math::floor" | "floor" | "solix::math::Math::floor" => Some(Self::FloorF64),
             "Math::ceil" | "ceil" | "solix::math::Math::ceil" => Some(Self::CeilF64),
             "Math::trunc" | "trunc" | "solix::math::Math::trunc" => Some(Self::TruncF64),
+            "Math::round" | "round" | "solix::math::Math::round" => Some(Self::RoundF64),
+            "Math::copy_sign" | "solix::math::Math::copy_sign" => Some(Self::CopySignF64),
             "Math::min" | "solix::math::Math::min" => Some(Self::Min),
             "Math::max" | "solix::math::Math::max" => Some(Self::Max),
+            "Math::clamp" | "solix::math::Math::clamp" => Some(Self::Clamp),
+            "Math::sign" | "solix::math::Math::sign" => Some(Self::Sign),
+            "Math::to_radians" | "solix::math::Math::to_radians" => Some(Self::ToRadiansF64),
+            "Math::to_degrees" | "solix::math::Math::to_degrees" => Some(Self::ToDegreesF64),
             _ => None,
         }
     }
@@ -1134,6 +1152,18 @@ impl RuntimeContext {
             ("solix::math::Math::min", JitIntrinsic::Min),
             ("Math::max", JitIntrinsic::Max),
             ("solix::math::Math::max", JitIntrinsic::Max),
+            ("Math::round", JitIntrinsic::RoundF64),
+            ("solix::math::Math::round", JitIntrinsic::RoundF64),
+            ("Math::copy_sign", JitIntrinsic::CopySignF64),
+            ("solix::math::Math::copy_sign", JitIntrinsic::CopySignF64),
+            ("Math::clamp", JitIntrinsic::Clamp),
+            ("solix::math::Math::clamp", JitIntrinsic::Clamp),
+            ("Math::sign", JitIntrinsic::Sign),
+            ("solix::math::Math::sign", JitIntrinsic::Sign),
+            ("Math::to_radians", JitIntrinsic::ToRadiansF64),
+            ("solix::math::Math::to_radians", JitIntrinsic::ToRadiansF64),
+            ("Math::to_degrees", JitIntrinsic::ToDegreesF64),
+            ("solix::math::Math::to_degrees", JitIntrinsic::ToDegreesF64),
         ] {
             symbol_intrinsics.insert(symbol.to_string(), intrinsic);
         }

@@ -48,7 +48,7 @@ impl From<NativeCFunctionPtr> for NativeCallback {
     }
 }
 
-/// Scalar/void C-ABI types supported by the zero-boxing unboxed native fast path.
+/// Scalar/void/reference C-ABI types supported by the zero-boxing unboxed native fast path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnboxedAbiType {
     Void,
@@ -57,13 +57,36 @@ pub enum UnboxedAbiType {
     I64,
     F32,
     F64,
+    /// Raw 32-bit VM heap reference handle (`0` = `null`).
+    Ref,
 }
 
-/// Unboxed C-ABI signature for leaf scalar/void native functions.
+/// Unboxed C-ABI signature for direct `call_indirect` native functions without `SolixCValue` boxing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnboxedNativeSignature {
     pub params: Vec<UnboxedAbiType>,
     pub ret: UnboxedAbiType,
+    /// When `true`, prepends `*mut SolixVmContext` as the first C-ABI argument.
+    pub takes_vm_ctx: bool,
+}
+
+impl UnboxedNativeSignature {
+    /// Creates an unboxed signature without a `SolixVmContext*` prefix.
+    #[must_use]
+    pub fn new(params: Vec<UnboxedAbiType>, ret: UnboxedAbiType) -> Self {
+        Self {
+            params,
+            ret,
+            takes_vm_ctx: false,
+        }
+    }
+
+    /// Marks this unboxed signature as expecting `*mut SolixVmContext` as its first argument.
+    #[must_use]
+    pub fn with_vm_ctx(mut self) -> Self {
+        self.takes_vm_ctx = true;
+        self
+    }
 }
 
 /// Central repository of host native callbacks and core language builtins.

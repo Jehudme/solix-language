@@ -6758,26 +6758,28 @@ fn translate_function(
                             .all_functions
                             .get(target_id as usize)
                             .map_or("", |func| func.symbol.as_str());
-                        if opcode != OpCode::TailCallDirect
-                            && try_emit_direct_native_call(
-                                &mut builder,
-                                engine.module.isa().default_call_conv(),
-                                context,
-                                target_sym,
-                                native_cb,
-                                rt_prepare_cabi_call_ref,
-                                rt_handle_cabi_error_ref,
-                                ctx_ptr,
-                                ptr_ty,
-                                arg_base,
-                                arg_count,
-                                call_dst,
-                                &vars,
-                                inst_ty,
-                                unwind_blk,
-                            )
-                        {
+                        if try_emit_direct_native_call(
+                            &mut builder,
+                            engine.module.isa().default_call_conv(),
+                            context,
+                            target_sym,
+                            native_cb,
+                            rt_prepare_cabi_call_ref,
+                            rt_handle_cabi_error_ref,
+                            ctx_ptr,
+                            ptr_ty,
+                            arg_base,
+                            arg_count,
+                            call_dst,
+                            opcode == OpCode::TailCallDirect,
+                            &vars,
+                            inst_ty,
+                            unwind_blk,
+                        ) {
                             opt_state.invalidate_heap();
+                            if opcode == OpCode::TailCallDirect {
+                                block_terminated = true;
+                            }
                         } else {
                             let slow_callee = if native_cb.is_some() {
                                 rt_call_native_fast_ref
@@ -6856,6 +6858,7 @@ fn translate_function(
                     arg_base,
                     arg_count,
                     call_dst,
+                    false,
                     &vars,
                     inst_ty,
                     unwind_blk,
@@ -6935,6 +6938,7 @@ fn translate_function(
                         arg_base,
                         arg_count,
                         call_dst,
+                        false,
                         &vars,
                         inst_ty,
                         unwind_blk,
@@ -9226,7 +9230,10 @@ fn try_emit_jit_intrinsic(
         JitIntrinsic::SqrtF64
         | JitIntrinsic::FloorF64
         | JitIntrinsic::CeilF64
-        | JitIntrinsic::TruncF64 => {
+        | JitIntrinsic::TruncF64
+        | JitIntrinsic::RoundF64
+        | JitIntrinsic::ToRadiansF64
+        | JitIntrinsic::ToDegreesF64 => {
             if arg_count != 1
                 || inst_ty.call_args[0] != Some(RegType::F64)
                 || inst_ty.dst_ty != Some(RegType::F64)
@@ -9239,8 +9246,31 @@ fn try_emit_jit_intrinsic(
                 JitIntrinsic::FloorF64 => builder.ins().floor(arg_val),
                 JitIntrinsic::CeilF64 => builder.ins().ceil(arg_val),
                 JitIntrinsic::TruncF64 => builder.ins().trunc(arg_val),
+                JitIntrinsic::RoundF64 => builder.ins().nearest(arg_val),
+                JitIntrinsic::ToRadiansF64 => {
+                    let scale = builder.ins().f64const(std::f64::consts::PI / 180.0);
+                    builder.ins().fmul(arg_val, scale)
+                }
+                JitIntrinsic::ToDegreesF64 => {
+                    let scale = builder.ins().f64const(180.0 / std::f64::consts::PI);
+                    builder.ins().fmul(arg_val, scale)
+                }
                 _ => return false,
             };
+            vars.def(builder, call_dst as u16, RegType::F64, res_val);
+            true
+        }
+        JitIntrinsic::CopySignF64 => {
+            if arg_count != 2
+                || inst_ty.call_args[0] != Some(RegType::F64)
+                || inst_ty.call_args[1] != Some(RegType::F64)
+                || inst_ty.dst_ty != Some(RegType::F64)
+            {
+                return false;
+            }
+            let lhs_val = vars.use_val(builder, arg_base as u16, RegType::F64);
+            let rhs_val = vars.use_val(builder, (arg_base + 1) as u16, RegType::F64);
+            let res_val = builder.ins().fcopysign(lhs_val, rhs_val);
             vars.def(builder, call_dst as u16, RegType::F64, res_val);
             true
         }
@@ -9254,24 +9284,59 @@ fn try_emit_jit_intrinsic(
                 vars.def(builder, call_dst as u16, RegType::F64, res_val);
                 return true;
             }
-            if inst_ty.call_args[0] == Some(RegType::I32) && inst_ty.dst_ty == Some(RegType::I32) {
-                let arg_val = vars.use_val(builder, arg_base as u16, RegType::I32);
+            if matches!(inst_ty.call_args[0], Some(RegType::I32 | RegType::I64))
+                && inst_ty.dst_ty == inst_ty.call_args[0]
+            {
+                let int_ty = inst_ty.call_args[0].expect("checked integer type");
+                let arg_val = vars.use_val(builder, arg_base as u16, int_ty);
                 let is_neg = builder.ins().icmp_imm_s(IntCC::SignedLessThan, arg_val, 0);
                 let neg_val = builder.ins().ineg(arg_val);
                 let res_val = builder.ins().select(is_neg, neg_val, arg_val);
-                vars.def(builder, call_dst as u16, RegType::I32, res_val);
+                vars.def(builder, call_dst as u16, int_ty, res_val);
                 return true;
             }
             false
         }
-        JitIntrinsic::Min | JitIntrinsic::Max => {
-            if arg_count != 2 {
+        JitIntrinsic::Sign => {
+            if arg_count != 1 || inst_ty.dst_ty != inst_ty.call_args[0] {
                 return false;
             }
-            if inst_ty.call_args[0] == Some(RegType::F64)
-                && inst_ty.call_args[1] == Some(RegType::F64)
-                && inst_ty.dst_ty == Some(RegType::F64)
-            {
+            match inst_ty.call_args[0] {
+                Some(RegType::F64) => {
+                    let arg_val = vars.use_val(builder, arg_base as u16, RegType::F64);
+                    let zero_f = builder.ins().f64const(0.0);
+                    let pos_f = builder.ins().f64const(1.0);
+                    let neg_f = builder.ins().f64const(-1.0);
+                    let is_pos = builder.ins().fcmp(FloatCC::GreaterThan, arg_val, zero_f);
+                    let is_neg = builder.ins().fcmp(FloatCC::LessThan, arg_val, zero_f);
+                    let neg_or_zero = builder.ins().select(is_neg, neg_f, zero_f);
+                    let res_val = builder.ins().select(is_pos, pos_f, neg_or_zero);
+                    vars.def(builder, call_dst as u16, RegType::F64, res_val);
+                    true
+                }
+                Some(int_ty @ (RegType::I32 | RegType::I64)) => {
+                    let clif_ty = reg_type_to_clif(int_ty);
+                    let arg_val = vars.use_val(builder, arg_base as u16, int_ty);
+                    let zero_i = builder.ins().iconst(clif_ty, 0);
+                    let pos_i = builder.ins().iconst(clif_ty, 1);
+                    let neg_i = builder.ins().iconst(clif_ty, -1);
+                    let is_pos = builder
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedGreaterThan, arg_val, 0);
+                    let is_neg = builder.ins().icmp_imm_s(IntCC::SignedLessThan, arg_val, 0);
+                    let neg_or_zero = builder.ins().select(is_neg, neg_i, zero_i);
+                    let res_val = builder.ins().select(is_pos, pos_i, neg_or_zero);
+                    vars.def(builder, call_dst as u16, int_ty, res_val);
+                    true
+                }
+                _ => false,
+            }
+        }
+        JitIntrinsic::Min | JitIntrinsic::Max => {
+            if arg_count != 2 || inst_ty.call_args[0] != inst_ty.call_args[1] {
+                return false;
+            }
+            if inst_ty.call_args[0] == Some(RegType::F64) && inst_ty.dst_ty == Some(RegType::F64) {
                 let lhs_val = vars.use_val(builder, arg_base as u16, RegType::F64);
                 let rhs_val = vars.use_val(builder, (arg_base + 1) as u16, RegType::F64);
                 let res_val = if intrinsic == JitIntrinsic::Min {
@@ -9282,12 +9347,12 @@ fn try_emit_jit_intrinsic(
                 vars.def(builder, call_dst as u16, RegType::F64, res_val);
                 return true;
             }
-            if inst_ty.call_args[0] == Some(RegType::I32)
-                && inst_ty.call_args[1] == Some(RegType::I32)
-                && inst_ty.dst_ty == Some(RegType::I32)
+            if matches!(inst_ty.call_args[0], Some(RegType::I32 | RegType::I64))
+                && inst_ty.dst_ty == inst_ty.call_args[0]
             {
-                let lhs_val = vars.use_val(builder, arg_base as u16, RegType::I32);
-                let rhs_val = vars.use_val(builder, (arg_base + 1) as u16, RegType::I32);
+                let int_ty = inst_ty.call_args[0].expect("checked integer type");
+                let lhs_val = vars.use_val(builder, arg_base as u16, int_ty);
+                let rhs_val = vars.use_val(builder, (arg_base + 1) as u16, int_ty);
                 let cond = if intrinsic == JitIntrinsic::Min {
                     IntCC::SignedLessThan
                 } else {
@@ -9295,10 +9360,42 @@ fn try_emit_jit_intrinsic(
                 };
                 let pick_lhs = builder.ins().icmp(cond, lhs_val, rhs_val);
                 let res_val = builder.ins().select(pick_lhs, lhs_val, rhs_val);
-                vars.def(builder, call_dst as u16, RegType::I32, res_val);
+                vars.def(builder, call_dst as u16, int_ty, res_val);
                 return true;
             }
             false
+        }
+        JitIntrinsic::Clamp => {
+            if arg_count != 3
+                || inst_ty.call_args[0] != inst_ty.call_args[1]
+                || inst_ty.call_args[0] != inst_ty.call_args[2]
+                || inst_ty.dst_ty != inst_ty.call_args[0]
+            {
+                return false;
+            }
+            match inst_ty.call_args[0] {
+                Some(RegType::F64) => {
+                    let val = vars.use_val(builder, arg_base as u16, RegType::F64);
+                    let lo = vars.use_val(builder, (arg_base + 1) as u16, RegType::F64);
+                    let hi = vars.use_val(builder, (arg_base + 2) as u16, RegType::F64);
+                    let clamped_lo = builder.ins().fmax(val, lo);
+                    let res_val = builder.ins().fmin(clamped_lo, hi);
+                    vars.def(builder, call_dst as u16, RegType::F64, res_val);
+                    true
+                }
+                Some(int_ty @ (RegType::I32 | RegType::I64)) => {
+                    let val = vars.use_val(builder, arg_base as u16, int_ty);
+                    let lo = vars.use_val(builder, (arg_base + 1) as u16, int_ty);
+                    let hi = vars.use_val(builder, (arg_base + 2) as u16, int_ty);
+                    let lt_lo = builder.ins().icmp(IntCC::SignedLessThan, val, lo);
+                    let after_lo = builder.ins().select(lt_lo, lo, val);
+                    let gt_hi = builder.ins().icmp(IntCC::SignedGreaterThan, after_lo, hi);
+                    let res_val = builder.ins().select(gt_hi, hi, after_lo);
+                    vars.def(builder, call_dst as u16, int_ty, res_val);
+                    true
+                }
+                _ => false,
+            }
         }
     }
 }
@@ -9317,6 +9414,7 @@ fn try_emit_direct_native_call(
     arg_base: usize,
     arg_count: usize,
     call_dst: usize,
+    is_tail: bool,
     vars: &VarTable,
     inst_ty: InstTypeInfo,
     unwind_blk: cranelift_codegen::ir::Block,
@@ -9325,7 +9423,7 @@ fn try_emit_direct_native_call(
         return false;
     }
 
-    // 3B. Unboxed scalar/void C-ABI fast path (zero SolixCValue boxing)
+    // 3B. Unboxed scalar/void/Ref C-ABI fast path (zero SolixCValue boxing)
     if let Some((fn_ptr_addr, unboxed_sig)) = context
         .native_registry
         .resolve_unboxed_c(sym_name, !sym_name.is_empty())
@@ -9333,18 +9431,67 @@ fn try_emit_direct_native_call(
         && arg_count <= 8
     {
         use crate::native::UnboxedAbiType;
+        use crate::vm::jit::JitContext;
         use cranelift_codegen::ir::{AbiParam, Signature};
 
-        let mut clif_sig = Signature::new(call_conv);
-        let mut call_args = Vec::with_capacity(arg_count);
         for (arg_idx, &abi_ty) in unboxed_sig.params.iter().enumerate() {
             let reg_ty = inst_ty.call_args[arg_idx].unwrap_or(RegType::Boxed);
+            let ok = match abi_ty {
+                UnboxedAbiType::Void => false,
+                UnboxedAbiType::Bool | UnboxedAbiType::I32 => reg_ty == RegType::I32,
+                UnboxedAbiType::I64 => reg_ty == RegType::I64,
+                UnboxedAbiType::F32 | UnboxedAbiType::F64 => reg_ty == RegType::F64,
+                UnboxedAbiType::Ref => reg_ty == RegType::Ref,
+            };
+            if !ok {
+                return false;
+            }
+        }
+
+        let mut clif_sig = Signature::new(call_conv);
+        let mut call_args = Vec::with_capacity(arg_count + usize::from(unboxed_sig.takes_vm_ctx));
+        if unboxed_sig.takes_vm_ctx {
+            let c_ctx_off = std::mem::offset_of!(JitContext, c_vm_context_ptr) as i32;
+            let alloc_cnt_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
+            let cached_c_ctx = builder
+                .ins()
+                .load(ptr_ty, MemFlagsData::new(), ctx_ptr, c_ctx_off);
+            let cur_alloc_cnt =
+                builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::new(), ctx_ptr, alloc_cnt_off);
+            let has_c_ctx = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_c_ctx, 0);
+            let no_pending_alloc = builder.ins().icmp_imm_s(IntCC::Equal, cur_alloc_cnt, 0);
+            let fast_ready = builder.ins().band(has_c_ctx, no_pending_alloc);
+
+            let prep_blk = builder.create_block();
+            let ready_blk = builder.create_block();
+            builder.append_block_param(ready_blk, ptr_ty);
+            builder.ins().brif(
+                fast_ready,
+                ready_blk,
+                &[BlockArg::Value(cached_c_ctx)],
+                prep_blk,
+                &[],
+            );
+
+            builder.switch_to_block(prep_blk);
+            let prep_call = builder.ins().call(rt_prepare_cabi_call_ref, &[ctx_ptr]);
+            let prepared_c_ctx = builder.inst_results(prep_call)[0];
+            builder
+                .ins()
+                .jump(ready_blk, &[BlockArg::Value(prepared_c_ctx)]);
+
+            builder.switch_to_block(ready_blk);
+            let vm_ctx_arg = builder.block_params(ready_blk)[0];
+            clif_sig.params.push(AbiParam::new(ptr_ty));
+            call_args.push(vm_ctx_arg);
+        }
+
+        for (arg_idx, &abi_ty) in unboxed_sig.params.iter().enumerate() {
             match abi_ty {
                 UnboxedAbiType::Void => return false,
                 UnboxedAbiType::Bool | UnboxedAbiType::I32 => {
-                    if reg_ty != RegType::I32 {
-                        return false;
-                    }
                     clif_sig.params.push(AbiParam::new(types::I32));
                     call_args.push(vars.use_val(
                         builder,
@@ -9353,9 +9500,6 @@ fn try_emit_direct_native_call(
                     ));
                 }
                 UnboxedAbiType::I64 => {
-                    if reg_ty != RegType::I64 {
-                        return false;
-                    }
                     clif_sig.params.push(AbiParam::new(types::I64));
                     call_args.push(vars.use_val(
                         builder,
@@ -9364,17 +9508,11 @@ fn try_emit_direct_native_call(
                     ));
                 }
                 UnboxedAbiType::F32 => {
-                    if reg_ty != RegType::F64 {
-                        return false;
-                    }
                     clif_sig.params.push(AbiParam::new(types::F32));
                     let f64_val = vars.use_val(builder, (arg_base + arg_idx) as u16, RegType::F64);
                     call_args.push(builder.ins().fdemote(types::F32, f64_val));
                 }
                 UnboxedAbiType::F64 => {
-                    if reg_ty != RegType::F64 {
-                        return false;
-                    }
                     clif_sig.params.push(AbiParam::new(types::F64));
                     call_args.push(vars.use_val(
                         builder,
@@ -9382,11 +9520,19 @@ fn try_emit_direct_native_call(
                         RegType::F64,
                     ));
                 }
+                UnboxedAbiType::Ref => {
+                    clif_sig.params.push(AbiParam::new(types::I32));
+                    call_args.push(vars.use_val(
+                        builder,
+                        (arg_base + arg_idx) as u16,
+                        RegType::Ref,
+                    ));
+                }
             }
         }
         match unboxed_sig.ret {
             UnboxedAbiType::Void => {}
-            UnboxedAbiType::Bool | UnboxedAbiType::I32 => {
+            UnboxedAbiType::Bool | UnboxedAbiType::I32 | UnboxedAbiType::Ref => {
                 clif_sig.returns.push(AbiParam::new(types::I32));
             }
             UnboxedAbiType::I64 => clif_sig.returns.push(AbiParam::new(types::I64)),
@@ -9397,33 +9543,67 @@ fn try_emit_direct_native_call(
         let sig_ref = builder.import_signature(clif_sig);
         let target_ptr = builder.ins().iconst(ptr_ty, fn_ptr_addr as i64);
         let call = builder.ins().call_indirect(sig_ref, target_ptr, &call_args);
-        match unboxed_sig.ret {
-            UnboxedAbiType::Void => vars.clear_ref_if_present(builder, call_dst as u16),
+        let tail_raw = match unboxed_sig.ret {
+            UnboxedAbiType::Void => {
+                if !is_tail {
+                    vars.clear_ref_if_present(builder, call_dst as u16);
+                }
+                builder.ins().iconst(types::I64, 0)
+            }
             UnboxedAbiType::Bool => {
                 let raw_i32 = builder.inst_results(call)[0];
                 let non_zero = builder.ins().icmp_imm_s(IntCC::NotEqual, raw_i32, 0);
                 let norm_i32 = builder.ins().uextend(types::I32, non_zero);
-                vars.def(builder, call_dst as u16, RegType::I32, norm_i32);
+                if !is_tail {
+                    vars.def(builder, call_dst as u16, RegType::I32, norm_i32);
+                }
+                encode_raw_word(builder, norm_i32, RegType::I32)
             }
             UnboxedAbiType::I32 => {
                 let res_val = builder.inst_results(call)[0];
-                vars.def(builder, call_dst as u16, RegType::I32, res_val);
+                if !is_tail {
+                    vars.def(builder, call_dst as u16, RegType::I32, res_val);
+                }
+                encode_raw_word(builder, res_val, RegType::I32)
             }
             UnboxedAbiType::I64 => {
                 let res_val = builder.inst_results(call)[0];
-                vars.def(builder, call_dst as u16, RegType::I64, res_val);
+                if !is_tail {
+                    vars.def(builder, call_dst as u16, RegType::I64, res_val);
+                }
+                encode_raw_word(builder, res_val, RegType::I64)
             }
             UnboxedAbiType::F32 => {
                 let f32_val = builder.inst_results(call)[0];
                 let f64_val = builder.ins().fpromote(types::F64, f32_val);
-                vars.def(builder, call_dst as u16, RegType::F64, f64_val);
+                if !is_tail {
+                    vars.def(builder, call_dst as u16, RegType::F64, f64_val);
+                }
+                encode_raw_word(builder, f64_val, RegType::F64)
             }
             UnboxedAbiType::F64 => {
                 let res_val = builder.inst_results(call)[0];
-                vars.def(builder, call_dst as u16, RegType::F64, res_val);
+                if !is_tail {
+                    vars.def(builder, call_dst as u16, RegType::F64, res_val);
+                }
+                encode_raw_word(builder, res_val, RegType::F64)
             }
+            UnboxedAbiType::Ref => {
+                let res_val = builder.inst_results(call)[0];
+                if !is_tail {
+                    vars.def(builder, call_dst as u16, RegType::Ref, res_val);
+                }
+                encode_raw_word(builder, res_val, RegType::Ref)
+            }
+        };
+        if is_tail {
+            builder.ins().return_(&[tail_raw]);
         }
         return true;
+    }
+
+    if is_tail {
+        return false;
     }
 
     // 3A. Direct C-ABI call_indirect for NativeCallback::CAbi (bypasses rt_call_native_fast)

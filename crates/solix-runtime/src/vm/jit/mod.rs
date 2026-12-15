@@ -5674,10 +5674,10 @@ mod tests {
         ctx.native_registry.register_unboxed_c(
             "TestNative::unboxed_mul",
             unboxed_mul_i32 as *const u8,
-            UnboxedNativeSignature {
-                params: vec![UnboxedAbiType::I32, UnboxedAbiType::I32],
-                ret: UnboxedAbiType::I32,
-            },
+            UnboxedNativeSignature::new(
+                vec![UnboxedAbiType::I32, UnboxedAbiType::I32],
+                UnboxedAbiType::I32,
+            ),
         );
         let mut vm = VirtualMachine::new(ctx);
         let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
@@ -5901,6 +5901,124 @@ mod tests {
         assert_eq!(osr_res, Value::I32(5123));
         vm.call_frames.clear();
         vm.register_stack.truncate(reg_base as usize);
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_extended_math_intrinsics_and_unboxed_ref_tail_call() {
+        use crate::native::{UnboxedAbiType, UnboxedNativeSignature};
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+        use solix_common::types::{PrimitiveKind, Type};
+
+        extern "C" fn unboxed_identity_ref(_vm_ctx: *mut std::ffi::c_void, obj_ref: u32) -> u32 {
+            obj_ref
+        }
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(CompiledClass::new("BoxObj".to_string(), 1, None, 16));
+
+        let idx_f_neg = u32::from(program.constant_pool.add_f64(-3.7).expect("add_f64"));
+        let idx_f_pos = u32::from(program.constant_pool.add_f64(2.0).expect("add_f64"));
+        let idx_f_lo = u32::from(program.constant_pool.add_f64(0.0).expect("add_f64"));
+        let idx_f_hi = u32::from(program.constant_pool.add_f64(10.0).expect("add_f64"));
+
+        // Func 0: Math::round(float64)
+        let mut fn_round = CompiledFunction::new("Math::round".to_string(), 0, 1, 1);
+        fn_round.return_type = Type::Primitive(PrimitiveKind::Float64);
+        fn_round.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_round);
+
+        // Func 1: Math::copy_sign(float64, float64)
+        let mut fn_copysign = CompiledFunction::new("Math::copy_sign".to_string(), 0, 2, 2);
+        fn_copysign.return_type = Type::Primitive(PrimitiveKind::Float64);
+        fn_copysign.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_copysign);
+
+        // Func 2: Math::clamp(float64, float64, float64)
+        let mut fn_clamp = CompiledFunction::new("Math::clamp".to_string(), 0, 3, 3);
+        fn_clamp.return_type = Type::Primitive(PrimitiveKind::Float64);
+        fn_clamp.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_clamp);
+
+        // Func 3: Math::sign(int32)
+        let mut fn_sign = CompiledFunction::new("Math::sign".to_string(), 0, 1, 1);
+        fn_sign.return_type = Type::Primitive(PrimitiveKind::Int32);
+        fn_sign.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_sign);
+
+        // Func 4: Native::id_ref(Ref) -> Ref (with SolixVmContext*)
+        let mut fn_native_ref = CompiledFunction::new("Native::id_ref".to_string(), 0, 1, 1);
+        fn_native_ref.return_type = Type::Class {
+            symbol_name: "BoxObj".to_string(),
+            type_arguments: Vec::new(),
+        };
+        fn_native_ref.reference_registers = vec![0];
+        fn_native_ref.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        program.functions.push(fn_native_ref);
+
+        // Func 5: Wrapper::tail_id_ref(Ref) -> Ref using TailCallDirect to Native::id_ref
+        let mut fn_tail_wrap = CompiledFunction::new("Wrapper::tail_id_ref".to_string(), 0, 1, 2);
+        fn_tail_wrap.return_type = Type::Class {
+            symbol_name: "BoxObj".to_string(),
+            type_arguments: Vec::new(),
+        };
+        fn_tail_wrap.reference_registers = vec![0, 1];
+        fn_tail_wrap.instructions = vec![
+            Instruction::format_call(OpCode::TailCallDirect, 1, 4, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(fn_tail_wrap);
+
+        // Func 6: Main::main() -> int32
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 10);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![8, 9];
+        main_fn.instructions = vec![
+            // round(-3.7) == -4.0
+            Instruction::format_b(OpCode::LoadConst, 0, 0, idx_f_neg),
+            Instruction::format_call(OpCode::CallDirect, 1, 0, 0, 1),
+            // copy_sign(2.0, -3.7) == -2.0
+            Instruction::format_b(OpCode::LoadConst, 0, 2, idx_f_pos),
+            Instruction::format_b(OpCode::LoadConst, 0, 3, idx_f_neg),
+            Instruction::format_call(OpCode::CallDirect, 4, 1, 2, 2),
+            // clamp(-3.7, 0.0, 10.0) == 0.0
+            Instruction::format_b(OpCode::LoadConst, 0, 5, idx_f_lo),
+            Instruction::format_b(OpCode::LoadConst, 0, 6, idx_f_hi),
+            Instruction::format_call(OpCode::CallDirect, 7, 2, 4, 3), // clamp(-2.0, 0.0, 10.0) == 0.0
+            // sum: round + copysign + clamp = -4.0 + -2.0 + 0.0 = -6.0 -> i32(-6)
+            Instruction::format_a(OpCode::AddF64, 0, 1, 1, 4),
+            Instruction::format_a(OpCode::AddF64, 0, 1, 1, 7),
+            Instruction::format_a(OpCode::ConvFToI, 0, 0, 1, 0),
+            // sign(-6) == -1
+            Instruction::format_call(OpCode::CallDirect, 2, 3, 0, 1),
+            Instruction::format_a(OpCode::AddI32, 0, 0, 0, 2), // -7
+            // Allocate BoxObj and round-trip through TailCallDirect unboxed Ref+VmCtx native
+            Instruction::format_a(OpCode::AllocObject, 0, 8, 1, 16),
+            Instruction::format_call(OpCode::CallDirect, 9, 5, 8, 1),
+            Instruction::format_a(OpCode::DecRef, 0, 9, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(6);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.native_registry.register_unboxed_c(
+            "Native::id_ref",
+            unboxed_identity_ref as *const u8,
+            UnboxedNativeSignature::new(vec![UnboxedAbiType::Ref], UnboxedAbiType::Ref)
+                .with_vm_ctx(),
+        );
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(-7));
+        assert_eq!(vm.telemetry().jit_slow_calls, 0);
         vm.verify_clean_memory().expect("clean memory");
     }
 }
