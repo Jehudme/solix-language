@@ -4014,6 +4014,9 @@ fn translate_function(
 
         let opcode = OpCode::from_raw_u8(inst.raw_opcode()).ok_or(())?;
         let inst_ty = types_info.inst_types[pc];
+        if !matches!(opcode, OpCode::Nop | OpCode::SetArray | OpCode::GetArray) {
+            opt_state.invalidate_array_reg(inst.dst());
+        }
         match opcode {
             OpCode::Nop => {}
             OpCode::Mov => {
@@ -5075,36 +5078,9 @@ fn translate_function(
                     .store(MemFlagsData::new(), meta2, block_ptr, 12);
 
                 let zero_ptr = builder.ins().iadd_imm_s(block_ptr, 16);
-                let zero_end = builder.ins().iadd(block_ptr, required_block);
-                let zero_loop_blk = builder.create_block();
-                builder.append_block_param(zero_loop_blk, ptr_ty);
-                let zero_done_blk = builder.create_block();
-                let needs_zero = builder
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThan, zero_ptr, zero_end);
-                builder.ins().brif(
-                    needs_zero,
-                    zero_loop_blk,
-                    &[BlockArg::Value(zero_ptr)],
-                    zero_done_blk,
-                    &[],
-                );
-                builder.switch_to_block(zero_loop_blk);
-                let cur_z = builder.block_params(zero_loop_blk)[0];
-                let zero_i64 = builder.ins().iconst(types::I64, 0);
-                builder.ins().store(MemFlagsData::new(), zero_i64, cur_z, 0);
-                let next_z = builder.ins().iadd_imm_s(cur_z, 8);
-                let more_z = builder
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThan, next_z, zero_end);
-                builder.ins().brif(
-                    more_z,
-                    zero_loop_blk,
-                    &[BlockArg::Value(next_z)],
-                    zero_done_blk,
-                    &[],
-                );
-                builder.switch_to_block(zero_done_blk);
+                let zero_bytes = builder.ins().iadd_imm_s(required_block, -16);
+                let zero_u8 = builder.ins().iconst(types::I8, 0);
+                builder.call_memset(engine.module.target_config(), zero_ptr, zero_u8, zero_bytes);
 
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
@@ -5627,6 +5603,20 @@ fn translate_function(
                 opt_state.clear_non_null(inst.dst());
             }
             OpCode::GetArray => {
+                let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let cached_bounds = if dst_ty == RegType::I32 {
+                    opt_state
+                        .checked_array_bounds
+                        .and_then(|(c_arr, c_idx, c_ptr, c_sz, c_tag)| {
+                            if c_arr == inst.src1() && c_idx == inst.src2() {
+                                Some((c_ptr, c_sz, c_tag))
+                            } else {
+                                None
+                            }
+                        })
+                } else {
+                    None
+                };
                 let arr = vars.use_val(&mut builder, inst.src1(), RegType::Ref);
                 opt_state.ensure_non_null(
                     &mut builder,
@@ -5636,25 +5626,55 @@ fn translate_function(
                     rt_trap_null_ref,
                 );
                 let idx_i32 = vars.use_val(&mut builder, inst.src2(), RegType::I32);
-                let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
 
-                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
-                emit_heap_addr_guard(
-                    &mut builder,
-                    ctx_ptr,
-                    ptr_ty,
-                    arr,
-                    rt_trap_null_ref,
-                    unwind_blk,
-                );
-                let arr_ext = builder.ins().uextend(ptr_ty, arr);
-                let arr_ptr = builder.ins().iadd(heap_base, arr_ext);
-                let tag_byte = builder
-                    .ins()
-                    .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
-                let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
-                let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
-                let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
+                let (arr_ptr, elem_sz, elem_ty_tag_u, is_arr_opt, arr_len_opt, in_bounds_opt) =
+                    if let Some((c_ptr, c_sz, c_tag)) = cached_bounds {
+                        (c_ptr, c_sz, c_tag, None, None, None)
+                    } else {
+                        let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                        emit_heap_addr_guard(
+                            &mut builder,
+                            ctx_ptr,
+                            ptr_ty,
+                            arr,
+                            rt_trap_null_ref,
+                            unwind_blk,
+                        );
+                        let arr_ext = builder.ins().uextend(ptr_ty, arr);
+                        let arr_ptr = builder.ins().iadd(heap_base, arr_ext);
+                        let tag_byte =
+                            builder
+                                .ins()
+                                .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
+                        let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
+                        let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
+                        let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
+                        let elem_sz =
+                            builder
+                                .ins()
+                                .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
+                        let elem_ty_tag =
+                            builder
+                                .ins()
+                                .load(types::I8, MemFlagsData::new(), arr_ptr, 7);
+                        let elem_ty_tag_u = builder.ins().uextend(types::I32, elem_ty_tag);
+                        let arr_len =
+                            builder
+                                .ins()
+                                .load(types::I32, MemFlagsData::new(), arr_ptr, 0);
+                        let in_bounds =
+                            builder
+                                .ins()
+                                .icmp(IntCC::UnsignedLessThan, idx_i32, arr_len);
+                        (
+                            arr_ptr,
+                            elem_sz,
+                            elem_ty_tag_u,
+                            Some(is_arr),
+                            Some(arr_len),
+                            Some(in_bounds),
+                        )
+                    };
 
                 let arr_blk = builder.create_block();
                 let bounds_ok_blk = builder.create_block();
@@ -5665,22 +5685,10 @@ fn translate_function(
                 let merge_blk = builder.create_block();
                 builder.append_block_param(merge_blk, reg_type_to_clif(dst_ty));
 
-                let elem_sz = builder
-                    .ins()
-                    .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
-                let elem_ty_tag = builder
-                    .ins()
-                    .load(types::I8, MemFlagsData::new(), arr_ptr, 7);
-                let elem_ty_tag_u = builder.ins().uextend(types::I32, elem_ty_tag);
-                let arr_len = builder
-                    .ins()
-                    .load(types::I32, MemFlagsData::new(), arr_ptr, 0);
-                let in_bounds = builder
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThan, idx_i32, arr_len);
-
                 match dst_ty {
                     RegType::I64 | RegType::F64 | RegType::Ref => {
+                        let is_arr = is_arr_opt.expect("uncached array check");
+                        let in_bounds = in_bounds_opt.expect("uncached bounds check");
                         let is_8b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 8);
                         let tag_ok = match dst_ty {
                             RegType::F64 => {
@@ -5746,12 +5754,18 @@ fn translate_function(
                         builder.ins().jump(merge_blk, &[BlockArg::Value(loaded)]);
                     }
                     RegType::I32 => {
-                        builder.ins().brif(is_arr, arr_blk, &[], slow_blk, &[]);
+                        if let (Some(is_arr), Some(in_bounds)) = (is_arr_opt, in_bounds_opt) {
+                            builder.ins().brif(is_arr, arr_blk, &[], slow_blk, &[]);
 
-                        builder.switch_to_block(arr_blk);
-                        builder
-                            .ins()
-                            .brif(in_bounds, bounds_ok_blk, &[], oob_blk, &[]);
+                            builder.switch_to_block(arr_blk);
+                            builder
+                                .ins()
+                                .brif(in_bounds, bounds_ok_blk, &[], oob_blk, &[]);
+                        } else {
+                            builder.ins().jump(bounds_ok_blk, &[]);
+                            builder.switch_to_block(arr_blk);
+                            builder.ins().jump(bounds_ok_blk, &[]);
+                        }
 
                         builder.switch_to_block(bounds_ok_blk);
                         let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
@@ -5788,6 +5802,8 @@ fn translate_function(
                         builder.ins().jump(merge_blk, &[BlockArg::Value(val1_i32)]);
                     }
                     RegType::Boxed => {
+                        let is_arr = is_arr_opt.expect("uncached array check");
+                        let in_bounds = in_bounds_opt.expect("uncached bounds check");
                         builder.ins().brif(is_arr, arr_blk, &[], slow_blk, &[]);
                         builder.switch_to_block(arr_blk);
                         builder.ins().brif(in_bounds, slow_blk, &[], oob_blk, &[]);
@@ -5796,7 +5812,11 @@ fn translate_function(
 
                 builder.switch_to_block(oob_blk);
                 let idx_i64_oob = builder.ins().sextend(types::I64, idx_i32);
-                let len_i64_oob = builder.ins().uextend(types::I64, arr_len);
+                let len_i64_oob = if let Some(arr_len) = arr_len_opt {
+                    builder.ins().uextend(types::I64, arr_len)
+                } else {
+                    builder.ins().iconst(types::I64, 0)
+                };
                 builder
                     .ins()
                     .call(rt_trap_oob_ref, &[ctx_ptr, idx_i64_oob, len_i64_oob]);
@@ -5999,6 +6019,8 @@ fn translate_function(
                     builder.ins().jump(done_blk, &[]);
 
                     builder.switch_to_block(done_blk);
+                    opt_state.checked_array_bounds =
+                        Some((inst.dst(), inst.src1(), arr_ptr, elem_sz, elem_ty_tag_u));
                 }
             }
             OpCode::GetArrayJumpIfFalse | OpCode::GetArrayJumpIfTrue => {
@@ -7583,6 +7605,7 @@ struct BlockOptState {
     hoisted_heap_base: Option<ClifVal>,
     block_heap_base: Option<ClifVal>,
     non_null_mask: u128,
+    checked_array_bounds: Option<(u16, u16, ClifVal, ClifVal, ClifVal)>,
     unwind_blk: Block,
 }
 
@@ -7592,6 +7615,7 @@ impl BlockOptState {
             hoisted_heap_base,
             block_heap_base: hoisted_heap_base,
             non_null_mask: 0,
+            checked_array_bounds: None,
             unwind_blk,
         }
     }
@@ -7599,10 +7623,20 @@ impl BlockOptState {
     fn reset_block(&mut self) {
         self.block_heap_base = self.hoisted_heap_base;
         self.non_null_mask = 0;
+        self.checked_array_bounds = None;
     }
 
     fn invalidate_heap(&mut self) {
         self.block_heap_base = self.hoisted_heap_base;
+        self.checked_array_bounds = None;
+    }
+
+    fn invalidate_array_reg(&mut self, reg: u16) {
+        if let Some((arr_reg, idx_reg, _, _, _)) = self.checked_array_bounds
+            && (arr_reg == reg || idx_reg == reg)
+        {
+            self.checked_array_bounds = None;
+        }
     }
 
     fn is_non_null(&self, reg: u16) -> bool {
@@ -7624,6 +7658,7 @@ impl BlockOptState {
 
     fn clear_non_null(&mut self, reg: u16) {
         self.set_non_null(reg, false);
+        self.invalidate_array_reg(reg);
     }
 
     fn ensure_non_null(

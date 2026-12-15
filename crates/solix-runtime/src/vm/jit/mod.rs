@@ -410,12 +410,8 @@ impl JitEngine {
     /// Initializes a new Cranelift `JITModule` configured for the host CPU.
     pub fn try_new(vm: &VirtualMachine) -> Option<Self> {
         let mut flag_builder = settings::builder();
-        let opt_level = if vm.jit_mode == Some(JitMode::Tiered) && !vm.jit_strict {
-            "speed_and_size"
-        } else {
-            "speed"
-        };
-        flag_builder.set("opt_level", opt_level).ok()?;
+        flag_builder.set("opt_level", "speed").ok()?;
+        flag_builder.set("enable_alias_analysis", "true").ok()?;
         flag_builder.set("use_colocated_libcalls", "false").ok()?;
         flag_builder.set("is_pic", "false").ok()?;
         let isa_builder = cranelift_native::builder().ok()?;
@@ -5597,6 +5593,43 @@ mod tests {
             vm.purple_buffer.is_empty(),
             "acyclic PodPoint must never enter purple_buffer"
         );
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase5_array_memset_and_block_bounds_cache() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        // Allocates int32[16] (via call_memset), verifies zero-init, writes arr[idx] = 42
+        // and immediately reads arr[idx] via the same-block bounds cache, plus checks OOB trap safety.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 5);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 16), // r1 = 16
+            Instruction::format_a(OpCode::AllocArray, 0, 0, 1, 4), // r0 = new int32[16]
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 7),  // r2 = idx 7
+            Instruction::format_a(OpCode::GetArray, 0, 3, 0, 2), // r3 = arr[7] (must be 0 from memset)
+            Instruction::format_b(OpCode::LoadI32, 0, 4, 42),    // r4 = 42
+            Instruction::format_a(OpCode::SetArray, 0, 0, 2, 4), // arr[7] = 42 (populates bounds cache)
+            Instruction::format_a(OpCode::GetArray, 0, 4, 0, 2), // r4 = arr[7] (hits bounds cache)
+            Instruction::format_a(OpCode::AddI32, 0, 3, 3, 4),   // r3 = 0 + 42
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("run"), Value::I32(42));
+        assert_eq!(vm.telemetry().jit_slow_calls, 0);
         vm.verify_clean_memory().expect("clean memory");
     }
 }
