@@ -1100,7 +1100,9 @@ class SolixBenchCliTests(unittest.TestCase):
         dev_release_text = (REPO_ROOT / ".github" / "workflows" / "dev-release.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("key: solix-ci-llvm-cov-0.9.1", dev_release_text)
+        self.assertIn("dev-telemetry:", dev_release_text)
+        self.assertIn("pr-coverage-report", dev_release_text)
+        self.assertNotIn("cargo llvm-cov", dev_release_text)
 
     def test_ci_workflow_updates_sticky_pr_comments_directly(self) -> None:
         ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

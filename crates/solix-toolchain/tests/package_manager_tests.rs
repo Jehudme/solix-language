@@ -886,3 +886,57 @@ public class AlphaUtils {
         "alpha-utils folder must NOT be deleted when uninstalling alpha"
     );
 }
+
+#[test]
+fn test_new_defaults_to_github_solix_standart() {
+    let workspace = HermeticCliWorkspace::create().expect("Failed to create workspace");
+    let app_dir = workspace.root_path().join("sample_app");
+    let app_dir_str = app_dir.to_str().expect("valid path");
+
+    let new_cli = Cli::try_parse_from(["solix", "new", "package", app_dir_str])
+        .expect("parse solix new package");
+    assert_eq!(run(new_cli).expect("solix new package"), 0);
+
+    let manifest_text =
+        fs::read_to_string(app_dir.join("manifest.yaml")).expect("read generated manifest.yaml");
+    assert!(
+        manifest_text.contains("github: \"Jehudme/solix-standart\""),
+        "solix new must reference github: \"Jehudme/solix-standart\" by default, got:\n{manifest_text}"
+    );
+}
+
+#[test]
+#[ignore = "requires live GitHub API/network access (run with --ignored)"]
+fn test_install_solix_standart_from_github() {
+    let workspace = HermeticCliWorkspace::create().expect("Failed to create workspace");
+    let package_store_directory = workspace.root_path().join("solix_packages");
+    fs::create_dir_all(&package_store_directory).expect("Failed to create package store dir");
+    let store_str = package_store_directory.to_str().expect("valid path");
+
+    let install_cli = Cli::try_parse_from([
+        "solix",
+        "install",
+        "github:Jehudme/solix-standart",
+        "--profile",
+        "release",
+        "--pkg-dir",
+        store_str,
+    ])
+    .expect("parse solix install github:Jehudme/solix-standart");
+    assert_eq!(
+        run(install_cli).expect("solix install from Jehudme/solix-standart must succeed"),
+        0
+    );
+
+    let entries: Vec<_> = fs::read_dir(&package_store_directory)
+        .expect("read package store")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        entries
+            .iter()
+            .any(|name| name.starts_with("solix-release@")),
+        "expected installed solix-release@* package in {entries:?}"
+    );
+}

@@ -123,6 +123,10 @@ Runs on `ubuntu-latest` for PRs targeting `dev` when `benchmarks_needed == 'true
 
 Both binaries run through `scripts/bench/solix_bench.py run --pin-cpu --warmup 2 --iterations 5 --solix-only` followed by `compare --same-host --min-delta-ms 0.5` (see [Benchmark Comparison](../benchmarks/comparison.md)). It appends the CI hardware variance warning, writes to `$GITHUB_STEP_SUMMARY`, uploads `pr-benchmark-report`, and upserts `<!-- solix-pr-benchmark -->` on same-repo PRs.
 
+### Reusable Package Release (`.github/workflows/reusable-package-release.yml`)
+
+External package repositories (`Jehudme/solix-standart`, `Jehudme/solix-raylib`, and scaffolded `solix new` projects) call `.github/workflows/reusable-package-release.yml`, which defaults `profile` to `release`, `solix_version` (compiler version) to `latest`, `target_version` to the tag without leading `v`, `run_tests` to `false`, and optionally accepts `apt_packages`, `platform`, and `extra_build_args`.
+
 > [!WARNING]
 > Because `test-matrix`, `coverage`, and `pr-benchmark` are gated by `needs.lint-and-docs.result == 'success'`, any formatting, Clippy, documentation sync, or Python unit test failure aborts downstream compilation and test execution immediately.
 

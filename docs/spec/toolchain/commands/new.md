@@ -41,7 +41,7 @@ Positional arguments:
 | `--lib` | flag | `false` | `new`, `package` | Generate a library package (`kind: library`, `src/lib.slx`) instead of an application (`src/main.slx`). |
 | `--native` | `[rust\|c\|cpp]` | `None` (`rust` if flag has no value) | `new`, `package` | Scaffold an accompanying native bridge subproject. Conflicts with `--no-native`. |
 | `--no-native` | flag | `false` | `new`, `package` | Explicitly omit native bridge scaffolding. Conflicts with `--native`. |
-| `--no-std` (`--no-default-deps`) | flag | `false` | `new`, `package` | Do not automatically add the bundled `solix` standard library dependency. |
+| `--no-std` (`--no-default-deps`) | flag | `false` | `new`, `package` | Do not automatically add the `solix` standard library dependency (`github: "Jehudme/solix-standart"`). |
 | `-d`, `--deps` | `<SPEC>` (repeatable) | `[]` | `new`, `package` | Add dependencies (`pkg@ver`, `pkg:ver`, `pkg=ver`, or bare `pkg` defaulting to `"*"`). |
 | `--ci` | flag | `false` | `new`, `package` | Generate a GitHub Actions release workflow (`.github/workflows/release.yml`). |
 | `-p`, `--project` | `<DIR>` | `.` (when `--output` omitted) | `native` | Existing Solix project root containing `manifest.yaml`. |

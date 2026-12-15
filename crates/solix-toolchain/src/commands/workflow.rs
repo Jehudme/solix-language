@@ -281,7 +281,7 @@ pub fn execute_init(args: InitArgs) -> Result<()> {
     let solix_version = crate::assets::default_bundled_solix_version();
 
     let manifest_text = format!(
-        "vars:\n  sources: &sources\n    - src\n  dependencies: &dependencies\n    solix:\n      version: \"{solix_version}\"\n      profile: release\n\nconfiguration:\n  name: {project_name}\n  version: \"0.1.0\"\n  description: \"A Solix project\"\n  license: \"Apache-2.0\"\n  authors: []\n\nprofiles:\n  release:\n    entrypoint: Main::main\n    optimization_level: 3\n    sources: *sources\n    platforms:\n      - all\n    dependencies: *dependencies\n\n  debug:\n    entrypoint: Main::main\n    optimization_level: 0\n    sources: *sources\n    platforms:\n      - host\n    dependencies: *dependencies\n"
+        "vars:\n  sources: &sources\n    - src\n  dependencies: &dependencies\n    solix:\n      version: \"{solix_version}\"\n      profile: release\n      github: \"Jehudme/solix-standart\"\n\nconfiguration:\n  name: {project_name}\n  version: \"0.1.0\"\n  description: \"A Solix project\"\n  license: \"Apache-2.0\"\n  authors: []\n\nprofiles:\n  release:\n    entrypoint: Main::main\n    optimization_level: 3\n    sources: *sources\n    platforms:\n      - all\n    dependencies: *dependencies\n\n  debug:\n    entrypoint: Main::main\n    optimization_level: 0\n    sources: *sources\n    platforms:\n      - host\n    dependencies: *dependencies\n"
     );
 
     let manifest_path = target_dir.join("manifest.yaml");

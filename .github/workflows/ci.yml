@@ -664,6 +664,14 @@ jobs:
               print(f"[NOTICE] Unable to post coverage comment: {called_process_error}")
           PY
 
+      - name: Upload PR coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pr-coverage-report
+          path: ${{ runner.temp }}/pr-coverage/coverage.md
+          if-no-files-found: ignore
+          retention-days: 7
+
   pr-benchmark:
     name: PR Performance Benchmark (vs dev)
     needs:

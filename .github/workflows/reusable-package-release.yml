@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: latest
+      target_version:
+        description: Target package version for the release asset name (defaults to tag without leading 'v')
+        required: false
+        type: string
+        default: ""
       apt_packages:
         description: Optional space-separated apt packages to install on Ubuntu before building
         required: false
@@ -20,6 +25,16 @@ on:
         default: ""
       platform:
         description: Optional --platform override passed to solix build (e.g. host)
+        required: false
+        type: string
+        default: ""
+      run_tests:
+        description: Whether to run 'solix test' before building the release package
+        required: false
+        type: boolean
+        default: false
+      extra_build_args:
+        description: Optional extra arguments passed to 'solix build'
         required: false
         type: string
         default: ""
@@ -84,28 +99,38 @@ jobs:
               | sudo tar -xz -C /usr/local/bin || true
           fi
 
+      - name: Run Solix tests
+        if: inputs.run_tests
+        shell: bash
+        run: solix test
       - name: Build Solix package
         env:
           BUILD_PROFILE: ${{ inputs.profile }}
           BUILD_PLATFORM: ${{ inputs.platform }}
+          EXTRA_BUILD_ARGS: ${{ inputs.extra_build_args }}
         shell: bash
         run: |
           set -euo pipefail
+          BUILD_ARGS=(--profile "$BUILD_PROFILE")
           if [ -n "$BUILD_PLATFORM" ]; then
-            solix build --profile "$BUILD_PROFILE" --platform "$BUILD_PLATFORM"
-          else
-            solix build --profile "$BUILD_PROFILE"
+            BUILD_ARGS+=(--platform "$BUILD_PLATFORM")
           fi
+          if [ -n "$EXTRA_BUILD_ARGS" ]; then
+            # shellcheck disable=SC2206
+            BUILD_ARGS+=($EXTRA_BUILD_ARGS)
+          fi
+          solix build "${BUILD_ARGS[@]}"
 
       - name: Prepare versioned release asset
         id: pkg
         env:
           BUILD_PROFILE: ${{ inputs.profile }}
           TAG_NAME: ${{ github.ref_name }}
+          TARGET_VERSION: ${{ inputs.target_version }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG_VER="${TAG_NAME#v}"
+          TAG_VER="${TARGET_VERSION:-${TAG_NAME#v}}"
           SLXP_PATH=$(find "build/$BUILD_PROFILE" -maxdepth 1 -name '*.slxp' | head -n1)
           if [ -z "$SLXP_PATH" ]; then
             echo "No .slxp package produced in build/$BUILD_PROFILE" >&2
