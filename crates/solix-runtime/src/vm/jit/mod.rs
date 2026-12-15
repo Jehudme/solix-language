@@ -66,6 +66,15 @@ pub(crate) enum JitCompileState {
 /// Maximum parameter count supported by the JIT calling convention.
 pub(crate) const MAX_JIT_CALL_ARGS: usize = 21;
 
+/// Background compilation request dispatched asynchronously by `Tiered` mode.
+pub(crate) struct BgCompileRequest {
+    pub context: std::sync::Arc<crate::context::RuntimeContext>,
+    pub shared: std::sync::Arc<JitSharedTable>,
+    pub engine: std::sync::Arc<std::sync::Mutex<Option<Box<JitEngine>>>>,
+    pub func_id: u32,
+    pub osr_pc: Option<usize>,
+}
+
 /// Lock-free shared JIT dispatch & compilation state table across all VM worker threads.
 #[derive(Debug)]
 pub(crate) struct JitSharedTable {
@@ -73,6 +82,12 @@ pub(crate) struct JitSharedTable {
     pub states: Box<[std::sync::atomic::AtomicU8]>,
     pub call_counts: Box<[std::sync::atomic::AtomicU32]>,
     pub sigs: Box<[std::sync::OnceLock<JitFuncSig>]>,
+    pub osr_ptrs: Box<[std::sync::atomic::AtomicUsize]>,
+    pub osr_pcs: Box<[std::sync::atomic::AtomicU32]>,
+    pub osr_ret_types: Box<[std::sync::atomic::AtomicU8]>,
+    pub osr_reg_types: Box<[std::sync::OnceLock<Vec<u8>>]>,
+    pub bg_sender:
+        std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::SyncSender<BgCompileRequest>>>,
     pub budget_window_start_ns: std::sync::atomic::AtomicU64,
     pub budget_window_used_ns: std::sync::atomic::AtomicU64,
     pub epoch: std::time::Instant,
@@ -98,10 +113,65 @@ impl JitSharedTable {
                 .collect(),
             call_counts: (0..fn_count).map(|_| AtomicU32::new(0)).collect(),
             sigs: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
+            osr_ptrs: (0..fn_count).map(|_| AtomicUsize::new(0)).collect(),
+            osr_pcs: (0..fn_count).map(|_| AtomicU32::new(u32::MAX)).collect(),
+            osr_ret_types: (0..fn_count).map(|_| AtomicU8::new(5)).collect(),
+            osr_reg_types: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
+            bg_sender: std::sync::OnceLock::new(),
             budget_window_start_ns: AtomicU64::new(0),
             budget_window_used_ns: AtomicU64::new(0),
             epoch: std::time::Instant::now(),
         }
+    }
+
+    /// Enqueues a non-blocking background JIT compilation request onto the shared worker thread.
+    pub fn enqueue_bg_compile(&self, req: BgCompileRequest) -> bool {
+        let sender_lock = self.bg_sender.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<BgCompileRequest>(128);
+            let _ = std::thread::Builder::new()
+                .name("solix-jit-bg".to_string())
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let mut guard = job
+                            .engine
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if guard.is_none() {
+                            let Some(new_engine) = JitEngine::try_new_for_shared(
+                                &job.context,
+                                std::sync::Arc::clone(&job.shared),
+                            ) else {
+                                continue;
+                            };
+                            *guard = Some(Box::new(new_engine));
+                        }
+                        if let Some(engine) = guard.as_mut() {
+                            if let Some(target_pc) = job.osr_pc {
+                                compiler::ensure_osr_compiled_with_context(
+                                    &job.context,
+                                    crate::options::JitMode::Tiered,
+                                    false,
+                                    engine,
+                                    job.func_id,
+                                    target_pc,
+                                );
+                            } else {
+                                compiler::ensure_compiled_with_context(
+                                    &job.context,
+                                    crate::options::JitMode::Tiered,
+                                    false,
+                                    engine,
+                                    job.func_id,
+                                );
+                            }
+                        }
+                    }
+                });
+            std::sync::Mutex::new(tx)
+        });
+        sender_lock
+            .try_lock()
+            .is_ok_and(|tx| tx.try_send(req).is_ok())
     }
 
     #[inline]
@@ -409,6 +479,14 @@ impl std::fmt::Debug for JitEngine {
 impl JitEngine {
     /// Initializes a new Cranelift `JITModule` configured for the host CPU.
     pub fn try_new(vm: &VirtualMachine) -> Option<Self> {
+        Self::try_new_for_shared(&vm.context, std::sync::Arc::clone(&vm.jit_shared))
+    }
+
+    /// Initializes a new Cranelift `JITModule` using a shared JIT table (usable from background workers).
+    pub fn try_new_for_shared(
+        context: &crate::context::RuntimeContext,
+        shared: std::sync::Arc<JitSharedTable>,
+    ) -> Option<Self> {
         let mut flag_builder = settings::builder();
         flag_builder.set("opt_level", "speed").ok()?;
         flag_builder.set("enable_alias_analysis", "true").ok()?;
@@ -518,11 +596,10 @@ impl JitEngine {
         let mut module = JITModule::new(builder);
         let rt_symbols = declare_runtime_symbols(&mut module).ok()?;
 
-        let slots = vm
-            .context
+        let slots = context
             .all_functions
             .iter()
-            .zip(vm.context.function_meta.iter())
+            .zip(context.function_meta.iter())
             .map(|(compiled_fn, meta)| {
                 let is_native = meta.native_fn.is_some();
                 let has_loop = !is_native && function_has_loop(compiled_fn);
@@ -553,7 +630,7 @@ impl JitEngine {
             pic_slots: Vec::new(),
             unsupported_reasons: std::collections::HashMap::new(),
             rt_symbols,
-            shared: std::sync::Arc::clone(&vm.jit_shared),
+            shared,
         })
     }
 
@@ -1194,7 +1271,8 @@ pub(crate) fn try_invoke_jit(
                 if func_jit_mode == JitMode::Tiered
                     && !vm.jit_strict
                     && let Some(shared_state) = vm.jit_shared.states.get(idx)
-                    && shared_state
+                {
+                    if shared_state
                         .compare_exchange(
                             JitSharedTable::STATE_PENDING,
                             JitSharedTable::STATE_COMPILING,
@@ -1202,8 +1280,33 @@ pub(crate) fn try_invoke_jit(
                             Ordering::Acquire,
                         )
                         .is_err()
-                {
-                    return None;
+                    {
+                        return None;
+                    }
+                    // For non-entry functions in Tiered mode, compile asynchronously on the
+                    // background JIT worker thread so the VM thread never stalls mid-execution.
+                    if let Some(entry_id) = vm
+                        .context
+                        .options
+                        .binaries
+                        .first()
+                        .and_then(|bin| bin.entry_point_id)
+                        && entry_id != func_id
+                        && vm
+                            .context
+                            .all_functions
+                            .get(idx)
+                            .is_some_and(|func| func.instructions.len() <= 4096)
+                    {
+                        let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+                            context: std::sync::Arc::clone(&vm.context),
+                            shared: std::sync::Arc::clone(&vm.jit_shared),
+                            engine: std::sync::Arc::clone(&vm.jit_engine),
+                            func_id,
+                            osr_pc: None,
+                        });
+                        return None;
+                    }
                 }
 
                 let should_compile = {
@@ -1417,6 +1520,101 @@ pub(crate) fn try_run_entry_jit(
         let _ = vm.release_reference(addr);
     }
     Some(res)
+}
+
+/// Attempts On-Stack Replacement (OSR) at `target_pc` for the active frame, or schedules
+/// background OSR compilation when running in `JitMode::Tiered`.
+pub(crate) fn try_osr_enter_or_schedule(
+    vm: &mut VirtualMachine,
+    func_id: u32,
+    target_pc: usize,
+) -> Option<Result<Value, VmTrap>> {
+    use std::sync::atomic::Ordering;
+
+    if vm.effective_jit_mode(func_id) != JitMode::Tiered || vm.jit_strict {
+        return None;
+    }
+    let idx = func_id as usize;
+    let osr_ptr_atom = vm.jit_shared.osr_ptrs.get(idx)?;
+    let osr_ptr = osr_ptr_atom.load(Ordering::Acquire) as *const u8;
+    let compiled_pc = vm.jit_shared.osr_pcs.get(idx)?.load(Ordering::Acquire);
+    if !osr_ptr.is_null() && compiled_pc == target_pc as u32 {
+        let reg_types = vm.jit_shared.osr_reg_types.get(idx)?.get()?;
+        let frame = *vm.call_frames.last()?;
+        let reg_base = frame.register_base as usize;
+        let num_regs = reg_types.len();
+        if reg_base + num_regs > vm.register_stack.len() {
+            return None;
+        }
+        let mut reg_words = vec![0u64; num_regs.max(1)];
+        for (reg_idx, &ty_code) in reg_types.iter().enumerate() {
+            if ty_code >= 5 {
+                continue;
+            }
+            let reg_ty = RegType::from_code(u32::from(ty_code));
+            let val = vm.register_stack[reg_base + reg_idx];
+            let Ok(bits) = value_to_jit_bits(val, reg_ty) else {
+                return None;
+            };
+            reg_words[reg_idx] = bits;
+        }
+        // Transfer reference ownership from the interpreter frame into JIT OSR execution.
+        for reg_idx in 0..num_regs {
+            vm.register_stack[reg_base + reg_idx] = Value::Null;
+        }
+
+        let mut jit_ctx = JitContext::from_vm(vm);
+        type OsrEntryFn = unsafe extern "C" fn(*mut JitContext, *const u64) -> u64;
+        // SAFETY: `osr_ptr` was finalized by `JITModule` with signature `(ptr, ptr) -> i64`.
+        let osr_fn: OsrEntryFn = unsafe { std::mem::transmute(osr_ptr) };
+        let ret_bits = unsafe { osr_fn(&mut jit_ctx, reg_words.as_ptr()) };
+        jit_ctx.sync_to_vm(vm);
+
+        if vm.halted {
+            return Some(Ok(Value::Null));
+        }
+        if jit_ctx.has_trap != 0 {
+            let trap = jit_ctx
+                .pending_trap
+                .take()
+                .unwrap_or_else(VmTrap::null_reference);
+            return Some(Err(trap));
+        }
+        let ret_code = vm.jit_shared.osr_ret_types[idx].load(Ordering::Acquire);
+        let ret_val = if ret_code == 4 {
+            Value::Bool((ret_bits & 1) != 0)
+        } else if ret_code >= 5 {
+            Value::Null
+        } else {
+            jit_bits_to_value(ret_bits, RegType::from_code(u32::from(ret_code)))
+        };
+        return Some(Ok(ret_val));
+    }
+
+    if compiled_pc == u32::MAX && !vm.jit_shared.budget_exhausted() {
+        let compiled_fn = vm.context.all_functions.get(idx)?;
+        if !compiled_fn.exception_handlers.is_empty() {
+            return None;
+        }
+        if vm.jit_shared.osr_pcs[idx]
+            .compare_exchange(
+                u32::MAX,
+                target_pc as u32,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
+                context: std::sync::Arc::clone(&vm.context),
+                shared: std::sync::Arc::clone(&vm.jit_shared),
+                engine: std::sync::Arc::clone(&vm.jit_engine),
+                func_id,
+                osr_pc: Some(target_pc),
+            });
+        }
+    }
+    None
 }
 
 unsafe extern "C" fn rt_alloc_object(
@@ -5630,6 +5828,79 @@ mod tests {
         let mut vm = VirtualMachine::new(ctx);
         assert_eq!(vm.run().expect("run"), Value::I32(42));
         assert_eq!(vm.telemetry().jit_slow_calls, 0);
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase6_background_jit_and_osr_mid_loop_entry() {
+        use solix_common::bytecode::{BinaryProgram, CompiledFunction, Instruction, OpCode};
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        // Func 0: sums 1..=5000 in a loop. In Tiered mode, poll_safepoint_tick triggers
+        // background OSR compilation and mid-loop native transfer without stalling.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 3);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0), // 0: sum = 0
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 5000), // 1: count = 5000
+            // pc 2: loop header (OSR target)
+            Instruction::format_a(OpCode::AddI32Imm, 0, 0, 0, 1), // 2: sum += 1
+            Instruction::format_a(OpCode::SubI32Imm, 0, 1, 1, 1), // 3: count -= 1
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 1, -2),  // 4: backedge to pc 2
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0), // 5
+        ];
+        program.functions.push(main_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Tiered));
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+
+        // Compile OSR entry directly at loop header pc=2 and enter mid-loop from a simulated frame.
+        {
+            let mut guard = vm
+                .jit_engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.is_none() {
+                *guard = JitEngine::try_new(&vm).map(Box::new);
+            }
+            let engine = guard.as_mut().expect("jit engine");
+            let osr_ptr = compiler::ensure_osr_compiled_with_context(
+                &vm.context,
+                JitMode::Tiered,
+                false,
+                engine,
+                0,
+                2,
+            );
+            assert!(osr_ptr.is_some(), "OSR entry at pc=2 must compile");
+        }
+
+        let reg_base = vm.register_stack.len() as u32;
+        vm.register_stack
+            .extend_from_slice(&[Value::I32(123), Value::I32(5000), Value::Null]);
+        vm.call_frames.push(crate::frame::CallFrame {
+            function_id: 0,
+            binary_id: 0,
+            pc: 2,
+            register_base: reg_base,
+            register_count: 3,
+            caller_dst: u16::MAX,
+            active_closure: None,
+            inst_ptr: std::ptr::null(),
+        });
+
+        let osr_res = match try_osr_enter_or_schedule(&mut vm, 0, 2) {
+            Some(Ok(val)) => val,
+            Some(Err(trap)) => panic!("OSR execution failed: {}", trap.into_runtime_error()),
+            None => panic!("OSR entry did not execute"),
+        };
+        assert_eq!(osr_res, Value::I32(5123));
+        vm.call_frames.clear();
+        vm.register_stack.truncate(reg_base as usize);
         vm.verify_clean_memory().expect("clean memory");
     }
 }

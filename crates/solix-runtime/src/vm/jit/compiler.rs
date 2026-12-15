@@ -71,13 +71,169 @@ fn tiered_disqualification_reason(
     None
 }
 
+pub(crate) fn ensure_compiled_with_context(
+    context: &crate::context::RuntimeContext,
+    jit_mode: crate::options::JitMode,
+    jit_strict: bool,
+    engine: &mut crate::vm::jit::JitEngine,
+    func_id: u32,
+) -> Option<(*const u8, JitFuncSig)> {
+    ensure_compiled_inner(context, jit_mode, jit_strict, None, None, engine, func_id)
+}
+
+/// Compiles a standalone OSR entry point starting at `target_pc` for `func_id`,
+/// publishing its function pointer and register layout into `engine.shared`.
+pub(crate) fn ensure_osr_compiled_with_context(
+    context: &crate::context::RuntimeContext,
+    jit_mode: crate::options::JitMode,
+    jit_strict: bool,
+    engine: &mut crate::vm::jit::JitEngine,
+    func_id: u32,
+    target_pc: usize,
+) -> Option<*const u8> {
+    use std::sync::atomic::Ordering;
+
+    if jit_mode != crate::options::JitMode::Tiered || jit_strict {
+        return None;
+    }
+    let idx = func_id as usize;
+    let compiled_fn = context.all_functions.get(idx)?.clone();
+    let meta = context.function_meta.get(idx)?.clone();
+    if meta.native_fn.is_some()
+        || !compiled_fn.exception_handlers.is_empty()
+        || target_pc >= compiled_fn.instructions.len()
+    {
+        return None;
+    }
+
+    let const_pool = context.get_constant_pool(meta.binary_id);
+    let mut infer_reason = String::new();
+    let sig_info = infer_signature_and_types(
+        func_id,
+        &compiled_fn,
+        const_pool,
+        context,
+        &engine.slots,
+        &mut infer_reason,
+    )?;
+    if tiered_disqualification_reason(&compiled_fn, &sig_info).is_some() {
+        return None;
+    }
+
+    let ptr_ty = engine.module.target_config().pointer_type();
+    let call_conv = engine.module.isa().default_call_conv();
+    let mut osr_sig = Signature::new(call_conv);
+    osr_sig.params.push(AbiParam::new(ptr_ty)); // ctx_ptr
+    osr_sig.params.push(AbiParam::new(ptr_ty)); // reg_words_ptr
+    osr_sig.returns.push(AbiParam::new(types::I64));
+
+    let fn_name = format!("solix_jit_osr_{func_id}_{target_pc}");
+    let osr_clif_id = engine
+        .module
+        .declare_function(&fn_name, Linkage::Local, &osr_sig)
+        .ok()?;
+
+    let mut clif_ctx = engine.module.make_context();
+    clif_ctx.func.signature = osr_sig;
+    let mut fb_ctx = FunctionBuilderContext::new();
+    if translate_function(
+        func_id,
+        &compiled_fn,
+        meta.binary_id as u32,
+        const_pool,
+        None,
+        context,
+        None,
+        &sig_info,
+        osr_clif_id,
+        &mut clif_ctx.func,
+        &mut fb_ctx,
+        engine,
+        Some(target_pc),
+    )
+    .is_err()
+    {
+        return None;
+    }
+    if engine
+        .module
+        .define_function(osr_clif_id, &mut clif_ctx)
+        .is_err()
+    {
+        return None;
+    }
+    engine.module.clear_context(&mut clif_ctx);
+    if engine.module.finalize_definitions().is_err() {
+        return None;
+    }
+    let osr_ptr = engine.module.get_finalized_function(osr_clif_id);
+    if osr_ptr.is_null() {
+        return None;
+    }
+
+    let reg_codes: Vec<u8> = sig_info
+        .used_masks
+        .iter()
+        .map(|&mask| {
+            if mask == 0 {
+                5
+            } else if mask.count_ones() > 1 || (mask & (1u8 << RegType::Boxed.to_code())) != 0 {
+                RegType::Boxed.to_code() as u8
+            } else {
+                mask.trailing_zeros() as u8
+            }
+        })
+        .collect();
+    let _ = engine.shared.osr_reg_types[idx].set(reg_codes);
+    let ret_code = if sig_info.func_sig.returns_bool {
+        4u8
+    } else {
+        sig_info
+            .func_sig
+            .return_type
+            .map_or(5u8, |ty| ty.to_code() as u8)
+    };
+    engine.shared.osr_ret_types[idx].store(ret_code, Ordering::Release);
+    engine.shared.osr_pcs[idx].store(target_pc as u32, Ordering::Release);
+    engine.shared.osr_ptrs[idx].store(osr_ptr as usize, Ordering::Release);
+    Some(osr_ptr)
+}
+
 fn ensure_compiled_locked(
     vm: &VirtualMachine,
     engine: &mut crate::vm::jit::JitEngine,
     func_id: u32,
 ) -> Option<(*const u8, JitFuncSig)> {
+    let jit_mode = vm.effective_jit_mode(func_id);
+    let meta = vm.context.function_meta.get(func_id as usize)?;
+    let const_pool_cache = vm.const_pool_cache.get(meta.binary_id).map(Vec::as_slice);
+    let monomorphic_caches = vm
+        .monomorphic_call_caches
+        .get(func_id as usize)
+        .map(Vec::as_slice);
+    ensure_compiled_inner(
+        &vm.context,
+        jit_mode,
+        vm.jit_strict,
+        const_pool_cache,
+        monomorphic_caches,
+        engine,
+        func_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_compiled_inner(
+    context: &crate::context::RuntimeContext,
+    jit_mode: crate::options::JitMode,
+    jit_strict: bool,
+    const_pool_cache: Option<&[crate::Value]>,
+    monomorphic_caches: Option<&[Option<crate::vm::engine::MonomorphicCallSite>]>,
+    engine: &mut crate::vm::jit::JitEngine,
+    func_id: u32,
+) -> Option<(*const u8, JitFuncSig)> {
     let idx = func_id as usize;
-    if vm.effective_jit_mode(func_id) == crate::options::JitMode::Off {
+    if jit_mode == crate::options::JitMode::Off {
         engine.mark_unsupported(idx);
         return None;
     }
@@ -92,8 +248,8 @@ fn ensure_compiled_locked(
     }
 
     let start_time = Instant::now();
-    let compiled_fn = vm.context.all_functions.get(idx)?.clone();
-    let meta = vm.context.function_meta.get(idx)?.clone();
+    let compiled_fn = context.all_functions.get(idx)?.clone();
+    let meta = context.function_meta.get(idx)?.clone();
     if meta.native_fn.is_some() {
         engine.mark_unsupported(idx);
         return None;
@@ -103,13 +259,13 @@ fn ensure_compiled_locked(
         return None;
     }
 
-    let const_pool = vm.context.get_constant_pool(meta.binary_id);
+    let const_pool = context.get_constant_pool(meta.binary_id);
     let mut infer_reason = String::new();
     let Some(sig_info) = infer_signature_and_types(
         func_id,
         &compiled_fn,
         const_pool,
-        &vm.context,
+        context,
         &engine.slots,
         &mut infer_reason,
     ) else {
@@ -126,8 +282,8 @@ fn ensure_compiled_locked(
         return None;
     };
 
-    if !vm.jit_strict
-        && vm.effective_jit_mode(func_id) == crate::options::JitMode::Tiered
+    if !jit_strict
+        && jit_mode == crate::options::JitMode::Tiered
         && let Some(reason) = tiered_disqualification_reason(&compiled_fn, &sig_info)
     {
         engine.mark_unsupported_with_reason(idx, reason);
@@ -163,7 +319,7 @@ fn ensure_compiled_locked(
         id
     };
 
-    if vm.effective_jit_mode(func_id) == crate::options::JitMode::Eager {
+    if jit_mode == crate::options::JitMode::Eager {
         let mut direct_callees: Vec<u32> = Vec::new();
         for inst in &compiled_fn.instructions {
             match OpCode::from_raw_u8(inst.raw_opcode()) {
@@ -175,7 +331,7 @@ fn ensure_compiled_locked(
                 }
                 Some(OpCode::CallExtern | OpCode::CallSymbol) => {
                     if let Some(sym) = resolve_const_symbol(const_pool, inst.call_target() as usize)
-                        && let Some(target_id) = vm.context.resolve_function_symbol(sym)
+                        && let Some(target_id) = context.resolve_function_symbol(sym)
                         && target_id != func_id
                         && !direct_callees.contains(&target_id)
                     {
@@ -185,7 +341,7 @@ fn ensure_compiled_locked(
                 _ => {}
             }
         }
-        if let Some(mono_sites) = vm.monomorphic_call_caches.get(func_id as usize) {
+        if let Some(mono_sites) = monomorphic_caches {
             for site in mono_sites.iter().flatten() {
                 if site.expected_vtable_id != u32::MAX {
                     let target_id = site.target_func_id;
@@ -196,14 +352,19 @@ fn ensure_compiled_locked(
             }
         }
         for target_id in direct_callees {
-            if vm.effective_jit_mode(target_id) == crate::options::JitMode::Off {
-                continue;
-            }
             let should_precompile = engine.slots.get(target_id as usize).is_some_and(|slot| {
                 slot.state == JitCompileState::Pending && slot.clif_id.is_none()
             });
             if should_precompile {
-                let _ = ensure_compiled_locked(vm, engine, target_id);
+                let _ = ensure_compiled_inner(
+                    context,
+                    jit_mode,
+                    jit_strict,
+                    const_pool_cache,
+                    None,
+                    engine,
+                    target_id,
+                );
             }
         }
     }
@@ -211,12 +372,6 @@ fn ensure_compiled_locked(
     let mut clif_ctx = engine.module.make_context();
     clif_ctx.func.signature = clif_sig;
 
-    let const_pool = vm.context.get_constant_pool(meta.binary_id);
-    let const_pool_cache = vm.const_pool_cache.get(meta.binary_id).map(Vec::as_slice);
-    let monomorphic_caches = vm
-        .monomorphic_call_caches
-        .get(func_id as usize)
-        .map(Vec::as_slice);
     let mut fb_ctx = FunctionBuilderContext::new();
     let build_ok = translate_function(
         func_id,
@@ -224,13 +379,14 @@ fn ensure_compiled_locked(
         meta.binary_id as u32,
         const_pool,
         const_pool_cache,
-        &vm.context,
+        context,
         monomorphic_caches,
         &sig_info,
         clif_func_id,
         &mut clif_ctx.func,
         &mut fb_ctx,
         engine,
+        None,
     );
 
     if build_ok.is_err() {
@@ -3589,6 +3745,7 @@ fn translate_function(
     clif_func: &mut cranelift_codegen::ir::Function,
     fb_ctx: &mut FunctionBuilderContext,
     engine: &mut crate::vm::jit::JitEngine,
+    osr_pc: Option<usize>,
 ) -> Result<(), ()> {
     let target_config = engine.module.target_config();
     let ptr_ty = target_config.pointer_type();
@@ -3653,6 +3810,9 @@ fn translate_function(
         {
             block_pcs.push(f_pc as usize);
         }
+    }
+    if let Some(target_pc) = osr_pc {
+        block_pcs.push(target_pc);
     }
     block_pcs.sort_unstable();
     block_pcs.dedup();
@@ -3723,7 +3883,34 @@ fn translate_function(
                 builder.def_var(is_i64_var, zero_flag);
                 vars.raw_i64_slots[reg_idx] = Some((i64_var, is_i64_var));
             }
-            if let Some(pty) = param_ty
+            if let Some(_target_pc) = osr_pc {
+                let primary_ty = if is_boxed {
+                    RegType::Boxed
+                } else {
+                    RegType::from_code(effective_mask.trailing_zeros())
+                };
+                if reg_ty == primary_ty {
+                    let reg_words_ptr = builder.block_params(fn_entry)[1];
+                    let raw_word = builder.ins().load(
+                        types::I64,
+                        MemFlagsData::new(),
+                        reg_words_ptr,
+                        (reg_idx * 8) as i32,
+                    );
+                    let decoded = decode_raw_word(&mut builder, raw_word, reg_ty);
+                    vars.def(&mut builder, reg_idx as u16, reg_ty, decoded);
+                } else {
+                    let zero_val = match reg_ty {
+                        RegType::I32 | RegType::Ref => builder.ins().iconst(types::I32, 0),
+                        RegType::I64 => builder.ins().iconst(types::I64, 0),
+                        RegType::F64 => builder.ins().f64const(0.0),
+                        RegType::Boxed => builder
+                            .ins()
+                            .iconst(types::I64, crate::Value::TAG_NULL as i64),
+                    };
+                    builder.def_var(var, zero_val);
+                }
+            } else if let Some(pty) = param_ty
                 && (reg_ty == pty || (is_boxed && reg_ty == RegType::Boxed))
             {
                 let raw_arg = if compiled_fn.param_count <= 4 {
@@ -3775,7 +3962,7 @@ fn translate_function(
         builder.def_var(pc_var, zero_pc);
         Some(pc_var)
     };
-    let body_entry_block = blocks_by_pc[&0];
+    let body_entry_block = blocks_by_pc[&osr_pc.unwrap_or(0)];
     let entry_flags_word =
         builder
             .ins()
@@ -3801,7 +3988,7 @@ fn translate_function(
     builder.switch_to_block(entry_abort_blk);
     builder.ins().jump(unwind_blk, &[]);
 
-    builder.switch_to_block(body_entry_block);
+    builder.switch_to_block(blocks_by_pc[&0]);
 
     let self_func_ref = engine
         .module

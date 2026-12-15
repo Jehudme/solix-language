@@ -5208,7 +5208,7 @@ impl VirtualMachine {
         }
 
         macro_rules! poll_safepoint_tick {
-            ($loop_label:lifetime, $pc_ident:ident, $target_depth_ident:ident) => {
+            ($loop_label:lifetime, $pc_ident:ident, $target_depth_ident:ident, $osr_target_pc:expr) => {
                 if !SINGLE_STEP {
                     self.safepoint_countdown = self.safepoint_countdown.wrapping_sub(1);
                     if self.safepoint_countdown == 0 {
@@ -5228,6 +5228,34 @@ impl VirtualMachine {
                             if self.call_frames.len() != depth_before
                                 || self.current_frame_fast()?.pc != pc_before
                             {
+                                reload_frame!();
+                                continue $loop_label;
+                            }
+                        }
+                        if let Some(osr_pc) = $osr_target_pc {
+                            let active_func_id = self.current_frame_fast()?.function_id;
+                            if let Some(osr_res) = crate::vm::jit::try_osr_enter_or_schedule(
+                                self,
+                                active_func_id,
+                                osr_pc,
+                            ) {
+                                let ret_val = trap_try!(osr_res, $loop_label);
+                                let popped = self
+                                    .call_frames
+                                    .pop()
+                                    .ok_or_else(VmTrap::null_reference)?;
+                                self.register_stack.truncate(popped.register_base as usize);
+                                if self.call_frames.len() <= $target_depth_ident {
+                                    self.last_return_value = ret_val;
+                                    break $loop_label;
+                                }
+                                let caller_dst = popped.caller_dst;
+                                if caller_dst != u16::MAX {
+                                    let caller_base =
+                                        self.current_frame_fast()?.register_base as usize;
+                                    self.register_stack[caller_base + caller_dst as usize] =
+                                        ret_val;
+                                }
                                 reload_frame!();
                                 continue $loop_label;
                             }
@@ -6207,10 +6235,11 @@ impl VirtualMachine {
                     // =============================================================
                     OpCode::Jump => {
                         let offset = inst.jump_offset();
+                        let target_pc = ((pc as i32 - 1) + offset) as usize;
                         if offset <= 0 {
-                            poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                            poll_safepoint_tick!('dispatch_loop, pc, target_depth, Some(target_pc));
                         }
-                        pc = ((pc as i32 - 1) + offset) as usize;
+                        pc = target_pc;
                     }
 
                     OpCode::Switch => {
@@ -6223,10 +6252,11 @@ impl VirtualMachine {
                             read_truthy_fast(unsafe { &*reg_base.add(inst.cond_reg() as usize) });
                         if cond {
                             let offset = inst.jump_offset();
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
                             if offset <= 0 {
-                                poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                                poll_safepoint_tick!('dispatch_loop, pc, target_depth, Some(target_pc));
                             }
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
                         }
                     }
 
@@ -6235,10 +6265,11 @@ impl VirtualMachine {
                             read_truthy_fast(unsafe { &*reg_base.add(inst.cond_reg() as usize) });
                         if !cond {
                             let offset = inst.jump_offset();
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
                             if offset <= 0 {
-                                poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                                poll_safepoint_tick!('dispatch_loop, pc, target_depth, Some(target_pc));
                             }
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
                         }
                     }
 
@@ -7529,10 +7560,11 @@ impl VirtualMachine {
                                 }
                             } else {
                                 let offset = inst.src2() as i16 as i32;
+                                let target_pc = ((pc as i32 - 1) + offset) as usize;
                                 if offset <= 0 {
-                                    poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+                                    poll_safepoint_tick!('dispatch_loop, pc, target_depth, Some(target_pc));
                                 }
-                                pc = ((pc as i32 - 1) + offset) as usize;
+                                pc = target_pc;
                             }
                         }
                     }
@@ -7944,7 +7976,7 @@ impl VirtualMachine {
                 continue 'dispatch_loop;
             };
 
-            poll_safepoint_tick!('dispatch_loop, pc, target_depth);
+            poll_safepoint_tick!('dispatch_loop, pc, target_depth, None);
 
             let call_dst = inst.call_dst();
             let call_arg_base = inst.arg_base() as usize;
