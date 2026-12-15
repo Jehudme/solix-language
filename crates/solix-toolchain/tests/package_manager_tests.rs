@@ -888,7 +888,7 @@ public class AlphaUtils {
 }
 
 #[test]
-fn test_new_defaults_to_github_solix_standart_and_install_from_github() {
+fn test_new_defaults_to_github_solix_standart() {
     let workspace = HermeticCliWorkspace::create().expect("Failed to create workspace");
     let app_dir = workspace.root_path().join("sample_app");
     let app_dir_str = app_dir.to_str().expect("valid path");
@@ -903,7 +903,12 @@ fn test_new_defaults_to_github_solix_standart_and_install_from_github() {
         manifest_text.contains("github: \"Jehudme/solix-standart\""),
         "solix new must reference github: \"Jehudme/solix-standart\" by default, got:\n{manifest_text}"
     );
+}
 
+#[test]
+#[ignore = "requires live GitHub API/network access (run with --ignored)"]
+fn test_install_solix_standart_from_github() {
+    let workspace = HermeticCliWorkspace::create().expect("Failed to create workspace");
     let package_store_directory = workspace.root_path().join("solix_packages");
     fs::create_dir_all(&package_store_directory).expect("Failed to create package store dir");
     let store_str = package_store_directory.to_str().expect("valid path");
@@ -913,7 +918,7 @@ fn test_new_defaults_to_github_solix_standart_and_install_from_github() {
         "install",
         "github:Jehudme/solix-standart",
         "--profile",
-        "debug",
+        "release",
         "--pkg-dir",
         store_str,
     ])
@@ -929,7 +934,7 @@ fn test_new_defaults_to_github_solix_standart_and_install_from_github() {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        entries.iter().any(|name| name.starts_with("solix-debug@")),
-        "expected installed solix-debug@* package in {entries:?}"
+        entries.iter().any(|name| name.starts_with("solix-release@")),
+        "expected installed solix-release@* package in {entries:?}"
     );
 }
