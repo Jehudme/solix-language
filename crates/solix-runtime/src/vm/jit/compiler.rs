@@ -2625,12 +2625,34 @@ fn infer_signature_and_types_inner(
                             };
                             let direct_target_id = if matches!(
                                 opcode,
-                                OpCode::CallDirect | OpCode::CallNativeDirect
+                                OpCode::CallDirect
+                                    | OpCode::CallNativeDirect
+                                    | OpCode::CallVirtualDirect
                             ) {
                                 Some(inst.call_target() as usize)
                             } else if opcode == OpCode::CallExtern {
                                 resolve_const_symbol(const_pool, inst.call_target() as usize)
                                     .and_then(|sym| context.resolve_function_symbol(sym))
+                                    .map(|gid| gid as usize)
+                            } else if opcode == OpCode::CallVirtual {
+                                let vtable_slot = (inst.call_target() & 0x7FFF) as usize;
+                                context
+                                    .flat_vtables
+                                    .iter()
+                                    .find_map(|row| row.get(vtable_slot).copied())
+                                    .map(|gid| gid as usize)
+                            } else if opcode == OpCode::CallInterface {
+                                let iface_id = (inst.call_target() >> 8) as usize;
+                                let iface_slot = (inst.call_target() & 0xFF) as usize;
+                                context
+                                    .flat_itables
+                                    .iter()
+                                    .find_map(|ifaces| {
+                                        ifaces
+                                            .get(iface_id)
+                                            .and_then(|row| row.get(iface_slot))
+                                            .copied()
+                                    })
                                     .map(|gid| gid as usize)
                             } else {
                                 None
@@ -3854,6 +3876,9 @@ fn translate_function(
     let rt_resolve_jit_interface_fn_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_resolve_jit_interface_fn, builder.func);
+    let rt_resolve_jit_direct_fn_ref = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_resolve_jit_direct_fn, builder.func);
     let jit_call_sig_ref = {
         let mut sig = Signature::new(engine.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(ptr_ty));
@@ -6456,6 +6481,33 @@ fn translate_function(
                         } else {
                             vars.clear_ref_if_present(&mut builder, call_dst as u16);
                         }
+                    } else if opcode != OpCode::TailCallDirect
+                        && arg_count <= 4
+                        && !context
+                            .function_meta
+                            .get(target_id as usize)
+                            .is_some_and(|meta| meta.native_fn.is_some())
+                    {
+                        let is_dst_used =
+                            is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
+                        let pic_slot_ptr = engine.alloc_pic_slot(target_id);
+                        emit_auto_upgrading_direct_call(
+                            &mut builder,
+                            rt_resolve_jit_direct_fn_ref,
+                            rt_call_slow_ref,
+                            jit_call_sig_ref,
+                            ctx_ptr,
+                            ptr_ty,
+                            target_id,
+                            arg_base,
+                            arg_count,
+                            call_dst,
+                            is_dst_used,
+                            pic_slot_ptr,
+                            &vars,
+                            inst_ty,
+                            unwind_blk,
+                        );
                     } else {
                         let is_dst_used =
                             is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
@@ -6701,6 +6753,11 @@ fn translate_function(
                         };
                         (expected_vt, func_ref)
                     });
+                    let pic_slot_ptr = if mono_target_ref.is_none() {
+                        Some(engine.alloc_pic_slot(u32::MAX))
+                    } else {
+                        None
+                    };
                     emit_virtual_or_interface_call(
                         &mut builder,
                         rt_resolve_jit_virtual_fn_ref,
@@ -6715,6 +6772,7 @@ fn translate_function(
                         call_dst,
                         is_dst_used,
                         mono_target_ref,
+                        pic_slot_ptr,
                         &vars,
                         inst_ty,
                         &mut opt_state,
@@ -6727,6 +6785,7 @@ fn translate_function(
                 let arg_count = inst.arg_count() as usize;
                 let call_dst = inst.call_dst() as usize;
                 let is_dst_used = is_reg_used_after(&compiled_fn.instructions, pc, call_dst as u16);
+                let pic_slot_ptr = Some(engine.alloc_pic_slot(u32::MAX));
                 emit_virtual_or_interface_call(
                     &mut builder,
                     rt_resolve_jit_interface_fn_ref,
@@ -6741,6 +6800,7 @@ fn translate_function(
                     call_dst,
                     is_dst_used,
                     None,
+                    pic_slot_ptr,
                     &vars,
                     inst_ty,
                     &mut opt_state,
@@ -7889,6 +7949,136 @@ fn is_reg_used_after_impl(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_auto_upgrading_direct_call(
+    builder: &mut FunctionBuilder<'_>,
+    resolve_direct_ref: cranelift_codegen::ir::FuncRef,
+    slow_callee_ref: cranelift_codegen::ir::FuncRef,
+    jit_call_sig_ref: cranelift_codegen::ir::SigRef,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    target_id: u32,
+    arg_base: usize,
+    arg_count: usize,
+    call_dst: usize,
+    is_dst_used: bool,
+    pic_slot_ptr: *const crate::vm::jit::JitPicSlot,
+    vars: &VarTable,
+    inst_ty: InstTypeInfo,
+    unwind_blk: cranelift_codegen::ir::Block,
+) {
+    use crate::vm::jit::JitPicSlot;
+
+    let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
+    call_args[0] = ctx_ptr;
+    let mut arg_types_mask: u32 = 0;
+    for (arg_idx, arg_ty_opt) in inst_ty.call_args.iter().enumerate().take(arg_count.min(4)) {
+        let reg_ty = arg_ty_opt.unwrap_or(RegType::Boxed);
+        arg_types_mask |= reg_ty.to_code() << (arg_idx * 3);
+        let reg_val = vars.use_val(builder, (arg_base + arg_idx) as u16, reg_ty);
+        call_args[1 + arg_idx] = encode_raw_word(builder, reg_val, reg_ty);
+    }
+    let expected_ret_code = if is_dst_used {
+        inst_ty.dst_ty.map_or(5, RegType::to_code)
+    } else {
+        5
+    };
+
+    let pic_ptr = builder.ins().iconst(ptr_ty, pic_slot_ptr as usize as i64);
+    let fn_ptr_off = std::mem::offset_of!(JitPicSlot, cached_fn_ptr) as i32;
+    let cached_fn = builder
+        .ins()
+        .load(ptr_ty, MemFlagsData::new(), pic_ptr, fn_ptr_off);
+    let has_cached = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_fn, 0);
+
+    let fast_ind_blk = builder.create_block();
+    let miss_blk = builder.create_block();
+    let indirect_blk = builder.create_block();
+    builder.append_block_param(indirect_blk, ptr_ty);
+    let slow_blk = builder.create_block();
+    let merge_blk = builder.create_block();
+    builder.append_block_param(merge_blk, types::I64);
+
+    builder
+        .ins()
+        .brif(has_cached, fast_ind_blk, &[], miss_blk, &[]);
+
+    builder.switch_to_block(fast_ind_blk);
+    builder
+        .ins()
+        .jump(indirect_blk, &[BlockArg::Value(cached_fn)]);
+
+    builder.switch_to_block(miss_blk);
+    let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
+    let cnt_val = builder.ins().iconst(types::I32, arg_count as i64);
+    let mask_val = builder.ins().iconst(types::I32, i64::from(arg_types_mask));
+    let ret_val = builder
+        .ins()
+        .iconst(types::I32, i64::from(expected_ret_code));
+    let resolve_call = builder.ins().call(
+        resolve_direct_ref,
+        &[ctx_ptr, target_val, cnt_val, mask_val, ret_val],
+    );
+    let resolved_fn = builder.inst_results(resolve_call)[0];
+    let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, resolved_fn, 0);
+    let cache_and_jump_blk = builder.create_block();
+    builder
+        .ins()
+        .brif(is_jit, cache_and_jump_blk, &[], slow_blk, &[]);
+
+    builder.switch_to_block(cache_and_jump_blk);
+    builder
+        .ins()
+        .store(MemFlagsData::new(), resolved_fn, pic_ptr, fn_ptr_off);
+    builder
+        .ins()
+        .jump(indirect_blk, &[BlockArg::Value(resolved_fn)]);
+
+    builder.switch_to_block(indirect_blk);
+    let target_fn = builder.block_params(indirect_blk)[0];
+    let ind_call = builder
+        .ins()
+        .call_indirect(jit_call_sig_ref, target_fn, &call_args);
+    let ind_ret = builder.inst_results(ind_call)[0];
+    emit_trap_return_check(builder, ctx_ptr, unwind_blk);
+    builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
+
+    builder.switch_to_block(slow_blk);
+    emit_slow_call_dispatch(
+        builder,
+        slow_callee_ref,
+        ctx_ptr,
+        ptr_ty,
+        None,
+        target_id,
+        None,
+        arg_base,
+        arg_count,
+        call_dst,
+        is_dst_used,
+        false,
+        vars,
+        inst_ty,
+        unwind_blk,
+    );
+    let slow_ret = if let Some(dst_ty) = inst_ty.dst_ty {
+        let val = vars.use_val(builder, call_dst as u16, dst_ty);
+        encode_raw_word(builder, val, dst_ty)
+    } else {
+        builder.ins().iconst(types::I64, 0)
+    };
+    builder.ins().jump(merge_blk, &[BlockArg::Value(slow_ret)]);
+
+    builder.switch_to_block(merge_blk);
+    let ret_raw = builder.block_params(merge_blk)[0];
+    if let Some(dst_ty) = inst_ty.dst_ty {
+        let typed = decode_raw_word(builder, ret_raw, dst_ty);
+        vars.def(builder, call_dst as u16, dst_ty, typed);
+    } else {
+        vars.clear_ref_if_present(builder, call_dst as u16);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_virtual_or_interface_call(
     builder: &mut FunctionBuilder<'_>,
     resolve_jit_ref: cranelift_codegen::ir::FuncRef,
@@ -7903,6 +8093,7 @@ fn emit_virtual_or_interface_call(
     call_dst: usize,
     is_dst_used: bool,
     mono_target: Option<(u32, cranelift_codegen::ir::FuncRef)>,
+    pic_slot_ptr: Option<*const crate::vm::jit::JitPicSlot>,
     vars: &VarTable,
     inst_ty: InstTypeInfo,
     opt_state: &mut BlockOptState,
@@ -7950,6 +8141,8 @@ fn emit_virtual_or_interface_call(
     let merge_blk = builder.create_block();
     builder.append_block_param(merge_blk, types::I64);
     let resolve_blk = builder.create_block();
+    let indirect_blk = builder.create_block();
+    builder.append_block_param(indirect_blk, ptr_ty);
 
     if let Some((expected_vtable_id, direct_ref)) = mono_target {
         let heap_base = opt_state.get_heap_base(builder, ctx_ptr, ptr_ty);
@@ -7978,61 +8171,225 @@ fn emit_virtual_or_interface_call(
         let ret_raw = builder.inst_results(direct_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ret_raw)]);
+
+        builder.switch_to_block(resolve_blk);
+        let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
+        let cnt_val = builder.ins().iconst(types::I32, arg_count as i64);
+        let mask_val = builder.ins().iconst(types::I32, i64::from(arg_types_mask));
+        let ret_val = builder
+            .ins()
+            .iconst(types::I32, i64::from(expected_ret_code));
+        let resolve_call = builder.ins().call(
+            resolve_jit_ref,
+            &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+        );
+        let fn_ptr = builder.inst_results(resolve_call)[0];
+        let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
+        let slow_blk = builder.create_block();
+        builder.ins().brif(
+            is_jit,
+            indirect_blk,
+            &[BlockArg::Value(fn_ptr)],
+            slow_blk,
+            &[],
+        );
+
+        builder.switch_to_block(indirect_blk);
+        let ind_fn = builder.block_params(indirect_blk)[0];
+        let ind_call = builder
+            .ins()
+            .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
+        let ind_ret = builder.inst_results(ind_call)[0];
+        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
+        builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
+
+        builder.switch_to_block(slow_blk);
+        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
+        emit_slow_call_dispatch(
+            builder,
+            slow_callee_ref,
+            ctx_ptr,
+            ptr_ty,
+            None,
+            target_id,
+            None,
+            arg_base,
+            arg_count,
+            call_dst,
+            is_dst_used,
+            false,
+            vars,
+            inst_ty,
+            opt_state.unwind_blk,
+        );
+        let slow_ret = if let Some(dst_ty) = inst_ty.dst_ty {
+            let val = vars.use_val(builder, call_dst as u16, dst_ty);
+            encode_raw_word(builder, val, dst_ty)
+        } else {
+            builder.ins().iconst(types::I64, 0)
+        };
+        builder.ins().jump(merge_blk, &[BlockArg::Value(slow_ret)]);
+    } else if let Some(slot_ptr) = pic_slot_ptr {
+        use crate::vm::jit::JitPicSlot;
+
+        let heap_base = opt_state.get_heap_base(builder, ctx_ptr, ptr_ty);
+        emit_heap_addr_guard(
+            builder,
+            ctx_ptr,
+            ptr_ty,
+            obj,
+            rt_trap_null_ref,
+            opt_state.unwind_blk,
+        );
+        let obj_ext = builder.ins().uextend(ptr_ty, obj);
+        let obj_ptr = builder.ins().iadd(heap_base, obj_ext);
+        let actual_vt = builder
+            .ins()
+            .load(types::I32, MemFlagsData::new(), obj_ptr, 0);
+
+        let pic_ptr = builder.ins().iconst(ptr_ty, slot_ptr as usize as i64);
+        let vt_off = std::mem::offset_of!(JitPicSlot, cached_vtable_id) as i32;
+        let fn_off = std::mem::offset_of!(JitPicSlot, cached_fn_ptr) as i32;
+        let cached_vt = builder
+            .ins()
+            .load(types::I32, MemFlagsData::new(), pic_ptr, vt_off);
+        let cached_fn = builder
+            .ins()
+            .load(ptr_ty, MemFlagsData::new(), pic_ptr, fn_off);
+        let vt_match = builder.ins().icmp(IntCC::Equal, actual_vt, cached_vt);
+        let fn_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_fn, 0);
+        let pic_hit = builder.ins().band(vt_match, fn_non_null);
+        builder.ins().brif(
+            pic_hit,
+            indirect_blk,
+            &[BlockArg::Value(cached_fn)],
+            resolve_blk,
+            &[],
+        );
+
+        builder.switch_to_block(resolve_blk);
+        let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
+        let cnt_val = builder.ins().iconst(types::I32, arg_count as i64);
+        let mask_val = builder.ins().iconst(types::I32, i64::from(arg_types_mask));
+        let ret_val = builder
+            .ins()
+            .iconst(types::I32, i64::from(expected_ret_code));
+        let resolve_call = builder.ins().call(
+            resolve_jit_ref,
+            &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+        );
+        let fn_ptr = builder.inst_results(resolve_call)[0];
+        let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
+        let update_pic_blk = builder.create_block();
+        let slow_blk = builder.create_block();
+        builder
+            .ins()
+            .brif(is_jit, update_pic_blk, &[], slow_blk, &[]);
+
+        builder.switch_to_block(update_pic_blk);
+        builder
+            .ins()
+            .store(MemFlagsData::new(), fn_ptr, pic_ptr, fn_off);
+        builder
+            .ins()
+            .store(MemFlagsData::new(), actual_vt, pic_ptr, vt_off);
+        builder.ins().jump(indirect_blk, &[BlockArg::Value(fn_ptr)]);
+
+        builder.switch_to_block(indirect_blk);
+        let ind_fn = builder.block_params(indirect_blk)[0];
+        let ind_call = builder
+            .ins()
+            .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
+        let ind_ret = builder.inst_results(ind_call)[0];
+        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
+        builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
+
+        builder.switch_to_block(slow_blk);
+        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
+        emit_slow_call_dispatch(
+            builder,
+            slow_callee_ref,
+            ctx_ptr,
+            ptr_ty,
+            None,
+            target_id,
+            None,
+            arg_base,
+            arg_count,
+            call_dst,
+            is_dst_used,
+            false,
+            vars,
+            inst_ty,
+            opt_state.unwind_blk,
+        );
+        let slow_ret = if let Some(dst_ty) = inst_ty.dst_ty {
+            let val = vars.use_val(builder, call_dst as u16, dst_ty);
+            encode_raw_word(builder, val, dst_ty)
+        } else {
+            builder.ins().iconst(types::I64, 0)
+        };
+        builder.ins().jump(merge_blk, &[BlockArg::Value(slow_ret)]);
     } else {
         builder.ins().jump(resolve_blk, &[]);
+        builder.switch_to_block(resolve_blk);
+        let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
+        let cnt_val = builder.ins().iconst(types::I32, arg_count as i64);
+        let mask_val = builder.ins().iconst(types::I32, i64::from(arg_types_mask));
+        let ret_val = builder
+            .ins()
+            .iconst(types::I32, i64::from(expected_ret_code));
+        let resolve_call = builder.ins().call(
+            resolve_jit_ref,
+            &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+        );
+        let fn_ptr = builder.inst_results(resolve_call)[0];
+        let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
+        let slow_blk = builder.create_block();
+        builder.ins().brif(
+            is_jit,
+            indirect_blk,
+            &[BlockArg::Value(fn_ptr)],
+            slow_blk,
+            &[],
+        );
+
+        builder.switch_to_block(indirect_blk);
+        let ind_fn = builder.block_params(indirect_blk)[0];
+        let ind_call = builder
+            .ins()
+            .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
+        let ind_ret = builder.inst_results(ind_call)[0];
+        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
+        builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
+
+        builder.switch_to_block(slow_blk);
+        emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
+        emit_slow_call_dispatch(
+            builder,
+            slow_callee_ref,
+            ctx_ptr,
+            ptr_ty,
+            None,
+            target_id,
+            None,
+            arg_base,
+            arg_count,
+            call_dst,
+            is_dst_used,
+            false,
+            vars,
+            inst_ty,
+            opt_state.unwind_blk,
+        );
+        let slow_ret = if let Some(dst_ty) = inst_ty.dst_ty {
+            let val = vars.use_val(builder, call_dst as u16, dst_ty);
+            encode_raw_word(builder, val, dst_ty)
+        } else {
+            builder.ins().iconst(types::I64, 0)
+        };
+        builder.ins().jump(merge_blk, &[BlockArg::Value(slow_ret)]);
     }
-
-    builder.switch_to_block(resolve_blk);
-    let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
-    let cnt_val = builder.ins().iconst(types::I32, arg_count as i64);
-    let mask_val = builder.ins().iconst(types::I32, i64::from(arg_types_mask));
-    let ret_val = builder
-        .ins()
-        .iconst(types::I32, i64::from(expected_ret_code));
-    let resolve_call = builder.ins().call(
-        resolve_jit_ref,
-        &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
-    );
-    let fn_ptr = builder.inst_results(resolve_call)[0];
-    let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
-    let indirect_blk = builder.create_block();
-    let slow_blk = builder.create_block();
-    builder.ins().brif(is_jit, indirect_blk, &[], slow_blk, &[]);
-
-    builder.switch_to_block(indirect_blk);
-    let ind_call = builder
-        .ins()
-        .call_indirect(jit_call_sig_ref, fn_ptr, &call_args);
-    let ind_ret = builder.inst_results(ind_call)[0];
-    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
-    builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
-
-    builder.switch_to_block(slow_blk);
-    emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
-    emit_slow_call_dispatch(
-        builder,
-        slow_callee_ref,
-        ctx_ptr,
-        ptr_ty,
-        None,
-        target_id,
-        None,
-        arg_base,
-        arg_count,
-        call_dst,
-        is_dst_used,
-        false,
-        vars,
-        inst_ty,
-        opt_state.unwind_blk,
-    );
-    let slow_ret = if let Some(dst_ty) = inst_ty.dst_ty {
-        let val = vars.use_val(builder, call_dst as u16, dst_ty);
-        encode_raw_word(builder, val, dst_ty)
-    } else {
-        builder.ins().iconst(types::I64, 0)
-    };
-    builder.ins().jump(merge_blk, &[BlockArg::Value(slow_ret)]);
 
     builder.switch_to_block(merge_blk);
     let merged_raw = builder.block_params(merge_blk)[0];

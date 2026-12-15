@@ -326,6 +326,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_throw: FuncId,
     pub rt_resolve_jit_virtual_fn: FuncId,
     pub rt_resolve_jit_interface_fn: FuncId,
+    pub rt_resolve_jit_direct_fn: FuncId,
     pub rt_set_field_ref: FuncId,
     pub rt_get_array_slow: FuncId,
     pub rt_set_array_slow: FuncId,
@@ -350,6 +351,26 @@ pub(crate) struct JitRuntimeSymbols {
 }
 
 /// Self-contained Cranelift JIT module and per-function compilation state.
+/// Inline monomorphic cache slot owned by `JitEngine` for self-populating
+/// `CallVirtual`, `CallInterface`, and auto-upgrading `CallDirect`/`CallExtern` sites.
+#[repr(C)]
+#[derive(Debug)]
+pub(crate) struct JitPicSlot {
+    pub cached_vtable_id: std::sync::atomic::AtomicU32,
+    pub _pad: u32,
+    pub cached_fn_ptr: std::sync::atomic::AtomicUsize,
+}
+
+impl JitPicSlot {
+    pub fn new(initial_vtable_id: u32) -> Self {
+        Self {
+            cached_vtable_id: std::sync::atomic::AtomicU32::new(initial_vtable_id),
+            _pad: 0,
+            cached_fn_ptr: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
 pub(crate) struct JitEngine {
     pub module: JITModule,
     pub compiled_count: u64,
@@ -358,6 +379,9 @@ pub(crate) struct JitEngine {
     pub compiling_depth: usize,
     pub pending_finalization: Vec<usize>,
     pub slots: Vec<JitFunctionSlot>,
+    #[allow(clippy::vec_box)]
+    // Box guarantees stable heap address for embedded JIT pointers across Vec growth
+    pub pic_slots: Vec<Box<JitPicSlot>>,
     pub unsupported_reasons: std::collections::HashMap<usize, String>,
     pub rt_symbols: JitRuntimeSymbols,
     pub shared: std::sync::Arc<JitSharedTable>,
@@ -444,6 +468,10 @@ impl JitEngine {
             "solix_rt_resolve_jit_interface_fn",
             rt_resolve_jit_interface_fn as *const u8,
         );
+        builder.symbol(
+            "solix_rt_resolve_jit_direct_fn",
+            rt_resolve_jit_direct_fn as *const u8,
+        );
         builder.symbol("solix_rt_set_field_ref", rt_set_field_ref as *const u8);
         builder.symbol("solix_rt_get_array_slow", rt_get_array_slow as *const u8);
         builder.symbol("solix_rt_set_array_slow", rt_set_array_slow as *const u8);
@@ -510,10 +538,19 @@ impl JitEngine {
             compiling_depth: 0,
             pending_finalization: Vec::new(),
             slots,
+            pic_slots: Vec::new(),
             unsupported_reasons: std::collections::HashMap::new(),
             rt_symbols,
             shared: std::sync::Arc::clone(&vm.jit_shared),
         })
+    }
+
+    /// Allocates a stable heap-pinned PIC slot owned by `JitEngine` for the lifetime of the engine.
+    pub fn alloc_pic_slot(&mut self, initial_vtable_id: u32) -> *const JitPicSlot {
+        let slot = Box::new(JitPicSlot::new(initial_vtable_id));
+        let raw_ptr: *const JitPicSlot = &*slot;
+        self.pic_slots.push(slot);
+        raw_ptr
     }
 
     /// Marks `slots[idx]` as `JitCompileState::Unsupported`, incrementing `unsupported_count`
@@ -774,6 +811,11 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 types::I32,
                 types::I32,
             ],
+            Some(ptr_ty),
+        )?,
+        rt_resolve_jit_direct_fn: declare(
+            "solix_rt_resolve_jit_direct_fn",
+            &[ptr_ty, types::I32, types::I32, types::I32, types::I32],
             Some(ptr_ty),
         )?,
         rt_set_field_ref: declare(
@@ -1954,7 +1996,7 @@ fn sig_matches_caller(
     }
     for (arg_idx, &param_ty_opt) in sig.param_types.iter().enumerate() {
         if let Some(param_ty) = param_ty_opt {
-            let caller_ty = RegType::from_code(expected_arg_mask >> (arg_idx * 3));
+            let caller_ty = RegType::from_code((expected_arg_mask >> (arg_idx * 3)) & 0x7);
             if caller_ty != param_ty {
                 return false;
             }
@@ -2035,6 +2077,24 @@ fn resolve_jit_target_ptr(
         return ptr;
     }
     std::ptr::null()
+}
+
+unsafe extern "C" fn rt_resolve_jit_direct_fn(
+    ctx_ptr: *mut JitContext,
+    func_id: u32,
+    arg_count: u32,
+    expected_arg_mask: u32,
+    expected_ret_code: u32,
+) -> *const u8 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    resolve_jit_target_ptr(
+        vm,
+        func_id,
+        arg_count as usize,
+        expected_arg_mask,
+        expected_ret_code,
+    )
 }
 
 unsafe extern "C" fn rt_resolve_jit_virtual_fn(
@@ -5225,6 +5285,84 @@ mod tests {
         let res = try_invoke_jit(&mut vm, 1, u16::MAX, 0, 0).expect("must compile");
         assert!(res.is_ok(), "strict JIT execution must succeed");
         assert_eq!(vm.last_return_value, Value::I32(20));
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase2_virtual_and_interface_pic_hits_jit_without_slow_calls() {
+        let mut program = BinaryProgram::new();
+
+        // Class 0: BaseWorker with virtual step(this, x) -> x + 1
+        let mut base_cls =
+            solix_common::bytecode::CompiledClass::new("BaseWorker".to_string(), 0, None, 8);
+        base_cls.vtable = vec![0];
+        program.classes.push(base_cls);
+
+        let mut base_step = CompiledFunction::new("BaseWorker::step".to_string(), 0, 2, 2);
+        base_step.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        base_step.instructions = vec![
+            Instruction::format_a(OpCode::AddI32Imm, 0, 1, 1, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(base_step);
+
+        // Class 1: SubWorker extends BaseWorker, overrides slot 0 -> fn 1 (x + 2), implements iface 1 slot 0 -> fn 1
+        let mut sub_cls =
+            solix_common::bytecode::CompiledClass::new("SubWorker".to_string(), 1, Some(0), 8);
+        sub_cls.vtable = vec![1];
+        sub_cls.itable.push((1, vec![1]));
+        program.classes.push(sub_cls);
+
+        let mut sub_step = CompiledFunction::new("SubWorker::step".to_string(), 0, 2, 2);
+        sub_step.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        sub_step.instructions = vec![
+            Instruction::format_a(OpCode::AddI32Imm, 0, 1, 1, 2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(sub_step);
+
+        // fn 2: Main::main -> allocates SubWorker (class 1), calls CallVirtual(slot 0) 10x and CallInterface(iface 1, slot 0) 10x
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 5);
+        main_fn.reference_registers = vec![0];
+        main_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 8),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0), // acc = 0
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0), // i = 0
+            // loop header pc=3: if i >= 10 jump to 8
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 10),
+            Instruction::format_a(OpCode::LtI32, 0, 4, 2, 3),
+            Instruction::format_b(OpCode::JumpIfFalse, 0, 4, 5), // -> pc 10
+            // r1 = CallVirtual(slot 0, args=[r0, r1])
+            Instruction::format_call(OpCode::CallVirtual, 1, 0, 0, 2),
+            // r1 = CallInterface(iface 1 slot 0 = (1<<8)|0, args=[r0, r1])
+            Instruction::format_call(OpCode::CallInterface, 1, 256, 0, 2),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 2, 1),
+            Instruction::format_b(OpCode::Jump, 0, 0, (-6i32) as u32), // -> pc 3
+            // pc=10: DecRef r0, return r1
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        let res = try_invoke_jit(&mut vm, 2, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "strict JIT execution must succeed");
+        assert_eq!(vm.last_return_value, Value::I32(40));
+        let slow_calls = vm.telemetry().jit_slow_calls;
+        let ptr1 = vm.jit_shared.ptrs[1].load(std::sync::atomic::Ordering::Relaxed);
+        let state1 = vm.jit_shared.states[1].load(std::sync::atomic::Ordering::Relaxed);
+        let sig1 = vm.jit_shared.sigs[1].get().cloned();
+        let resolved_direct = resolve_jit_target_ptr(&mut vm, 1, 2, 3u32, 0);
+        assert!(
+            slow_calls <= 2,
+            "expected PIC to hit JIT directly with <=2 slow calls, got {slow_calls} (ptr1={ptr1:#x}, state1={state1}, sig1={sig1:?}, resolved_direct={resolved_direct:?})"
+        );
         vm.verify_clean_memory().expect("clean memory");
     }
 }
