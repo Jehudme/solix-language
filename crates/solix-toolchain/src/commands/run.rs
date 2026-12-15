@@ -535,22 +535,16 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             .unwrap_or("");
 
         if extension.eq_ignore_ascii_case("slx") {
+            if runtime_options.container_kind.is_none() {
+                runtime_options = runtime_options.with_container_kind("source");
+            }
             source_paths.push(target_path);
         } else if extension.eq_ignore_ascii_case("slxp")
             || extension.eq_ignore_ascii_case("slxarc")
             || extension.eq_ignore_ascii_case("slxpac")
         {
             let cache_root = allocate_temp_cache_dir(&mut temp_cache_dirs)?;
-            let is_slxpac = extension.eq_ignore_ascii_case("slxpac");
-            let is_slxp = extension.eq_ignore_ascii_case("slxp");
-            let kind_string = if is_slxp {
-                "slxp"
-            } else if is_slxpac {
-                "slxpac"
-            } else {
-                "slxarc"
-            };
-            runtime_options = runtime_options.with_container_kind(kind_string);
+            runtime_options = runtime_options.with_container_kind("package");
             let loaded_archive = SlxarcArchive::extract_and_load(target_path, cache_root)
                 .with_context(|| {
                     format!(
@@ -615,7 +609,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             loaded_binary_programs.extend(loaded_archive.secondary_binaries);
         } else {
             if extension.eq_ignore_ascii_case("slxb") {
-                runtime_options = runtime_options.with_container_kind("slxb");
+                runtime_options = runtime_options.with_container_kind("binaries");
             }
             binary_paths.push(target_path);
         }
@@ -838,6 +832,12 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         runtime_options = runtime_options.with_binary(binary_program);
     }
 
+    // Expose container resource root & kind to native stdlib helpers for the duration of VM execution
+    let _container_env_guard = solix_runtime::ScopedContainerEnvGuard::install(
+        runtime_options.container_resource_root.as_deref(),
+        runtime_options.container_kind.as_deref(),
+    );
+
     // Initialize RuntimeContext and VirtualMachine
     let context = RuntimeContext::new(runtime_options)
         .map_err(|error| anyhow::anyhow!("Runtime initialization failed: {error}"))?;
@@ -877,6 +877,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     // Run virtual machine
     let run_result = vm.run();
     drop(_signal_guard);
+    drop(_container_env_guard);
     let total_process_wall_time_us = total_start.elapsed().as_micros() as u64;
     let exit_code = vm.exit_code.unwrap_or(0);
 

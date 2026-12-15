@@ -31,6 +31,8 @@ Positional arguments:
 - `<SOURCES>...` (`run source`): One or more `.slx` source files compiled in memory before execution.
 - `-- <PROGRAM_ARGS>...` (`all`): Trailing arguments forwarded verbatim to the guest program's entry point.
 
+When running containers, `solix run` normalizes `container_kind` to `"package"` (`.slxp`/`.slxpac`/`.slxarc`), `"binaries"` (`.slxb`), or `"source"` (`.slx`), and forwards `container_resource_root` → `SOLIX_RESOURCE_ROOT` and `container_kind` → `SOLIX_CONTAINER_KIND` via `ScopedContainerEnvGuard` for the duration of VM execution.
+
 | Flag / Alias | Value | Default | Scope | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `-e`, `--entry` | `<SYMBOL>` | Manifest or `Main::main` | `all` | Override the entry point function symbol (raises `[E0351]` if absent). |
