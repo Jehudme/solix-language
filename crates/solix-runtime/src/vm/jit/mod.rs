@@ -1259,8 +1259,10 @@ pub(crate) fn try_invoke_jit(
                     {
                         return None;
                     }
-                    // For non-entry functions in Tiered mode, compile asynchronously on the
-                    // background JIT worker thread so the VM thread never stalls mid-execution.
+                    // For medium/large non-entry functions in Tiered mode, compile asynchronously on
+                    // the background JIT worker thread so the VM thread never stalls mid-execution.
+                    // Tiny hot functions (<= 64 insts) compile synchronously so tight recursive/leaf
+                    // helpers don't burn thousands of interpreted calls waiting on worker wakeup.
                     if let Some(entry_id) = vm
                         .context
                         .options
@@ -1268,11 +1270,10 @@ pub(crate) fn try_invoke_jit(
                         .first()
                         .and_then(|bin| bin.entry_point_id)
                         && entry_id != func_id
-                        && vm
-                            .context
-                            .all_functions
-                            .get(idx)
-                            .is_some_and(|func| func.instructions.len() <= 4096)
+                        && vm.context.all_functions.get(idx).is_some_and(|func| {
+                            let len = func.instructions.len();
+                            len > 64 && len <= 4096
+                        })
                     {
                         let _ = vm.jit_shared.enqueue_bg_compile(BgCompileRequest {
                             context: std::sync::Arc::clone(&vm.context),
