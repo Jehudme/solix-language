@@ -236,8 +236,11 @@ pub struct JitContext {
     pub cycle_collector_enabled: u8,
     pub current_thread_id: u64,
     pub is_multithreaded_ptr: *const u8,
+    pub c_vm_context_ptr: *mut std::ffi::c_void,
     pub(crate) tlab_epoch: u64,
     pub(crate) pending_trap: Option<VmTrap>,
+    pub(crate) _c_vm_handle: Option<Box<crate::native::ffi::SolixVmHandle>>,
+    pub(crate) _c_vm_context: Option<Box<crate::native::SolixVmContext>>,
 }
 
 impl JitContext {
@@ -260,8 +263,11 @@ impl JitContext {
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
             current_thread_id: vm.thread_handle.thread_id,
             is_multithreaded_ptr,
+            c_vm_context_ptr: std::ptr::null_mut(),
             tlab_epoch: 0,
             pending_trap: None,
+            _c_vm_handle: None,
+            _c_vm_context: None,
         };
         ctx.refresh_heap(vm);
         ctx
@@ -327,6 +333,8 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_resolve_jit_virtual_fn: FuncId,
     pub rt_resolve_jit_interface_fn: FuncId,
     pub rt_resolve_jit_direct_fn: FuncId,
+    pub rt_prepare_cabi_call: FuncId,
+    pub rt_handle_cabi_error: FuncId,
     pub rt_set_field_ref: FuncId,
     pub rt_get_array_slow: FuncId,
     pub rt_set_array_slow: FuncId,
@@ -471,6 +479,14 @@ impl JitEngine {
         builder.symbol(
             "solix_rt_resolve_jit_direct_fn",
             rt_resolve_jit_direct_fn as *const u8,
+        );
+        builder.symbol(
+            "solix_rt_prepare_cabi_call",
+            rt_prepare_cabi_call as *const u8,
+        );
+        builder.symbol(
+            "solix_rt_handle_cabi_error",
+            rt_handle_cabi_error as *const u8,
         );
         builder.symbol("solix_rt_set_field_ref", rt_set_field_ref as *const u8);
         builder.symbol("solix_rt_get_array_slow", rt_get_array_slow as *const u8);
@@ -818,6 +834,8 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             &[ptr_ty, types::I32, types::I32, types::I32, types::I32],
             Some(ptr_ty),
         )?,
+        rt_prepare_cabi_call: declare("solix_rt_prepare_cabi_call", &[ptr_ty], Some(ptr_ty))?,
+        rt_handle_cabi_error: declare("solix_rt_handle_cabi_error", &[ptr_ty, ptr_ty], None)?,
         rt_set_field_ref: declare(
             "solix_rt_set_field_ref",
             &[ptr_ty, types::I32, types::I32, types::I32, types::I8],
@@ -2077,6 +2095,45 @@ fn resolve_jit_target_ptr(
         return ptr;
     }
     std::ptr::null()
+}
+
+unsafe extern "C" fn rt_prepare_cabi_call(ctx_ptr: *mut JitContext) -> *mut std::ffi::c_void {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    if ctx.jit_alloc_count != 0 {
+        ctx.sync_to_vm(vm);
+    }
+    if ctx.c_vm_context_ptr.is_null() {
+        let (handle, mut c_ctx) = crate::native::ffi::build_vm_context_pair(ctx.vm_ptr);
+        let raw_ctx_ptr: *mut std::ffi::c_void = (&raw mut *c_ctx).cast::<std::ffi::c_void>();
+        ctx.c_vm_context_ptr = raw_ctx_ptr;
+        ctx._c_vm_handle = Some(handle);
+        ctx._c_vm_context = Some(c_ctx);
+    }
+    ctx.c_vm_context_ptr
+}
+
+#[cold]
+unsafe extern "C" fn rt_handle_cabi_error(
+    ctx_ptr: *mut JitContext,
+    err_ptr: *const crate::native::SolixCValue,
+) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    let err_val = unsafe { *err_ptr };
+    let reason = if err_val.tag == 5 && err_val.payload > 0 {
+        vm.heap
+            .read_string(err_val.payload as u32)
+            .unwrap_or_else(|_| "Native C-ABI error".to_string())
+    } else {
+        "Native C-ABI error".to_string()
+    };
+    ctx.set_trap(VmTrap::from_error(
+        crate::exceptions::RuntimeError::NativeFunctionError {
+            name: "C-ABI".to_string(),
+            reason,
+        },
+    ));
 }
 
 unsafe extern "C" fn rt_resolve_jit_direct_fn(
@@ -5363,6 +5420,132 @@ mod tests {
             slow_calls <= 2,
             "expected PIC to hit JIT directly with <=2 slow calls, got {slow_calls} (ptr1={ptr1:#x}, state1={state1}, sig1={sig1:?}, resolved_direct={resolved_direct:?})"
         );
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_phase3_direct_cabi_and_unboxed_native_calls_bypass_slow_path() {
+        use crate::native::{SolixCValue, UnboxedAbiType, UnboxedNativeSignature};
+        use std::ffi::c_void;
+
+        unsafe extern "C-unwind" fn cabi_add_i32(
+            _ctx: *mut c_void,
+            args: *const SolixCValue,
+            arg_count: u32,
+            _out_error: *mut SolixCValue,
+        ) -> SolixCValue {
+            if arg_count < 2 || args.is_null() {
+                return SolixCValue::i32_val(0);
+            }
+            let lhs = unsafe { (*args.add(0)).payload as i32 };
+            let rhs = unsafe { (*args.add(1)).payload as i32 };
+            SolixCValue::i32_val(lhs + rhs)
+        }
+
+        unsafe extern "C" fn unboxed_mul_i32(lhs: i32, rhs: i32) -> i32 {
+            lhs * rhs
+        }
+
+        let mut program = BinaryProgram::new();
+        let idx_cabi = program
+            .constant_pool
+            .add_string("TestNative::cabi_add")
+            .expect("add_string");
+        let idx_unboxed = program
+            .constant_pool
+            .add_string("TestNative::unboxed_mul")
+            .expect("add_string");
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.return_type = solix_common::Type::Primitive(solix_common::PrimitiveKind::Int32);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 6),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 7),
+            Instruction::format_call(OpCode::CallSymbol, 2, idx_cabi, 0, 2),
+            Instruction::format_call(OpCode::CallSymbol, 3, idx_unboxed, 0, 2),
+            Instruction::format_a(OpCode::AddI32, 0, 2, 2, 3),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_jit_strict(true);
+        let mut ctx = crate::RuntimeContext::new(opts).expect("context");
+        ctx.native_registry
+            .register_c("TestNative::cabi_add", cabi_add_i32);
+        ctx.native_registry
+            .register_c("TestNative::unboxed_mul", cabi_add_i32);
+        ctx.native_registry.register_unboxed_c(
+            "TestNative::unboxed_mul",
+            unboxed_mul_i32 as *const u8,
+            UnboxedNativeSignature {
+                params: vec![UnboxedAbiType::I32, UnboxedAbiType::I32],
+                ret: UnboxedAbiType::I32,
+            },
+        );
+        let mut vm = VirtualMachine::new(ctx);
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        if let Err(err) = res {
+            panic!("strict JIT execution failed: {}", err.into_runtime_error());
+        }
+        // 6 + 7 = 13 (cabi_add), 6 * 7 = 42 (unboxed_mul) -> 55
+        assert_eq!(vm.last_return_value, Value::I32(55));
+        assert_eq!(
+            vm.telemetry().jit_slow_calls,
+            0,
+            "direct C-ABI and unboxed native calls must incur 0 slow calls"
+        );
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_tiered_void_call_with_aliased_dst_preserves_ref_register() {
+        use solix_common::bytecode::{
+            BinaryProgram, CompiledClass, CompiledFunction, Instruction, OpCode,
+        };
+        use solix_common::types::{PrimitiveKind, Type};
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(CompiledClass::new("BoxedVal".to_string(), 1, None, 16));
+
+        // Func 0: void BoxedVal::init(self) — loop-free so Tiered mode keeps it interpreted.
+        let mut init_fn = CompiledFunction::new("BoxedVal::init".to_string(), 1, 1, 2);
+        init_fn.return_type = Type::Primitive(PrimitiveKind::Void);
+        init_fn.reference_registers = vec![0];
+        init_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 77),
+            Instruction::format_a(OpCode::SetFieldI32, 0, 1, 0, 8),
+            Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+        ];
+        program.functions.push(init_fn);
+
+        // Func 1: Main::main() — includes a backward jump so Tiered mode JIT-compiles it.
+        // Calls BoxedVal::init(r0) with void return (call_dst = 2 unused) while r0 is live as a Ref.
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 3);
+        main_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16),
+            Instruction::format_call(OpCode::CallDirect, 2, 0, 0, 1),
+            Instruction::format_a(OpCode::GetFieldI32, 0, 1, 0, 8),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 2, -1),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(1);
+
+        let opts = crate::RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Tiered));
+        let ctx = crate::RuntimeContext::new(opts).expect("context");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("tiered run must succeed"), Value::I32(77));
         vm.verify_clean_memory().expect("clean memory");
     }
 }

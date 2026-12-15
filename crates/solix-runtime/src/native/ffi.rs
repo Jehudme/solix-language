@@ -137,7 +137,7 @@ pub const SOLIX_FFI_ABI_VERSION: u32 = 1;
 const SOLIX_VM_HANDLE_MAGIC: u64 = 0x534F_4C49_5856_4D48; // "SOLIXVMH"
 
 #[repr(C)]
-struct SolixVmHandle {
+pub(crate) struct SolixVmHandle {
     magic: u64,
     vm_ptr: *mut VirtualMachine,
 }
@@ -290,6 +290,51 @@ pub fn validate_platform_library_path(library_path: &Path) -> Result<(), Runtime
 }
 
 /// Invokes a stable C-ABI native function pointer using high-level runtime values.
+/// Builds a reusable `(SolixVmHandle, SolixVmContext)` pair for JIT direct C-ABI calls.
+pub(crate) fn build_vm_context_pair(
+    vm_ptr: *mut VirtualMachine,
+) -> (Box<SolixVmHandle>, Box<SolixVmContext>) {
+    let mut vm_handle = Box::new(SolixVmHandle {
+        magic: SOLIX_VM_HANDLE_MAGIC,
+        vm_ptr,
+    });
+    let vm_pointer = (&raw mut *vm_handle).cast::<c_void>();
+    let context_wrapper = Box::new(SolixVmContext {
+        magic: SOLIX_VM_CONTEXT_MAGIC,
+        abi_version: SOLIX_FFI_ABI_VERSION,
+        struct_size: std::mem::size_of::<SolixVmContext>() as u32,
+        vm_ptr: vm_pointer,
+        get_field_i32: solix_vm_get_field_i32,
+        set_field_i32: solix_vm_set_field_i32,
+        read_bytes: solix_vm_read_bytes,
+        alloc_string: solix_vm_alloc_string,
+        alloc_chars: solix_vm_alloc_chars,
+        alloc_byte_array: solix_vm_alloc_byte_array,
+        alloc_array: solix_vm_alloc_array,
+        array_len: solix_vm_array_len,
+        array_get_u64: solix_vm_array_get_u64,
+        array_set_u64: solix_vm_array_set_u64,
+        alloc_object: solix_vm_alloc_object,
+        read_field_u64: solix_vm_read_field_u64,
+        write_field_u64: solix_vm_write_field_u64,
+        get_class_vtable_id: solix_vm_get_class_vtable_id,
+        get_vm_metric: solix_vm_get_metric,
+        collect_cycles: solix_vm_collect_cycles,
+        set_cycle_threshold: solix_vm_set_cycle_threshold,
+        get_field_i32_by_index: solix_vm_get_field_i32_by_index,
+        set_field_i32_by_index: solix_vm_set_field_i32_by_index,
+        get_field_i32_by_offset: solix_vm_get_field_i32_by_offset,
+        set_field_i32_by_offset: solix_vm_set_field_i32_by_offset,
+        read_field_u64_by_index: solix_vm_read_field_u64_by_index,
+        write_field_u64_by_index: solix_vm_write_field_u64_by_index,
+        read_field_u64_by_offset: solix_vm_read_field_u64_by_offset,
+        write_field_u64_by_offset: solix_vm_write_field_u64_by_offset,
+        is_stop_requested: solix_vm_is_stop_requested,
+    });
+    (vm_handle, context_wrapper)
+}
+
+/// Invokes a dynamically loaded C-ABI function (`NativeCFunctionPtr`).
 pub fn invoke_c_native(
     function_ptr: NativeCFunctionPtr,
     vm: &mut VirtualMachine,

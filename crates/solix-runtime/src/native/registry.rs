@@ -48,11 +48,31 @@ impl From<NativeCFunctionPtr> for NativeCallback {
     }
 }
 
+/// Scalar/void C-ABI types supported by the zero-boxing unboxed native fast path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnboxedAbiType {
+    Void,
+    Bool,
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+/// Unboxed C-ABI signature for leaf scalar/void native functions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnboxedNativeSignature {
+    pub params: Vec<UnboxedAbiType>,
+    pub ret: UnboxedAbiType,
+}
+
 /// Central repository of host native callbacks and core language builtins.
 #[derive(Default, Clone, Debug)]
 pub struct NativeRegistry {
     /// Maps canonical native symbol name to its host Rust or dynamic C callback.
     pub functions: HashMap<String, NativeCallback>,
+    /// Optional unboxed C-ABI entry points (`(fn_ptr_addr, signature)`) for zero-boxing JIT calls.
+    pub unboxed_c_functions: HashMap<String, (usize, UnboxedNativeSignature)>,
 }
 
 impl NativeRegistry {
@@ -61,6 +81,7 @@ impl NativeRegistry {
     pub fn new() -> Self {
         Self {
             functions: HashMap::new(),
+            unboxed_c_functions: HashMap::new(),
         }
     }
 
@@ -74,6 +95,32 @@ impl NativeRegistry {
     pub fn register_c(&mut self, symbol: impl Into<String>, callback: NativeCFunctionPtr) {
         self.functions
             .insert(symbol.into(), NativeCallback::CAbi(callback));
+    }
+
+    /// Registers an unboxed scalar/void C-ABI entry point for zero-boxing JIT calls.
+    pub fn register_unboxed_c(
+        &mut self,
+        symbol: impl Into<String>,
+        function_ptr: *const u8,
+        signature: UnboxedNativeSignature,
+    ) {
+        self.unboxed_c_functions
+            .insert(symbol.into(), (function_ptr as usize, signature));
+    }
+
+    /// Resolves an unboxed scalar/void C-ABI entry point by symbol.
+    #[must_use]
+    pub fn resolve_unboxed_c(
+        &self,
+        symbol: &str,
+        allow_unqualified_fallback: bool,
+    ) -> Option<(usize, &UnboxedNativeSignature)> {
+        resolve_map_symbol(
+            &self.unboxed_c_functions,
+            symbol,
+            allow_unqualified_fallback,
+        )
+        .map(|(ptr_addr, sig)| (*ptr_addr, sig))
     }
 
     /// Registers a generic native callback.
@@ -96,57 +143,7 @@ impl NativeRegistry {
         symbol: &str,
         allow_unqualified_fallback: bool,
     ) -> Option<NativeCallback> {
-        if let Some(callback) = self.functions.get(symbol) {
-            return Some(*callback);
-        }
-        let clean = symbol.split(['(', '/']).next().unwrap_or(symbol);
-        if let Some(callback) = self.functions.get(clean) {
-            return Some(*callback);
-        }
-
-        let unhashed_str = solix_common::strip_hashed_symbol_prefixes(clean);
-        let unhashed = unhashed_str.as_str();
-        if unhashed != clean
-            && let Some(callback) = self.functions.get(unhashed)
-        {
-            return Some(*callback);
-        }
-
-        let mangled = unhashed.replace("::", "_");
-        if let Some(callback) = self.functions.get(&mangled) {
-            return Some(*callback);
-        }
-
-        if let Some(tail) = two_segment_tail(unhashed) {
-            if let Some(callback) = self.functions.get(tail) {
-                return Some(*callback);
-            }
-            let tail_mangled = tail.replace("::", "_");
-            if let Some(callback) = self.functions.get(&tail_mangled) {
-                return Some(*callback);
-            }
-        }
-
-        if unhashed.contains('<') {
-            let ungeneric = strip_generic_type_args(unhashed);
-            if let Some(callback) = self.functions.get(ungeneric.as_str()) {
-                return Some(*callback);
-            }
-            if let Some(tail) = two_segment_tail(ungeneric.as_str())
-                && let Some(callback) = self.functions.get(tail)
-            {
-                return Some(*callback);
-            }
-        }
-
-        if allow_unqualified_fallback || !unhashed.contains("::") {
-            let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
-            if let Some(callback) = self.functions.get(simple) {
-                return Some(*callback);
-            }
-        }
-
-        None
+        resolve_map_symbol(&self.functions, symbol, allow_unqualified_fallback).copied()
     }
 
     /// Creates a registry pre-populated with standard built-in functions.
@@ -156,6 +153,64 @@ impl NativeRegistry {
         crate::native::builtins::register_all_builtins(&mut registry);
         registry
     }
+}
+
+fn resolve_map_symbol<'a, Val>(
+    map: &'a HashMap<String, Val>,
+    symbol: &str,
+    allow_unqualified_fallback: bool,
+) -> Option<&'a Val> {
+    if let Some(val) = map.get(symbol) {
+        return Some(val);
+    }
+    let clean = symbol.split(['(', '/']).next().unwrap_or(symbol);
+    if let Some(val) = map.get(clean) {
+        return Some(val);
+    }
+
+    let unhashed_str = solix_common::strip_hashed_symbol_prefixes(clean);
+    let unhashed = unhashed_str.as_str();
+    if unhashed != clean
+        && let Some(val) = map.get(unhashed)
+    {
+        return Some(val);
+    }
+
+    let mangled = unhashed.replace("::", "_");
+    if let Some(val) = map.get(&mangled) {
+        return Some(val);
+    }
+
+    if let Some(tail) = two_segment_tail(unhashed) {
+        if let Some(val) = map.get(tail) {
+            return Some(val);
+        }
+        let tail_mangled = tail.replace("::", "_");
+        if let Some(val) = map.get(&tail_mangled) {
+            return Some(val);
+        }
+    }
+
+    if unhashed.contains('<') {
+        let ungeneric = strip_generic_type_args(unhashed);
+        if let Some(val) = map.get(ungeneric.as_str()) {
+            return Some(val);
+        }
+        if let Some(tail) = two_segment_tail(ungeneric.as_str())
+            && let Some(val) = map.get(tail)
+        {
+            return Some(val);
+        }
+    }
+
+    if allow_unqualified_fallback || !unhashed.contains("::") {
+        let simple = unhashed.rsplit(['.', ':']).next().unwrap_or(unhashed);
+        if let Some(val) = map.get(simple) {
+            return Some(val);
+        }
+    }
+
+    None
 }
 
 fn two_segment_tail(qualified: &str) -> Option<&str> {

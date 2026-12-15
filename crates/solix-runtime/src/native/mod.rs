@@ -17,4 +17,6 @@ pub use ffi::{
     solix_vm_set_field_i32_by_offset, solix_vm_write_field_u64, solix_vm_write_field_u64_by_index,
     solix_vm_write_field_u64_by_offset, validate_platform_library_path,
 };
-pub use registry::{NativeCallback, NativeFunction, NativeRegistry};
+pub use registry::{
+    NativeCallback, NativeFunction, NativeRegistry, UnboxedAbiType, UnboxedNativeSignature,
+};
