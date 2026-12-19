@@ -501,6 +501,7 @@ struct VarTable {
     ctx_ptr: ClifVal,
     unwind_blk: Block,
     rt_trap_type_mismatch: cranelift_codegen::ir::FuncRef,
+    rt_trap_stack_overflow: cranelift_codegen::ir::FuncRef,
     rt_box_i64: cranelift_codegen::ir::FuncRef,
 }
 
@@ -3839,6 +3840,9 @@ fn translate_function(
     let rt_trap_type_mismatch = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_type_mismatch, builder.func);
+    let rt_trap_stack_overflow = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_trap_stack_overflow, builder.func);
     let rt_box_i64 = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_box_i64, builder.func);
@@ -3849,6 +3853,7 @@ fn translate_function(
         ctx_ptr,
         unwind_blk,
         rt_trap_type_mismatch,
+        rt_trap_stack_overflow,
         rt_box_i64,
     };
     let all_reg_types = [
@@ -8357,9 +8362,12 @@ fn emit_auto_upgrading_direct_call(
 
     builder.switch_to_block(indirect_blk);
     let target_fn = builder.block_params(indirect_blk)[0];
+    let prev_depth =
+        emit_jit_depth_enter(builder, ctx_ptr, vars.rt_trap_stack_overflow, unwind_blk);
     let ind_call = builder
         .ins()
         .call_indirect(jit_call_sig_ref, target_fn, &call_args);
+    emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
     let ind_ret = builder.inst_results(ind_call)[0];
     emit_trap_return_check(builder, ctx_ptr, unwind_blk);
     builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -8518,9 +8526,16 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
+        let prev_depth = emit_jit_depth_enter(
+            builder,
+            ctx_ptr,
+            vars.rt_trap_stack_overflow,
+            opt_state.unwind_blk,
+        );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
+        emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
         let ind_ret = builder.inst_results(ind_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -8634,9 +8649,16 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
+        let prev_depth = emit_jit_depth_enter(
+            builder,
+            ctx_ptr,
+            vars.rt_trap_stack_overflow,
+            opt_state.unwind_blk,
+        );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
+        emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
         let ind_ret = builder.inst_results(ind_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -8693,9 +8715,16 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
+        let prev_depth = emit_jit_depth_enter(
+            builder,
+            ctx_ptr,
+            vars.rt_trap_stack_overflow,
+            opt_state.unwind_blk,
+        );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
+        emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
         let ind_ret = builder.inst_results(ind_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -8743,6 +8772,49 @@ fn emit_virtual_or_interface_call(
 /// Emits a direct JIT call using the 4-register ABI for `0..=4` arguments or the
 /// stack-buffer `(ctx_ptr, args_ptr, arg_count)` ABI for `> 4` arguments.
 #[allow(clippy::too_many_arguments)]
+fn emit_jit_depth_enter(
+    builder: &mut FunctionBuilder<'_>,
+    ctx_ptr: ClifVal,
+    rt_trap_stack_overflow: cranelift_codegen::ir::FuncRef,
+    unwind_blk: Block,
+) -> ClifVal {
+    use crate::vm::jit::JitContext;
+
+    let depth_off = std::mem::offset_of!(JitContext, call_depth) as i32;
+    let max_off = std::mem::offset_of!(JitContext, max_call_depth) as i32;
+    let cur_depth = builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), ctx_ptr, depth_off);
+    let max_depth = builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), ctx_ptr, max_off);
+    let at_limit = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThanOrEqual, cur_depth, max_depth);
+    let overflow_blk = builder.create_block();
+    let ok_blk = builder.create_block();
+    builder.ins().brif(at_limit, overflow_blk, &[], ok_blk, &[]);
+    builder.switch_to_block(overflow_blk);
+    builder.ins().call(rt_trap_stack_overflow, &[ctx_ptr]);
+    builder.ins().jump(unwind_blk, &[]);
+    builder.switch_to_block(ok_blk);
+    let next_depth = builder.ins().iadd_imm_s(cur_depth, 1);
+    builder
+        .ins()
+        .store(MemFlagsData::new(), next_depth, ctx_ptr, depth_off);
+    cur_depth
+}
+
+fn emit_jit_depth_leave(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal, prev_depth: ClifVal) {
+    use crate::vm::jit::JitContext;
+
+    let depth_off = std::mem::offset_of!(JitContext, call_depth) as i32;
+    builder
+        .ins()
+        .store(MemFlagsData::new(), prev_depth, ctx_ptr, depth_off);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_direct_jit_call(
     builder: &mut FunctionBuilder<'_>,
     callee_ref: cranelift_codegen::ir::FuncRef,
@@ -8753,7 +8825,13 @@ fn emit_direct_jit_call(
     vars: &VarTable,
     inst_ty: InstTypeInfo,
 ) -> cranelift_codegen::ir::Inst {
-    if arg_count <= 4 {
+    let prev_depth = emit_jit_depth_enter(
+        builder,
+        ctx_ptr,
+        vars.rt_trap_stack_overflow,
+        vars.unwind_blk,
+    );
+    let call_inst = if arg_count <= 4 {
         let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
         call_args[0] = ctx_ptr;
         for (arg_idx, arg_ty_opt) in inst_ty.call_args.iter().enumerate().take(arg_count) {
@@ -8782,7 +8860,9 @@ fn emit_direct_jit_call(
         builder
             .ins()
             .call(callee_ref, &[ctx_ptr, args_addr, cnt_val])
-    }
+    };
+    emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
+    call_inst
 }
 
 #[allow(clippy::too_many_arguments)]

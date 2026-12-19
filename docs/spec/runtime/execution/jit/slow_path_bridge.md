@@ -36,7 +36,11 @@ At the start of a JIT invocation (`try_invoke_jit` or `try_run_entry_jit`), the 
 | `+0x40` (`64`) | `has_trap` | `u8` | Non-zero (`1`) when a `VmTrap` has been raised and JIT execution must unwind |
 | `+0x41` (`65`) | `cycle_collector_enabled` | `u8` | Mirrors `vm.cycle_collector_enabled` (`1` disables inline `DecRef` fast path) |
 | `+0x48` (`72`) | `current_thread_id` | `u64` | Active guest `VmThreadHandle.thread_id` read by inline `Mutex` fast paths |
-| `+0x50` (`80`) | `pending_trap` | `Option<VmTrap>` | Niche-optimized Rust trap payload (`Box<RuntimeError>`) inspected by `try_invoke_jit` on return |
+| `+0x50` (`80`) | `is_multithreaded_ptr` | `*const u8` | Points to `VirtualHeap` multithreaded flag checked by inline ARC barriers |
+| `+0x58` (`88`) | `c_vm_context_ptr` | `*mut c_void` | Lazily allocated `SolixVmContext*` handed to unboxed `extern "C"` natives |
+| `+0x60` (`96`) | `call_depth` | `u32` | Active direct/indirect JIT call depth incremented by `emit_jit_depth_enter` |
+| `+0x64` (`100`) | `max_call_depth` | `u32` | Configured `max_call_stack_depth` enforced before recursive JIT calls |
+| `+0x68` (`104`) | `pending_trap` | `Option<VmTrap>` | Niche-optimized Rust trap payload (`Box<RuntimeError>`) inspected by `try_invoke_jit` on return |
 
 When `JitContext::from_vm(vm)` calls `refresh_heap(vm)`, it sets `bump_limit` to `vm.heap.buffer.len().saturating_sub(static_size)` **only** when `static_size + vm.heap.bump_cursor >= vm.heap.high_water_zeroed()`. If `bump_cursor` lies below `high_water_zeroed()`, `bump_limit` is clamped to `bump_cursor`, forcing allocations onto `rt_alloc_object` / `rt_alloc_array` so inline JIT allocation never skips zero-initialization on reused or dirty heap regions ([Virtual Heap](../../memory/virtual_heap.md)).
 
@@ -70,6 +74,7 @@ Before any slow-path helper touches `vm.heap`, it calls `ctx.sync_to_vm(vm)`, wh
 | `solix_rt_trap_null` | `(*mut JitContext)` | Sets `has_trap = 1` and stores `VmTrap::null_reference()` in `pending_trap`. |
 | `solix_rt_trap_div_zero` | `(*mut JitContext)` | Sets `has_trap = 1` and stores `VmTrap::divide_by_zero()` in `pending_trap`. |
 | `solix_rt_trap_oob` | `(*mut JitContext, idx: i64, len: usize)` | Sets `has_trap = 1` and stores `VmTrap::index_out_of_bounds(idx, len)` in `pending_trap`. |
+| `solix_rt_trap_stack_overflow` | `(*mut JitContext)` | Syncs bump state, sets `has_trap = 1`, and stores `RuntimeError::StackOverflow` when `JitContext.call_depth >= max_call_depth`. |
 
 > [!CAUTION]
 > Every JIT call site that invokes a `solix_rt_*` helper or another JIT function emits `emit_trap_return_check`, loading `JitContext.has_trap` and returning `0` immediately when non-zero. Without this check, a trapped callee would continue executing stale instructions in the caller.

@@ -187,6 +187,7 @@ impl SharedHeapBuffer {
     ///
     /// Callers must ensure that writes to the target range are exclusive or synchronized with
     /// every other access to that range.
+    #[inline]
     pub(crate) fn write_at(&mut self, offset: usize, bytes: &[u8]) -> Result<(), RuntimeError> {
         if offset > self.length || bytes.len() > self.length - offset {
             return Err(RuntimeError::NullReferenceAccess);

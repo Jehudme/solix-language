@@ -308,6 +308,8 @@ pub struct JitContext {
     pub current_thread_id: u64,
     pub is_multithreaded_ptr: *const u8,
     pub c_vm_context_ptr: *mut std::ffi::c_void,
+    pub call_depth: u32,
+    pub max_call_depth: u32,
     pub(crate) tlab_epoch: u64,
     pub(crate) pending_trap: Option<VmTrap>,
     pub(crate) _c_vm_handle: Option<Box<crate::native::ffi::SolixVmHandle>>,
@@ -335,6 +337,12 @@ impl JitContext {
             current_thread_id: vm.thread_handle.thread_id,
             is_multithreaded_ptr,
             c_vm_context_ptr: std::ptr::null_mut(),
+            call_depth: vm.call_frames.len().min(u32::MAX as usize) as u32,
+            max_call_depth: vm
+                .context
+                .options
+                .max_call_stack_depth
+                .min(u32::MAX as usize) as u32,
             tlab_epoch: 0,
             pending_trap: None,
             _c_vm_handle: None,
@@ -412,6 +420,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_div_zero: FuncId,
     pub rt_trap_oob: FuncId,
     pub rt_trap_neg_shift: FuncId,
+    pub rt_trap_stack_overflow: FuncId,
     pub rt_trap_type_mismatch: FuncId,
     pub rt_box_i64: FuncId,
     pub rt_get_tuple: FuncId,
@@ -618,6 +627,10 @@ impl JitEngine {
         builder.symbol("solix_rt_trap_div_zero", rt_trap_div_zero as *const u8);
         builder.symbol("solix_rt_trap_oob", rt_trap_oob as *const u8);
         builder.symbol("solix_rt_trap_neg_shift", rt_trap_neg_shift as *const u8);
+        builder.symbol(
+            "solix_rt_trap_stack_overflow",
+            rt_trap_stack_overflow as *const u8,
+        );
         builder.symbol(
             "solix_rt_trap_type_mismatch",
             rt_trap_type_mismatch as *const u8,
@@ -976,6 +989,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_div_zero: declare("solix_rt_trap_div_zero", &[ptr_ty], None)?,
         rt_trap_oob: declare("solix_rt_trap_oob", &[ptr_ty, types::I64, types::I64], None)?,
         rt_trap_neg_shift: declare("solix_rt_trap_neg_shift", &[ptr_ty], None)?,
+        rt_trap_stack_overflow: declare("solix_rt_trap_stack_overflow", &[ptr_ty], None)?,
         rt_trap_type_mismatch: declare(
             "solix_rt_trap_type_mismatch",
             &[ptr_ty, types::I64, types::I32],
@@ -2503,6 +2517,18 @@ unsafe extern "C" fn rt_trap_neg_shift(ctx_ptr: *mut JitContext) {
         crate::exceptions::RuntimeError::InvalidOperand {
             operation: "shift",
             reason: "negative shift count is invalid".to_string(),
+        },
+    ));
+}
+
+unsafe extern "C" fn rt_trap_stack_overflow(ctx_ptr: *mut JitContext) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    ctx.set_trap(VmTrap::from_error(
+        crate::exceptions::RuntimeError::StackOverflow {
+            current_depth: ctx.call_depth as usize,
+            max_depth: ctx.max_call_depth as usize,
         },
     ));
 }
@@ -6426,5 +6452,155 @@ mod tests {
                 0x1000usize + (observed_vt as usize) * 0x100
             );
         }
+    }
+
+    #[test]
+    fn test_jit_direct_recursion_traps_stack_overflow() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut recurse_fn = CompiledFunction::new("Main::recurse".to_string(), 0, 1, 2);
+        recurse_fn.parameter_types = vec![Type::Primitive(PrimitiveKind::Int32)];
+        recurse_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        recurse_fn.instructions = vec![
+            Instruction::format_call(OpCode::CallDirect, 0, 0, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(recurse_fn);
+        program.entry_point_id = Some(0);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_max_call_stack_depth(16);
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+        vm.register_stack[0] = Value::I32(0);
+
+        let result = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).unwrap_or_else(|| {
+            let reason = vm.jit_engine.lock().ok().and_then(|guard| {
+                guard
+                    .as_ref()
+                    .and_then(|eng| eng.unsupported_reasons.get(&0).cloned())
+            });
+            let state = vm.jit_call_cache.first().map(|entry| entry.state);
+            let eng_some = vm
+                .jit_engine
+                .lock()
+                .ok()
+                .is_some_and(|guard| guard.is_some());
+            panic!("must compile, state={state:?}, eng_some={eng_some}, reason={reason:?}");
+        });
+        let err = result
+            .expect_err("infinite direct JIT recursion must trap")
+            .into_runtime_error();
+        assert!(
+            matches!(err, crate::exceptions::RuntimeError::StackOverflow { .. }),
+            "expected StackOverflow, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_interpreter_tail_call_and_compare_jump_backedges_observe_abort() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        // Test 1: infinite TailCallDirect loop stops promptly on BIT_STOP_ABORT.
+        let mut tail_program = BinaryProgram::new();
+        let mut tail_fn = CompiledFunction::new("Main::tail_loop".to_string(), 0, 0, 1);
+        tail_fn.instructions = vec![Instruction::format_call(OpCode::TailCallDirect, 0, 0, 0, 0)];
+        tail_program.functions.push(tail_fn);
+        tail_program.entry_point_id = Some(0);
+        let tail_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(tail_program)
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("tail ctx");
+        let mut tail_vm = VirtualMachine::new(tail_ctx);
+        tail_vm
+            .thread_handle
+            .safepoint_flags
+            .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+        let tail_err = tail_vm.run().expect_err("tail loop must abort");
+        assert!(
+            matches!(
+                tail_err,
+                crate::exceptions::RuntimeError::ThreadAborted { .. }
+            ),
+            "expected ThreadAborted, got {tail_err:?}"
+        );
+
+        // Test 2: infinite JumpIfLtI32 backward branch stops promptly on BIT_STOP_ABORT.
+        let mut cmp_program = BinaryProgram::new();
+        let mut cmp_fn = CompiledFunction::new("Main::cmp_loop".to_string(), 0, 0, 2);
+        cmp_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 1),
+            Instruction::format_a(OpCode::JumpIfLtI32, 0, 0, 1, 0),
+            Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+        ];
+        cmp_program.functions.push(cmp_fn);
+        cmp_program.entry_point_id = Some(0);
+        let cmp_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(cmp_program)
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("cmp ctx");
+        let mut cmp_vm = VirtualMachine::new(cmp_ctx);
+        cmp_vm
+            .thread_handle
+            .safepoint_flags
+            .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+        let cmp_err = cmp_vm.run().expect_err("cmp loop must abort");
+        assert!(
+            matches!(
+                cmp_err,
+                crate::exceptions::RuntimeError::ThreadAborted { .. }
+            ),
+            "expected ThreadAborted, got {cmp_err:?}"
+        );
+    }
+
+    #[test]
+    fn test_strided_array_fill_loop_bool_i32_f64() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 6);
+        // r0 = array len 6, r1 = array, r2 = idx, r3 = bound, r4 = step 2, r5 = fill val
+        main_fn.reference_registers = vec![1];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 6),
+            Instruction::format_a(OpCode::AllocArray, 11, 1, 0, 1),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 6),
+            Instruction::format_b(OpCode::LoadI32, 0, 4, 2),
+            Instruction::format_b(OpCode::LoadBool, 0, 5, 1),
+            // pc 6: SetArray r1[r2] = r5; pc 7: ForLoopI32 r2, bound=r3, step=r4 (flags 0x80|0x20|4), offset=-1
+            Instruction::format_a(OpCode::SetArray, 0, 1, 2, 5),
+            Instruction::format_a(OpCode::ForLoopI32, 0xA4, 2, 3, (-1i16) as u16),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+        let ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("ctx");
+        let mut vm = VirtualMachine::new(ctx);
+        let ret = vm.run().expect("run");
+        let Value::Ref(arr_addr) = ret else {
+            panic!("expected bool[] ref, got {ret:?}");
+        };
+        let expected = [1u8, 0, 1, 0, 1, 0];
+        for (index, &want) in expected.iter().enumerate() {
+            let got = vm.heap.read_u8(arr_addr + 8 + index as u32).expect("read");
+            assert_eq!(got, want, "mismatch at index {index}");
+        }
+        vm.release_reference(arr_addr).expect("free array");
+        vm.verify_clean_memory().expect("clean memory");
     }
 }

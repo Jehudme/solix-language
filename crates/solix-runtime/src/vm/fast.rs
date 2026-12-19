@@ -674,9 +674,14 @@ fn try_complete_array_fill_loop(
                     )
                     .ok()?;
             } else {
+                // SAFETY: `end_offset <= heap_buf.len()` was verified above, and each iteration
+                // writes a single exclusive byte at `data_base + cursor < end_offset`.
+                let base_ptr = unsafe { heap_buf.as_mut_ptr().add(data_base) };
                 let mut cursor = next_usize;
                 while cursor <= last_usize {
-                    heap_buf.write_at(data_base + cursor, &[byte_val]).ok()?;
+                    unsafe {
+                        *base_ptr.add(cursor) = byte_val;
+                    }
                     cursor += step_usize;
                 }
             }
@@ -686,14 +691,18 @@ fn try_complete_array_fill_loop(
             if end_offset > heap_buf.len() {
                 return None;
             }
-            let word_bytes = match fill_val {
-                Value::I32(num_val) => (num_val as u32).to_le_bytes(),
+            let word_le = match fill_val {
+                Value::I32(num_val) => (num_val as u32).to_le(),
                 _ => return None,
             };
+            // SAFETY: `end_offset <= heap_buf.len()` was verified above; unaligned 4-byte writes
+            // avoid per-element bounds checks and slice copies inside the hot fill loop.
+            let base_ptr = unsafe { heap_buf.as_mut_ptr().add(data_base) };
             let mut cursor = next_usize;
             while cursor <= last_usize {
-                let byte_idx = cursor << 2;
-                heap_buf.write_at(data_base + byte_idx, &word_bytes).ok()?;
+                unsafe {
+                    std::ptr::write_unaligned(base_ptr.add(cursor << 2).cast::<u32>(), word_le);
+                }
                 cursor += step_usize;
             }
         }
@@ -702,14 +711,18 @@ fn try_complete_array_fill_loop(
             if end_offset > heap_buf.len() {
                 return None;
             }
-            let float_bytes = match fill_val {
-                Value::F64(float_val) => float_val.to_bits().to_le_bytes(),
+            let float_le = match fill_val {
+                Value::F64(float_val) => float_val.to_bits().to_le(),
                 _ => return None,
             };
+            // SAFETY: `end_offset <= heap_buf.len()` was verified above; unaligned 8-byte writes
+            // avoid per-element bounds checks and slice copies inside the hot fill loop.
+            let base_ptr = unsafe { heap_buf.as_mut_ptr().add(data_base) };
             let mut cursor = next_usize;
             while cursor <= last_usize {
-                let byte_idx = cursor << 3;
-                heap_buf.write_at(data_base + byte_idx, &float_bytes).ok()?;
+                unsafe {
+                    std::ptr::write_unaligned(base_ptr.add(cursor << 3).cast::<u64>(), float_le);
+                }
                 cursor += step_usize;
             }
         }
@@ -6397,6 +6410,7 @@ impl VirtualMachine {
                                 current_func_id = call_func_id as usize;
                                 current_static_base = span.static_base_offset;
                                 pc = 0;
+                                poll_safepoint_tick!('dispatch_loop, pc, target_depth, None);
                                 continue 'dispatch_loop;
                             }
                         }
@@ -7503,7 +7517,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a < val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7518,7 +7541,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a <= val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7533,7 +7565,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a > val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7548,7 +7589,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a >= val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7564,7 +7614,16 @@ impl VirtualMachine {
                             values_equal_slow(first_ref, second_ref)
                         };
                         if is_equal {
-                            pc = ((pc as i32 - 1) + target_offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + target_offset) as usize;
+                            pc = target_pc;
+                            if target_offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7580,7 +7639,16 @@ impl VirtualMachine {
                             values_equal_slow(first_ref, second_ref)
                         };
                         if !is_equal {
-                            pc = ((pc as i32 - 1) + target_offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + target_offset) as usize;
+                            pc = target_pc;
+                            if target_offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7670,7 +7738,16 @@ impl VirtualMachine {
                             _ => val_a >= imm_val,
                         };
                         if take_branch {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7762,7 +7839,16 @@ impl VirtualMachine {
                         };
                         if take_branch {
                             let offset = inst.src2() as i16 as i32;
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7836,7 +7922,16 @@ impl VirtualMachine {
                         };
                         if take_branch {
                             let offset = inst.src2() as i16 as i32;
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7905,7 +8000,16 @@ impl VirtualMachine {
                                 (read_f64_fast(left_ref)?, read_f64_fast(right_ref)?)
                             };
                         if val_a < val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7920,7 +8024,16 @@ impl VirtualMachine {
                                 (read_f64_fast(left_ref)?, read_f64_fast(right_ref)?)
                             };
                         if val_a <= val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7949,7 +8062,16 @@ impl VirtualMachine {
                                 (read_i64_fast(left_ref)?, read_i64_fast(right_ref)?)
                             };
                         if val_lhs < val_rhs {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7964,7 +8086,16 @@ impl VirtualMachine {
                                 (read_i64_fast(left_ref)?, read_i64_fast(right_ref)?)
                             };
                         if val_lhs <= val_rhs {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
