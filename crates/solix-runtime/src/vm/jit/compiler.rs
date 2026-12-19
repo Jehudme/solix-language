@@ -8286,7 +8286,7 @@ fn emit_auto_upgrading_direct_call(
     inst_ty: InstTypeInfo,
     unwind_blk: cranelift_codegen::ir::Block,
 ) {
-    use crate::vm::jit::JitPicSlot;
+    use crate::vm::jit::{JitPicEntry, JitPicSlot};
 
     let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
     call_args[0] = ctx_ptr;
@@ -8304,10 +8304,12 @@ fn emit_auto_upgrading_direct_call(
     };
 
     let pic_ptr = builder.ins().iconst(ptr_ty, pic_slot_ptr as usize as i64);
-    let fn_ptr_off = std::mem::offset_of!(JitPicSlot, cached_fn_ptr) as i32;
+    let fn_ptr_off = (std::mem::offset_of!(JitPicSlot, entries)
+        + std::mem::offset_of!(JitPicEntry, fn_ptr)) as i64;
+    let fn_slot_addr = builder.ins().iadd_imm_s(pic_ptr, fn_ptr_off);
     let cached_fn = builder
         .ins()
-        .load(ptr_ty, MemFlagsData::new(), pic_ptr, fn_ptr_off);
+        .atomic_load(ptr_ty, MemFlagsData::trusted(), fn_slot_addr);
     let has_cached = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_fn, 0);
 
     let fast_ind_blk = builder.create_block();
@@ -8348,7 +8350,7 @@ fn emit_auto_upgrading_direct_call(
     builder.switch_to_block(cache_and_jump_blk);
     builder
         .ins()
-        .store(MemFlagsData::new(), resolved_fn, pic_ptr, fn_ptr_off);
+        .atomic_store(MemFlagsData::trusted(), resolved_fn, fn_slot_addr);
     builder
         .ins()
         .jump(indirect_blk, &[BlockArg::Value(resolved_fn)]);
@@ -8550,7 +8552,7 @@ fn emit_virtual_or_interface_call(
         };
         builder.ins().jump(merge_blk, &[BlockArg::Value(slow_ret)]);
     } else if let Some(slot_ptr) = pic_slot_ptr {
-        use crate::vm::jit::JitPicSlot;
+        use crate::vm::jit::{JIT_PIC_ENTRY_COUNT, JitPicEntry, JitPicSlot};
 
         let heap_base = opt_state.get_heap_base(builder, ctx_ptr, ptr_ty);
         emit_heap_addr_guard(
@@ -8568,24 +8570,43 @@ fn emit_virtual_or_interface_call(
             .load(types::I32, MemFlagsData::new(), obj_ptr, 0);
 
         let pic_ptr = builder.ins().iconst(ptr_ty, slot_ptr as usize as i64);
-        let vt_off = std::mem::offset_of!(JitPicSlot, cached_vtable_id) as i32;
-        let fn_off = std::mem::offset_of!(JitPicSlot, cached_fn_ptr) as i32;
-        let cached_vt = builder
-            .ins()
-            .load(types::I32, MemFlagsData::new(), pic_ptr, vt_off);
-        let cached_fn = builder
-            .ins()
-            .load(ptr_ty, MemFlagsData::new(), pic_ptr, fn_off);
-        let vt_match = builder.ins().icmp(IntCC::Equal, actual_vt, cached_vt);
-        let fn_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_fn, 0);
-        let pic_hit = builder.ins().band(vt_match, fn_non_null);
-        builder.ins().brif(
-            pic_hit,
-            indirect_blk,
-            &[BlockArg::Value(cached_fn)],
-            resolve_blk,
-            &[],
-        );
+        let entries_off = std::mem::offset_of!(JitPicSlot, entries);
+        let entry_stride = std::mem::size_of::<JitPicEntry>();
+        let vt_off = std::mem::offset_of!(JitPicEntry, vtable_id);
+        let fn_off = std::mem::offset_of!(JitPicEntry, fn_ptr);
+
+        for entry_index in 0..JIT_PIC_ENTRY_COUNT {
+            let entry_base_off = (entries_off + entry_index * entry_stride) as i64;
+            let vt_addr = builder
+                .ins()
+                .iadd_imm_s(pic_ptr, entry_base_off + vt_off as i64);
+            let cached_vt = builder
+                .ins()
+                .atomic_load(types::I32, MemFlagsData::trusted(), vt_addr);
+            let vt_match = builder.ins().icmp(IntCC::Equal, actual_vt, cached_vt);
+            let hit_blk = builder.create_block();
+            let next_blk = if entry_index + 1 < JIT_PIC_ENTRY_COUNT {
+                builder.create_block()
+            } else {
+                resolve_blk
+            };
+            builder.ins().brif(vt_match, hit_blk, &[], next_blk, &[]);
+            builder.switch_to_block(hit_blk);
+            let fn_addr = builder
+                .ins()
+                .iadd_imm_s(pic_ptr, entry_base_off + fn_off as i64);
+            // Acquire load on `vtable_id` pairs with Release writes in `JitPicSlot::insert`,
+            // guaranteeing `fn_ptr` is initialized and immutable for `actual_vt`.
+            let cached_fn = builder
+                .ins()
+                .atomic_load(ptr_ty, MemFlagsData::trusted(), fn_addr);
+            builder
+                .ins()
+                .jump(indirect_blk, &[BlockArg::Value(cached_fn)]);
+            if entry_index + 1 < JIT_PIC_ENTRY_COUNT {
+                builder.switch_to_block(next_blk);
+            }
+        }
 
         builder.switch_to_block(resolve_blk);
         let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
@@ -8596,24 +8617,20 @@ fn emit_virtual_or_interface_call(
             .iconst(types::I32, i64::from(expected_ret_code));
         let resolve_call = builder.ins().call(
             resolve_jit_ref,
-            &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+            &[
+                ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val, pic_ptr,
+            ],
         );
         let fn_ptr = builder.inst_results(resolve_call)[0];
         let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
-        let update_pic_blk = builder.create_block();
         let slow_blk = builder.create_block();
-        builder
-            .ins()
-            .brif(is_jit, update_pic_blk, &[], slow_blk, &[]);
-
-        builder.switch_to_block(update_pic_blk);
-        builder
-            .ins()
-            .store(MemFlagsData::new(), fn_ptr, pic_ptr, fn_off);
-        builder
-            .ins()
-            .store(MemFlagsData::new(), actual_vt, pic_ptr, vt_off);
-        builder.ins().jump(indirect_blk, &[BlockArg::Value(fn_ptr)]);
+        builder.ins().brif(
+            is_jit,
+            indirect_blk,
+            &[BlockArg::Value(fn_ptr)],
+            slow_blk,
+            &[],
+        );
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];

@@ -13,6 +13,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
 use solix_common::bytecode::OpCode;
+use std::sync::atomic::Ordering;
 
 /// Native register type inferred for a Solix virtual register inside JIT code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,22 +428,79 @@ pub(crate) struct JitRuntimeSymbols {
 }
 
 /// Self-contained Cranelift JIT module and per-function compilation state.
-/// Inline monomorphic cache slot owned by `JitEngine` for self-populating
+/// Number of inline polymorphic cache entries per virtual/interface call site.
+pub(crate) const JIT_PIC_ENTRY_COUNT: usize = 4;
+/// Sentinel marking an unclaimed `JitPicEntry` slot.
+pub(crate) const JIT_PIC_EMPTY_VTABLE: u32 = u32::MAX;
+/// Sentinel marking a `JitPicEntry` slot currently being published by one thread.
+pub(crate) const JIT_PIC_WRITING_VTABLE: u32 = u32::MAX - 1;
+
+/// Write-once cache entry mapping a receiver `vtable_id` to a finalized JIT target pointer.
+#[repr(C)]
+#[derive(Debug)]
+pub(crate) struct JitPicEntry {
+    pub vtable_id: std::sync::atomic::AtomicU32,
+    pub _pad: u32,
+    pub fn_ptr: std::sync::atomic::AtomicUsize,
+}
+
+impl JitPicEntry {
+    const fn empty() -> Self {
+        Self {
+            vtable_id: std::sync::atomic::AtomicU32::new(JIT_PIC_EMPTY_VTABLE),
+            _pad: 0,
+            fn_ptr: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+/// Inline polymorphic cache slot owned by `JitEngine` for self-populating
 /// `CallVirtual`, `CallInterface`, and auto-upgrading `CallDirect`/`CallExtern` sites.
 #[repr(C)]
 #[derive(Debug)]
 pub(crate) struct JitPicSlot {
-    pub cached_vtable_id: std::sync::atomic::AtomicU32,
-    pub _pad: u32,
-    pub cached_fn_ptr: std::sync::atomic::AtomicUsize,
+    pub entries: [JitPicEntry; JIT_PIC_ENTRY_COUNT],
 }
 
 impl JitPicSlot {
-    pub fn new(initial_vtable_id: u32) -> Self {
+    pub fn new(_initial_vtable_id: u32) -> Self {
         Self {
-            cached_vtable_id: std::sync::atomic::AtomicU32::new(initial_vtable_id),
-            _pad: 0,
-            cached_fn_ptr: std::sync::atomic::AtomicUsize::new(0),
+            entries: [
+                JitPicEntry::empty(),
+                JitPicEntry::empty(),
+                JitPicEntry::empty(),
+                JitPicEntry::empty(),
+            ],
+        }
+    }
+
+    /// Publishes `(vtable_id, fn_ptr)` into the first free entry using write-once Release
+    /// ordering so concurrent readers observing `vtable_id` with Acquire see an immutable
+    /// `fn_ptr` without tearing or wrong-method dispatch.
+    pub fn insert(&self, vtable_id: u32, fn_ptr: usize) {
+        if fn_ptr == 0 || vtable_id >= JIT_PIC_WRITING_VTABLE {
+            return;
+        }
+        for entry in &self.entries {
+            let existing = entry.vtable_id.load(Ordering::Acquire);
+            if existing == vtable_id {
+                return;
+            }
+            if existing == JIT_PIC_EMPTY_VTABLE
+                && entry
+                    .vtable_id
+                    .compare_exchange(
+                        JIT_PIC_EMPTY_VTABLE,
+                        JIT_PIC_WRITING_VTABLE,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+            {
+                entry.fn_ptr.store(fn_ptr, Ordering::Release);
+                entry.vtable_id.store(vtable_id, Ordering::Release);
+                return;
+            }
         }
     }
 }
@@ -864,6 +922,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 types::I32,
                 types::I32,
                 types::I32,
+                ptr_ty,
             ],
             Some(ptr_ty),
         )?,
@@ -876,6 +935,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 types::I32,
                 types::I32,
                 types::I32,
+                ptr_ty,
             ],
             Some(ptr_ty),
         )?,
@@ -2255,17 +2315,29 @@ unsafe extern "C" fn rt_resolve_jit_virtual_fn(
     arg_count: u32,
     expected_arg_mask: u32,
     expected_ret_code: u32,
+    pic_slot_ptr: *const JitPicSlot,
 ) -> *const u8 {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     match vm.jit_resolve_virtual(obj_addr, raw_target as u16) {
-        Ok(func_id) => resolve_jit_target_ptr(
-            vm,
-            func_id,
-            arg_count as usize,
-            expected_arg_mask,
-            expected_ret_code,
-        ),
+        Ok(func_id) => {
+            let target_ptr = resolve_jit_target_ptr(
+                vm,
+                func_id,
+                arg_count as usize,
+                expected_arg_mask,
+                expected_ret_code,
+            );
+            if !target_ptr.is_null()
+                && !pic_slot_ptr.is_null()
+                && let Ok(vtable_id) = vm.heap.read_u32(obj_addr)
+            {
+                // SAFETY: `pic_slot_ptr` points to a heap-boxed `JitPicSlot` owned by `JitEngine`
+                // and kept alive for the lifetime of all compiled code referencing it.
+                unsafe { (*pic_slot_ptr).insert(vtable_id, target_ptr as usize) };
+            }
+            target_ptr
+        }
         Err(trap) => {
             ctx.set_trap(trap);
             std::ptr::null()
@@ -2280,17 +2352,29 @@ unsafe extern "C" fn rt_resolve_jit_interface_fn(
     arg_count: u32,
     expected_arg_mask: u32,
     expected_ret_code: u32,
+    pic_slot_ptr: *const JitPicSlot,
 ) -> *const u8 {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     match vm.jit_resolve_interface(obj_addr, target as u16) {
-        Ok(func_id) => resolve_jit_target_ptr(
-            vm,
-            func_id,
-            arg_count as usize,
-            expected_arg_mask,
-            expected_ret_code,
-        ),
+        Ok(func_id) => {
+            let target_ptr = resolve_jit_target_ptr(
+                vm,
+                func_id,
+                arg_count as usize,
+                expected_arg_mask,
+                expected_ret_code,
+            );
+            if !target_ptr.is_null()
+                && !pic_slot_ptr.is_null()
+                && let Ok(vtable_id) = vm.heap.read_u32(obj_addr)
+            {
+                // SAFETY: `pic_slot_ptr` points to a heap-boxed `JitPicSlot` owned by `JitEngine`
+                // and kept alive for the lifetime of all compiled code referencing it.
+                unsafe { (*pic_slot_ptr).insert(vtable_id, target_ptr as usize) };
+            }
+            target_ptr
+        }
         Err(trap) => {
             ctx.set_trap(trap);
             std::ptr::null()
@@ -6301,5 +6385,46 @@ mod tests {
             .expect("release boxed_arr");
         main_vm.heap.flush_thread_local_state();
         main_vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_pic_slot_write_once_four_entries_thread_safe() {
+        use std::sync::{Arc, Barrier};
+
+        let pic_slot = Arc::new(JitPicSlot::new(u32::MAX));
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for worker_index in 0..4u32 {
+            let shared_slot = Arc::clone(&pic_slot);
+            let shared_barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                shared_barrier.wait();
+                for round in 0..200u32 {
+                    let vtable_id = (worker_index + round) % 4;
+                    let expected_fn = 0x1000usize + (vtable_id as usize) * 0x100;
+                    shared_slot.insert(vtable_id, expected_fn);
+                    for entry in &shared_slot.entries {
+                        let observed_vt = entry.vtable_id.load(Ordering::Acquire);
+                        if observed_vt < JIT_PIC_WRITING_VTABLE {
+                            let observed_fn = entry.fn_ptr.load(Ordering::Acquire);
+                            assert_eq!(observed_fn, 0x1000usize + (observed_vt as usize) * 0x100);
+                        }
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker join");
+        }
+        // Megamorphic 5th vtable must not overwrite any published entry.
+        pic_slot.insert(99, 0xDEAD_BEEF);
+        for entry in &pic_slot.entries {
+            let observed_vt = entry.vtable_id.load(Ordering::Acquire);
+            assert!(observed_vt < 4);
+            assert_eq!(
+                entry.fn_ptr.load(Ordering::Acquire),
+                0x1000usize + (observed_vt as usize) * 0x100
+            );
+        }
     }
 }

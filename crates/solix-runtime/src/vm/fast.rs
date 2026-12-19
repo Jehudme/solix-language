@@ -5255,6 +5255,7 @@ impl VirtualMachine {
         let mut pc: usize;
         let mut reg_base: *mut Value;
         let mut current_binary_id: usize;
+        let mut current_func_id: usize;
         let mut current_static_base: u32;
         let mut local_inst_count: u64 = 0;
 
@@ -5263,9 +5264,10 @@ impl VirtualMachine {
                 let curr = self.current_frame_fast()?;
                 inst_ptr = curr.inst_ptr;
                 current_binary_id = curr.binary_id as usize;
-                current_static_base = self.func_code[curr.function_id as usize].static_base_offset;
+                current_func_id = curr.function_id as usize;
+                current_static_base = self.func_code[current_func_id].static_base_offset;
                 if SINGLE_STEP {
-                    inst_len = self.func_code[curr.function_id as usize].inst_len;
+                    inst_len = self.func_code[current_func_id].inst_len;
                 }
                 pc = curr.pc as usize;
                 let curr_reg_base = curr.register_base as usize;
@@ -5369,9 +5371,10 @@ impl VirtualMachine {
                 let caller_frame = self.current_frame_fast()?;
                 inst_ptr = caller_frame.inst_ptr;
                 current_binary_id = caller_frame.binary_id as usize;
-                current_static_base = self.func_code[caller_frame.function_id as usize].static_base_offset;
+                current_func_id = caller_frame.function_id as usize;
+                current_static_base = self.func_code[current_func_id].static_base_offset;
                 if SINGLE_STEP {
-                    inst_len = self.func_code[caller_frame.function_id as usize].inst_len;
+                    inst_len = self.func_code[current_func_id].inst_len;
                 }
                 pc = caller_frame.pc as usize;
                 let caller_reg_offset = caller_frame.register_base as usize;
@@ -6391,6 +6394,7 @@ impl VirtualMachine {
                                 caller_frame.active_closure = None;
                                 inst_ptr = span.inst_ptr;
                                 current_binary_id = span.binary_id as usize;
+                                current_func_id = call_func_id as usize;
                                 current_static_base = span.static_base_offset;
                                 pc = 0;
                                 continue 'dispatch_loop;
@@ -6506,27 +6510,27 @@ impl VirtualMachine {
                         let arg_base = inst.arg_base() as usize;
                         let obj_addr = read_nonnull_ref_fast(unsafe { &*reg_base.add(arg_base) })?;
                         let vtable_id = read_heap_u32_fast(&self.heap.buffer, obj_addr)?;
-                        let caller_func_id = self.call_frames.last().map(|frame| frame.function_id);
                         let caller_pc = pc.saturating_sub(1);
-                        let cached_site = caller_func_id.and_then(|func_id| {
-                            self.monomorphic_call_caches
-                                .get(func_id as usize)
-                                .and_then(|slots| slots.get(caller_pc).copied().flatten())
-                        });
+                        let cached_site = self
+                            .monomorphic_call_caches
+                            .get(current_func_id)
+                            .and_then(|slots| slots.get(caller_pc))
+                            .and_then(Option::as_ref);
 
-                        if let (Some(site), Some(func_id)) = (cached_site, caller_func_id) {
+                        if let Some(site) = cached_site {
                             if site.expected_vtable_id == vtable_id {
                                 break 'call_dispatch (site.target_func_id, 0);
                             }
+                            let original_slot = site.original_slot;
                             let unquickened = Instruction::format_call(
                                 OpCode::CallVirtual,
                                 inst.call_dst(),
-                                site.original_slot | 0x8000,
+                                original_slot | 0x8000,
                                 inst.arg_base(),
                                 inst.arg_count(),
                             );
-                            self.patch_instruction(func_id, caller_pc, unquickened);
-                            let slot = site.original_slot as usize;
+                            self.patch_instruction(current_func_id as u32, caller_pc, unquickened);
+                            let slot = original_slot as usize;
                             let global_func_id = match self
                                 .context
                                 .flat_vtables
@@ -8049,19 +8053,25 @@ impl VirtualMachine {
             let call_arg_base = inst.arg_base() as usize;
             let call_arg_count = inst.arg_count() as usize;
 
-            let span = *self
-                .func_code
-                .get(call_func_id as usize)
-                .ok_or_else(|| function_not_found_error(call_func_id))?;
+            let (leaf_kind, leaf_param, leaf_imm) = {
+                let span = self
+                    .func_code
+                    .get(call_func_id as usize)
+                    .ok_or_else(|| function_not_found_error(call_func_id))?;
+                (
+                    span.trivial_leaf_kind,
+                    span.trivial_leaf_param,
+                    span.trivial_leaf_imm,
+                )
+            };
 
             if !SINGLE_STEP
-                && span.trivial_leaf_kind != 0
-                && (span.trivial_leaf_param as usize) < call_arg_count
+                && leaf_kind != 0
+                && (leaf_param as usize) < call_arg_count
                 && self.call_frames.len() < self.context.options.max_call_stack_depth
             {
-                let arg_val =
-                    unsafe { *reg_base.add(call_arg_base + span.trivial_leaf_param as usize) };
-                let leaf_done = match span.trivial_leaf_kind {
+                let arg_val = unsafe { *reg_base.add(call_arg_base + leaf_param as usize) };
+                let leaf_done = match leaf_kind {
                     1 => {
                         unsafe {
                             *reg_base.add(call_dst as usize) = arg_val;
@@ -8075,7 +8085,7 @@ impl VirtualMachine {
                         if let Value::I32(num_val) = arg_val {
                             unsafe {
                                 *reg_base.add(call_dst as usize) =
-                                    Value::I32(num_val.wrapping_add(span.trivial_leaf_imm as i32));
+                                    Value::I32(num_val.wrapping_add(leaf_imm as i32));
                             }
                             if TRACK_METRICS {
                                 local_inst_count += 2;
@@ -8089,7 +8099,7 @@ impl VirtualMachine {
                         if let Value::I32(num_val) = arg_val {
                             unsafe {
                                 *reg_base.add(call_dst as usize) =
-                                    Value::I32(num_val.wrapping_sub(span.trivial_leaf_imm as i32));
+                                    Value::I32(num_val.wrapping_sub(leaf_imm as i32));
                             }
                             if TRACK_METRICS {
                                 local_inst_count += 2;
@@ -8103,7 +8113,7 @@ impl VirtualMachine {
                         if let Value::I32(num_val) = arg_val {
                             unsafe {
                                 *reg_base.add(call_dst as usize) =
-                                    Value::I32(num_val.wrapping_mul(span.trivial_leaf_imm as i32));
+                                    Value::I32(num_val.wrapping_mul(leaf_imm as i32));
                             }
                             if TRACK_METRICS {
                                 local_inst_count += 2;
@@ -8136,8 +8146,10 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             if !SINGLE_STEP
-                && self.jit_mode != Some(crate::options::JitMode::Off)
-                && self.effective_jit_mode(call_func_id) != crate::options::JitMode::Off
+                && let Some(active_jit_mode) = self
+                    .jit_mode
+                    .or_else(|| Some(self.effective_jit_mode(call_func_id)))
+                && active_jit_mode != crate::options::JitMode::Off
                 && call_closure_addr == 0
                 && let Some(jit_ok) = crate::vm::jit::try_invoke_jit(
                     self,
@@ -8168,13 +8180,23 @@ impl VirtualMachine {
                 continue 'dispatch_loop;
             }
 
+            let span = self
+                .func_code
+                .get(call_func_id as usize)
+                .ok_or_else(|| function_not_found_error(call_func_id))?;
             let num_regs = (span.num_registers as usize).max(call_arg_count);
+            let span_is_native = span.is_native;
+            let span_has_references = span.has_references;
+            let span_binary_id = span.binary_id as usize;
+            let span_inst_ptr = span.inst_ptr;
+            let span_inst_len = span.inst_len;
+            let span_static_base = span.static_base_offset;
             let (new_reg_base, needs_arg_copy) = (caller_frame_end, call_arg_count > 0);
             let required_regs = new_reg_base + num_regs;
             let frame_len = self.call_frames.len();
 
-            if !span.is_native
-                && !span.has_references
+            if !span_is_native
+                && !span_has_references
                 && required_regs <= self.register_stack.len()
                 && call_arg_count <= 2
                 && frame_len < self.call_frames.capacity()
@@ -8195,10 +8217,10 @@ impl VirtualMachine {
                 reg_base = unsafe { self.register_stack.as_mut_ptr().add(new_reg_base) };
                 let mut new_frame = CallFrame::new(
                     call_func_id,
-                    span.binary_id as usize,
+                    span_binary_id,
                     new_reg_base,
                     num_regs,
-                    span.inst_ptr,
+                    span_inst_ptr,
                     call_dst,
                 );
                 new_frame.active_closure = std::num::NonZeroU32::new(call_closure_addr);
@@ -8214,13 +8236,14 @@ impl VirtualMachine {
                 if TRACK_METRICS {
                     self.peak_call_stack_depth = self.peak_call_stack_depth.max(new_len);
                 }
-                inst_ptr = span.inst_ptr;
-                inst_len = span.inst_len;
-                current_binary_id = span.binary_id as usize;
-                current_static_base = span.static_base_offset;
+                inst_ptr = span_inst_ptr;
+                inst_len = span_inst_len;
+                current_binary_id = span_binary_id;
+                current_func_id = call_func_id as usize;
+                current_static_base = span_static_base;
                 pc = 0;
             } else {
-                if span.is_native {
+                if span_is_native {
                     flush_inst_count!();
                 }
                 match self.dispatch_call_slow(
@@ -8243,8 +8266,11 @@ impl VirtualMachine {
                         reg_base = next_reg_base;
                         current_binary_id = next_binary_id;
                         current_static_base = next_static_base;
+                        if let Some(active_frame) = self.call_frames.last() {
+                            current_func_id = active_frame.function_id as usize;
+                        }
                         if let Some(closure_nonnull) = std::num::NonZeroU32::new(call_closure_addr)
-                            && !span.is_native
+                            && !span_is_native
                             && let Some(new_frame) = self.call_frames.last_mut()
                         {
                             new_frame.active_closure = Some(closure_nonnull);
