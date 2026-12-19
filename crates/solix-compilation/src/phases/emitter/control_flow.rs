@@ -124,9 +124,7 @@ impl<'ctx> Emitter<'ctx> {
                 }
                 let target_hint = self.resolve_assignment_target_local(&expr_stmt.expression);
                 let temp = self.emit_expression(&expr_stmt.expression, target_hint)?;
-                if self
-                    .query_type(expr_stmt.expression.span())
-                    .is_reference_type()
+                if self.is_reference_expr(&expr_stmt.expression)
                     && matches!(
                         expr_stmt.expression,
                         Expression::MethodCall { .. }
@@ -139,6 +137,7 @@ impl<'ctx> Emitter<'ctx> {
                             | Expression::Ternary { .. }
                             | Expression::Unary { .. }
                             | Expression::Binary { .. }
+                            | Expression::Cast { .. }
                     )
                 {
                     self.emit_instruction(

@@ -1642,12 +1642,13 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
                 if forward_raw == OpCode::DecRef as u8 && forward_inst.dst() == target_register {
                     let branch_span_ok =
                         max_forward_target.is_none_or(|max_target| max_target == forward_index);
-                    let overlaps_try_with_throw = contains_throwing_op
-                        && function.exception_handlers.iter().any(|handler| {
-                            (handler.try_start_pc as usize) <= forward_index
-                                && start_index < (handler.try_end_pc as usize)
-                        });
-                    if branch_span_ok && !overlaps_try_with_throw {
+                    let overlaps_unwind_with_throw = contains_throwing_op
+                        && (function.reference_registers.contains(&target_register)
+                            || function.exception_handlers.iter().any(|handler| {
+                                (handler.try_start_pc as usize) <= forward_index
+                                    && start_index < (handler.try_end_pc as usize)
+                            }));
+                    if branch_span_ok && !overlaps_unwind_with_throw {
                         matching_dec_index = Some(forward_index);
                     }
                     break;

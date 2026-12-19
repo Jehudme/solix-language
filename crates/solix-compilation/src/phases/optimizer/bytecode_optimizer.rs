@@ -472,7 +472,210 @@ fn optimize_function(
             break;
         }
     }
-    optimize_peephole_passes(function, false, constant_pool)
+    optimize_peephole_passes(function, false, constant_pool)?;
+    if elide_dead_mov_arc_triples(function) > 0 {
+        optimize_peephole_passes(function, false, constant_pool)?;
+    }
+    prune_unowned_reference_registers(function);
+    Ok(())
+}
+
+/// Eliminates dead `Mov rX, rY; IncRef rX; ...; DecRef rX` triples left behind by
+/// inlining + copy propagation when `rX` has no other reads or owning writes.
+fn elide_dead_mov_arc_triples(function: &mut CompiledFunction) -> usize {
+    if function.reference_registers.is_empty() || function.instructions.len() < 3 {
+        return 0;
+    }
+    let critical_targets = collect_critical_targets(function);
+    let inst_count = function.instructions.len();
+    let param_limit = function.param_count;
+    let mut elided_regs = Vec::new();
+    let mut elided_ops = 0usize;
+
+    for &reg in &function.reference_registers {
+        if reg < param_limit {
+            continue;
+        }
+        let in_try_or_catch = function
+            .exception_handlers
+            .iter()
+            .any(|handler| handler.catch_reg == reg || handler.try_ref_regs.contains(&reg));
+        if in_try_or_catch {
+            continue;
+        }
+
+        let mut mov_pc: Option<usize> = None;
+        let mut inc_pc: Option<usize> = None;
+        let mut dec_pc: Option<usize> = None;
+        let mut null_pcs: SmallVec<[usize; 2]> = SmallVec::new();
+        let mut eligible = true;
+
+        for (pc, inst) in function.instructions.iter().enumerate() {
+            let raw = inst.raw_opcode();
+            if raw == OpCode::Nop as u8 {
+                continue;
+            }
+            if raw == OpCode::IncRef as u8 && inst.dst() == reg {
+                if inc_pc.is_some() {
+                    eligible = false;
+                    break;
+                }
+                inc_pc = Some(pc);
+                continue;
+            }
+            if raw == OpCode::DecRef as u8 && inst.dst() == reg {
+                if dec_pc.is_some() {
+                    eligible = false;
+                    break;
+                }
+                dec_pc = Some(pc);
+                continue;
+            }
+            if instruction_reads_register(inst, reg) {
+                eligible = false;
+                break;
+            }
+            if instruction_writes_register(inst, reg) {
+                if raw == OpCode::Mov as u8 && mov_pc.is_none() {
+                    mov_pc = Some(pc);
+                } else if raw == OpCode::LoadNull as u8 {
+                    null_pcs.push(pc);
+                } else {
+                    eligible = false;
+                    break;
+                }
+            }
+        }
+
+        let (Some(m_pc), Some(i_pc), Some(d_pc)) = (mov_pc, inc_pc, dec_pc) else {
+            continue;
+        };
+        if !eligible || !(m_pc < i_pc && i_pc < d_pc && d_pc < inst_count) {
+            continue;
+        }
+
+        // Verify straight-line control flow across `[m_pc..=d_pc]` with no external entries.
+        let mut span_safe = true;
+        for (pc, inst) in function
+            .instructions
+            .iter()
+            .enumerate()
+            .take(d_pc + 1)
+            .skip(m_pc)
+        {
+            if pc > m_pc && critical_targets.contains(&pc) {
+                span_safe = false;
+                break;
+            }
+            if pc < d_pc {
+                let raw = inst.raw_opcode();
+                if is_control_flow_terminator(raw)
+                    || raw == OpCode::Jump as u8
+                    || raw == OpCode::Switch as u8
+                    || is_conditional_branch(raw)
+                {
+                    span_safe = false;
+                    break;
+                }
+            }
+        }
+        if !span_safe {
+            continue;
+        }
+
+        function.instructions[m_pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+        function.instructions[i_pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+        function.instructions[d_pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+        elided_ops += 3;
+        for n_pc in null_pcs {
+            function.instructions[n_pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+            elided_ops += 1;
+        }
+        elided_regs.push(reg);
+    }
+
+    if !elided_regs.is_empty() {
+        function
+            .reference_registers
+            .retain(|reg| !elided_regs.contains(reg));
+    }
+    elided_ops
+}
+
+/// Removes non-parameter, non-catch registers from `reference_registers` (and `try_ref_regs`)
+/// when no remaining instruction retains, releases, or produces an owned heap reference in them.
+fn prune_unowned_reference_registers(function: &mut CompiledFunction) {
+    if function.reference_registers.is_empty() {
+        return;
+    }
+    let param_limit = function.param_count;
+    let mut to_remove = Vec::new();
+
+    for &reg in &function.reference_registers {
+        if reg < param_limit {
+            continue;
+        }
+        let is_catch_reg = function
+            .exception_handlers
+            .iter()
+            .any(|handler| handler.catch_reg == reg);
+        if is_catch_reg {
+            continue;
+        }
+
+        let mut owns_reference = false;
+        for inst in &function.instructions {
+            let raw = inst.raw_opcode();
+            if (raw == OpCode::IncRef as u8 || raw == OpCode::DecRef as u8) && inst.dst() == reg {
+                owns_reference = true;
+                break;
+            }
+            if instruction_writes_register(inst, reg) {
+                let is_unowned_write = matches!(
+                    raw,
+                    opcode if opcode == OpCode::Mov as u8
+                        || opcode == OpCode::LoadNull as u8
+                        || opcode == OpCode::LoadI32 as u8
+                        || opcode == OpCode::LoadI64 as u8
+                        || opcode == OpCode::LoadBool as u8
+                        || opcode == OpCode::LoadF64 as u8
+                        || (OpCode::AddI32 as u8..=OpCode::Lshr as u8).contains(&opcode)
+                        || (OpCode::EqI32 as u8..=OpCode::GtU64 as u8).contains(&opcode)
+                        || opcode == OpCode::GteU64 as u8
+                        || opcode == OpCode::AddI32Imm as u8
+                        || opcode == OpCode::SubI32Imm as u8
+                        || opcode == OpCode::MulI32Imm as u8
+                        || opcode == OpCode::ModI32Imm as u8
+                        || opcode == OpCode::AddBandI32 as u8
+                        || opcode == OpCode::MulAddF64 as u8
+                        || opcode == OpCode::AddF64Imm as u8
+                        || opcode == OpCode::SubF64Imm as u8
+                        || opcode == OpCode::MulF64Imm as u8
+                        || opcode == OpCode::AddI64Imm as u8
+                        || opcode == OpCode::ModF64 as u8
+                        || opcode == OpCode::GetFieldI32 as u8
+                        || opcode == OpCode::GetFieldF64 as u8
+                );
+                if !is_unowned_write {
+                    owns_reference = true;
+                    break;
+                }
+            }
+        }
+
+        if !owns_reference {
+            to_remove.push(reg);
+        }
+    }
+
+    if !to_remove.is_empty() {
+        function
+            .reference_registers
+            .retain(|reg| !to_remove.contains(reg));
+        for handler in &mut function.exception_handlers {
+            handler.try_ref_regs.retain(|reg| !to_remove.contains(reg));
+        }
+    }
 }
 
 /// Returns `true` if `reg` holds a guaranteed immortal/null/FnPtr value throughout an immutable local array
@@ -6406,5 +6609,27 @@ mod tests {
         assert!(scratch.mark_visited(2));
         assert!(!scratch.mark_visited(2));
         assert!(scratch.mark_visited(11));
+    }
+
+    #[test]
+    fn test_elide_dead_mov_arc_triples_and_prune_unowned_refs() {
+        let mut func = CompiledFunction::new("Main::borrowed".to_string(), 0, 1, 4);
+        func.reference_registers = vec![0, 2, 3];
+        func.instructions = vec![
+            // Dead Mov + IncRef + DecRef triple for r2 -> removed & r2 pruned from reference_registers.
+            Instruction::format_a(OpCode::Mov, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::IncRef, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::LoadNull, 0, 2, 0, 0),
+            // Unowned Mov alias r3 with no IncRef/DecRef -> r3 pruned from reference_registers.
+            Instruction::format_a(OpCode::Mov, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::GetFieldI32, 0, 1, 3, 8),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+
+        let elided = elide_dead_mov_arc_triples(&mut func);
+        assert_eq!(elided, 4);
+        prune_unowned_reference_registers(&mut func);
+        assert_eq!(func.reference_registers, vec![0]);
     }
 }

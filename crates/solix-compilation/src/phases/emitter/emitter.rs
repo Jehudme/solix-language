@@ -1273,9 +1273,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::SetArray, 0, dst, r_idx, r_val),
                         Some(*span),
                     );
-                    if self.query_type(elem.span()).is_reference_type()
-                        && !self.is_borrowed_reference(elem)
-                    {
+                    if self.is_reference_expr(elem) && !self.is_borrowed_reference(elem) {
                         self.emit_instruction(
                             Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                             Some(*span),
@@ -1304,9 +1302,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::SetArray, 0, dst, r_idx, r_val),
                         Some(*span),
                     );
-                    if self.query_type(elem.span()).is_reference_type()
-                        && !self.is_borrowed_reference(elem)
-                    {
+                    if self.is_reference_expr(elem) && !self.is_borrowed_reference(elem) {
                         self.emit_instruction(
                             Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                             Some(*span),
@@ -3620,6 +3616,27 @@ impl<'ctx> Emitter<'ctx> {
         }
         let target_hint = self.resolve_assignment_target_local(expr);
         let temp = self.emit_expression(expr, target_hint)?;
+        if self.is_reference_expr(expr)
+            && matches!(
+                expr,
+                Expression::MethodCall { .. }
+                    | Expression::NewInstance { .. }
+                    | Expression::ArrayCreation { .. }
+                    | Expression::ArrayLiteral { .. }
+                    | Expression::TupleCreation { .. }
+                    | Expression::Lambda { .. }
+                    | Expression::Block { .. }
+                    | Expression::Ternary { .. }
+                    | Expression::Unary { .. }
+                    | Expression::Binary { .. }
+                    | Expression::Cast { .. }
+            )
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DecRef, 0, temp, 0, 0),
+                Some(expr.span()),
+            );
+        }
         if target_hint != Some(temp) {
             self.allocator.free_temp(temp);
         }
@@ -4125,9 +4142,7 @@ impl<'ctx> Emitter<'ctx> {
                 Some(*arr_span),
             );
 
-            if self.query_type(value.span()).is_reference_type()
-                && !self.is_borrowed_reference(value)
-            {
+            if self.is_reference_expr(value) && !self.is_borrowed_reference(value) {
                 self.emit_instruction(
                     Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                     Some(*arr_span),
