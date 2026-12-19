@@ -6603,4 +6603,104 @@ mod tests {
         vm.release_reference(arr_addr).expect("free array");
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn test_jit_loop_array_header_hoisting_bool_i32_and_traps() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        // Function: writes & reads bool[] across a loop using SetArray, GetArrayJumpIfFalse, and GetArray.
+        // r0 = len (8), r1 = arr, r2 = idx, r3 = sum, r4 = val/tmp
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::hoist_bool".to_string(), 0, 0, 5);
+        main_fn.reference_registers = vec![1];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 8),
+            Instruction::format_a(OpCode::AllocArray, 11, 1, 0, 1),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadBool, 0, 4, 1),
+            // pc 4: SetArray r1[r2] = true; pc 5: ForLoopI32 r2 < r0 -> pc 4
+            Instruction::format_a(OpCode::SetArray, 0, 1, 2, 4),
+            Instruction::format_a(OpCode::ForLoopI32, 0, 2, 0, (-1i16) as u16),
+            // Reset r2 = 0, r3 = 0
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 0),
+            // pc 8: GetArrayJumpIfFalse r1[r2] -> pc 10 (+2); pc 9: r3 += 1; pc 10: ForLoopI32 r2 < r0 -> pc 8
+            Instruction::format_a(OpCode::GetArrayJumpIfFalse, 0, 1, 2, 2),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 3, 3, 1),
+            Instruction::format_a(OpCode::ForLoopI32, 0, 2, 0, (-2i16) as u16),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+        let ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("ctx");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("hoisted bool loop"), Value::I32(8));
+        vm.verify_clean_memory().expect("clean memory");
+
+        // Null array passed into a hoisted loop that executes 0 iterations must not trap.
+        let mut null_zero_program = BinaryProgram::new();
+        let mut null_fn = CompiledFunction::new("Main::hoist_null_zero".to_string(), 0, 0, 4);
+        null_fn.reference_registers = vec![0];
+        null_fn.instructions = vec![
+            Instruction::format_a(OpCode::LoadNull, 0, 0, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            // pc 3: JumpIfGteI32 r1 >= r2 -> pc 6; pc 4: GetArray r3 = r0[r1]; pc 5: Jump -> pc 3
+            Instruction::format_a(OpCode::JumpIfGteI32, 0, 1, 2, 3),
+            Instruction::format_a(OpCode::GetArray, 0, 3, 0, 1),
+            Instruction::format_c(OpCode::Jump, 0, 0, -2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        null_zero_program.functions.push(null_fn);
+        null_zero_program.entry_point_id = Some(0);
+        let null_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(null_zero_program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("null ctx");
+        let mut null_vm = VirtualMachine::new(null_ctx);
+        assert_eq!(null_vm.run().expect("0-iter null loop"), Value::I32(0));
+
+        // OOB access inside a hoisted int32[] loop must still trap IndexOutOfBounds with exact length.
+        let mut oob_program = BinaryProgram::new();
+        let mut oob_fn = CompiledFunction::new("Main::hoist_oob".to_string(), 0, 0, 4);
+        oob_fn.reference_registers = vec![1];
+        oob_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 3),
+            Instruction::format_a(OpCode::AllocArray, 6, 1, 0, 4),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            // pc 3: GetArray r3 = r1[r2]; pc 4: r2 += 1; pc 5: JumpIfLteI32 r2 <= r0 -> pc 3
+            Instruction::format_a(OpCode::GetArray, 0, 3, 1, 2),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 2, 1),
+            Instruction::format_a(OpCode::JumpIfLteI32, 0, 2, 0, (-2i16) as u16),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        oob_program.functions.push(oob_fn);
+        oob_program.entry_point_id = Some(0);
+        let oob_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(oob_program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("oob ctx");
+        let mut oob_vm = VirtualMachine::new(oob_ctx);
+        let oob_err = oob_vm.run().expect_err("expected OOB trap");
+        assert!(
+            matches!(
+                oob_err,
+                crate::exceptions::RuntimeError::IndexOutOfBounds {
+                    index: 3,
+                    length: 3
+                }
+            ),
+            "expected IndexOutOfBounds(3, 3), got {oob_err:?}"
+        );
+    }
 }

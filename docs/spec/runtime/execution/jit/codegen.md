@@ -64,6 +64,8 @@ Before lowering instructions, `function_can_reallocate_heap` scans the bytecode 
 
 `BlockOptState` also maintains a 128-bit `non_null_mask: u128` tracking registers `0..128` that have already passed a null check or been produced by `AllocObject`/`AllocArray`. `ensure_non_null` skips emitting `icmp_imm_s(Equal, obj, 0)` + `rt_trap_null` whenever the bit is set, and `reset_block` clears the mask at basic-block boundaries.
 
+For single-entry, non-reallocating loops (outside exception-handler regions and OSR entry ranges), `analyze_hoistable_loop_arrays` identifies invariant unboxed `RegType::Ref` array registers (up to `8` per loop) that are never overwritten within the loop body and hoists `heap_ptr`, the trap-free heap address guard, and array header metadata (`is_arr_valid`, `arr_ptr`, `arr_len`, `elem_sz`, `elem_ty_tag_u`, and precomputed `is_4b_int` / `is_1b_arr` / `is_1b_bool` flags) into a dedicated preheader block reached only on non-backedge loop entries. `GetArray`, primitive `SetArray`, and `GetArrayJumpIfFalse`/`GetArrayJumpIfTrue` reuse those hoisted SSA values across iterations while preserving exact null, type, and out-of-bounds trap semantics.
+
 ---
 
 ## Inline Bump Allocation & Field/Array Access
