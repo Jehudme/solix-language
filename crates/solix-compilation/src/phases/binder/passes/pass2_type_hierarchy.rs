@@ -833,7 +833,7 @@ pub fn execute_pass2_type_hierarchy(
                     if let Some(variant_sym_id) = variant_sym_id_opt
                         && let Some(variant_entry) = symbol_table.get_symbol_mut(variant_sym_id)
                     {
-                        variant_entry.slot_index = Some(current_value as u32);
+                        variant_entry.slot_index = u32::try_from(current_value).ok();
                     }
                 }
 
@@ -902,11 +902,17 @@ pub fn execute_pass2_type_hierarchy(
                             } else {
                                 "class"
                             };
-                        let nested_fqn = format!("{class_name}::{nested_name}");
-                        let nested_dot = format!("{class_name}.{nested_name}");
+                        let nested_fqn = format!("{fqn}::{nested_name}");
+                        let nested_dot = format!("{fqn}.{nested_name}");
                         if let Some(nested_id) = symbol_table
                             .resolve_symbol(source_id, &nested_fqn)
                             .or_else(|| symbol_table.resolve_symbol(source_id, &nested_dot))
+                            .or_else(|| {
+                                symbol_table.resolve_symbol(
+                                    source_id,
+                                    &format!("{class_name}::{nested_name}"),
+                                )
+                            })
                             .or_else(|| symbol_table.resolve_symbol(source_id, nested_name))
                         {
                             class_ast_map.insert(nested_id, (source_id, nested_class));
@@ -920,8 +926,8 @@ pub fn execute_pass2_type_hierarchy(
                             } else {
                                 "interface"
                             };
-                        let nested_fqn = format!("{class_name}::{nested_name}");
-                        let nested_dot = format!("{class_name}.{nested_name}");
+                        let nested_fqn = format!("{fqn}::{nested_name}");
+                        let nested_dot = format!("{fqn}.{nested_name}");
                         interface_by_name
                             .insert(nested_name.to_string(), (source_id, nested_iface));
                         interface_by_name.insert(nested_fqn.clone(), (source_id, nested_iface));
@@ -930,6 +936,12 @@ pub fn execute_pass2_type_hierarchy(
                         if let Some(iface_symbol_id) = symbol_table
                             .resolve_symbol(source_id, &nested_fqn)
                             .or_else(|| symbol_table.resolve_symbol(source_id, &nested_dot))
+                            .or_else(|| {
+                                symbol_table.resolve_symbol(
+                                    source_id,
+                                    &format!("{class_name}::{nested_name}"),
+                                )
+                            })
                             .or_else(|| symbol_table.resolve_symbol(source_id, nested_name))
                         {
                             let iface_vtable_id = *next_vtable_id;
@@ -1294,21 +1306,28 @@ pub fn execute_pass2_type_hierarchy(
     }
 
     // 3. Construct class layouts and virtual dispatch tables in topological order (base classes before derived)
-    let compute_depth = |mut current_id: SymbolId| -> usize {
+    let mut class_depths: HashMap<SymbolId, usize> = HashMap::with_capacity(class_ast_map.len());
+    let mut depth_visited = HashSet::new();
+    for &initial_id in class_ast_map.keys() {
         let mut depth = 0usize;
-        let mut visited = HashSet::new();
+        let mut current_id = initial_id;
+        depth_visited.clear();
         while let Some(&super_id) = class_inheritance_edges.get(&current_id) {
-            if !visited.insert(current_id) {
+            if !depth_visited.insert(current_id) {
+                break;
+            }
+            if let Some(&cached_depth) = class_depths.get(&super_id) {
+                depth += cached_depth + 1;
                 break;
             }
             depth += 1;
             current_id = super_id;
         }
-        depth
-    };
+        class_depths.insert(initial_id, depth);
+    }
 
     let mut sorted_class_ids: Vec<SymbolId> = class_ast_map.keys().copied().collect();
-    sorted_class_ids.sort_by_key(|&class_id| compute_depth(class_id));
+    sorted_class_ids.sort_by_key(|class_id| class_depths.get(class_id).copied().unwrap_or(0));
 
     for class_symbol_id in sorted_class_ids {
         let (source_id, class_declaration) = class_ast_map[&class_symbol_id];
@@ -1471,6 +1490,9 @@ pub fn execute_pass2_type_hierarchy(
                         Type::Enum { .. } => 4,
                         _ => 8,
                     };
+                    let field_align = field_size.clamp(4, 8);
+                    current_field_offset =
+                        (current_field_offset + field_align - 1) & !(field_align - 1);
 
                     class_layout
                         .field_offsets
@@ -1831,8 +1853,16 @@ pub fn execute_pass2_type_hierarchy(
                                     return_type: ref base_ret,
                                     parameter_types: ref base_params,
                                 } = base_entry.symbol_type
-                                    && (base_params != &parameter_types
-                                        || **base_ret != return_type)
+                                    && (base_params.len() != parameter_types.len()
+                                        || !base_params.iter().zip(parameter_types.iter()).all(
+                                            |(base_param, method_param)| {
+                                                types_match_unwrapping_aliases(
+                                                    base_param,
+                                                    method_param,
+                                                )
+                                            },
+                                        )
+                                        || !types_match_unwrapping_aliases(base_ret, &return_type))
                                 {
                                     let expected_params = base_params
                                         .iter()
@@ -2392,7 +2422,7 @@ pub fn execute_pass2_type_hierarchy(
                             members: Vec::new(),
                             is_static: true,
                             is_const: true,
-                            slot_index: Some(current_value as u32),
+                            slot_index: u32::try_from(current_value).ok(),
                             parameter_names: Vec::new(),
                         };
                         let variant_id = symbol_table.insert_symbol(variant_symbol);
@@ -2581,9 +2611,8 @@ pub fn execute_pass2_type_hierarchy(
                         }
                     }
 
-                    if iface_methods.is_empty() {
-                        iface_methods = class_layout.vtable_methods.clone();
-                    }
+                    // Leave `iface_methods` empty for 0-method marker interfaces instead of
+                    // copying the concrete class vtable into the interface dispatch table.
 
                     for visited_name in &visited_ifaces {
                         if let Some(&(vis_src_id, vis_decl)) = interface_by_name.get(visited_name) {

@@ -711,3 +711,112 @@ public class Main {
         "override foo() must not append a duplicate vtable slot"
     );
 }
+
+#[test]
+fn test_audit_group4_alignment_overrides_marker_interface_and_array_literal() {
+    let source = r#"
+package audit::test;
+
+alias MyInt = int32;
+
+interface Marker {}
+
+class Base {
+    public int32 id;
+    public float64 score;
+    public virtual MyInt compute(MyInt value) { return value; }
+}
+
+class Derived extends Base implements Marker {
+    public override int32 compute(int32 value) { return value + 1; }
+}
+
+enum WideEnum {
+    Neg = -1,
+    Small = 5
+}
+
+class Main {
+    public static void main() {
+        int32[] bad = ["oops"];
+        int32[][] nested = [[1, 2], [3, 4]];
+    }
+}
+"#;
+    let options = CompilationOptions::new().with_source("audit_group4.slx", source);
+    let mut context = CompilationContext::new(options);
+    lex(&mut context).expect("lex");
+    parse(&mut context).expect("parse");
+    let _ = bind(&mut context);
+    let errors = &context.binding_errors;
+    let artifacts = context
+        .binding_artifacts
+        .as_ref()
+        .expect("binding artifacts");
+
+    // #7: 8-byte float64 field after 4-byte int32 at offset 8 must align to offset 16 (not 12).
+    let base_layout = artifacts
+        .layouts
+        .iter()
+        .find(|(sym_id, _)| {
+            artifacts
+                .symbol_table
+                .get_symbol(**sym_id)
+                .is_some_and(|sym| sym.name == "Base")
+        })
+        .map(|(_, layout)| layout)
+        .expect("Base layout");
+    assert_eq!(base_layout.field_offsets.get("id"), Some(&8));
+    assert_eq!(base_layout.field_offsets.get("score"), Some(&16));
+
+    // #15.2: 0-method marker interface must not copy concrete class vtable into itable_methods.
+    let derived_layout = artifacts
+        .layouts
+        .iter()
+        .find(|(sym_id, _)| {
+            artifacts
+                .symbol_table
+                .get_symbol(**sym_id)
+                .is_some_and(|sym| sym.name == "Derived")
+        })
+        .map(|(_, layout)| layout)
+        .expect("Derived layout");
+    if let Some(marker_slots) = derived_layout.itable_methods.get("Marker") {
+        assert!(
+            marker_slots.is_empty(),
+            "marker interface must have empty itable_methods, got {marker_slots:?}"
+        );
+    }
+
+    // #15.4: negative enum value must not silently truncate into Some(u32::MAX).
+    let neg_variant = artifacts
+        .symbol_table
+        .lookup_global("audit::test::WideEnum::Neg")
+        .and_then(|sym_id| artifacts.symbol_table.get_symbol(sym_id))
+        .expect("WideEnum::Neg");
+    assert_eq!(neg_variant.slot_index, None);
+    let small_variant = artifacts
+        .symbol_table
+        .lookup_global("audit::test::WideEnum::Small")
+        .and_then(|sym_id| artifacts.symbol_table.get_symbol(sym_id))
+        .expect("WideEnum::Small");
+    assert_eq!(small_variant.slot_index, Some(5));
+
+    // #15.1: override matching across type alias `MyInt` vs `int32` must not emit MethodOverrideMismatch.
+    assert!(
+        !errors
+            .iter()
+            .any(|(_, err)| matches!(err, BindingError::MethodOverrideMismatch { .. })),
+        "unexpected MethodOverrideMismatch with alias: {errors:?}"
+    );
+
+    // #14: array literal element errors must not duplicate across multiple evaluation passes.
+    let bad_type_errors = errors
+        .iter()
+        .filter(|(_, err)| matches!(err, BindingError::TypeMismatch { .. }))
+        .count();
+    assert!(
+        bad_type_errors <= 1,
+        "expected at most 1 error for single bad element, got {bad_type_errors}: {errors:?}"
+    );
+}
