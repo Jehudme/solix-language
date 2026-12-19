@@ -10,12 +10,12 @@
 
 ## Summary
 
-`escape_analysis.rs` (`crates/solix-compilation/src/phases/optimizer/escape_analysis.rs`) implements flow-sensitive escape classification, Scalar Replacement of Aggregates (SRA) for non-escaping plain-old-data (`POD`) objects, and Automated Reference Counting (ARC) elision on compiled bytecode functions. It executes as the opening stage of [`BytecodeOptimizerPhase`](bytecode_optimizer.md) whenever `CompilationOptions::bytecode_optimization` is enabled, precomputing lightweight constructor and getter summaries across all functions in parallel via `EscapeFunctionSummaries::from_functions`.
+`escape_analysis.rs` (`crates/solix-compilation/src/phases/optimizer/escape_analysis.rs`) implements flow-sensitive escape classification, Scalar Replacement of Aggregates (SRA) for non-escaping plain-old-data (`POD`) objects, and Automated Reference Counting (ARC) elision on compiled bytecode functions. It executes as the opening stage of [`BytecodeOptimizerPhase`](bytecode_optimizer.md) whenever `CompilationOptions::bytecode_optimization` is enabled, precomputing lightweight constructor and getter summaries via `EscapeFunctionSummaries::from_functions` (sequentially below `16` functions, in parallel with Rayon at `16` or more).
 
 Because Solix manages heap objects through deterministic ARC rather than a tracing-only collector, eliminating unnecessary heap allocations and reference-count traffic yields immediate latency and throughput gains. When escape analysis proves that a newly allocated `POD` class instance never leaves the current function frame, `apply_scalar_replacement` decomposes its fields into local scalar registers and removes the `AllocObject` instruction entirely. For heap references that remain allocated, `apply_arc_elision` and downstream `FLAG_MOVE` fusion strip redundant `IncRef`/`DecRef` pairs along verified non-escaping paths.
 
 > [!NOTE]
-> `EscapeFunctionSummaries::from_functions` runs in parallel with Rayon across the function table, avoiding full `CompiledFunction` table clones before per-function optimization begins in [`BytecodeOptimizerPhase`](bytecode_optimizer.md).
+> `EscapeFunctionSummaries::from_functions` gates Rayon parallel iteration behind `PARALLEL_ESCAPE_THRESHOLD = 16`, avoiding thread-pool startup overhead on small modules while avoiding full `CompiledFunction` table clones before per-function optimization begins in [`BytecodeOptimizerPhase`](bytecode_optimizer.md).
 
 ## Escape Classification & Instruction Sinks
 

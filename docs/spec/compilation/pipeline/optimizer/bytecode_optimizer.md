@@ -12,10 +12,10 @@
 
 `BytecodeOptimizerPhase` in `crates/solix-compilation/src/phases/optimizer/bytecode_optimizer.rs` runs post-emission over the emitted `BinaryProgram` whenever `CompilationOptions::bytecode_optimization` is `true`. Its goal is to shrink register pressure, collapse multi-instruction idioms into single VM superinstructions, eliminate redundant moves and ARC operations, and specialize leaf calls before `.slxb` serialization or JIT compilation.
 
-To avoid thread-pool startup overhead on small modules, `BytecodeOptimizerPhase::run` executes sequentially when `functions.len() < 16` (`PARALLEL_OPTIMIZE_THRESHOLD`) and switches to Rayon parallel iteration (`par_iter_mut`) at `16` or more functions. Every function first passes through `optimize_function`, followed by up to three rounds of cross-function leaf inlining, a final [loop optimization](loop_optimization.md) and peephole convergence pass, and tail-call and primitive-field specialization.
+To avoid thread-pool startup overhead on small modules, `BytecodeOptimizerPhase::run`, `EscapeFunctionSummaries::from_functions`, and `build_leaf_inline_candidates` execute sequentially when `functions.len() < 16` (`PARALLEL_OPTIMIZE_THRESHOLD`) and switch to Rayon parallel iteration (`par_iter` / `par_iter_mut`) at `16` or more functions. Every function first passes through `optimize_function`, followed by up to three rounds of cross-function leaf inlining, a final [loop optimization](loop_optimization.md) and peephole convergence pass, and tail-call and primitive-field specialization.
 
 > [!NOTE]
-> Loop-specific transformations inside `bytecode_optimizer.rs`—including loop rotation, invariant hoisting, array-fill marking, and binary additive self-recursion lowering—are specified in [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md).
+> `elide_borrowed_local_arc_ops` and `eliminate_dead_pack_closures` iterate over each instruction's read operands via `for_each_read_reg` (O(1) per instruction) rather than scanning `0..num_registers`. Loop-specific transformations inside `bytecode_optimizer.rs`—including loop rotation, invariant hoisting, array-fill marking, and binary additive self-recursion lowering—are specified in [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md).
 
 ## Function-Level Pass Pipeline & Peephole Convergence
 

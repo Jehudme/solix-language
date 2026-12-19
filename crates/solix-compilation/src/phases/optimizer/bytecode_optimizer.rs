@@ -325,7 +325,6 @@ struct IntermediateInstruction {
 fn is_unsigned_comparison_opcode(raw_opcode_value: u8) -> bool {
     (raw_opcode_value >= OpCode::LtU32 as u8 && raw_opcode_value <= OpCode::GtU64 as u8)
         || raw_opcode_value == OpCode::GteU64 as u8
-        || raw_opcode_value == OpCode::ModF64 as u8
 }
 
 /// Optimizes a single compiled function by running scalar replacement, ARC elision,
@@ -738,11 +737,9 @@ pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
         if raw == OpCode::DecRef as u8 {
             decref_pcs.entry(inst.dst()).or_default().push(pc_idx);
         }
-        for reg in 0..function.num_registers {
-            if instruction_reads_register(inst, reg) {
-                last_read_or_arc_pc.insert(reg, pc_idx);
-            }
-        }
+        for_each_read_reg(inst, |reg| {
+            last_read_or_arc_pc.insert(reg, pc_idx);
+        });
     }
 
     // Identify single-definition local owners (AllocObject / AllocArray) whose only DecRefs sit
@@ -1184,13 +1181,11 @@ fn eliminate_dead_pack_closures(function: &mut CompiledFunction) -> bool {
             *slot += 1;
         }
         if raw != OpCode::IncRef as u8 && raw != OpCode::DecRef as u8 {
-            for reg in 0..function.num_registers {
-                if instruction_reads_register(inst, reg)
-                    && let Some(slot) = non_arc_read_counts.get_mut(reg as usize)
-                {
+            for_each_read_reg(inst, |reg| {
+                if let Some(slot) = non_arc_read_counts.get_mut(reg as usize) {
                     *slot += 1;
                 }
-            }
+            });
         }
     }
 
@@ -2112,7 +2107,8 @@ fn remap_leaf_instruction(inst: Instruction, remap_reg: &dyn Fn(u16) -> u16) -> 
         );
     }
     if ((OpCode::AddI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
-        || is_unsigned_comparison_opcode(raw))
+        || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8)
         && let Some(opcode) = OpCode::from_raw_u8(raw)
     {
         return Instruction::format_a(
@@ -2146,89 +2142,92 @@ fn build_leaf_inline_candidates(
     all_functions: &[CompiledFunction],
     allow_arith_inline: bool,
 ) -> Vec<Option<LeafInlineCandidate>> {
-    all_functions
-        .par_iter()
-        .map(|candidate| {
-            if !candidate.exception_handlers.is_empty()
-                || candidate.param_count == 0
-                || candidate.instructions.is_empty()
-                || candidate.instructions.len() > 8
-            {
-                return None;
+    const PARALLEL_OPTIMIZE_THRESHOLD: usize = 16;
+    let build_one = |candidate: &CompiledFunction| {
+        if !candidate.exception_handlers.is_empty()
+            || candidate.param_count == 0
+            || candidate.instructions.is_empty()
+            || candidate.instructions.len() > 8
+        {
+            return None;
+        }
+        if solix_common::is_ctor_symbol(&candidate.symbol) {
+            let body_ok = candidate
+                .instructions
+                .iter()
+                .enumerate()
+                .all(|(idx, inst)| {
+                    let raw = inst.raw_opcode();
+                    if idx + 1 == candidate.instructions.len() {
+                        return raw == OpCode::Return as u8;
+                    }
+                    if raw == OpCode::Nop as u8 {
+                        return true;
+                    }
+                    if raw == OpCode::Mov as u8 {
+                        // Never clobber caller argument registers when inlining.
+                        return inst.dst() >= candidate.param_count;
+                    }
+                    if raw == OpCode::LoadI32 as u8
+                        || raw == OpCode::LoadI64 as u8
+                        || raw == OpCode::LoadF64 as u8
+                        || raw == OpCode::LoadBool as u8
+                        || raw == OpCode::LoadNull as u8
+                        || raw == OpCode::LoadConst as u8
+                    {
+                        return inst.dst() >= candidate.param_count;
+                    }
+                    (raw == OpCode::SetField as u8
+                        || raw == OpCode::SetFieldI32 as u8
+                        || raw == OpCode::SetFieldF64 as u8)
+                        && inst.src1() == 0
+                });
+            if body_ok {
+                return Some(LeafInlineCandidate {
+                    kind: LeafKind::Constructor,
+                    param_count: candidate.param_count,
+                    num_registers: candidate.num_registers,
+                    instructions: candidate.instructions.clone(),
+                });
             }
-            if solix_common::is_ctor_symbol(&candidate.symbol) {
-                let body_ok = candidate
-                    .instructions
-                    .iter()
-                    .enumerate()
-                    .all(|(idx, inst)| {
+        } else if allow_arith_inline
+            && candidate.reference_registers.is_empty()
+            && !candidate.symbol.starts_with('@')
+            && candidate.symbol != "main"
+            && !candidate.symbol.ends_with("::main")
+        {
+            let body_ok = candidate
+                .instructions
+                .iter()
+                .enumerate()
+                .all(|(idx, inst)| {
+                    if idx + 1 == candidate.instructions.len() {
                         let raw = inst.raw_opcode();
-                        if idx + 1 == candidate.instructions.len() {
-                            return raw == OpCode::Return as u8;
-                        }
-                        if raw == OpCode::Nop as u8 {
-                            return true;
-                        }
-                        if raw == OpCode::Mov as u8 {
-                            // Never clobber caller argument registers when inlining.
-                            return inst.dst() >= candidate.param_count;
-                        }
-                        if raw == OpCode::LoadI32 as u8
-                            || raw == OpCode::LoadI64 as u8
-                            || raw == OpCode::LoadF64 as u8
-                            || raw == OpCode::LoadBool as u8
-                            || raw == OpCode::LoadNull as u8
-                            || raw == OpCode::LoadConst as u8
-                        {
-                            return inst.dst() >= candidate.param_count;
-                        }
-                        (raw == OpCode::SetField as u8
-                            || raw == OpCode::SetFieldI32 as u8
-                            || raw == OpCode::SetFieldF64 as u8)
-                            && inst.src1() == 0
-                    });
-                if body_ok {
-                    return Some(LeafInlineCandidate {
-                        kind: LeafKind::Constructor,
-                        param_count: candidate.param_count,
-                        num_registers: candidate.num_registers,
-                        instructions: candidate.instructions.clone(),
-                    });
-                }
-            } else if allow_arith_inline
-                && candidate.reference_registers.is_empty()
-                && !candidate.symbol.starts_with('@')
-                && candidate.symbol != "main"
-                && !candidate.symbol.ends_with("::main")
-            {
-                let body_ok = candidate
-                    .instructions
-                    .iter()
-                    .enumerate()
-                    .all(|(idx, inst)| {
-                        if idx + 1 == candidate.instructions.len() {
-                            let raw = inst.raw_opcode();
-                            return raw == OpCode::Return as u8 || raw == OpCode::ReturnValue as u8;
-                        }
-                        is_pure_leaf_arith_inst(*inst, candidate.param_count)
-                    })
-                    && candidate.instructions.iter().all(|inst| {
-                        (inst.raw_opcode() != OpCode::AddBandI32 as u8
-                            && inst.raw_opcode() != OpCode::MulAddF64 as u8)
-                            || candidate.num_registers <= 200
-                    });
-                if body_ok {
-                    return Some(LeafInlineCandidate {
-                        kind: LeafKind::PureArith,
-                        param_count: candidate.param_count,
-                        num_registers: candidate.num_registers,
-                        instructions: candidate.instructions.clone(),
-                    });
-                }
+                        return raw == OpCode::Return as u8 || raw == OpCode::ReturnValue as u8;
+                    }
+                    is_pure_leaf_arith_inst(*inst, candidate.param_count)
+                })
+                && candidate.instructions.iter().all(|inst| {
+                    (inst.raw_opcode() != OpCode::AddBandI32 as u8
+                        && inst.raw_opcode() != OpCode::MulAddF64 as u8)
+                        || candidate.num_registers <= 200
+                });
+            if body_ok {
+                return Some(LeafInlineCandidate {
+                    kind: LeafKind::PureArith,
+                    param_count: candidate.param_count,
+                    num_registers: candidate.num_registers,
+                    instructions: candidate.instructions.clone(),
+                });
             }
-            None
-        })
-        .collect()
+        }
+        None
+    };
+    if all_functions.len() >= PARALLEL_OPTIMIZE_THRESHOLD {
+        all_functions.par_iter().map(build_one).collect()
+    } else {
+        all_functions.iter().map(build_one).collect()
+    }
 }
 
 fn inline_leaf_functions(
@@ -4442,6 +4441,7 @@ fn opcode_writes_only_non_reference(raw: u8) -> bool {
         || raw == OpCode::LoadNull as u8
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -5002,6 +5002,7 @@ fn instruction_write_dst(instruction: &Instruction) -> Option<u16> {
     if (OpCode::Mov as u8..=OpCode::LoadConst as u8).contains(&raw)
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -5100,28 +5101,6 @@ fn rewrite_instruction_read_register(
 ) -> Option<Instruction> {
     let raw = instruction.raw_opcode();
     let opcode = OpCode::from_raw_u8(raw)?;
-
-    if raw == OpCode::CallDirect as u8
-        || raw == OpCode::TailCallDirect as u8
-        || raw == OpCode::CallVirtual as u8
-        || raw == OpCode::CallVirtualDirect as u8
-        || raw == OpCode::CallInterface as u8
-        || raw == OpCode::CallNativeDirect as u8
-        || raw == OpCode::CallSymbol as u8
-        || raw == OpCode::CallExtern as u8
-        || raw == OpCode::PackClosure as u8
-    {
-        if instruction.arg_count() == 1 && instruction.arg_base() == from_reg {
-            return Some(Instruction::format_call(
-                opcode,
-                instruction.call_dst(),
-                instruction.call_target(),
-                to_reg,
-                1,
-            ));
-        }
-        return None;
-    }
 
     if raw == OpCode::CallDirect as u8
         || raw == OpCode::TailCallDirect as u8
@@ -5324,6 +5303,7 @@ fn rewrite_instruction_read_register(
     if raw == OpCode::GetArray as u8
         || (OpCode::AddI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
     {
         let new_src1 = if instruction.src1() == from_reg {
             to_reg
@@ -5527,6 +5507,7 @@ fn can_change_instruction_destination(instruction: &Instruction, new_dst: u16) -
     let pure_alu_or_load = (OpCode::AddI32 as u8..=OpCode::MulF64 as u8).contains(&raw)
         || (OpCode::NegI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::Lshr as u8
         || raw == OpCode::Not as u8
         || raw == OpCode::AddI32Imm as u8
@@ -5552,6 +5533,7 @@ fn can_change_instruction_destination(instruction: &Instruction, new_dst: u16) -
     // Format A instructions that write to dst
     if (OpCode::AddI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -5672,6 +5654,133 @@ fn rewrite_instruction_destination(instruction: &Instruction, new_dst: u16) -> I
 }
 
 /// Checks whether an instruction reads `target_reg` as an input operand.
+/// Invokes `callback` once for every register read by `instruction` (O(1) per instruction).
+fn for_each_read_reg(instruction: &Instruction, mut callback: impl FnMut(u16)) {
+    let raw = instruction.raw_opcode();
+
+    if (OpCode::JumpIfLtI32 as u8..=OpCode::JumpIfNeqI32 as u8).contains(&raw)
+        || raw == OpCode::GetArrayJumpIfFalse as u8
+        || raw == OpCode::GetArrayJumpIfTrue as u8
+        || raw == OpCode::JumpIfLtF64 as u8
+        || raw == OpCode::JumpIfLteF64 as u8
+        || raw == OpCode::JumpIfLtI64 as u8
+        || raw == OpCode::JumpIfLteI64 as u8
+    {
+        callback(instruction.dst());
+        callback(instruction.src1());
+        return;
+    }
+    if raw == OpCode::JumpIfI32Imm as u8 {
+        callback(instruction.dst());
+        return;
+    }
+    if raw == OpCode::ForLoopI32 as u8 {
+        callback(instruction.dst());
+        callback(instruction.src1());
+        if (instruction.flags() & 0x80) != 0 {
+            callback((instruction.flags() & 0x1F) as u16);
+        }
+        return;
+    }
+    if raw == OpCode::AddBandI32 as u8 || raw == OpCode::MulAddF64 as u8 {
+        callback(instruction.flags() as u16);
+        callback(instruction.src1());
+        callback(instruction.src2());
+        return;
+    }
+    if raw == OpCode::AddI32Imm as u8
+        || raw == OpCode::SubI32Imm as u8
+        || raw == OpCode::MulI32Imm as u8
+        || raw == OpCode::ModI32Imm as u8
+        || raw == OpCode::AddI64Imm as u8
+        || raw == OpCode::AddF64Imm as u8
+        || raw == OpCode::SubF64Imm as u8
+        || raw == OpCode::MulF64Imm as u8
+        || raw == OpCode::Mov as u8
+        || raw == OpCode::ConvIToF as u8
+        || raw == OpCode::ConvFToI as u8
+        || raw == OpCode::Not as u8
+        || raw == OpCode::Bnot as u8
+        || raw == OpCode::NegI32 as u8
+        || raw == OpCode::NegI64 as u8
+        || raw == OpCode::NegF64 as u8
+        || raw == OpCode::GetField as u8
+        || raw == OpCode::GetFieldI32 as u8
+        || raw == OpCode::GetFieldF64 as u8
+        || raw == OpCode::ArrayLength as u8
+        || raw == OpCode::AllocArray as u8
+        || raw == OpCode::GetTuple as u8
+        || raw == OpCode::CastCheck as u8
+        || raw == OpCode::Instanceof as u8
+    {
+        callback(instruction.src1());
+        return;
+    }
+    if raw == OpCode::DecRef as u8
+        || raw == OpCode::IncRef as u8
+        || raw == OpCode::Exit as u8
+        || raw == OpCode::Throw as u8
+        || raw == OpCode::ReturnValue as u8
+        || raw == OpCode::SetStatic as u8
+        || raw == OpCode::SetStaticDirect as u8
+        || raw == OpCode::SetStaticGlobal as u8
+    {
+        callback(instruction.dst());
+        return;
+    }
+    if raw == OpCode::SetField as u8
+        || raw == OpCode::SetFieldI32 as u8
+        || raw == OpCode::SetFieldF64 as u8
+    {
+        callback(instruction.dst());
+        callback(instruction.src1());
+        return;
+    }
+    if raw == OpCode::GetArray as u8
+        || raw == OpCode::TupleInstanceof as u8
+        || (OpCode::AddI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
+        || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
+    {
+        callback(instruction.src1());
+        callback(instruction.src2());
+        return;
+    }
+    if raw == OpCode::SetArray as u8 {
+        callback(instruction.dst());
+        callback(instruction.src1());
+        callback(instruction.src2());
+        return;
+    }
+    if raw == OpCode::JumpIfTrue as u8
+        || raw == OpCode::JumpIfFalse as u8
+        || raw == OpCode::Switch as u8
+    {
+        callback(instruction.cond_reg());
+        return;
+    }
+    if raw == OpCode::CallDirect as u8
+        || raw == OpCode::TailCallDirect as u8
+        || raw == OpCode::CallVirtual as u8
+        || raw == OpCode::CallVirtualDirect as u8
+        || raw == OpCode::CallInterface as u8
+        || raw == OpCode::CallCallable as u8
+        || raw == OpCode::CallNativeDirect as u8
+        || raw == OpCode::CallSymbol as u8
+        || raw == OpCode::CallExtern as u8
+        || raw == OpCode::PackClosure as u8
+    {
+        if raw == OpCode::CallCallable as u8 {
+            callback(instruction.call_target());
+        }
+        let base = instruction.arg_base();
+        let count = instruction.arg_count() as u16;
+        for reg in base..base + count {
+            callback(reg);
+        }
+    }
+}
+
 fn instruction_reads_register(instruction: &Instruction, target_reg: u16) -> bool {
     let raw = instruction.raw_opcode();
 
@@ -5701,10 +5810,6 @@ fn instruction_reads_register(instruction: &Instruction, target_reg: u16) -> boo
         return (instruction.flags() as u16) == target_reg
             || instruction.src1() == target_reg
             || instruction.src2() == target_reg;
-    }
-
-    if raw == OpCode::GetArrayJumpIfFalse as u8 || raw == OpCode::GetArrayJumpIfTrue as u8 {
-        return instruction.dst() == target_reg || instruction.src1() == target_reg;
     }
 
     // Format A: superinstructions AddI32Imm, SubI32Imm, MulI32Imm, and ModI32Imm read src1
@@ -5774,6 +5879,7 @@ fn instruction_reads_register(instruction: &Instruction, target_reg: u16) -> boo
     // Format A: Binary operations read src1 and src2
     if (OpCode::AddI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
     {
         return instruction.src1() == target_reg || instruction.src2() == target_reg;
     }
@@ -6062,5 +6168,61 @@ fn transform_binary_additive_self_recursion(function: &mut CompiledFunction, sel
         if local.end_pc > 10 {
             local.end_pc = 10;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_for_each_read_reg_matches_instruction_reads_register() {
+        let samples = vec![
+            Instruction::format_a(OpCode::AddI32, 0, 0, 1, 2),
+            Instruction::format_a(OpCode::ModF64, 0, 0, 3, 4),
+            Instruction::format_a(OpCode::SetArray, 0, 1, 2, 5),
+            Instruction::format_a(OpCode::GetArray, 0, 0, 3, 4),
+            Instruction::format_a(OpCode::ForLoopI32, 0x84, 2, 3, (-1i16) as u16),
+            Instruction::format_a(OpCode::MulAddF64, 5, 0, 1, 2),
+            Instruction::format_a(OpCode::SetField, 0, 6, 7, 8),
+            Instruction::format_a(OpCode::JumpIfLtI32, 0, 2, 3, 4),
+            Instruction::format_a(OpCode::JumpIfI32Imm, 0, 5, 1, 2),
+            Instruction::format_call(OpCode::CallDirect, 0, 1, 2, 3),
+            Instruction::format_call(OpCode::CallCallable, 0, 7, 2, 2),
+            Instruction::format_b(OpCode::SetStatic, 0, 4, 1),
+            Instruction::format_c(OpCode::JumpIfFalse, 0, 6, 3),
+        ];
+        for inst in &samples {
+            let mut visited = Vec::new();
+            for_each_read_reg(inst, |reg| {
+                if !visited.contains(&reg) {
+                    visited.push(reg);
+                }
+            });
+            for candidate_reg in 0..16u16 {
+                assert_eq!(
+                    visited.contains(&candidate_reg),
+                    instruction_reads_register(inst, candidate_reg),
+                    "mismatch for {inst:?} reg={candidate_reg}"
+                );
+            }
+        }
+        assert!(!is_unsigned_comparison_opcode(OpCode::ModF64 as u8));
+    }
+
+    #[test]
+    fn test_leaf_inline_candidates_seq_and_parallel_parity() {
+        let mut leaf_fn = CompiledFunction::new("Main::id".to_string(), 0, 1, 1);
+        leaf_fn.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        let small = vec![leaf_fn.clone()];
+        let large = vec![leaf_fn; 20];
+        assert!(build_leaf_inline_candidates(&small, true)[0].is_some());
+        assert_eq!(
+            build_leaf_inline_candidates(&large, true)
+                .iter()
+                .filter(|item| item.is_some())
+                .count(),
+            20
+        );
     }
 }

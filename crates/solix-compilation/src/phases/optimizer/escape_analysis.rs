@@ -18,18 +18,22 @@ pub struct EscapeFunctionSummaries {
 }
 
 impl EscapeFunctionSummaries {
-    /// Extracts constructor and getter summaries for all compiled functions in parallel.
+    /// Extracts constructor and getter summaries for all compiled functions.
     #[must_use]
     pub fn from_functions(functions: &[CompiledFunction]) -> Self {
-        let (forwarding_constructors, forwarding_getters): (Vec<_>, Vec<_>) = functions
-            .par_iter()
-            .map(|func| {
-                (
-                    analyze_forwarding_constructor(func),
-                    analyze_forwarding_getter(func),
-                )
-            })
-            .unzip();
+        const PARALLEL_ESCAPE_THRESHOLD: usize = 16;
+        let summarize = |func: &CompiledFunction| {
+            (
+                analyze_forwarding_constructor(func),
+                analyze_forwarding_getter(func),
+            )
+        };
+        let (forwarding_constructors, forwarding_getters): (Vec<_>, Vec<_>) =
+            if functions.len() >= PARALLEL_ESCAPE_THRESHOLD {
+                functions.par_iter().map(summarize).unzip()
+            } else {
+                functions.iter().map(summarize).unzip()
+            };
         Self {
             forwarding_constructors,
             forwarding_getters,
@@ -292,7 +296,6 @@ fn decode_branch_target(
 fn is_unsigned_comparison_opcode(raw_opcode_value: u8) -> bool {
     (raw_opcode_value >= OpCode::LtU32 as u8 && raw_opcode_value <= OpCode::GtU64 as u8)
         || raw_opcode_value == OpCode::GteU64 as u8
-        || raw_opcode_value == OpCode::ModF64 as u8
 }
 
 /// Returns `Some(reg)` if `instruction` overwrites a single destination register `reg`.
@@ -302,8 +305,7 @@ pub fn instruction_write_dst(instruction: &Instruction) -> Option<u16> {
     if (OpCode::Mov as u8..=OpCode::LoadConst as u8).contains(&raw)
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
-        || is_unsigned_comparison_opcode(raw)
-        || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -450,6 +452,7 @@ pub fn instruction_reads_reg(instruction: &Instruction, target_reg: u16) -> bool
     }
     if (OpCode::AddI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
     {
         return instruction.src1() == target_reg || instruction.src2() == target_reg;
     }
@@ -570,7 +573,7 @@ fn rewrite_any_write_dst(instruction: &Instruction, new_dst: u16) -> Option<Inst
     if (OpCode::Mov as u8..=OpCode::LoadConst as u8).contains(&raw)
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
-        || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -1575,6 +1578,7 @@ fn instruction_can_write_reference(raw: u8) -> bool {
         || raw == OpCode::LoadNull as u8
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
