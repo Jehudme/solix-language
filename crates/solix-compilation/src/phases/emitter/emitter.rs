@@ -1094,25 +1094,10 @@ impl<'ctx> Emitter<'ctx> {
                 let generic_substitutions = self.get_enclosing_generic_substitutions();
                 let mut resolved_element_name = element_lexeme.to_string();
                 if !generic_substitutions.is_empty() {
-                    if let Some(substituted) = generic_substitutions.get(element_lexeme) {
-                        resolved_element_name = substituted.clone();
-                    } else if resolved_element_name.contains('<')
-                        && let Some((base_name, args_part)) = resolved_element_name.split_once('<')
-                        && let Some(args_string) = args_part.strip_suffix('>')
-                    {
-                        let substituted_args: Vec<String> =
-                            split_top_level_generic_arguments(args_string)
-                                .into_iter()
-                                .map(|arg| {
-                                    generic_substitutions
-                                        .get(arg)
-                                        .cloned()
-                                        .unwrap_or_else(|| arg.to_string())
-                                })
-                                .collect();
-                        resolved_element_name =
-                            format!("{base_name}<{}>", substituted_args.join(", "));
-                    }
+                    resolved_element_name = substitute_generic_type_string(
+                        &resolved_element_name,
+                        &generic_substitutions,
+                    );
                 }
                 let array_type = self.query_type(*span);
                 let has_concrete_query_array = match &array_type {
@@ -1423,26 +1408,10 @@ impl<'ctx> Emitter<'ctx> {
                     _ => self.get_lexeme(instance_type.span()).to_string(),
                 };
                 if !generic_substitutions.is_empty() {
-                    if let Some(substituted_name) = generic_substitutions.get(&resolved_class_name)
-                    {
-                        resolved_class_name = substituted_name.clone();
-                    } else if resolved_class_name.contains('<')
-                        && let Some((base_name, args_part)) = resolved_class_name.split_once('<')
-                        && let Some(args_string) = args_part.strip_suffix('>')
-                    {
-                        let substituted_arguments: Vec<String> =
-                            split_top_level_generic_arguments(args_string)
-                                .into_iter()
-                                .map(|argument| {
-                                    generic_substitutions
-                                        .get(argument)
-                                        .cloned()
-                                        .unwrap_or_else(|| argument.to_string())
-                                })
-                                .collect();
-                        resolved_class_name =
-                            format!("{base_name}<{}>", substituted_arguments.join(", "));
-                    }
+                    resolved_class_name = substitute_generic_type_string(
+                        &resolved_class_name,
+                        &generic_substitutions,
+                    );
                 }
                 if resolved_class_name.contains("unresolved")
                     && let Some(enclosing_class) = self.enclosing_class.as_deref()
@@ -2754,7 +2723,20 @@ impl<'ctx> Emitter<'ctx> {
                             || symbol_name == "string"
                 )
             };
-            if is_string_type(&left_type) || is_string_type(&right_type) {
+            let is_string_literal = |expr: &Expression| {
+                matches!(
+                    expr,
+                    Expression::Literal {
+                        value: LiteralValue::String(_),
+                        ..
+                    }
+                )
+            };
+            if is_string_type(&left_type)
+                || is_string_type(&right_type)
+                || is_string_literal(left)
+                || is_string_literal(right)
+            {
                 let r_left = self.emit_expression(left, None)?;
                 let r_right = self.emit_expression(right, None)?;
                 let window_size = 2;
@@ -2870,7 +2852,13 @@ impl<'ctx> Emitter<'ctx> {
                 span,
             )?;
         }
-        let opcode = if is_null_comparison {
+        let has_untyped_generic_equality = matches!(
+            operator,
+            TokenKind::OperatorEqual | TokenKind::OperatorNotEqual
+        ) && self.function.symbol.contains('<')
+            && !self.has_semantic_type(left.span())
+            && !self.has_semantic_type(right.span());
+        let opcode = if is_null_comparison || has_untyped_generic_equality {
             match operator {
                 TokenKind::OperatorEqual => OpCode::EqRef,
                 TokenKind::OperatorNotEqual => OpCode::NeqRef,
@@ -3029,7 +3017,12 @@ impl<'ctx> Emitter<'ctx> {
             if matches!(operand_type, Type::Class { symbol_name, .. } if symbol_name == "std::string" || symbol_name == "std.string" || symbol_name == "string")
             {
                 OpCode::EqString
-            } else if operand_type.is_reference_type() {
+            } else if operand_type.is_reference_type()
+                || matches!(
+                    operand_type,
+                    Type::GenericParameter { .. } | Type::Unresolved(_)
+                )
+            {
                 OpCode::EqRef
             } else if matches!(operand_type, Type::Primitive(PrimitiveKind::Bool)) {
                 OpCode::EqBool
@@ -3040,7 +3033,12 @@ impl<'ctx> Emitter<'ctx> {
             if matches!(operand_type, Type::Class { symbol_name, .. } if symbol_name == "std::string" || symbol_name == "std.string" || symbol_name == "string")
             {
                 OpCode::NeqString
-            } else if operand_type.is_reference_type() {
+            } else if operand_type.is_reference_type()
+                || matches!(
+                    operand_type,
+                    Type::GenericParameter { .. } | Type::Unresolved(_)
+                )
+            {
                 OpCode::NeqRef
             } else if matches!(operand_type, Type::Primitive(PrimitiveKind::Bool)) {
                 OpCode::NeqBool
@@ -4352,6 +4350,18 @@ impl<'ctx> Emitter<'ctx> {
     }
 
     #[must_use]
+    pub fn has_semantic_type(&self, span: Span) -> bool {
+        if let Some(enclosing_class) = self.enclosing_class.as_deref()
+            && let Some(mono_types) = self.monomorphized_node_types
+            && mono_types.contains_key(&(enclosing_class.to_string(), span))
+        {
+            return true;
+        }
+        self.node_types
+            .is_some_and(|types| types.contains_key(&span))
+    }
+
+    #[must_use]
     pub fn query_type(&self, span: Span) -> Type {
         if let Some(enclosing_class) = self.enclosing_class.as_deref()
             && let Some(mono_types) = self.monomorphized_node_types
@@ -4791,25 +4801,10 @@ impl<'ctx> Emitter<'ctx> {
                     };
                     let generic_substitutions = self.get_enclosing_generic_substitutions();
                     if !generic_substitutions.is_empty() {
-                        if let Some(sub) = generic_substitutions.get(&specialized_name) {
-                            specialized_name = sub.clone();
-                        } else if specialized_name.contains('<')
-                            && let Some((base_name, args_part)) = specialized_name.split_once('<')
-                            && let Some(args_string) = args_part.strip_suffix('>')
-                        {
-                            let substituted_args: Vec<String> =
-                                split_top_level_generic_arguments(args_string)
-                                    .into_iter()
-                                    .map(|arg| {
-                                        generic_substitutions
-                                            .get(arg)
-                                            .cloned()
-                                            .unwrap_or_else(|| arg.to_string())
-                                    })
-                                    .collect();
-                            specialized_name =
-                                format!("{base_name}<{}>", substituted_args.join(", "));
-                        }
+                        specialized_name = substitute_generic_type_string(
+                            &specialized_name,
+                            &generic_substitutions,
+                        );
                     }
                     let specialized_vtable = self.resolve_vtable_id(&specialized_name);
                     if specialized_vtable > 0 {
@@ -5065,25 +5060,10 @@ impl<'ctx> Emitter<'ctx> {
                     };
                     let generic_substitutions = self.get_enclosing_generic_substitutions();
                     if !generic_substitutions.is_empty() {
-                        if let Some(sub) = generic_substitutions.get(&specialized_name) {
-                            specialized_name = sub.clone();
-                        } else if specialized_name.contains('<')
-                            && let Some((base_name, args_part)) = specialized_name.split_once('<')
-                            && let Some(args_string) = args_part.strip_suffix('>')
-                        {
-                            let substituted_args: Vec<String> =
-                                split_top_level_generic_arguments(args_string)
-                                    .into_iter()
-                                    .map(|arg| {
-                                        generic_substitutions
-                                            .get(arg)
-                                            .cloned()
-                                            .unwrap_or_else(|| arg.to_string())
-                                    })
-                                    .collect();
-                            specialized_name =
-                                format!("{base_name}<{}>", substituted_args.join(", "));
-                        }
+                        specialized_name = substitute_generic_type_string(
+                            &specialized_name,
+                            &generic_substitutions,
+                        );
                     }
                     let specialized_tag = self.resolve_type_tag(&specialized_name);
                     if specialized_tag != 0x80 {
@@ -5647,6 +5627,32 @@ fn is_static_non_null_literal_or_alloc(expr: &Expression) -> bool {
     )
 }
 
+/// Recursively substitutes generic type parameters in a type name string
+/// (including nested generics like `List<KeyValuePair<K, V>>` and array suffixes `T[]`).
+fn substitute_generic_type_string(
+    type_name: &str,
+    substitutions: &HashMap<String, String>,
+) -> String {
+    let trimmed = type_name.trim();
+    if let Some(substituted) = substitutions.get(trimmed) {
+        return substituted.clone();
+    }
+    if let Some(element_name) = trimmed.strip_suffix("[]") {
+        let substituted_element = substitute_generic_type_string(element_name, substitutions);
+        return format!("{substituted_element}[]");
+    }
+    if let Some((base_name, args_part)) = trimmed.split_once('<')
+        && let Some(args_string) = args_part.strip_suffix('>')
+    {
+        let substituted_args: Vec<String> = split_top_level_generic_arguments(args_string)
+            .into_iter()
+            .map(|argument| substitute_generic_type_string(argument, substitutions))
+            .collect();
+        return format!("{base_name}<{}>", substituted_args.join(", "));
+    }
+    trimmed.to_string()
+}
+
 /// Splits generic arguments at top-level commas, respecting nested angle brackets.
 fn split_top_level_generic_arguments(arguments_string: &str) -> Vec<&str> {
     let mut split_arguments = Vec::new();
@@ -5669,4 +5675,27 @@ fn split_top_level_generic_arguments(arguments_string: &str) -> Vec<&str> {
         split_arguments.push(arguments_string[slice_start_index..].trim());
     }
     split_arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_substitute_generic_type_string_handles_nested_and_arrays() {
+        let mut subs = HashMap::new();
+        subs.insert("K".to_string(), "int32".to_string());
+        subs.insert("V".to_string(), "string".to_string());
+        subs.insert("T".to_string(), "float64".to_string());
+
+        assert_eq!(
+            substitute_generic_type_string("List<KeyValuePair<K, V>>", &subs),
+            "List<KeyValuePair<int32, string>>"
+        );
+        assert_eq!(substitute_generic_type_string("T[]", &subs), "float64[]");
+        assert_eq!(
+            substitute_generic_type_string("T[][]", &subs),
+            "float64[][]"
+        );
+    }
 }

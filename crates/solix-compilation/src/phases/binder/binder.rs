@@ -440,7 +440,7 @@ pub fn bind_context(
             visitor.visit_class_declaration(&mono_cls);
             for (mono_span, mono_ty) in mono_node_types {
                 monomorphized_node_types.insert((mono_fqn.clone(), mono_span), mono_ty.clone());
-                node_types.insert(mono_span, mono_ty);
+                node_types.entry(mono_span).or_insert(mono_ty);
             }
             // Pass 3b populates `node_types` and `resolved_symbols` for monomorphized bodies;
             // template declarations are already type-checked in Pass 3a.

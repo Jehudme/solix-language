@@ -545,3 +545,48 @@ public class Main {
         "DerivedCustomException(string) : super(message) must call BaseCustomException::@ctor(string)"
     );
 }
+
+#[test]
+fn test_monomorphized_operator_signatures_stay_isolated() {
+    use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+
+    let source_code = r#"
+class BoxedList<T> {
+    public T item;
+    public void operator[](int32 index, T value) {
+        this.item = value;
+    }
+}
+
+public class Main {
+    public static int32 main() {
+        BoxedList<int32> ints = new BoxedList<int32>();
+        BoxedList<string> strs = new BoxedList<string>();
+        ints[0] = 42;
+        strs[0] = "ok";
+        return ints.item;
+    }
+}
+"#;
+    let options = CompilationOptions::new().with_source("mono_ops.slx", source_code);
+    let mut context = CompilationContext::new(options);
+    context.execute().expect("compile mono_ops");
+    let program = &context.emission_artifacts.expect("artifacts").program;
+    let symbols: Vec<&str> = program
+        .functions
+        .iter()
+        .map(|func| func.symbol.as_str())
+        .collect();
+    assert!(
+        symbols
+            .iter()
+            .any(|sym| sym.contains("BoxedList<int32>::@op_[](int32,int32)")),
+        "missing int32 @op_[] setter in {symbols:?}"
+    );
+    assert!(
+        symbols
+            .iter()
+            .any(|sym| sym.contains("BoxedList<string>::@op_[](int32,string)")),
+        "missing string @op_[] setter in {symbols:?}"
+    );
+}

@@ -2355,6 +2355,9 @@ fn index_function_symbols(
 
     for class_declaration in collect_classes(&ast.declarations) {
         let is_extern_class = class_declaration.modifiers.contains(&Modifier::Extern);
+        if !class_declaration.generic_params.is_empty() && !is_extern_class {
+            continue;
+        }
         let class_name = get_span_text(class_declaration.name_span, source_code);
         let decl_namespace = extract_namespace_path(&class_declaration.namespace_path, source_code);
         let effective_package = compute_effective_package(&raw_file_package, &decl_namespace);
@@ -2414,39 +2417,42 @@ fn index_function_symbols(
                         .map(|parameter| get_span_text(parameter.param_type.span(), source_code))
                         .collect::<Vec<_>>()
                         .join(",");
-                    let func_id = *next_func_id;
-                    *next_func_id += 1;
-                    insert_member_function_keys(
-                        function_ids,
-                        class_name,
-                        method_name,
-                        &param_sig,
-                        arity,
-                        func_id,
-                    );
-
-                    if !effective_package.is_empty() {
+                    if method_declaration.generic_params.is_empty() {
+                        let func_id = *next_func_id;
+                        *next_func_id += 1;
                         insert_member_function_keys(
                             function_ids,
-                            &qualified_class_name,
+                            class_name,
                             method_name,
                             &param_sig,
                             arity,
                             func_id,
                         );
-                        insert_member_function_keys(
-                            function_ids,
-                            &dot_class_name,
-                            method_name,
-                            &param_sig,
-                            arity,
-                            func_id,
-                        );
-                    }
 
-                    if !method_declaration.generic_params.is_empty()
-                        && let Some(specialization_args) = generic_invocations
-                            .get(&(class_name.to_string(), method_name.to_string()))
+                        if !effective_package.is_empty() {
+                            insert_member_function_keys(
+                                function_ids,
+                                &qualified_class_name,
+                                method_name,
+                                &param_sig,
+                                arity,
+                                func_id,
+                            );
+                            insert_member_function_keys(
+                                function_ids,
+                                &dot_class_name,
+                                method_name,
+                                &param_sig,
+                                arity,
+                                func_id,
+                            );
+                        }
+                    } else if let Some(specialization_args) = generic_invocations
+                        .get(&(class_name.to_string(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations
+                                .get(&(qualified_class_name.clone(), method_name.to_string()))
+                        })
                     {
                         for args_str in specialization_args {
                             let specialized_sym =
@@ -2646,6 +2652,9 @@ fn compile_source_functions(
 
     for cls in collect_classes(&ast.declarations) {
         let is_extern_class = cls.modifiers.contains(&Modifier::Extern);
+        if !cls.generic_params.is_empty() && !is_extern_class {
+            continue;
+        }
         let cls_name = get_span_text(cls.name_span, code);
         let decl_namespace = extract_namespace_path(&cls.namespace_path, code);
         let effective_package = compute_effective_package(&raw_file_package, &decl_namespace);
@@ -2698,21 +2707,24 @@ fn compile_source_functions(
                         format!("{qualified_cls_name}::{method_name}({param_sig})")
                     };
                     let is_instance = !method_decl.modifiers.contains(&Modifier::Static);
-                    let func = compile_single_method(
-                        &full_sym,
-                        ast.source_id,
-                        method_decl,
-                        is_instance,
-                        Some(effective_package.as_str()),
-                        env,
-                        pool,
-                        synthesized_lambdas,
-                    )?;
-                    output.push(func);
-
-                    if !method_decl.generic_params.is_empty()
-                        && let Some(specialization_args) = generic_invocations
-                            .get(&(cls_name.to_string(), method_name.to_string()))
+                    if method_decl.generic_params.is_empty() {
+                        let func = compile_single_method(
+                            &full_sym,
+                            ast.source_id,
+                            method_decl,
+                            is_instance,
+                            Some(effective_package.as_str()),
+                            env,
+                            pool,
+                            synthesized_lambdas,
+                        )?;
+                        output.push(func);
+                    } else if let Some(specialization_args) = generic_invocations
+                        .get(&(cls_name.to_string(), method_name.to_string()))
+                        .or_else(|| {
+                            generic_invocations
+                                .get(&(qualified_cls_name.clone(), method_name.to_string()))
+                        })
                     {
                         for args_str in specialization_args {
                             let specialized_sym =
@@ -3770,45 +3782,43 @@ fn index_monomorphized_class_symbols(
                         .collect::<Vec<_>>()
                         .join(",")
                 });
-                let func_id = *next_func_id;
-                *next_func_id += 1;
-                insert_member_function_keys(
-                    function_ids,
-                    &mangled_name,
-                    method_name,
-                    &param_sig,
-                    arity,
-                    func_id,
-                );
-                insert_member_function_keys(
-                    function_ids,
-                    &simple_name,
-                    method_name,
-                    &param_sig,
-                    arity,
-                    func_id,
-                );
-                if let Some((generic_base, generic_args)) = simple_name.split_once('<') {
-                    let generic_suffix = format!("<{generic_args}");
-                    let generic_sym = format!("{generic_base}::{method_name}{generic_suffix}");
-                    let generic_arity =
-                        format!("{generic_base}::{method_name}{generic_suffix}/{arity}");
-                    function_ids.insert(generic_sym, func_id);
-                    function_ids.insert(generic_arity, func_id);
-                }
-                if !method_decl.generic_params.is_empty()
-                    && let Some(specialization_args) = generic_invocations
-                        .get(&(mangled_name.clone(), method_name.to_string()))
-                        .or_else(|| {
-                            generic_invocations.get(&(simple_name.clone(), method_name.to_string()))
-                        })
-                        .or_else(|| {
-                            generic_invocations
-                                .get(&(simple_base_name.to_string(), method_name.to_string()))
-                        })
-                        .or_else(|| {
-                            generic_invocations.get(&(String::new(), method_name.to_string()))
-                        })
+                if method_decl.generic_params.is_empty() {
+                    let func_id = *next_func_id;
+                    *next_func_id += 1;
+                    insert_member_function_keys(
+                        function_ids,
+                        &mangled_name,
+                        method_name,
+                        &param_sig,
+                        arity,
+                        func_id,
+                    );
+                    insert_member_function_keys(
+                        function_ids,
+                        &simple_name,
+                        method_name,
+                        &param_sig,
+                        arity,
+                        func_id,
+                    );
+                    if let Some((generic_base, generic_args)) = simple_name.split_once('<') {
+                        let generic_suffix = format!("<{generic_args}");
+                        let generic_sym = format!("{generic_base}::{method_name}{generic_suffix}");
+                        let generic_arity =
+                            format!("{generic_base}::{method_name}{generic_suffix}/{arity}");
+                        function_ids.insert(generic_sym, func_id);
+                        function_ids.insert(generic_arity, func_id);
+                    }
+                } else if let Some(specialization_args) = generic_invocations
+                    .get(&(mangled_name.clone(), method_name.to_string()))
+                    .or_else(|| {
+                        generic_invocations.get(&(simple_name.clone(), method_name.to_string()))
+                    })
+                    .or_else(|| {
+                        generic_invocations
+                            .get(&(simple_base_name.to_string(), method_name.to_string()))
+                    })
+                    .or_else(|| generic_invocations.get(&(String::new(), method_name.to_string())))
                 {
                     for args_str in specialization_args {
                         let spec_func_id = *next_func_id;
@@ -3976,31 +3986,31 @@ fn compile_monomorphized_class_functions(
                     .map(|symbol| symbol.fully_qualified_name.clone())
                     .unwrap_or_else(|| format!("{mangled_name}::{method_name}({param_sig})"));
                 let is_instance = !method_decl.modifiers.contains(&Modifier::Static);
-                let func = compile_single_method(
-                    &full_sym,
-                    source_id,
-                    method_decl,
-                    is_instance,
-                    pkg_override,
-                    env,
-                    pool,
-                    synthesized_lambdas,
-                )?;
-                output.push(func);
-                let simple_name = extract_simple_class_name(&mangled_name);
-                if !method_decl.generic_params.is_empty()
-                    && let Some(specialization_args) = generic_invocations
-                        .get(&(mangled_name.clone(), method_name.to_string()))
-                        .or_else(|| {
-                            generic_invocations.get(&(simple_name.clone(), method_name.to_string()))
-                        })
-                        .or_else(|| {
-                            generic_invocations
-                                .get(&(simple_base_name.to_string(), method_name.to_string()))
-                        })
-                        .or_else(|| {
-                            generic_invocations.get(&(String::new(), method_name.to_string()))
-                        })
+                if method_decl.generic_params.is_empty() {
+                    let func = compile_single_method(
+                        &full_sym,
+                        source_id,
+                        method_decl,
+                        is_instance,
+                        pkg_override,
+                        env,
+                        pool,
+                        synthesized_lambdas,
+                    )?;
+                    output.push(func);
+                } else if let Some(specialization_args) = generic_invocations
+                    .get(&(mangled_name.clone(), method_name.to_string()))
+                    .or_else(|| {
+                        generic_invocations.get(&(
+                            extract_simple_class_name(&mangled_name),
+                            method_name.to_string(),
+                        ))
+                    })
+                    .or_else(|| {
+                        generic_invocations
+                            .get(&(simple_base_name.to_string(), method_name.to_string()))
+                    })
+                    .or_else(|| generic_invocations.get(&(String::new(), method_name.to_string())))
                 {
                     for args_str in specialization_args {
                         let specialized_sym = format!("{mangled_name}::{method_name}<{args_str}>");
@@ -4061,16 +4071,21 @@ fn compile_monomorphized_class_functions(
                     .parameters
                     .iter()
                     .map(|parameter| {
-                        let param_type =
-                            if let Some(semantic_type) = env.node_types.get(&parameter.name_span) {
-                                semantic_type.clone()
-                            } else {
-                                resolve_annotation_type(
-                                    &parameter.param_type,
-                                    env.node_types,
-                                    env.sources,
-                                )
-                            };
+                        let param_type = if let Some(mono_type) = env
+                            .monomorphized_node_types
+                            .get(&(mangled_name.clone(), parameter.name_span))
+                        {
+                            mono_type.clone()
+                        } else if let Some(semantic_type) = env.node_types.get(&parameter.name_span)
+                        {
+                            semantic_type.clone()
+                        } else {
+                            resolve_annotation_type(
+                                &parameter.param_type,
+                                env.node_types,
+                                env.sources,
+                            )
+                        };
                         param_type.to_string()
                     })
                     .collect::<Vec<_>>()
