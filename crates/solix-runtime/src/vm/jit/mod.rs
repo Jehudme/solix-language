@@ -6135,4 +6135,171 @@ mod tests {
         assert_eq!(vm.telemetry().jit_slow_calls, 0);
         vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn test_jit_alloc_tuple_clears_freed_bit_on_reused_tlab() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 1);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocTuple, 0, 0, 2, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let (cursor, _limit) = vm.heap.ensure_tlab_for_jit();
+        let expected_payload = (vm.heap.static_size() + cursor + 8) as u32;
+        vm.heap.buffer.mark_freed(expected_payload);
+        assert!(vm.heap.buffer.is_freed(expected_payload));
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "AllocTuple must succeed on reused TLAB");
+        if let Value::Ref(tuple_addr) = vm.last_return_value {
+            assert_eq!(tuple_addr, expected_payload);
+            assert!(
+                !vm.heap.buffer.is_freed(tuple_addr),
+                "JIT AllocTuple fast path must clear freed_bits for allocated payload"
+            );
+            vm.release_reference(tuple_addr).expect("release tuple");
+        } else {
+            panic!("expected Ref tuple, got {:?}", vm.last_return_value);
+        }
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_set_array_slow_releases_moved_ref_on_errors() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "BaseObj", 0, None, 16,
+            ));
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "OtherObj", 1, None, 16,
+            ));
+        let options = RuntimeOptions::new().with_binary(program);
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        // Allocate typed BaseObj[] array (vtable 0, covariant check flag 0x80).
+        let Ok(arr_addr) = alloc_array_trap(&mut vm.heap, 2, 8, 0x80, 0) else {
+            panic!("base array allocation failed");
+        };
+
+        // Allocate OtherObj[] array (vtable 1, covariant check flag 0x80).
+        let Ok(arr2_addr) = alloc_array_trap(&mut vm.heap, 2, 8, 0x80 | 1, 1) else {
+            panic!("other array allocation failed");
+        };
+
+        let moved_mismatch = vm
+            .heap
+            .allocate(16, BlockTag::Object)
+            .expect("obj mismatch");
+        vm.heap
+            .write_u32(moved_mismatch, 0)
+            .expect("set base vtable");
+        let err_mismatch = vm.jit_set_array_slow(arr2_addr, 0, Value::Ref(moved_mismatch), true);
+        assert!(err_mismatch.is_err(), "expected ArrayStoreMismatch");
+
+        let moved_oob = vm.heap.allocate(16, BlockTag::Object).expect("obj oob");
+        vm.heap.write_u32(moved_oob, 1).expect("set other vtable");
+        let err_oob = vm.jit_set_array_slow(arr2_addr, 5, Value::Ref(moved_oob), true);
+        assert!(err_oob.is_err(), "expected IndexOutOfBounds");
+
+        let moved_prim = vm.heap.allocate(16, BlockTag::Object).expect("obj prim");
+        let Ok(prim_arr) = alloc_array_trap(&mut vm.heap, 2, 4, 5, 0) else {
+            panic!("primitive array allocation failed");
+        };
+        let err_prim = vm.jit_set_array_slow(prim_arr, 0, Value::Ref(moved_prim), true);
+        assert!(err_prim.is_err(), "expected TypeMismatch");
+
+        vm.release_reference(arr_addr).expect("free arr");
+        vm.release_reference(arr2_addr).expect("free arr2");
+        vm.release_reference(prim_arr).expect("free prim_arr");
+        vm.verify_clean_memory()
+            .expect("moved objects must not leak on jit_set_array_slow errors");
+    }
+
+    #[test]
+    fn test_jit_set_array_slow_multithreaded_swap_no_double_free() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        use std::sync::{Arc, Barrier};
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "SharedItem",
+                0,
+                None,
+                16,
+            ));
+        let context = RuntimeContext::new(RuntimeOptions::new().with_binary(program)).expect("ctx");
+        let mut main_vm = VirtualMachine::new(context);
+        main_vm.enable_multithreading();
+
+        let Ok(ref_arr) = alloc_array_trap(&mut main_vm.heap, 1, 8, 13, 0) else {
+            panic!("ref array allocation failed");
+        };
+        let Ok(boxed_arr) = alloc_array_trap(&mut main_vm.heap, 1, 8, 0, 0) else {
+            panic!("boxed array allocation failed");
+        };
+
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for worker_index in 0..4 {
+            let worker_handle = main_vm
+                .thread_manager
+                .create_thread(format!("arr-swap-worker-{worker_index}"));
+            let mut worker_vm = main_vm.clone_for_worker(worker_handle);
+            let shared_barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                shared_barrier.wait();
+                for _iter in 0..500 {
+                    let ref_item = worker_vm
+                        .heap
+                        .allocate(16, BlockTag::ObjectPod)
+                        .expect("ref item");
+                    assert!(
+                        worker_vm
+                            .jit_set_array_slow(ref_arr, 0, Value::Ref(ref_item), true)
+                            .is_ok()
+                    );
+
+                    let boxed_item = worker_vm
+                        .heap
+                        .allocate(16, BlockTag::ObjectPod)
+                        .expect("boxed item");
+                    assert!(
+                        worker_vm
+                            .jit_set_array_slow(boxed_arr, 0, Value::Ref(boxed_item), true)
+                            .is_ok()
+                    );
+                }
+                worker_vm.heap.flush_thread_local_state();
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker join");
+        }
+        main_vm.release_reference(ref_arr).expect("release ref_arr");
+        main_vm
+            .release_reference(boxed_arr)
+            .expect("release boxed_arr");
+        main_vm.heap.flush_thread_local_state();
+        main_vm.verify_clean_memory().expect("clean memory");
+    }
 }

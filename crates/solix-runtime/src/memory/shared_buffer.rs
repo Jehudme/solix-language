@@ -61,10 +61,20 @@ impl SharedHeapBuffer {
     pub fn new_zeroed(byte_len: usize) -> Self {
         let backing = vec![0u8; byte_len].into_boxed_slice();
         let bit_words = (byte_len >> 3).div_ceil(64);
-        let freed_bits = (0..bit_words)
-            .map(|_| AtomicU64::new(0))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+        // Allocate via `vec![0u64; ...]` (`alloc_zeroed` / `calloc`) so OS zero pages stay
+        // demand-paged instead of faulting the entire bitmap into RSS at VM startup.
+        const {
+            assert!(size_of::<AtomicU64>() == size_of::<u64>());
+            assert!(align_of::<AtomicU64>() == align_of::<u64>());
+        }
+        let zero_words = vec![0u64; bit_words].into_boxed_slice();
+        let word_count = zero_words.len();
+        let raw_words = Box::into_raw(zero_words).cast::<AtomicU64>();
+        // SAFETY: `AtomicU64` is guaranteed to have the same size and alignment as `u64`,
+        // all-zero bit patterns are valid `AtomicU64::new(0)` values, and `raw_words`
+        // came directly from `Box::into_raw` on a `Box<[u64]>` of length `word_count`.
+        let freed_bits =
+            unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(raw_words, word_count)) };
         Self {
             storage: Arc::new(SharedBufferStorage {
                 data: UnsafeCell::new(backing),
@@ -652,5 +662,22 @@ mod tests {
             buffer.atomic_inc_ref(8),
             Err(RuntimeError::TypeMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn demand_paged_freed_bits_starts_zero_and_tracks_ranges() {
+        let buffer = SharedHeapBuffer::new_zeroed(4096);
+        for offset in (0..4096).step_by(8) {
+            assert!(!buffer.is_freed(offset as u32));
+        }
+        buffer.mark_freed(16);
+        buffer.mark_freed(520);
+        assert!(buffer.is_freed(16));
+        assert!(buffer.is_freed(520));
+        buffer.clear_freed(16);
+        assert!(!buffer.is_freed(16));
+        assert!(buffer.is_freed(520));
+        buffer.clear_freed_range(512, 64);
+        assert!(!buffer.is_freed(520));
     }
 }

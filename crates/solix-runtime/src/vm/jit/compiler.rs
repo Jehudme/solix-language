@@ -6123,9 +6123,13 @@ fn translate_function(
                                     builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
                                 let is_4b_int = builder.ins().band(is_4b, not_f32);
                                 let check_1b_blk = builder.create_block();
-                                builder
-                                    .ins()
-                                    .brif(is_4b_int, fast_store_blk, &[], check_1b_blk, &[]);
+                                builder.ins().brif(
+                                    is_4b_int,
+                                    fast_store_blk,
+                                    &[],
+                                    check_1b_blk,
+                                    &[],
+                                );
                                 builder.switch_to_block(check_1b_blk);
                                 let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
                                 builder.ins().brif(is_1b, fast_1b_blk, &[], slow_blk, &[]);
@@ -7376,6 +7380,7 @@ fn translate_function(
                 }
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
+                emit_clear_freed_bit(&mut builder, ctx_ptr, ptr_ty, payload_i32);
                 builder
                     .ins()
                     .jump(merge_blk, &[BlockArg::Value(payload_i32)]);

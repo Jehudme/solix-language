@@ -4852,36 +4852,68 @@ impl VirtualMachine {
         val: Value,
         is_move: bool,
     ) -> Result<(), VmTrap> {
+        let moved_ref_addr = if is_move
+            && let Value::Ref(ref_addr) = val
+            && ref_addr > 0
+        {
+            ref_addr
+        } else {
+            0
+        };
+        let release_moved = |vm_ref: &mut Self| {
+            if moved_ref_addr > 0 {
+                let _ = vm_ref.release_reference_cold(moved_ref_addr);
+            }
+        };
         let arr_offset = arr_addr as usize;
         if arr_offset < 8 || arr_offset + 8 > self.heap.buffer.len() {
+            release_moved(self);
             return Err(VmTrap::null_reference());
         }
-        let header = self
-            .heap
-            .read_header(arr_addr)
-            .map_err(VmTrap::from_error)?;
+        let header = match self.heap.read_header(arr_addr) {
+            Ok(header) => header,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
         if header.tag == BlockTag::Tuple {
             if index_i64 < 0 {
+                release_moved(self);
                 return Err(VmTrap::index_out_of_bounds(index_i64, 0));
             }
             self.execute_set_tuple(arr_offset, index_i64 as usize, val, is_move)?;
             return Ok(());
         }
         if !header.tag.is_array_header_layout() {
+            release_moved(self);
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
         }
-        let arr_len = self.heap.read_u32(arr_addr).map_err(VmTrap::from_error)? as usize;
+        let arr_len = match self.heap.read_u32(arr_addr) {
+            Ok(length) => length as usize,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
         if index_i64 < 0 || (index_i64 as usize) >= arr_len {
+            release_moved(self);
             return Err(VmTrap::index_out_of_bounds(index_i64, arr_len));
         }
-        let elem_size = self
-            .heap
-            .read_u8(arr_addr + 4)
-            .map_err(VmTrap::from_error)? as usize;
-        let type_tag = self
-            .heap
-            .read_u8(arr_addr + 7)
-            .map_err(VmTrap::from_error)?;
+        let elem_size = match self.heap.read_u8(arr_addr + 4) {
+            Ok(size) => size as usize,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
+        let type_tag = match self.heap.read_u8(arr_addr + 7) {
+            Ok(tag) => tag,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
         let elem_addr = arr_addr + 8 + ((index_i64 as usize) * elem_size) as u32;
         let is_reference_element = type_tag == 13 || type_tag >= 0x80;
         if is_reference_element && elem_size == 8 {
@@ -4889,35 +4921,45 @@ impl VirtualMachine {
                 && let Value::Ref(assigned_address) = val
                 && assigned_address > 0
             {
-                let vtable_u16 = u32::from(
-                    self.heap
-                        .read_u16(arr_addr + 5)
-                        .map_err(VmTrap::from_error)?,
-                );
+                let vtable_u16 = match self.heap.read_u16(arr_addr + 5) {
+                    Ok(value) => u32::from(value),
+                    Err(error) => {
+                        release_moved(self);
+                        return Err(VmTrap::from_error(error));
+                    }
+                };
                 let target_vtable_id = if vtable_u16 > 0 {
                     vtable_u16
                 } else {
                     u32::from(type_tag & 0x7F)
                 };
                 if target_vtable_id > 0 {
-                    let assigned_header = self
-                        .heap
-                        .read_header(assigned_address)
-                        .map_err(VmTrap::from_error)?;
+                    let assigned_header = match self.heap.read_header(assigned_address) {
+                        Ok(assigned_header) => assigned_header,
+                        Err(error) => {
+                            release_moved(self);
+                            return Err(VmTrap::from_error(error));
+                        }
+                    };
                     if assigned_header.tag == BlockTag::Object
                         || assigned_header.tag == BlockTag::ObjectPod
                     {
-                        let assigned_vtable_id = self
-                            .heap
-                            .read_u32(assigned_address)
-                            .map_err(VmTrap::from_error)?;
+                        let assigned_vtable_id = match self.heap.read_u32(assigned_address) {
+                            Ok(vtable_id) => vtable_id,
+                            Err(error) => {
+                                release_moved(self);
+                                return Err(VmTrap::from_error(error));
+                            }
+                        };
                         if !self.is_instance_of(assigned_vtable_id, target_vtable_id) {
+                            release_moved(self);
                             return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
                                 assigned_class: assigned_vtable_id,
                                 array_element_class: target_vtable_id,
                             }));
                         }
                     } else {
+                        release_moved(self);
                         return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
                             assigned_class: 0,
                             array_element_class: target_vtable_id,
@@ -4925,13 +4967,15 @@ impl VirtualMachine {
                     }
                 }
             }
-            let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
             let new_raw = match val {
                 Value::Null => 0,
                 Value::Ref(addr) => u64::from(addr),
-                _ => return Err(VmTrap::type_mismatch("ref", &val)),
+                _ => {
+                    release_moved(self);
+                    return Err(VmTrap::type_mismatch("ref", &val));
+                }
             };
-            // Retain-before-publish: increment refcount before storing into a potentially shared
+            // Retain-before-publish: increment refcount before swapping into a potentially shared
             // array slot so concurrent readers/writers cannot drop new_addr to rc=0 first.
             let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
@@ -4942,12 +4986,26 @@ impl VirtualMachine {
             } else {
                 None
             };
-            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
-                if let Some(new_addr) = retained_new {
-                    let _ = self.release_reference_cold(new_addr);
+            let swap_result = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_addr as usize, new_raw)
+            } else {
+                self.heap
+                    .read_u64(elem_addr)
+                    .and_then(|previous| self.heap.write_u64(elem_addr, new_raw).map(|()| previous))
+            };
+            let old_raw = match swap_result {
+                Ok(previous) => previous,
+                Err(error) => {
+                    if let Some(new_addr) = retained_new {
+                        let _ = self.release_reference_cold(new_addr);
+                    } else {
+                        release_moved(self);
+                    }
+                    return Err(VmTrap::from_error(error));
                 }
-                return Err(VmTrap::from_error(err));
-            }
+            };
             if old_raw != 0 && old_raw != Value::TAG_NULL {
                 let old_addr = old_raw as u32;
                 if old_addr > 0 {
@@ -4987,9 +5045,8 @@ impl VirtualMachine {
             return Ok(());
         }
         if type_tag == 0 && elem_size == 8 {
-            let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
             let new_raw = val.to_raw_u64();
-            // Retain-before-publish: increment refcount before writing to shared array slot.
+            // Retain-before-publish: increment refcount before swapping into a shared array slot.
             let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
                 && new_addr > 0
@@ -4999,18 +5056,35 @@ impl VirtualMachine {
             } else {
                 None
             };
-            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
-                if let Some(new_addr) = retained_new {
-                    let _ = self.release_reference_cold(new_addr);
+            let swap_result = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_addr as usize, new_raw)
+            } else {
+                self.heap
+                    .read_u64(elem_addr)
+                    .and_then(|previous| self.heap.write_u64(elem_addr, new_raw).map(|()| previous))
+            };
+            let old_raw = match swap_result {
+                Ok(previous) => previous,
+                Err(error) => {
+                    if let Some(new_addr) = retained_new {
+                        let _ = self.release_reference_cold(new_addr);
+                    } else {
+                        release_moved(self);
+                    }
+                    return Err(VmTrap::from_error(error));
                 }
-                return Err(VmTrap::from_error(err));
-            }
+            };
             if let Value::Ref(old_addr) = Value::from_raw_u64(old_raw)
                 && old_addr > 0
             {
                 self.release_reference_cold(old_addr)?;
             }
             return Ok(());
+        }
+        if moved_ref_addr > 0 {
+            release_moved(self);
         }
         match (elem_size, type_tag) {
             (1, 11) => self
