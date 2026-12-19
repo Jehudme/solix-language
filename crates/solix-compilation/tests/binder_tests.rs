@@ -820,3 +820,92 @@ class Main {
         "expected at most 1 error for single bad element, got {bad_type_errors}: {errors:?}"
     );
 }
+
+#[test]
+fn test_group1_static_fields_excluded_and_itable_deduped() {
+    let source = r#"
+package group1::test;
+
+interface IBase {
+    int32 get_id();
+}
+
+interface IDerived extends IBase {
+    int32 get_id();
+}
+
+class PodWithStatics implements IDerived, IBase {
+    public static string label = "pod";
+    public static int64 counter = 0;
+    public int32 id;
+
+    public int32 get_id() {
+        return this.id;
+    }
+}
+"#;
+    let options = CompilationOptions::new().with_source("group1.slx", source);
+    let mut context = CompilationContext::new(options);
+    lex(&mut context).expect("lex");
+    parse(&mut context).expect("parse");
+    let _ = bind(&mut context);
+    let artifacts = context.binding_artifacts.expect("binding artifacts");
+
+    let pod_layout = artifacts
+        .layouts
+        .iter()
+        .find(|(sym_id, _)| {
+            artifacts
+                .symbol_table
+                .get_symbol(**sym_id)
+                .is_some_and(|sym| sym.name == "PodWithStatics")
+        })
+        .map(|(_, layout)| layout)
+        .expect("PodWithStatics layout");
+
+    // Static fields must not occupy instance offsets or disqualify POD layout.
+    assert!(!pod_layout.field_offsets.contains_key("label"));
+    assert!(!pod_layout.field_offsets.contains_key("counter"));
+    assert!(pod_layout.reference_field_offsets.is_empty());
+    assert_eq!(pod_layout.field_offsets.get("id"), Some(&8));
+    assert_eq!(pod_layout.instance_size_bytes, 12);
+
+    // Duplicate interface method declarations across IBase/IDerived must not duplicate method slots.
+    if let Some(methods) = pod_layout.itable_methods.get("IDerived") {
+        let mut unique = methods.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            methods.len(),
+            unique.len(),
+            "duplicate itable method: {methods:?}"
+        );
+    }
+
+    // compile_class_layout must deduplicate aliased itable keys and emit u32::MAX for unresolved slots.
+    let mut iface_to_id = std::collections::HashMap::new();
+    iface_to_id.insert("IDerived".to_string(), 7u32);
+    iface_to_id.insert("group1::test::IDerived".to_string(), 7u32);
+    let compiled = solix_compilation::phases::emitter::object_model::compile_class_layout(
+        pod_layout,
+        &std::collections::HashMap::new(),
+        &iface_to_id,
+        None,
+    );
+    assert!(compiled.vtable.iter().all(|&slot| slot == u32::MAX));
+    let iface_7_count = compiled.itable.iter().filter(|(id, _)| *id == 7).count();
+    assert_eq!(
+        iface_7_count, 1,
+        "expected deduplicated iface 7: {:?}",
+        compiled.itable
+    );
+
+    // qualify_with_package must never prepend a downstream package onto `solix::core::*`.
+    assert_eq!(
+        solix_common::bytecode::qualify_with_package(
+            "solixcube",
+            "solix::core::Atomic::native_load"
+        ),
+        "solix::core::Atomic::native_load"
+    );
+}

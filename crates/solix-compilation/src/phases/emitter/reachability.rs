@@ -507,14 +507,17 @@ impl<'program> StaticLinker<'program> {
             .map(String::as_str)
             .unwrap_or("");
         let normalized_dep_sym = normalize_symbol(&dep_class.symbol);
+        let is_canonical_core = normalized_dep_sym.starts_with("solix::core::");
         if let Some(existing_class) = self.program.classes.iter().find(|candidate| {
-            normalize_symbol(&candidate.symbol) == normalized_dep_sym
-                && self
-                    .imported_class_sha256
-                    .get(&candidate.vtable_id)
-                    .is_some_and(|existing_sha| {
-                        !existing_sha.is_empty() && existing_sha == dep_sha256
-                    })
+            if normalize_symbol(&candidate.symbol) != normalized_dep_sym {
+                return false;
+            }
+            if is_canonical_core {
+                return true;
+            }
+            self.imported_class_sha256
+                .get(&candidate.vtable_id)
+                .is_some_and(|existing_sha| !existing_sha.is_empty() && existing_sha == dep_sha256)
         }) {
             let existing_id = existing_class.vtable_id;
             self.imported_classes

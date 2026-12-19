@@ -575,13 +575,19 @@ impl LightAstBuilder {
         }
         if method.is_destructor {
             let dtor_name_span = self.push_span(&method.name);
+            let (body_opt, _) = method
+                .body_ast
+                .as_ref()
+                .map(|body_ast| self.decode_body_ast(body_ast))
+                .unwrap_or((None, None));
+            let body = body_opt.unwrap_or(BlockStatement {
+                span: dtor_name_span,
+                statements: Vec::new(),
+            });
             return ClassMember::Destructor(DestructorDeclaration {
                 span: dtor_name_span,
                 name_span: dtor_name_span,
-                body: BlockStatement {
-                    span: dtor_name_span,
-                    statements: Vec::new(),
-                },
+                body,
             });
         }
         if method.is_operator {

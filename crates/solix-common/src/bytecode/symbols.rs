@@ -143,6 +143,7 @@ pub fn qualify_with_package(package_prefix: &str, symbol: &str) -> String {
     if parse_hashed_symbol_prefix(symbol).is_some()
         || symbol == normalized_package
         || symbol.starts_with(&format!("{normalized_package}::"))
+        || symbol.starts_with("solix::core::")
     {
         return symbol.to_string();
     }

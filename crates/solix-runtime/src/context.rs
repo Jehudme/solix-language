@@ -486,6 +486,9 @@ impl RuntimeContext {
                         })?);
                 }
                 for slot_func in &mut relocated_class.vtable {
+                    if *slot_func == u32::MAX {
+                        continue;
+                    }
                     *slot_func = slot_func.checked_add(func_offset).ok_or_else(|| {
                         RuntimeError::BinaryLoadError {
                             reason: "Class vtable slot relocation overflow".to_string(),
@@ -507,6 +510,9 @@ impl RuntimeContext {
                         }
                     })?;
                     for slot_func in iface_methods {
+                        if *slot_func == u32::MAX {
+                            continue;
+                        }
                         *slot_func = slot_func.checked_add(func_offset).ok_or_else(|| {
                             RuntimeError::BinaryLoadError {
                                 reason: "Interface method slot relocation overflow".to_string(),

@@ -3117,7 +3117,11 @@ fn compile_single_method(
             emitter.emit_instruction(Instruction::format_a(OpCode::Return, 0, 0, 0, 0), None);
         }
     } else if method_decl.modifiers.contains(&Modifier::Native) {
-        let clean_symbol = symbol.split('(').next().unwrap_or(symbol);
+        let raw_clean_symbol = symbol.split('(').next().unwrap_or(symbol);
+        let clean_symbol = raw_clean_symbol
+            .find("::solix::core::")
+            .map(|offset| &raw_clean_symbol[offset + 2..])
+            .unwrap_or(raw_clean_symbol);
         let sym_idx = pool.add_string(clean_symbol)?;
         let dst = allocator.alloc_temp()?;
         func.emit(

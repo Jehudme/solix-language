@@ -59,19 +59,23 @@ pub fn compile_class_layout(
     field_names.sort_by_key(|(field_offset, _, _)| *field_offset);
     compiled.field_names = field_names;
 
-    // Compile VTable slots
+    // Compile VTable slots (leave pruned/unresolved slots as `u32::MAX` instead of `0` (`@init`)).
     compiled.vtable = layout
         .vtable_methods
         .iter()
-        .map(|sym_id| symbol_to_func_id.get(sym_id).copied().unwrap_or(0))
+        .map(|sym_id| symbol_to_func_id.get(sym_id).copied().unwrap_or(u32::MAX))
         .collect();
 
-    // Compile flat ITable caches
+    // Compile deduplicated flat ITable caches.
+    let mut seen_iface_ids = std::collections::HashSet::new();
     for (iface_name, methods) in &layout.itable_methods {
         let iface_id = iface_to_id.get(iface_name).copied().unwrap_or(0);
+        if iface_id == 0 || !seen_iface_ids.insert(iface_id) {
+            continue;
+        }
         let method_vtable_slots = methods
             .iter()
-            .map(|sym_id| symbol_to_func_id.get(sym_id).copied().unwrap_or(0))
+            .map(|sym_id| symbol_to_func_id.get(sym_id).copied().unwrap_or(u32::MAX))
             .collect();
         compiled.itable.push((iface_id, method_vtable_slots));
     }

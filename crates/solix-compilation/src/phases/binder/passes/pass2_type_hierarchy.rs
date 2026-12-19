@@ -1479,63 +1479,65 @@ pub fn execute_pass2_type_hierarchy(
                         }
                     }
 
-                    let unwrapped_field_type = field_type.unwrap_alias();
-                    let is_ref = unwrapped_field_type.is_reference_type();
-                    // `std.string` (BlockTag::String) is a raw byte buffer managed by its own
-                    // internal allocator — it is not an ARC object and must not appear in
-                    // `reference_field_offsets` or be passed to `release_reference`.
-                    let is_gc_managed_ref = unwrapped_field_type.is_gc_managed_reference_type();
-                    let field_size = match unwrapped_field_type {
-                        Type::Primitive(prim) => prim.byte_size(),
-                        Type::Enum { .. } => 4,
-                        _ => 8,
-                    };
-                    let field_align = field_size.clamp(4, 8);
-                    current_field_offset =
-                        (current_field_offset + field_align - 1) & !(field_align - 1);
+                    if !field_declaration.modifiers.contains(&Modifier::Static) {
+                        let unwrapped_field_type = field_type.unwrap_alias();
+                        let is_ref = unwrapped_field_type.is_reference_type();
+                        // `std.string` (BlockTag::String) is a raw byte buffer managed by its own
+                        // internal allocator — it is not an ARC object and must not appear in
+                        // `reference_field_offsets` or be passed to `release_reference`.
+                        let is_gc_managed_ref = unwrapped_field_type.is_gc_managed_reference_type();
+                        let field_size = match unwrapped_field_type {
+                            Type::Primitive(prim) => prim.byte_size(),
+                            Type::Enum { .. } => 4,
+                            _ => 8,
+                        };
+                        let field_align = field_size.clamp(4, 8);
+                        current_field_offset =
+                            (current_field_offset + field_align - 1) & !(field_align - 1);
 
-                    class_layout
-                        .field_offsets
-                        .insert(field_name.to_string(), current_field_offset);
-                    if field_declaration.modifiers.contains(&Modifier::Weak) {
-                        if is_ref {
-                            class_layout.weak_field_offsets.push(current_field_offset);
-                        } else {
-                            accumulated_errors.push(BindingError::InvalidWeakModifier {
-                                found: field_type.to_string(),
-                                span: field_declaration.span.to_source_span(),
-                            });
-                        }
-                    } else if is_gc_managed_ref {
                         class_layout
-                            .reference_field_offsets
-                            .push(current_field_offset);
+                            .field_offsets
+                            .insert(field_name.to_string(), current_field_offset);
+                        if field_declaration.modifiers.contains(&Modifier::Weak) {
+                            if is_ref {
+                                class_layout.weak_field_offsets.push(current_field_offset);
+                            } else {
+                                accumulated_errors.push(BindingError::InvalidWeakModifier {
+                                    found: field_type.to_string(),
+                                    span: field_declaration.span.to_source_span(),
+                                });
+                            }
+                        } else if is_gc_managed_ref {
+                            class_layout
+                                .reference_field_offsets
+                                .push(current_field_offset);
+                        }
+
+                        let field_type_tag: u8 = match unwrapped_field_type {
+                            Type::Primitive(prim) => match prim {
+                                PrimitiveKind::Int8 => 1,
+                                PrimitiveKind::UInt8 | PrimitiveKind::Char => 2,
+                                PrimitiveKind::Int16 => 3,
+                                PrimitiveKind::UInt16 => 4,
+                                PrimitiveKind::Int32 => 5,
+                                PrimitiveKind::UInt32 => 6,
+                                PrimitiveKind::Int64 => 7,
+                                PrimitiveKind::UInt64 => 8,
+                                PrimitiveKind::Float32 => 9,
+                                PrimitiveKind::Float64 => 10,
+                                PrimitiveKind::Bool => 11,
+                                PrimitiveKind::TuplePrimitive => 12,
+                                PrimitiveKind::Void => 0,
+                            },
+                            Type::Enum { .. } => 5,
+                            _ => 12,
+                        };
+                        class_layout
+                            .field_types
+                            .insert(current_field_offset, field_type_tag);
+
+                        current_field_offset += field_size.max(4);
                     }
-
-                    let field_type_tag: u8 = match unwrapped_field_type {
-                        Type::Primitive(prim) => match prim {
-                            PrimitiveKind::Int8 => 1,
-                            PrimitiveKind::UInt8 | PrimitiveKind::Char => 2,
-                            PrimitiveKind::Int16 => 3,
-                            PrimitiveKind::UInt16 => 4,
-                            PrimitiveKind::Int32 => 5,
-                            PrimitiveKind::UInt32 => 6,
-                            PrimitiveKind::Int64 => 7,
-                            PrimitiveKind::UInt64 => 8,
-                            PrimitiveKind::Float32 => 9,
-                            PrimitiveKind::Float64 => 10,
-                            PrimitiveKind::Bool => 11,
-                            PrimitiveKind::TuplePrimitive => 12,
-                            PrimitiveKind::Void => 0,
-                        },
-                        Type::Enum { .. } => 5,
-                        _ => 12,
-                    };
-                    class_layout
-                        .field_types
-                        .insert(current_field_offset, field_type_tag);
-
-                    current_field_offset += field_size.max(4);
 
                     let field_symbol = SymbolEntry {
                         id: SymbolId(0),
@@ -2545,15 +2547,19 @@ pub fn execute_pass2_type_hierarchy(
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 );
-                                required_methods.push(RequiredInterfaceMethod {
-                                    name: method_name.to_string(),
-                                    param_sig,
-                                    expected_fn: Type::FunctionPointer {
-                                        return_type: Box::new(req_ret),
-                                        parameter_types: req_params,
-                                    },
-                                    display_sig,
-                                });
+                                if !required_methods.iter().any(|existing| {
+                                    existing.name == method_name && existing.param_sig == param_sig
+                                }) {
+                                    required_methods.push(RequiredInterfaceMethod {
+                                        name: method_name.to_string(),
+                                        param_sig,
+                                        expected_fn: Type::FunctionPointer {
+                                            return_type: Box::new(req_ret),
+                                            parameter_types: req_params,
+                                        },
+                                        display_sig,
+                                    });
+                                }
                             }
                             for super_annot in &iface_decl.super_interfaces {
                                 let super_res = resolve_type_annotation(
@@ -2594,7 +2600,10 @@ pub fn execute_pass2_type_hierarchy(
                                 &impl_entry.symbol_type,
                                 &req_method.expected_fn,
                             ) {
-                            iface_methods.push(class_layout.vtable_methods[cls_slot]);
+                            let method_sym = class_layout.vtable_methods[cls_slot];
+                            if !iface_methods.contains(&method_sym) {
+                                iface_methods.push(method_sym);
+                            }
                             true
                         } else {
                             false
