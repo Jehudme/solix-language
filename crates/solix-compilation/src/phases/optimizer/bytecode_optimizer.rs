@@ -168,6 +168,7 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             rotate_bottom_tested_loops(compiled_function)?;
             optimize_peephole_passes(compiled_function, true, pool_ref)?;
             hoist_loop_invariant_constants(compiled_function)?;
+            propagate_entry_constants(compiled_function, true);
             eliminate_common_subexpressions(compiled_function);
             elide_borrowed_local_arc_ops(compiled_function);
             optimize_peephole_passes(compiled_function, true, pool_ref)?;
@@ -1038,11 +1039,12 @@ fn elide_redundant_arc_ops(function: &mut CompiledFunction) {
 /// Elides ARC operations on non-escaping borrowed local alias registers whose owning source allocations
 /// or immutable non-escaping local arrays remain live until the function epilogue cleanup block after all uses of the alias.
 pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
-    if !function.exception_handlers.is_empty() || function.instructions.len() < 4 {
+    if function.instructions.len() < 4 {
         return;
     }
     let inst_count = function.instructions.len();
     let critical_targets = collect_critical_targets(function);
+    let immortal_constant_arrays = find_immortal_constant_arrays(function, &critical_targets);
     let mut def_counts: HashMap<u16, usize> = HashMap::new();
     let mut def_opc: HashMap<u16, u8> = HashMap::new();
     let mut decref_pcs: HashMap<u16, Vec<usize>> = HashMap::new();
@@ -1065,8 +1067,24 @@ pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
     // Identify single-definition local owners (AllocObject / AllocArray) whose only DecRefs sit
     // in the straight-line epilogue cleanup right before Return/ReturnValue.
     let mut stable_owners: HashMap<u16, usize> = HashMap::new();
+    let is_handler_protected = |reg: u16| {
+        function
+            .exception_handlers
+            .iter()
+            .any(|handler| handler.catch_reg == reg || handler.try_ref_regs.contains(&reg))
+    };
+    // Non-reassigned, non-DecRef'd reference parameters remain live across the entire frame.
+    for param_reg in 0..function.param_count {
+        if function.reference_registers.contains(&param_reg)
+            && !def_counts.contains_key(&param_reg)
+            && decref_pcs.get(&param_reg).is_none_or(Vec::is_empty)
+            && !is_handler_protected(param_reg)
+        {
+            stable_owners.insert(param_reg, usize::MAX);
+        }
+    }
     for (&owner_reg, &count) in &def_counts {
-        if count != 1 {
+        if count != 1 || is_handler_protected(owner_reg) {
             continue;
         }
         let opc = def_opc.get(&owner_reg).copied().unwrap_or(0);
@@ -1109,7 +1127,10 @@ pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
 
     // Identify immutable post-initialization local AllocArray owners whose elements cannot be
     // overwritten or freed before epilogue DecRef (all SetArrays precede all GetArrays, non-escaping).
-    let mut immutable_local_arrays: HashSet<u16> = HashSet::new();
+    let mut immutable_local_arrays: HashSet<u16> = immortal_constant_arrays
+        .into_iter()
+        .filter(|arr_reg| stable_owners.contains_key(arr_reg))
+        .collect();
     for &owner_reg in stable_owners.keys() {
         if def_opc.get(&owner_reg).copied() != Some(OpCode::AllocArray as u8) {
             continue;
@@ -1166,6 +1187,7 @@ pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
     for candidate_reg in 0..function.num_registers {
         if (candidate_reg as usize) < (function.param_count as usize)
             || stable_owners.contains_key(&candidate_reg)
+            || is_handler_protected(candidate_reg)
         {
             continue;
         }
@@ -2040,6 +2062,9 @@ fn cse_expr_for_instruction(
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
         || (raw == OpCode::ModI32Imm as u8 && (inst.src2() as i16) > 0)
+        || raw == OpCode::AddF64Imm as u8
+        || raw == OpCode::SubF64Imm as u8
+        || raw == OpCode::MulF64Imm as u8
     {
         let va = get_val(inst.src1());
         return Some(CseExprKey::ImmOp {
@@ -6631,5 +6656,42 @@ mod tests {
         assert_eq!(elided, 4);
         prune_unowned_reference_registers(&mut func);
         assert_eq!(func.reference_registers, vec![0]);
+    }
+
+    #[test]
+    fn test_cse_mul_f64_imm_eliminates_duplicate() {
+        let mut func = CompiledFunction::new("Main::nbody".to_string(), 0, 1, 4);
+        func.instructions = vec![
+            Instruction::format_a(OpCode::MulF64Imm, 0, 1, 0, 7),
+            Instruction::format_a(OpCode::MulF64Imm, 0, 2, 0, 7),
+            Instruction::format_a(OpCode::AddF64, 0, 3, 1, 2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        assert!(eliminate_common_subexpressions(&mut func));
+        assert_eq!(func.instructions[1].raw_opcode(), OpCode::Mov as u8);
+        assert_eq!(func.instructions[1].dst(), 2);
+        assert_eq!(func.instructions[1].src1(), 1);
+    }
+
+    #[test]
+    fn test_elide_borrowed_local_arc_ops_allows_stable_param_owner() {
+        let mut func = CompiledFunction::new("Main::iface_loop".to_string(), 0, 1, 3);
+        func.reference_registers = vec![0, 1];
+        func.instructions = vec![
+            Instruction::format_a(OpCode::Mov, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::IncRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::GetFieldI32, 0, 2, 1, 8),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+        elide_borrowed_local_arc_ops(&mut func);
+        assert!(
+            !func
+                .instructions
+                .iter()
+                .any(|inst| inst.raw_opcode() == OpCode::IncRef as u8),
+            "expected IncRef on borrowed param alias to be elided: {:?}",
+            func.instructions
+        );
     }
 }

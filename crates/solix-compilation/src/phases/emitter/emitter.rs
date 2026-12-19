@@ -785,14 +785,20 @@ impl<'ctx> Emitter<'ctx> {
                 target_type,
             } => {
                 let dst = self.resolve_dst(target_reg)?;
-                let src = self.emit_expression(expression, None)?;
-
                 let has_known_expr_type = self
                     .node_types
                     .and_then(|types| types.get(&expression.span()))
                     .is_some();
                 let expr_type = self.query_type(expression.span());
                 let result_type = self.query_type(*span);
+                if has_known_expr_type
+                    && self.get_lexeme(target_type.span()) != "string"
+                    && let Expression::Literal { value, .. } = &**expression
+                    && self.try_emit_folded_numeric_cast(dst, value, &result_type, *span)?
+                {
+                    return Ok(dst);
+                }
+                let src = self.emit_expression(expression, None)?;
                 let is_dynamic_tuple_access =
                     if let Expression::ArrayAccess { array, .. } = &**expression {
                         matches!(
@@ -4946,6 +4952,283 @@ impl<'ctx> Emitter<'ctx> {
         )
     }
 
+    fn try_emit_folded_numeric_cast(
+        &mut self,
+        dst: u16,
+        literal: &LiteralValue,
+        target_type: &Type,
+        span: Span,
+    ) -> Result<bool, EmissionError> {
+        let target_prim = match target_type.unwrap_alias() {
+            Type::Primitive(prim) => *prim,
+            _ => return Ok(false),
+        };
+        let emitted = match literal {
+            LiteralValue::Int(val) => {
+                match target_prim {
+                    PrimitiveKind::Int8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int32 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(OpCode::LoadI32, 0, dst, *val as i32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt32 | PrimitiveKind::Char => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u32 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int64 | PrimitiveKind::UInt64 => {
+                        let const_idx = self.pool.add_i64(*val)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float32 => {
+                        let const_idx = self.pool.add_f64((*val as f32) as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float64 => {
+                        let const_idx = self.pool.add_f64(*val as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    _ => return Ok(false),
+                }
+                true
+            }
+            LiteralValue::UInt(val) => {
+                match target_prim {
+                    PrimitiveKind::Int8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int32 | PrimitiveKind::UInt32 | PrimitiveKind::Char => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(OpCode::LoadI32, 0, dst, *val as i32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int64 | PrimitiveKind::UInt64 => {
+                        let const_idx = self.pool.add_i64(*val as i64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float32 => {
+                        let const_idx = self.pool.add_f64((*val as f32) as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float64 => {
+                        let const_idx = self.pool.add_f64(*val as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    _ => return Ok(false),
+                }
+                true
+            }
+            LiteralValue::Float(val) => {
+                match target_prim {
+                    PrimitiveKind::Float32 => {
+                        let const_idx = self.pool.add_f64((*val as f32) as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float64 => {
+                        let const_idx = self.pool.add_f64(*val)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int32 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(OpCode::LoadI32, 0, dst, *val as i32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt32 | PrimitiveKind::Char => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u32 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int64 => {
+                        let const_idx = self.pool.add_i64(*val as i64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt64 => {
+                        let const_idx = self.pool.add_i64(*val as u64 as i64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    _ => return Ok(false),
+                }
+                true
+            }
+            _ => false,
+        };
+        Ok(emitted)
+    }
+
     pub(super) fn emit_numeric_conversion(
         &mut self,
         dst: u16,
@@ -4959,7 +5242,29 @@ impl<'ctx> Emitter<'ctx> {
         if !Self::is_numeric_or_char(src_unwrapped) || !Self::is_numeric_or_char(target_unwrapped) {
             return Ok(false);
         }
-        if src_unwrapped == target_unwrapped {
+        if src_unwrapped == target_unwrapped
+            || matches!(
+                (src_unwrapped, target_unwrapped),
+                (
+                    Type::Primitive(PrimitiveKind::UInt8),
+                    Type::Primitive(
+                        PrimitiveKind::UInt16 | PrimitiveKind::UInt32 | PrimitiveKind::Int32
+                    )
+                ) | (
+                    Type::Primitive(PrimitiveKind::UInt16),
+                    Type::Primitive(PrimitiveKind::UInt32 | PrimitiveKind::Int32)
+                ) | (
+                    Type::Primitive(PrimitiveKind::Int8),
+                    Type::Primitive(PrimitiveKind::Int16 | PrimitiveKind::Int32)
+                ) | (
+                    Type::Primitive(PrimitiveKind::Int16),
+                    Type::Primitive(PrimitiveKind::Int32)
+                ) | (
+                    Type::Primitive(PrimitiveKind::Char),
+                    Type::Primitive(PrimitiveKind::Int32 | PrimitiveKind::UInt32)
+                )
+            )
+        {
             if dst != src {
                 self.emit_instruction(
                     Instruction::format_a(OpCode::Mov, 0, dst, src, 0),

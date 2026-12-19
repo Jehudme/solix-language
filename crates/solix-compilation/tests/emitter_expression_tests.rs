@@ -269,21 +269,40 @@ fn test_numeric_type_cast_conversions() {
     let mut func = CompiledFunction::new("test_casts()", 0, 0, 0);
     let mut allocator = RegisterAllocator::new(0);
     let mut pool = ConstantPoolBuilder::new();
-    let sources = vec!["".to_string()];
+    let sources = vec!["     x    ".to_string()];
 
     let cast_span = make_span(0, 10);
-    let inner_span = make_span(5, 7);
+    let inner_span = make_span(5, 6);
 
     // Map inner expression to Int32 and cast expression to Float64
     let mut node_types = HashMap::new();
     node_types.insert(inner_span, Type::Primitive(PrimitiveKind::Int32));
     node_types.insert(cast_span, Type::Primitive(PrimitiveKind::Float64));
 
+    let x_reg = allocator.alloc_temp().unwrap();
+    allocator.bind_local("x", x_reg);
     let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
         .with_sources(&sources)
         .with_node_types(&node_types);
 
+    // Non-literal int32 -> float64 emits ConvIToF.
     let expr_cast = Expression::Cast {
+        span: cast_span,
+        expression: Box::new(Expression::Identifier { span: inner_span }),
+        target_type:
+            solix_compilation::phases::parser::statements::types::TypeAnnotation::Primitive {
+                span: cast_span,
+                kind: TokenKind::PrimitiveFloat64,
+            },
+    };
+    let dst = emitter.emit_expression(&expr_cast, None).unwrap();
+    let cast_inst = emitter.function.instructions.last().unwrap();
+    assert_eq!(cast_inst.opcode(0).unwrap(), OpCode::ConvIToF);
+    assert_eq!(cast_inst.dst(), dst);
+    let _ = x_reg;
+
+    // Literal numeric casts fold directly without emitting CastCheck.
+    let folded_cast = Expression::Cast {
         span: cast_span,
         expression: Box::new(Expression::Literal {
             span: inner_span,
@@ -295,9 +314,31 @@ fn test_numeric_type_cast_conversions() {
                 kind: TokenKind::PrimitiveFloat64,
             },
     };
+    let folded_dst = emitter.emit_expression(&folded_cast, None).unwrap();
+    let folded_inst = emitter.function.instructions.last().unwrap();
+    assert_eq!(folded_inst.opcode(0).unwrap(), OpCode::LoadF64);
+    assert_eq!(folded_inst.dst(), folded_dst);
 
-    let dst = emitter.emit_expression(&expr_cast, None).unwrap();
-    let cast_inst = emitter.function.instructions.last().unwrap();
-    assert_eq!(cast_inst.opcode(0).unwrap(), OpCode::ConvIToF);
-    assert_eq!(cast_inst.dst(), dst);
+    let u8_span = make_span(2, 9);
+    node_types.insert(u8_span, Type::Primitive(PrimitiveKind::UInt8));
+    let mut emitter2 = Emitter::new(&mut func, &mut allocator, &mut pool)
+        .with_sources(&sources)
+        .with_node_types(&node_types);
+    let u8_cast = Expression::Cast {
+        span: u8_span,
+        expression: Box::new(Expression::Literal {
+            span: inner_span,
+            value: LiteralValue::Int(300),
+        }),
+        target_type:
+            solix_compilation::phases::parser::statements::types::TypeAnnotation::Primitive {
+                span: u8_span,
+                kind: TokenKind::PrimitiveUint8,
+            },
+    };
+    let u8_dst = emitter2.emit_expression(&u8_cast, None).unwrap();
+    let u8_inst = emitter2.function.instructions.last().unwrap();
+    assert_eq!(u8_inst.opcode(0).unwrap(), OpCode::LoadI32);
+    assert_eq!(u8_inst.dst(), u8_dst);
+    assert_eq!(u8_inst.imm32_signed(), 44);
 }
