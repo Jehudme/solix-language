@@ -225,14 +225,14 @@ impl CompilationPhase for BytecodeOptimizerPhase {
 }
 
 /// Dense register bitset avoiding SipHash `HashSet<u16>` allocations for common `<= 128`-register frames.
-#[derive(Clone, Default)]
-struct RegisterBitSet {
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct RegisterBitSet {
     inline_words: [u64; 2],
     overflow_words: Vec<u64>,
 }
 
 impl RegisterBitSet {
-    fn new(num_registers: usize) -> Self {
+    pub(super) fn new(num_registers: usize) -> Self {
         let total_words = num_registers.div_ceil(64);
         let overflow_words = if total_words > 2 {
             vec![0; total_words - 2]
@@ -245,7 +245,13 @@ impl RegisterBitSet {
         }
     }
 
-    fn insert(&mut self, reg: u16) -> bool {
+    pub(super) fn singleton(reg: u16, num_registers: usize) -> Self {
+        let mut bitset = Self::new(num_registers.max(reg as usize + 1));
+        bitset.insert(reg);
+        bitset
+    }
+
+    pub(super) fn insert(&mut self, reg: u16) -> bool {
         let reg_index = reg as usize;
         let word_idx = reg_index / 64;
         let bit_mask = 1u64 << (reg_index % 64);
@@ -264,7 +270,7 @@ impl RegisterBitSet {
         }
     }
 
-    fn remove(&mut self, reg: u16) -> bool {
+    pub(super) fn remove(&mut self, reg: u16) -> bool {
         let reg_index = reg as usize;
         let word_idx = reg_index / 64;
         let bit_mask = 1u64 << (reg_index % 64);
@@ -285,7 +291,7 @@ impl RegisterBitSet {
     }
 
     #[inline]
-    fn contains(&self, reg: &u16) -> bool {
+    pub(super) fn contains(&self, reg: &u16) -> bool {
         let reg_index = *reg as usize;
         let word_idx = reg_index / 64;
         let bit_mask = 1u64 << (reg_index % 64);
@@ -298,13 +304,124 @@ impl RegisterBitSet {
         }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.inline_words = [0; 2];
         self.overflow_words.fill(0);
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.inline_words == [0; 2] && self.overflow_words.iter().all(|word_val| *word_val == 0)
+    }
+
+    pub(super) fn union_with(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for word_idx in 0..2 {
+            let merged = self.inline_words[word_idx] | other.inline_words[word_idx];
+            if merged != self.inline_words[word_idx] {
+                self.inline_words[word_idx] = merged;
+                changed = true;
+            }
+        }
+        if other.overflow_words.len() > self.overflow_words.len() {
+            self.overflow_words.resize(other.overflow_words.len(), 0);
+        }
+        for (dst_word, &src_word) in self
+            .overflow_words
+            .iter_mut()
+            .zip(other.overflow_words.iter())
+        {
+            let merged = *dst_word | src_word;
+            if merged != *dst_word {
+                *dst_word = merged;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn intersect_with(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for word_idx in 0..2 {
+            let masked = self.inline_words[word_idx] & other.inline_words[word_idx];
+            if masked != self.inline_words[word_idx] {
+                self.inline_words[word_idx] = masked;
+                changed = true;
+            }
+        }
+        for (word_idx, dst_word) in self.overflow_words.iter_mut().enumerate() {
+            let other_word = other.overflow_words.get(word_idx).copied().unwrap_or(0);
+            let masked = *dst_word & other_word;
+            if masked != *dst_word {
+                *dst_word = masked;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn any_set(&self, mut predicate: impl FnMut(u16) -> bool) -> bool {
+        for (word_idx, &initial_word) in self.inline_words.iter().enumerate() {
+            let mut word = initial_word;
+            while word != 0 {
+                let bit_pos = word.trailing_zeros() as usize;
+                let reg_index = word_idx * 64 + bit_pos;
+                if reg_index <= u16::MAX as usize && predicate(reg_index as u16) {
+                    return true;
+                }
+                word &= word - 1;
+            }
+        }
+        for (overflow_idx, &initial_word) in self.overflow_words.iter().enumerate() {
+            let mut word = initial_word;
+            while word != 0 {
+                let bit_pos = word.trailing_zeros() as usize;
+                let reg_index = (overflow_idx + 2) * 64 + bit_pos;
+                if reg_index <= u16::MAX as usize && predicate(reg_index as u16) {
+                    return true;
+                }
+                word &= word - 1;
+            }
+        }
+        false
+    }
+
+    pub(super) fn for_each_set(&self, mut visitor: impl FnMut(u16)) {
+        self.any_set(|reg| {
+            visitor(reg);
+            false
+        });
+    }
+}
+
+/// Reusable epoch-stamped scratch buffers for forward CFG deadness queries.
+#[derive(Default)]
+struct DeadnessScratch {
+    visited_epoch: Vec<u32>,
+    current_epoch: u32,
+    worklist: Vec<usize>,
+}
+
+impl DeadnessScratch {
+    fn reset(&mut self, len: usize) {
+        if self.visited_epoch.len() < len {
+            self.visited_epoch.resize(len, 0);
+        }
+        if self.current_epoch == u32::MAX {
+            self.visited_epoch.fill(0);
+            self.current_epoch = 1;
+        } else {
+            self.current_epoch += 1;
+        }
+        self.worklist.clear();
+    }
+
+    #[inline]
+    fn mark_visited(&mut self, index: usize) -> bool {
+        if self.visited_epoch[index] == self.current_epoch {
+            return false;
+        }
+        self.visited_epoch[index] = self.current_epoch;
+        true
     }
 }
 
@@ -1885,8 +2002,16 @@ fn eliminate_common_subexpressions(function: &mut CompiledFunction) -> bool {
     }
 
     // Remove intermediate duplicate pure calculations whose downstream consumer became redundant.
+    let mut deadness_scratch = DeadnessScratch::default();
     for (dup_pc, dst_reg) in duplicate_expr_pcs.into_iter().rev() {
-        if is_dead_after_use_raw(function, &jump_targets, &critical_targets, dup_pc, dst_reg) {
+        if is_dead_after_use_raw(
+            function,
+            &jump_targets,
+            &critical_targets,
+            dup_pc,
+            dst_reg,
+            &mut deadness_scratch,
+        ) {
             function.instructions[dup_pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
             any_changed = true;
         }
@@ -2423,6 +2548,7 @@ fn optimize_peephole_passes(
 
     let mut next_stream: Vec<IntermediateInstruction> = Vec::with_capacity(original_count);
     let mut pending_orphaned_pcs: SmallVec<[usize; 2]> = SmallVec::new();
+    let mut deadness_scratch = DeadnessScratch::default();
     let max_passes = 6;
     for _pass_index in 0..max_passes {
         let mut old_pc_to_stream_idx: Vec<Option<usize>> = vec![None; original_count + 1];
@@ -2496,6 +2622,7 @@ fn optimize_peephole_passes(
                         function,
                         &old_pc_to_stream_idx,
                         &stream_critical,
+                        &mut deadness_scratch,
                     )
                 {
                     pending_orphaned_pcs.extend_from_slice(&current_entry.covered_original_pcs);
@@ -2513,6 +2640,7 @@ fn optimize_peephole_passes(
                     function,
                     &old_pc_to_stream_idx,
                     &stream_critical,
+                    &mut deadness_scratch,
                 )
             {
                 pending_orphaned_pcs.extend_from_slice(&current_entry.covered_original_pcs);
@@ -2561,6 +2689,7 @@ fn optimize_peephole_passes(
                             function,
                             &old_pc_to_stream_idx,
                             &stream_critical,
+                            &mut deadness_scratch,
                         )
                     {
                         let (fused_opcode, reg_first, reg_second) = if is_f64_compare_branch {
@@ -2704,6 +2833,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -2746,6 +2876,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -2795,6 +2926,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -2837,6 +2969,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -2887,6 +3020,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -2945,6 +3079,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -2984,6 +3119,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -3029,6 +3165,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -3107,6 +3244,7 @@ fn optimize_peephole_passes(
                                     function,
                                     &old_pc_to_stream_idx,
                                     &stream_critical,
+                                    &mut deadness_scratch,
                                 )
                             {
                                 let mut merged_pcs = {
@@ -3176,6 +3314,7 @@ fn optimize_peephole_passes(
                                 function,
                                 &old_pc_to_stream_idx,
                                 &stream_critical,
+                                &mut deadness_scratch,
                             ))
                     {
                         let mut merged_pcs = {
@@ -3239,6 +3378,7 @@ fn optimize_peephole_passes(
                                 function,
                                 &old_pc_to_stream_idx,
                                 &stream_critical,
+                                &mut deadness_scratch,
                             ))
                     {
                         let mut merged_pcs = {
@@ -3289,6 +3429,7 @@ fn optimize_peephole_passes(
                             function,
                             &old_pc_to_stream_idx,
                             &stream_critical,
+                            &mut deadness_scratch,
                         )
                     {
                         let fused_opcode = if next_raw == OpCode::JumpIfTrue as u8 {
@@ -3410,6 +3551,7 @@ fn optimize_peephole_passes(
                                 function,
                                 &old_pc_to_stream_idx,
                                 &stream_critical,
+                                &mut deadness_scratch,
                             )
                         {
                             let mut merged_pcs = {
@@ -3452,6 +3594,7 @@ fn optimize_peephole_passes(
                                 function,
                                 &old_pc_to_stream_idx,
                                 &stream_critical,
+                                &mut deadness_scratch,
                             )
                         {
                             let mut merged_pcs = {
@@ -3501,6 +3644,7 @@ fn optimize_peephole_passes(
                             function,
                             &old_pc_to_stream_idx,
                             &stream_critical,
+                            &mut deadness_scratch,
                         )
                     {
                         let updated_instruction =
@@ -3785,6 +3929,7 @@ fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(),
 
     let mut preheaders: HashMap<usize, Vec<Instruction>> = HashMap::new();
     let mut hoisted_cache: HashMap<HoistCacheKey, u16> = HashMap::new();
+    let mut deadness_scratch = DeadnessScratch::default();
     let mut hoisted_any = false;
 
     for (header_pc, loop_end_pc) in ordered_headers {
@@ -3927,6 +4072,7 @@ fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(),
                     &critical_targets,
                     last_pc,
                     r_orig,
+                    &mut deadness_scratch,
                 )
             };
 
@@ -4730,6 +4876,7 @@ fn is_dead_after_use(
     function: &CompiledFunction,
     old_pc_to_stream_idx: &[Option<usize>],
     stream_critical: &[bool],
+    scratch: &mut DeadnessScratch,
 ) -> bool {
     let len = stream.len();
     if use_idx >= len {
@@ -4739,14 +4886,13 @@ fn is_dead_after_use(
     let reg_pinned_as_ref = function.reference_registers.contains(&reg)
         && !is_reg_non_reference_at(stream, use_idx, reg, stream_critical);
 
-    let mut visited = vec![false; len];
-    let mut worklist: Vec<usize> = Vec::with_capacity(8);
+    scratch.reset(len);
 
     let use_entry = &stream[use_idx];
     let use_raw = use_entry.instruction.raw_opcode();
 
     if !is_control_flow_terminator(use_raw) && use_raw != OpCode::Jump as u8 && use_idx + 1 < len {
-        worklist.push(use_idx + 1);
+        scratch.worklist.push(use_idx + 1);
     }
     if use_raw == OpCode::Jump as u8 || is_conditional_branch(use_raw) {
         let Some(target_old) = use_entry.jump_target_old_pc else {
@@ -4756,20 +4902,18 @@ fn is_dead_after_use(
             && let Some(target_stream_idx) = old_pc_to_stream_idx[target_old]
             && target_stream_idx < len
         {
-            worklist.push(target_stream_idx);
+            scratch.worklist.push(target_stream_idx);
         }
     } else if use_raw == OpCode::Switch as u8 {
         return false;
     }
 
-    while let Some(start_idx) = worklist.pop() {
-        for cur in start_idx..len {
-            if visited[cur] {
+    while let Some(start_idx) = scratch.worklist.pop() {
+        for (cur, entry) in stream.iter().enumerate().skip(start_idx) {
+            if !scratch.mark_visited(cur) {
                 break;
             }
-            visited[cur] = true;
 
-            let entry = &stream[cur];
             let inst = &entry.instruction;
             let raw = inst.raw_opcode();
 
@@ -4793,7 +4937,7 @@ fn is_dead_after_use(
                             if let Some(h_idx) = old_pc_to_stream_idx[handler_pc]
                                 && h_idx < len
                             {
-                                worklist.push(h_idx);
+                                scratch.worklist.push(h_idx);
                             } else {
                                 return false;
                             }
@@ -4819,7 +4963,7 @@ fn is_dead_after_use(
                 if target_old < old_pc_to_stream_idx.len() {
                     if let Some(target_idx) = old_pc_to_stream_idx[target_old] {
                         if target_idx < len {
-                            worklist.push(target_idx);
+                            scratch.worklist.push(target_idx);
                         }
                     } else {
                         return false;
@@ -4835,7 +4979,7 @@ fn is_dead_after_use(
                 if target_old < old_pc_to_stream_idx.len() {
                     if let Some(target_idx) = old_pc_to_stream_idx[target_old] {
                         if target_idx < len {
-                            worklist.push(target_idx);
+                            scratch.worklist.push(target_idx);
                         }
                     } else {
                         return false;
@@ -4862,6 +5006,7 @@ fn is_dead_after_use_raw(
     critical_targets: &HashSet<usize>,
     use_pc: usize,
     reg: u16,
+    scratch: &mut DeadnessScratch,
 ) -> bool {
     let len = function.instructions.len();
     if use_pc >= len {
@@ -4871,30 +5016,28 @@ fn is_dead_after_use_raw(
     let reg_pinned_as_ref = function.reference_registers.contains(&reg)
         && !is_reg_non_reference_raw(function, use_pc, reg, critical_targets);
 
-    let mut visited = vec![false; len];
-    let mut worklist: Vec<usize> = Vec::with_capacity(8);
+    scratch.reset(len);
 
     let use_raw = function.instructions[use_pc].raw_opcode();
     if !is_control_flow_terminator(use_raw) && use_raw != OpCode::Jump as u8 && use_pc + 1 < len {
-        worklist.push(use_pc + 1);
+        scratch.worklist.push(use_pc + 1);
     }
     if use_raw == OpCode::Jump as u8 || is_conditional_branch(use_raw) {
         let Some(target_pc) = jump_targets[use_pc] else {
             return false;
         };
         if target_pc < len {
-            worklist.push(target_pc);
+            scratch.worklist.push(target_pc);
         }
     } else if use_raw == OpCode::Switch as u8 {
         return false;
     }
 
-    while let Some(start_pc) = worklist.pop() {
+    while let Some(start_pc) = scratch.worklist.pop() {
         for cur in start_pc..len {
-            if visited[cur] {
+            if !scratch.mark_visited(cur) {
                 break;
             }
-            visited[cur] = true;
 
             let inst = &function.instructions[cur];
             let raw = inst.raw_opcode();
@@ -4916,7 +5059,7 @@ fn is_dead_after_use_raw(
                         }
                         let handler_pc = handler.handler_pc as usize;
                         if handler_pc < len {
-                            worklist.push(handler_pc);
+                            scratch.worklist.push(handler_pc);
                         }
                     }
                 }
@@ -4935,7 +5078,7 @@ fn is_dead_after_use_raw(
                     return false;
                 };
                 if target_pc < len {
-                    worklist.push(target_pc);
+                    scratch.worklist.push(target_pc);
                 }
                 break;
             }
@@ -4945,7 +5088,7 @@ fn is_dead_after_use_raw(
                     return false;
                 };
                 if target_pc < len {
-                    worklist.push(target_pc);
+                    scratch.worklist.push(target_pc);
                 }
             } else if raw == OpCode::Switch as u8 {
                 return false;
@@ -6016,6 +6159,7 @@ fn fuse_post_licm_add_load_band(function: &mut CompiledFunction) {
         jump_targets.push(decode_jump_target(inst, pc_idx, inst_count));
     }
 
+    let mut deadness_scratch = DeadnessScratch::default();
     let mut pc_idx = 0usize;
     while pc_idx + 2 < inst_count {
         if critical_targets.contains(&(pc_idx + 1)) || critical_targets.contains(&(pc_idx + 2)) {
@@ -6057,6 +6201,7 @@ fn fuse_post_licm_add_load_band(function: &mut CompiledFunction) {
                         &critical_targets,
                         pc_idx + 2,
                         r_tmp,
+                        &mut deadness_scratch,
                     ))
             {
                 function.instructions[pc_idx] = load_inst;
@@ -6224,5 +6369,42 @@ mod tests {
                 .count(),
             20
         );
+    }
+
+    #[test]
+    fn test_register_bitset_union_intersect_and_iteration() {
+        let mut lhs = RegisterBitSet::singleton(3, 160);
+        lhs.insert(130);
+        let mut rhs = RegisterBitSet::singleton(3, 160);
+        rhs.insert(65);
+
+        assert!(lhs.union_with(&rhs));
+        assert!(!lhs.union_with(&rhs));
+        let mut collected = Vec::new();
+        lhs.for_each_set(|reg| collected.push(reg));
+        assert_eq!(collected, vec![3, 65, 130]);
+
+        assert!(lhs.intersect_with(&rhs));
+        assert!(!lhs.intersect_with(&rhs));
+        assert!(lhs.contains(&3));
+        assert!(lhs.contains(&65));
+        assert!(!lhs.contains(&130));
+    }
+
+    #[test]
+    fn test_deadness_scratch_reuses_buffer_and_handles_epoch_wrap() {
+        let mut scratch = DeadnessScratch::default();
+        scratch.reset(8);
+        assert!(scratch.mark_visited(2));
+        assert!(!scratch.mark_visited(2));
+        scratch.worklist.push(5);
+
+        scratch.current_epoch = u32::MAX;
+        scratch.reset(12);
+        assert!(scratch.worklist.is_empty());
+        assert_eq!(scratch.current_epoch, 1);
+        assert!(scratch.mark_visited(2));
+        assert!(!scratch.mark_visited(2));
+        assert!(scratch.mark_visited(11));
     }
 }
