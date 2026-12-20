@@ -2,6 +2,31 @@
 
 All notable changes to the Solix C/C++ FFI SDK (`solix::ffi`) will be documented in this file.
 
+## [3.10.1] - 2026-12-20
+
+### Bug Fixes
+
+- *(clippy)* Rename single-char closure args and restore .gitkeep files
+- Cache raw slxb, fix cross-pkg symbols/JIT typing, support tar.xz, add solix-cli submodule
+
+### Continuous Integration
+
+- *(release)* Restore 1-liner install commands and add macOS dev artifacts
+- *(deps)* Bump the codeql-action group with 2 updates (#548)
+
+### Documentation
+
+- *(cicd)* Document 1-liner install notes and macOS dev artifacts
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump tokio from 1.54.1 to 1.54.2 (#550)
+- *(deps)* Bump the cranelift group across 1 directory with 3 updates (#549)
+
+### Style
+
+- Run cargo fmt
+
 ## [3.10.0] - 2026-12-20
 
 ### Bug Fixes
