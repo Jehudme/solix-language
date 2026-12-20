@@ -22,7 +22,7 @@ Across the integration and release lifecycle, these tools coordinate two distinc
 | Script | Specification | Primary Responsibility |
 | :--- | :--- | :--- |
 | `scripts/release/prepare_release_train.py` | [Release Train Automator](release_train.md) | Computes `dev -> master` SemVer bumps, syncs workspace/FFI/VS Code versions and changelogs, and emits PR metadata. |
-| `scripts/release/assemble_dev_release_notes.py` | [Dev Pre-Release Notes Assembler](dev_release_notes.md) | Assembles rolling `dev` Pre-Release Markdown with UTC timestamps, merge titles, benchmarks, coverage, and risk audits. |
+| `scripts/release/assemble_dev_release_notes.py` | [Dev Pre-Release Notes Assembler](dev_release_notes.md) | Assembles rolling `dev` Pre-Release Markdown with UTC timestamps, merge titles, Linux/macOS & Windows 1-liner install commands, benchmarks, coverage, and risk audits. |
 | `scripts/docs/build_docs_site.py` | [Offline HTML Documentation Builder](docs_site_builder.md) | Renders `docs/` user pages into standalone offline HTML, `app.js`, and `search_index.js` for `solix wiki`. |
 | `scripts/docs/sync_github_wiki.py` | [GitHub Wiki One-Way Mirror](wiki_sync.md) | Flattens `docs/` user pages into GitHub Wiki filenames (`Home.md`, `_Sidebar.md`) with release banners. |
 
