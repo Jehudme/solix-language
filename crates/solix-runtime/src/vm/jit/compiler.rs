@@ -319,7 +319,9 @@ fn ensure_compiled_inner(
         id
     };
 
-    if jit_mode == crate::options::JitMode::Eager {
+    if jit_mode == crate::options::JitMode::Eager
+        || (jit_mode == crate::options::JitMode::Tiered && engine.compiling_depth <= 2)
+    {
         let mut direct_callees: Vec<u32> = Vec::new();
         for inst in &compiled_fn.instructions {
             match OpCode::from_raw_u8(inst.raw_opcode()) {
@@ -352,9 +354,15 @@ fn ensure_compiled_inner(
             }
         }
         for target_id in direct_callees {
-            let should_precompile = engine.slots.get(target_id as usize).is_some_and(|slot| {
-                slot.state == JitCompileState::Pending && slot.clif_id.is_none()
-            });
+            let tiered_tiny_ok = jit_mode != crate::options::JitMode::Tiered
+                || context
+                    .all_functions
+                    .get(target_id as usize)
+                    .is_some_and(|callee| callee.instructions.len() <= 64);
+            let should_precompile = tiered_tiny_ok
+                && engine.slots.get(target_id as usize).is_some_and(|slot| {
+                    slot.state == JitCompileState::Pending && slot.clif_id.is_none()
+                });
             if should_precompile {
                 let _ = ensure_compiled_inner(
                     context,
@@ -9238,17 +9246,14 @@ fn emit_jit_depth_enter(
 ) -> ClifVal {
     use crate::vm::jit::JitContext;
 
+    // `JitContext::call_depth` tracks remaining recursion frames so entry
+    // needs only a single load + zero check + decrement instead of loading
+    // both `call_depth` and `max_call_depth`.
     let depth_off = std::mem::offset_of!(JitContext, call_depth) as i32;
-    let max_off = std::mem::offset_of!(JitContext, max_call_depth) as i32;
-    let cur_depth = builder
+    let remaining = builder
         .ins()
         .load(types::I32, MemFlagsData::new(), ctx_ptr, depth_off);
-    let max_depth = builder
-        .ins()
-        .load(types::I32, MemFlagsData::new(), ctx_ptr, max_off);
-    let at_limit = builder
-        .ins()
-        .icmp(IntCC::UnsignedGreaterThanOrEqual, cur_depth, max_depth);
+    let at_limit = builder.ins().icmp_imm_s(IntCC::Equal, remaining, 0);
     let overflow_blk = builder.create_block();
     let ok_blk = builder.create_block();
     builder.ins().brif(at_limit, overflow_blk, &[], ok_blk, &[]);
@@ -9256,11 +9261,11 @@ fn emit_jit_depth_enter(
     builder.ins().call(rt_trap_stack_overflow, &[ctx_ptr]);
     builder.ins().jump(unwind_blk, &[]);
     builder.switch_to_block(ok_blk);
-    let next_depth = builder.ins().iadd_imm_s(cur_depth, 1);
+    let next_remaining = builder.ins().iadd_imm_s(remaining, -1);
     builder
         .ins()
-        .store(MemFlagsData::new(), next_depth, ctx_ptr, depth_off);
-    cur_depth
+        .store(MemFlagsData::new(), next_remaining, ctx_ptr, depth_off);
+    remaining
 }
 
 fn emit_jit_depth_leave(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal, prev_depth: ClifVal) {
@@ -10835,6 +10840,20 @@ fn emit_clear_freed_bit(
     ptr_ty: types::Type,
     payload_addr: ClifVal,
 ) {
+    let fresh_off = std::mem::offset_of!(crate::vm::jit::JitContext, tlab_is_fresh) as i32;
+    let is_fresh = builder
+        .ins()
+        .load(types::I8, MemFlagsData::trusted(), ctx_ptr, fresh_off);
+    let needs_check = builder.ins().icmp_imm_s(IntCC::Equal, is_fresh, 0);
+    let check_blk = builder.create_block();
+    let clear_blk = builder.create_block();
+    let done_blk = builder.create_block();
+    builder
+        .ins()
+        .brif(needs_check, check_blk, &[], done_blk, &[]);
+    builder.switch_to_block(check_blk);
+    builder.seal_block(check_blk);
+
     let freed_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, freed_bits_ptr) as i32;
     let freed_ptr = builder
         .ins()
@@ -10852,8 +10871,6 @@ fn emit_clear_freed_bit(
         .atomic_load(types::I64, MemFlagsData::trusted(), word_ptr);
     let is_set = builder.ins().band(cur_word, bit_mask);
     let need_clear = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set, 0);
-    let clear_blk = builder.create_block();
-    let done_blk = builder.create_block();
     builder
         .ins()
         .brif(need_clear, clear_blk, &[], done_blk, &[]);

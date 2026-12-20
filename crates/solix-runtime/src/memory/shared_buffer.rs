@@ -94,6 +94,20 @@ impl SharedHeapBuffer {
         }
     }
 
+    /// Single-threaded variant of `mark_freed` using `Ordering::Relaxed`.
+    ///
+    /// Caller must ensure no concurrent threads observe `freed_bits`.
+    #[inline(always)]
+    pub fn mark_freed_relaxed(&self, payload_addr: u32) {
+        let bit_idx = (payload_addr as usize) >> 3;
+        let word_idx = bit_idx >> 6;
+        if let Some(word) = self.storage.freed_bits.get(word_idx) {
+            let mask = 1u64 << (bit_idx & 63);
+            let cur = word.load(Ordering::Relaxed);
+            word.store(cur | mask, Ordering::Relaxed);
+        }
+    }
+
     /// Clears the freed bit for `payload_addr` when that exact address is reallocated.
     #[inline(always)]
     pub fn clear_freed(&self, payload_addr: u32) {
@@ -101,6 +115,20 @@ impl SharedHeapBuffer {
         let word_idx = bit_idx >> 6;
         if let Some(word) = self.storage.freed_bits.get(word_idx) {
             word.fetch_and(!(1u64 << (bit_idx & 63)), Ordering::Release);
+        }
+    }
+
+    /// Single-threaded variant of `clear_freed` using `Ordering::Relaxed`.
+    ///
+    /// Caller must ensure no concurrent threads observe `freed_bits`.
+    #[inline(always)]
+    pub fn clear_freed_relaxed(&self, payload_addr: u32) {
+        let bit_idx = (payload_addr as usize) >> 3;
+        let word_idx = bit_idx >> 6;
+        if let Some(word) = self.storage.freed_bits.get(word_idx) {
+            let mask = !(1u64 << (bit_idx & 63));
+            let cur = word.load(Ordering::Relaxed);
+            word.store(cur & mask, Ordering::Relaxed);
         }
     }
 

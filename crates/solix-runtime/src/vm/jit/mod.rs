@@ -305,6 +305,7 @@ pub struct JitContext {
     pub jit_alloc_bytes: usize,
     pub has_trap: u8,
     pub cycle_collector_enabled: u8,
+    pub tlab_is_fresh: u8,
     pub current_thread_id: u64,
     pub is_multithreaded_ptr: *const u8,
     pub c_vm_context_ptr: *mut std::ffi::c_void,
@@ -334,10 +335,16 @@ impl JitContext {
             jit_alloc_bytes: 0,
             has_trap: 0,
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
+            tlab_is_fresh: 0,
             current_thread_id: vm.thread_handle.thread_id,
             is_multithreaded_ptr,
             c_vm_context_ptr: std::ptr::null_mut(),
-            call_depth: vm.call_frames.len().min(u32::MAX as usize) as u32,
+            call_depth: vm
+                .context
+                .options
+                .max_call_stack_depth
+                .saturating_sub(vm.call_frames.len())
+                .min(u32::MAX as usize) as u32,
             max_call_depth: vm
                 .context
                 .options
@@ -366,15 +373,21 @@ impl JitContext {
 
     #[inline(always)]
     fn refresh_heap(&mut self, vm: &mut VirtualMachine) {
+        self.refresh_heap_min(vm, 256);
+    }
+
+    #[inline(always)]
+    fn refresh_heap_min(&mut self, vm: &mut VirtualMachine, min_bytes: usize) {
         self.heap_ptr = vm.heap.buffer.as_mut_ptr();
         self.freed_bits_ptr = vm.heap.buffer.freed_bits_ptr();
         self.heap_len = vm.heap.buffer.len();
         let static_size = vm.heap.static_size();
         self.static_size = static_size;
-        let (tlab_cursor, tlab_limit) = vm.heap.ensure_tlab_for_jit();
+        let (tlab_cursor, tlab_limit) = vm.heap.ensure_tlab_for_jit_min(min_bytes);
         self.bump_cursor = tlab_cursor;
         self.bump_limit = tlab_limit;
         self.tlab_epoch = vm.heap.tlab_epoch();
+        self.tlab_is_fresh = u8::from(vm.heap.tlab_is_fresh());
     }
 
     #[inline(never)]
@@ -1312,8 +1325,14 @@ pub(crate) fn try_invoke_jit(
                 if !trigger {
                     return None;
                 }
+                let is_tiny_hot = vm
+                    .context
+                    .all_functions
+                    .get(idx)
+                    .is_some_and(|compiled_fn| compiled_fn.instructions.len() <= 64);
                 if func_jit_mode == JitMode::Tiered
                     && !vm.jit_strict
+                    && !is_tiny_hot
                     && vm.jit_shared.budget_exhausted()
                 {
                     return None;
@@ -1687,7 +1706,9 @@ unsafe extern "C" fn rt_alloc_object(
     };
     match alloc_object_trap(&mut vm.heap, size as usize, tag, vtable_id) {
         Ok(addr) => {
-            ctx.refresh_heap(vm);
+            let aligned_payload = ((size as usize + 7) & !7).max(8);
+            let required_block = 8 + aligned_payload;
+            ctx.refresh_heap_min(vm, required_block);
             addr
         }
         Err(trap) => {
@@ -2527,7 +2548,7 @@ unsafe extern "C" fn rt_trap_stack_overflow(ctx_ptr: *mut JitContext) {
     ctx.sync_to_vm(vm);
     ctx.set_trap(VmTrap::from_error(
         crate::exceptions::RuntimeError::StackOverflow {
-            current_depth: ctx.call_depth as usize,
+            current_depth: ctx.max_call_depth.saturating_sub(ctx.call_depth) as usize,
             max_depth: ctx.max_call_depth as usize,
         },
     ));
@@ -6266,6 +6287,7 @@ mod tests {
         let mut vm = VirtualMachine::new(context);
 
         let (cursor, _limit) = vm.heap.ensure_tlab_for_jit();
+        vm.heap.mark_tlab_reused_for_test();
         let expected_payload = (vm.heap.static_size() + cursor + 8) as u32;
         vm.heap.buffer.mark_freed(expected_payload);
         assert!(vm.heap.buffer.is_freed(expected_payload));
