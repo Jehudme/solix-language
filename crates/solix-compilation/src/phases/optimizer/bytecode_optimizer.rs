@@ -42,6 +42,11 @@ impl CompilationPhase for BytecodeOptimizerPhase {
         };
 
         let program = &mut emission_artifacts.program;
+        // Post-link bytecode inlining (cross-library LTO) runs before SROA, RLE,
+        // LICM, FOR_LOOP_I32 fusion, and dead ARC cleanup so inlined bodies
+        // compound with every downstream optimization pass.
+        super::bytecode_inliner::inline_bytecode_program(program, context.options.inline_threshold)
+            .map_err(|emission_err| vec![CompilationDiagnostic::from(emission_err)])?;
         let classes = &program.classes;
         let functions = &mut program.functions;
         let pool_ref = Some(&program.constant_pool);
@@ -5527,7 +5532,7 @@ fn rotate_bottom_tested_loops(function: &mut CompiledFunction) -> Result<(), Emi
 }
 
 /// Decodes a branch or jump instruction's absolute target PC within `[0..=inst_count]`.
-fn decode_jump_target(
+pub(super) fn decode_jump_target(
     instruction: Instruction,
     pc_index: usize,
     inst_count: usize,
@@ -6232,7 +6237,7 @@ fn instruction_write_dst(instruction: &Instruction) -> Option<u16> {
 }
 
 /// Returns `true` if `instruction` writes to `target_reg` (including `UnpackCaptures` register windows).
-fn instruction_writes_register(instruction: &Instruction, target_reg: u16) -> bool {
+pub(super) fn instruction_writes_register(instruction: &Instruction, target_reg: u16) -> bool {
     if instruction.raw_opcode() == OpCode::UnpackCaptures as u8 {
         let base = instruction.arg_base();
         let count = instruction.arg_count() as u16;
@@ -6565,7 +6570,7 @@ fn rewrite_instruction_read_register(
 }
 
 /// Applies rebuilt instructions and translates exception handlers and source maps.
-fn apply_pc_relocation(
+pub(super) fn apply_pc_relocation(
     function: &mut CompiledFunction,
     new_instructions: Vec<Instruction>,
     old_pc_to_new_pc: &[u32],
@@ -6959,7 +6964,7 @@ fn for_each_read_reg(instruction: &Instruction, mut callback: impl FnMut(u16)) {
     }
 }
 
-fn instruction_reads_register(instruction: &Instruction, target_reg: u16) -> bool {
+pub(super) fn instruction_reads_register(instruction: &Instruction, target_reg: u16) -> bool {
     let raw = instruction.raw_opcode();
 
     // Format A: compare-and-jump instructions read dst and src1

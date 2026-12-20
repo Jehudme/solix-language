@@ -2321,12 +2321,14 @@ fn test_leaf_ctor_param_mutation_and_binary_rec_arg1_zero_skipped() {
         .unwrap()
         .program
         .functions;
+    // The post-link bytecode inliner copies mutated parameters to fresh registers,
+    // so if `"Pair::Pair"` is inlined it must never overwrite the caller's `r1` (7).
     assert!(
-        funcs[1]
-            .instructions
-            .iter()
-            .any(|i| i.raw_opcode() == OpCode::CallDirect as u8),
-        "leaf constructor mutating param r1 must not be inlined"
+        !funcs[1].instructions.iter().any(|i| {
+            i.raw_opcode() == OpCode::LoadI32 as u8 && i.dst() == 1 && i.imm32() == 99
+        }),
+        "inlining a callee that mutates param r1 must not clobber caller r1: {:?}",
+        funcs[1].instructions
     );
     assert!(
         funcs[2]
@@ -2601,5 +2603,76 @@ fn test_group3_readonly_static_hoisted_across_calls_and_fused() {
             .any(|inst| inst.raw_opcode() == OpCode::ForLoopI32 as u8),
         "readonly static loop bound must hoist and fuse into ForLoopI32: {:?}",
         sum_fn.instructions
+    );
+}
+
+#[test]
+fn test_group4_bytecode_inliner_inlines_multi_return_and_leaf_virtual_direct() {
+    let source_code = r#"
+        public class BoxCounter {
+            public int32 count;
+            public BoxCounter(int32 count) {
+                this.count = count;
+            }
+            public int32 size() {
+                return this.count;
+            }
+        }
+
+        int32 floor_like(float64 value) {
+            int32 truncated = (int32)value;
+            if (value < 0.0 && (float64)truncated != value) {
+                return truncated - 1;
+            }
+            return truncated;
+        }
+
+        int32 compute(BoxCounter counter, float64 raw) {
+            return counter.size() + floor_like(raw);
+        }
+
+        int32 main() {
+            BoxCounter counter = new BoxCounter(10);
+            return compute(counter, -2.3);
+        }
+    "#;
+    let options = CompilationOptions::new()
+        .with_source("test_group4.slx", source_code)
+        .with_inline_threshold(16);
+    let mut context = CompilationContext::new(options);
+    context.execute().expect("compile test_group4");
+    let runtime_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(context.emission_artifacts.as_ref().unwrap().program.clone()),
+    )
+    .expect("runtime ctx");
+    let mut vm = VirtualMachine::new(runtime_ctx);
+    let execution_result = vm.run().expect("execute test_group4");
+    assert_eq!(execution_result, Value::I32(7));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let compute_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("compute"))
+        .expect("compute must exist");
+    let remaining_calls = compute_fn
+        .instructions
+        .iter()
+        .filter(|inst| {
+            matches!(
+                OpCode::from_raw_u8(inst.raw_opcode()),
+                Some(OpCode::CallDirect | OpCode::CallVirtualDirect)
+            )
+        })
+        .count();
+    assert_eq!(
+        remaining_calls, 0,
+        "bytecode inliner must inline both leaf virtual size() and multi-return floor_like(): {:?}",
+        compute_fn.instructions
     );
 }

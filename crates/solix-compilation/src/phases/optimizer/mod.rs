@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast_inliner;
+pub mod bytecode_inliner;
 pub mod bytecode_optimizer;
 pub mod escape_analysis;
 
