@@ -590,3 +590,63 @@ public class Main {
         "missing string @op_[] setter in {symbols:?}"
     );
 }
+
+#[test]
+fn test_generic_instance_method_populates_vtable_slot() {
+    use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+
+    let source_code = r#"
+public class GenericMethodHost {
+    public int32 id_val;
+    public GenericMethodHost(int32 id_val) {
+        this.id_val = id_val;
+    }
+    public int32 echo_id<T>(T value) {
+        return this.id_val;
+    }
+}
+
+public class Main {
+    public static int32 main() {
+        GenericMethodHost host = new GenericMethodHost(7);
+        return host.echo_id<int32>(99);
+    }
+}
+"#;
+    let options = CompilationOptions::new().with_source("gen_inst_method.slx", source_code);
+    let mut context = CompilationContext::new(options);
+    context.execute().expect("compile gen_inst_method");
+    let program = &context.emission_artifacts.expect("artifacts").program;
+
+    let host_class = program
+        .classes
+        .iter()
+        .find(|cls| cls.symbol == "GenericMethodHost")
+        .expect("GenericMethodHost class must be emitted");
+    assert!(
+        !host_class.vtable.is_empty(),
+        "GenericMethodHost must have a vtable slot for echo_id<T>"
+    );
+    assert!(
+        host_class
+            .vtable
+            .iter()
+            .all(|&func_id| func_id != u32::MAX && (func_id as usize) < program.functions.len()),
+        "GenericMethodHost vtable must not contain u32::MAX or out-of-range slots: {:?}",
+        host_class.vtable
+    );
+
+    let cv_class = program
+        .classes
+        .iter()
+        .find(|cls| cls.symbol == "solix::core::ConditionVariable")
+        .expect("solix::core::ConditionVariable must be emitted");
+    assert!(
+        cv_class
+            .vtable
+            .iter()
+            .all(|&func_id| func_id != u32::MAX && (func_id as usize) < program.functions.len()),
+        "ConditionVariable vtable must not contain u32::MAX or out-of-range slots: {:?}",
+        cv_class.vtable
+    );
+}

@@ -747,9 +747,16 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                     .get_symbol(layout.class_symbol_id)
                     .is_some_and(|entry| matches!(entry.symbol_type, Type::Interface { .. }));
                 let is_monomorphized = layout.class_name.contains('<');
+                let is_prelude_class = artifacts
+                    .symbol_table
+                    .get_symbol(layout.class_symbol_id)
+                    .is_some_and(|entry| {
+                        artifacts.symbol_table.builtin_prelude_source_id == Some(entry.source_id)
+                    });
                 let simple_name = extract_simple_class_name(&layout.class_name);
                 if !is_interface
                     && !is_monomorphized
+                    && !is_prelude_class
                     && !surviving_classes.contains(&layout.class_name)
                     && !surviving_classes.contains(&simple_name)
                 {
@@ -2417,7 +2424,12 @@ fn index_function_symbols(
                         .map(|parameter| get_span_text(parameter.param_type.span(), source_code))
                         .collect::<Vec<_>>()
                         .join(",");
-                    if method_declaration.generic_params.is_empty() {
+                    let is_instance = !method_declaration.modifiers.contains(&Modifier::Static);
+                    // Non-generic classes place generic instance methods (e.g.
+                    // ConditionVariable::wait<T>) into their vtable, so we must
+                    // still index and emit their unspecialized bodies to avoid
+                    // leaving `u32::MAX` holes in CALL_VIRTUAL dispatch slots.
+                    if method_declaration.generic_params.is_empty() || is_instance {
                         let func_id = *next_func_id;
                         *next_func_id += 1;
                         insert_member_function_keys(
@@ -2447,12 +2459,14 @@ fn index_function_symbols(
                                 func_id,
                             );
                         }
-                    } else if let Some(specialization_args) = generic_invocations
-                        .get(&(class_name.to_string(), method_name.to_string()))
-                        .or_else(|| {
-                            generic_invocations
-                                .get(&(qualified_class_name.clone(), method_name.to_string()))
-                        })
+                    }
+                    if !method_declaration.generic_params.is_empty()
+                        && let Some(specialization_args) = generic_invocations
+                            .get(&(class_name.to_string(), method_name.to_string()))
+                            .or_else(|| {
+                                generic_invocations
+                                    .get(&(qualified_class_name.clone(), method_name.to_string()))
+                            })
                     {
                         for args_str in specialization_args {
                             let specialized_sym =
@@ -2707,7 +2721,10 @@ fn compile_source_functions(
                         format!("{qualified_cls_name}::{method_name}({param_sig})")
                     };
                     let is_instance = !method_decl.modifiers.contains(&Modifier::Static);
-                    if method_decl.generic_params.is_empty() {
+                    // Keep indexing and emission 1-to-1: emit unspecialized
+                    // generic instance methods on non-generic classes so their
+                    // vtable slots never remain `u32::MAX`.
+                    if method_decl.generic_params.is_empty() || is_instance {
                         let func = compile_single_method(
                             &full_sym,
                             ast.source_id,
@@ -2719,12 +2736,14 @@ fn compile_source_functions(
                             synthesized_lambdas,
                         )?;
                         output.push(func);
-                    } else if let Some(specialization_args) = generic_invocations
-                        .get(&(cls_name.to_string(), method_name.to_string()))
-                        .or_else(|| {
-                            generic_invocations
-                                .get(&(qualified_cls_name.clone(), method_name.to_string()))
-                        })
+                    }
+                    if !method_decl.generic_params.is_empty()
+                        && let Some(specialization_args) = generic_invocations
+                            .get(&(cls_name.to_string(), method_name.to_string()))
+                            .or_else(|| {
+                                generic_invocations
+                                    .get(&(qualified_cls_name.clone(), method_name.to_string()))
+                            })
                     {
                         for args_str in specialization_args {
                             let specialized_sym =
