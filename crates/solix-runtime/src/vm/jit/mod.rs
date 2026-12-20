@@ -6910,4 +6910,45 @@ mod tests {
         assert_eq!(jit_vm.run().expect("jit poly eq"), Value::Bool(true));
         jit_vm.verify_clean_memory().expect("clean memory");
     }
+
+    #[test]
+    fn jit_get_array_followed_by_inc_ref_does_not_force_ref_type() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        // Mirrors List::get(int32): GET_ARRAY r3 -> INC_REF r3 -> RETURN_VALUE r3 returning int32.
+        let mut program = BinaryProgram::new();
+        let mut getter_fn = CompiledFunction::new("Main::generic_get".to_string(), 1, 0, 4);
+        getter_fn.reference_registers = vec![0];
+        getter_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0),
+            Instruction::format_a(OpCode::GetArray, 0, 2, 0, 1),
+            Instruction::format_a(OpCode::IncRef, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 1),
+            Instruction::format_a(OpCode::AllocArray, 6, 0, 1, 4),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 42),
+            Instruction::format_a(OpCode::SetArray, 0, 0, 2, 3),
+            Instruction::format_call(OpCode::CallDirect, 3, 0, 0, 1),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(getter_fn);
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(1);
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        assert_eq!(jit_vm.run().expect("jit generic get"), Value::I32(42));
+        jit_vm.verify_clean_memory().expect("clean memory");
+    }
 }

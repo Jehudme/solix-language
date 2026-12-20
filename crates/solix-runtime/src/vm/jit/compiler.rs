@@ -3670,7 +3670,9 @@ fn infer_next_consumer_type(
             {
                 return Some(RegType::I32);
             }
-            OpCode::IncRef | OpCode::DecRef if inst.dst() == reg => return Some(RegType::Ref),
+            // `IncRef`/`DecRef` are no-ops on non-`Ref` values (see `fast.rs` and
+            // `extract_optional_ref_addr`), so they must not force generic registers to `Ref`.
+            OpCode::IncRef | OpCode::DecRef if inst.dst() == reg => {}
             OpCode::SetFieldI32 if inst.dst() == reg => return Some(RegType::I32),
             OpCode::SetFieldF64 if inst.dst() == reg => return Some(RegType::F64),
             OpCode::SetField if inst.dst() == reg => {
