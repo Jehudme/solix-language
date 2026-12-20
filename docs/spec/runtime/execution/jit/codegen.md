@@ -18,6 +18,8 @@ Mechanically, `translate_function` builds basic blocks at every jump target and 
 
 > [!NOTE]
 > Cranelift `0.138` requires explicit `MemFlagsData::new()` on memory loads/stores, `BlockArg::Value(...)` for block parameters, and signed/unsigned immediate variants (`iadd_imm_s`, `imul_imm_s`, `icmp_imm_s`, `band_imm_u`, `sshr_imm_u`, `ushr_imm_u`, `ishl_imm_u`).
+>
+> For `CallVirtual` / `CallInterface`, return-type inference requires consensus across all candidate overrides in `flat_vtables` / `flat_itables` (otherwise falling back to `RegType::Boxed`), `ReturnValue` lookahead requires `next.dst() == inst.call_dst()`, unmonomorphized `resolve_jit_ref` calls pass a null 7th `pic_slot_ptr` argument, and `osr_ret_types` encodes `bool` as `5` and void as `6` (keeping `4` exclusively for `RegType::Boxed`).
 
 ---
 

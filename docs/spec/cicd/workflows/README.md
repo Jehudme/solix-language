@@ -38,7 +38,7 @@ The table below indexes every workflow and composite action specification in thi
 | Subject | Source File | Primary Triggers & Operational Scope | Specification |
 | :--- | :--- | :--- | :--- |
 | **Continuous Integration** | `.github/workflows/ci.yml` | `pull_request` (`dev`), weekly `schedule`, `workflow_dispatch`; path gating, security/CodeQL, lint/docs, 3-OS test matrix, coverage, and PR benchmarks | [ci.md](ci.md) |
-| **Reusable Package Release** | `.github/workflows/reusable-package-release.yml` | `workflow_call` invoked by `solix new --ci` user repositories to build `.slxp` packages and attach versioned release assets | [publishing](../publishing/README.md) |
+| **Reusable Package Release** | `.github/workflows/reusable-package-release.yml` | `workflow_call` invoked by `solix new --ci` user repositories to download `.tar.(xz|gz)` Linux toolchains, build `.slxp` packages, and attach versioned release assets | [publishing](../publishing/README.md) |
 | **Composite Setup Action** | `.github/actions/solix-setup/action.yml` | Composite action configuring Rust, `Swatinem/rust-cache`, Python 3.12, Node.js 22, and bundled `.slxp`/`.slxarc` caches | [solix_setup.md](solix_setup.md) |
 | **Rolling Dev Pre-Release** | `.github/workflows/dev-release.yml` | `push` (`dev`), `workflow_dispatch`; Linux release/debug builds, telemetry benchmarks, coverage, and rolling `dev` tag/pre-release update | [dev_release.md](dev_release.md) |
 | **Production Release** | `.github/workflows/release.yml` | `workflow_dispatch`; CI check verification, `release/vX.Y.Z` pre-release branch, `cargo-dist` Draft Release gate, `master` promotion, crates.io publish, Wiki sync, and `master -> dev` sync | [production_release.md](production_release.md) |

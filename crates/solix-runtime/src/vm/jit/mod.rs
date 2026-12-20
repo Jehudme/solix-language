@@ -116,7 +116,7 @@ impl JitSharedTable {
             sigs: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
             osr_ptrs: (0..fn_count).map(|_| AtomicUsize::new(0)).collect(),
             osr_pcs: (0..fn_count).map(|_| AtomicU32::new(u32::MAX)).collect(),
-            osr_ret_types: (0..fn_count).map(|_| AtomicU8::new(5)).collect(),
+            osr_ret_types: (0..fn_count).map(|_| AtomicU8::new(6)).collect(),
             osr_reg_types: (0..fn_count).map(|_| std::sync::OnceLock::new()).collect(),
             bg_sender: std::sync::OnceLock::new(),
             budget_window_start_ns: AtomicU64::new(0),
@@ -1676,9 +1676,9 @@ pub(crate) fn try_osr_enter_or_schedule(
             return Some(Err(trap));
         }
         let ret_code = vm.jit_shared.osr_ret_types[idx].load(Ordering::Acquire);
-        let ret_val = if ret_code == 4 {
+        let ret_val = if ret_code == 5 {
             Value::Bool((ret_bits & 1) != 0)
-        } else if ret_code >= 5 {
+        } else if ret_code >= 6 {
             Value::Null
         } else {
             jit_bits_to_value(ret_bits, RegType::from_code(u32::from(ret_code)))

@@ -355,9 +355,19 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     let external_mangler =
         ExternalSymbolMangler::from_dependencies(mangler_dependencies, local_symbol_names);
 
-    // 1. Collect static fields across all compilation units
+    // 1. Collect static fields across local compilation units only.
+    // External statics belong to their owning dependency module and are accessed via
+    // GetStaticGlobal / SetStaticGlobal instead of occupying local static slots.
     let mut static_decls = Vec::new();
-    for ast in context.ast.iter().flatten() {
+    for (source_id, ast) in context
+        .ast
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, maybe_ast)| maybe_ast.as_ref().map(|ast| (idx as u16, ast)))
+    {
+        if context.is_external_source(source_id) {
+            continue;
+        }
         collect_static_declarations(ast, &context.sources, &root_package, &mut static_decls);
     }
 
@@ -737,7 +747,12 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
 
         for layout in ordered_layouts {
             if let Some(entry) = artifacts.symbol_table.get_symbol(layout.class_symbol_id)
-                && entry.modifiers.contains(&Modifier::Extern)
+                && (entry.modifiers.contains(&Modifier::Extern)
+                    || (context.is_external_source(entry.source_id)
+                        && artifacts.symbol_table.builtin_prelude_source_id
+                            != Some(entry.source_id)
+                        && matches!(entry.symbol_type, Type::Interface { .. })
+                        && !layout.class_name.contains('<')))
             {
                 continue;
             }

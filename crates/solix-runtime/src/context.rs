@@ -214,7 +214,7 @@ impl RuntimeContext {
         let mut binary_init_ids: Vec<Vec<u32>> = vec![Vec::new(); options.binaries.len()];
 
         let mut defined_functions: HashMap<String, String> = HashMap::new();
-        let mut defined_classes: HashMap<String, String> = HashMap::new();
+        let mut defined_classes: HashMap<String, (String, bool)> = HashMap::new();
         let mut defined_statics: HashMap<String, String> = HashMap::new();
 
         let generic_template_names: std::collections::HashSet<String> = options
@@ -325,8 +325,20 @@ impl RuntimeContext {
                 }
             };
 
+            let is_forwarded_dep_symbol = |raw_symbol: &str| -> bool {
+                solix_common::parse_hashed_symbol_prefix(raw_symbol).is_some_and(
+                    |(sym_pkg, sym_hash, _)| {
+                        sym_pkg != normalized_pkg
+                            || (!actual_hash16.is_empty() && sym_hash != actual_hash16)
+                    },
+                )
+            };
+
             // Check duplicate static symbols across modules
             for (static_symbol, _) in &binary.static_symbols_map {
+                if is_forwarded_dep_symbol(static_symbol) {
+                    continue;
+                }
                 let dedup_key = dedup_symbol_key(static_symbol);
                 if let Some(first_module) = defined_statics.get(&dedup_key) {
                     if first_module != &binary_label {
@@ -353,9 +365,15 @@ impl RuntimeContext {
                 });
                 if !is_generic_instantiation && !is_generic_template {
                     let dedup_key = dedup_symbol_key(&class.symbol);
-                    if let Some(first_module) = defined_classes.get(&dedup_key) {
+                    let is_empty_interface_desc = class.instance_size == 8
+                        && class.vtable.is_empty()
+                        && class.reference_field_offsets.is_empty();
+                    if let Some((first_module, first_is_empty_iface)) =
+                        defined_classes.get(&dedup_key)
+                    {
                         if first_module != &binary_label
                             && !is_builtin_prelude_symbol(&class.symbol)
+                            && !(is_empty_interface_desc && *first_is_empty_iface)
                         {
                             return Err(RuntimeError::DuplicateSymbolDefinition {
                                 kind: "class".to_string(),
@@ -365,7 +383,8 @@ impl RuntimeContext {
                             });
                         }
                     } else {
-                        defined_classes.insert(dedup_key, binary_label.clone());
+                        defined_classes
+                            .insert(dedup_key, (binary_label.clone(), is_empty_interface_desc));
                     }
                 }
             }
@@ -1733,6 +1752,22 @@ impl RuntimeContext {
     fn is_signature_type_compatible(arg_ty: &str, param_ty: &str) -> bool {
         let stripped_arg = solix_common::strip_hashed_symbol_prefixes(arg_ty);
         let stripped_param = solix_common::strip_hashed_symbol_prefixes(param_ty);
+        if let (Some((arg_ret, arg_rest)), Some((param_ret, param_rest))) = (
+            stripped_arg.trim().split_once("(*)("),
+            stripped_param.trim().split_once("(*)("),
+        ) && let (Some(arg_inner), Some(param_inner)) = (
+            arg_rest.strip_suffix(')'),
+            param_rest.strip_suffix(')'),
+        ) {
+            let arg_params = solix_common::split_signature_parameters(arg_inner.trim());
+            let param_params = solix_common::split_signature_parameters(param_inner.trim());
+            return arg_params.len() == param_params.len()
+                && Self::is_signature_type_compatible(arg_ret, param_ret)
+                && arg_params
+                    .iter()
+                    .zip(param_params.iter())
+                    .all(|(a, p)| Self::is_signature_type_compatible(a, p));
+        }
         let arg_simple = stripped_arg
             .rsplit(['.', ':'])
             .next()
