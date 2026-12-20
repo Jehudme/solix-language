@@ -2,6 +2,87 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [3.10.0] - 2026-12-20
+
+### Bug Fixes
+
+- *(runtime)* Clear transient STW backoff and drain cycle roots at exit
+- *(optimizer,ci)* Probe verified this-field on inline and satisfy actionlint
+- *(compiler,runtime,lsp)* Fix optimizer/inliner/clippy gates for v3.10.0 release
+- *(runtime)* Skip uncompiled virtual return type fallback in generic JIT callers
+- *(runtime)* Infer Boxed instead of Ref on untyped IncRef/DecRef operands
+- *(runtime)* Stop IncRef/DecRef from forcing generic JIT registers to Ref
+- *(runtime)* Fix JIT ConvFToI width, mixed bitwise widening, and boxed EqI32/NeqI32
+- *(runtime)* Remap CallInterface IDs to dense dispatch indices
+- *(optimizer)* Enforce strict allocation dominance in SROA and escape analysis
+- *(runtime)* Trap unreachable JIT blocks instead of lowering untyped dead loops
+- *(compiler)* Preserve prelude classes, backfill core stubs, and emit generic instance vtable methods
+- *(compiler)* Allow mutable static alias fields and prelude FQN visibility
+- *(compiler)* Annotate flags, predicates, and array vtables in disassembler
+- *(compiler)* Prune unowned ref regs, close ARC leaks, and elide dead mov-ARC triples
+- *(compiler)* Isolate monomorphized ops, recurse generic subs, and fix extern names
+- *(compiler)* Preserve generic destructors, dedupe core classes/itables, and fix static layout
+- *(compiler)* Align 8-byte fields and fix binder checks and allocs
+- *(runtime)* Optimize array fill, poll backedges, and guard jit depth
+- *(runtime)* Make jit pic lock-free 4-entry and trim call overhead
+- *(runtime)* Fix freed_bits rss, jit array races, and tuple bit clear
+- *(jit)* Box Any native args using recorded register type and bool flag
+- *(jit)* Add UnboxedAbiType::Any for __builtin_str_concat
+- *(jit)* Use I8 return type for UnboxedAbiType::Bool C-ABI calls
+- *(runtime,toolchain)* Forward SOLIX_RESOURCE_ROOT and normalize container_kind to package/binaries/source (#539)
+- *(runtime,ci)* Deduplicate purple_buffer, fix rt_set_field_slow, and pass -R to gh release (#535)
+
+### Features
+
+- *(toolchain,ci)* Default solix new/init to Jehudme/solix-standart, test GitHub install, and expand reusable-package-release options (#538)
+- *(compat,jit,ci)* Permanent backward-compatibility freeze (#515) and JIT fixes (#536)
+- *(libraries)* Standalone solix-standart & solix-raylib submodules + Light-AST/CMake fixes (#523) (#534)
+- *(phase3)* Canonical versioned C FFI, crates/solix-ffi & C embedding library (#532)
+- *(phase2)* Compiler public API, PackageResolver, platform UX, GitHub ecosystem & incremental builds (#529)
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump rustc-hash from 2.1.3 to 2.1.4 (#531)
+- *(deps)* Bump serde-saphyr from 2.2.0 to 3.0.0 in the serde group (#530)
+
+### Performance
+
+- *(compiler)* Add RLE register promotion, dead-def DCE, throw inlining, broader arg coalescing, and CFG block stripping
+- *(compiler)* Add post-inlining bytecode SROA for objects and tuples
+- *(compiler)* Add post-link bytecode inliner (cross-library LTO)
+- *(compiler)* Track readonly statics for LICM and RLE across calls
+- *(compiler)* Add basic-block RLE and call-argument copy coalescing
+- *(compiler)* Fold primitive null/instanceof, enum casts, and constant branches
+- *(runtime)* Skip entry safepoint poll on internal recursive self-calls
+- *(runtime)* Mark safepoint_ptr readonly, drop tail-poll spill, skip stub precompile
+- *(runtime)* Inline JIT quick-lists, drop bulk slab zeroing, and use SP stack guard
+- *(runtime)* Fix TLAB tail trap, relax ST freed_bits, and fix Tiered budget cliff
+- *(compiler,runtime)* Fuse string concat chains and prune dead functions post-opt
+- *(compiler)* Fold literal casts, widen *F64Imm CSE, and borrow stable params
+- *(runtime)* Hoist loop-invariant array headers in JIT preheaders
+- *(compiler)* Reuse deadness scratch and share RegisterBitSet in escape analysis
+- *(compiler)* Gate rayon startup, add read visitor, and deduplicate
+- *(jit)* Keep separate unboxed slots for non-conflicting multi-type registers
+- *(jit)* Compile small hot functions synchronously in tiered mode
+- *(jit)* Use inline 1-byte store fast path for bool[] SetArray
+- *(jit,ffi)* Add uniform (vm_ctx, this_ref, args) unboxed C-ABI and loader hook (#537)
+- *(jit)* Add Math intrinsics, UnboxedAbiType::Ref+VmCtx, and TailCallDirect unboxed dispatch (#537)
+- *(jit)* Add asynchronous background JIT and mid-loop OSR entry (#537 phase 6)
+- *(jit)* Enable Cranelift speed+alias analysis, call_memset, and array bounds cache (#537 phase 5)
+- *(jit)* Fix loop SRA and add acyclic single-thread DecRef fast path (#537 phase 4)
+- *(jit)* Add direct C-ABI and unboxed primitive native fast paths (#537 phase 3)
+- *(jit)* Add self-populating virtual/interface PIC and auto-upgrading tiered calls (#537 phase 2)
+- *(jit)* Add data-driven JitIntrinsic table and inline IR opcodes (#537 phase 1)
+
+### Refactoring
+
+- *(jit,ffi)* Unify native calls and jit intrinsics under single C-ABI
+- *(phase-1)* Repo cleanup, test reorganization, and 3-stage CI/CD (#505) (#528)
+
+### Testing
+
+- *(phase4)* ISA/runtime audit, exception traces, Cartesian matrix & 4-way differential fuzz suite (#533)
+
 ## [3.9.0] - 2026-12-14
 
 ### Bug Fixes
