@@ -6949,6 +6949,12 @@ mod tests {
         .expect("jit ctx");
         let mut jit_vm = VirtualMachine::new(jit_ctx);
         assert_eq!(jit_vm.run().expect("jit generic get"), Value::I32(42));
+        // `getter_fn` must NOT have inferred `RegType::Ref` from `INC_REF r2`.
+        assert_eq!(
+            jit_vm.jit_call_cache[0].return_type,
+            Some(RegType::Boxed),
+            "generic GET_ARRAY + INC_REF + RETURN_VALUE must infer Boxed return type"
+        );
         jit_vm.verify_clean_memory().expect("clean memory");
     }
 }

@@ -2406,9 +2406,13 @@ fn infer_signature_and_types_inner(
                         }
                     }
                     OpCode::IncRef | OpCode::DecRef => {
+                        let ty = match current_ty.get(inst.dst() as usize).copied().flatten() {
+                            Some(RegType::Ref) => RegType::Ref,
+                            _ => RegType::Boxed,
+                        };
                         if !mark_read(
                             inst.dst(),
-                            RegType::Ref,
+                            ty,
                             &mut used_masks,
                             &mut current_ty,
                             &mut param_types,
