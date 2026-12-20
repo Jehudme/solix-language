@@ -819,6 +819,25 @@ impl<'ctx> Emitter<'ctx> {
                     );
                 } else if has_known_expr_type
                     && !is_dynamic_tuple_access
+                    && ((matches!(expr_type.unwrap_alias(), Type::Enum { .. })
+                        && matches!(
+                            result_type.unwrap_alias(),
+                            Type::Primitive(PrimitiveKind::Int32 | PrimitiveKind::UInt32)
+                        ))
+                        || (expr_type.unwrap_alias() == result_type.unwrap_alias()
+                            && matches!(
+                                result_type.unwrap_alias(),
+                                Type::Enum { .. } | Type::Primitive(_)
+                            )))
+                {
+                    if dst != src {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
+                            Some(*span),
+                        );
+                    }
+                } else if has_known_expr_type
+                    && !is_dynamic_tuple_access
                     && self.emit_numeric_conversion(dst, src, &expr_type, &result_type, *span)?
                 {
                 } else if let Type::Class {
@@ -2339,11 +2358,35 @@ impl<'ctx> Emitter<'ctx> {
                     0
                 };
 
+                let has_known_subject_type = self
+                    .node_types
+                    .and_then(|types| types.get(&expression.span()))
+                    .is_some();
+                let subject_type = self.query_type(expression.span());
+                let is_non_ref_primitive_subject = has_known_subject_type
+                    && matches!(
+                        subject_type.unwrap_alias(),
+                        Type::Primitive(pk)
+                            if !matches!(pk, PrimitiveKind::TuplePrimitive)
+                    );
                 let r_obj = self.emit_expression(expression, None)?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::Instanceof, flags, dst, r_obj, vtable_id as u16),
-                    Some(*span),
-                );
+                if is_non_ref_primitive_subject && (vtable_id > 0 || flags == 13) {
+                    self.emit_instruction(
+                        Instruction::format_b(OpCode::LoadBool, 0, dst, 0),
+                        Some(*span),
+                    );
+                } else {
+                    self.emit_instruction(
+                        Instruction::format_a(
+                            OpCode::Instanceof,
+                            flags,
+                            dst,
+                            r_obj,
+                            vtable_id as u16,
+                        ),
+                        Some(*span),
+                    );
+                }
                 self.allocator.free_temp(r_obj);
                 Ok(dst)
             }
@@ -2922,6 +2965,34 @@ impl<'ctx> Emitter<'ctx> {
                 &operand_type,
                 span,
             )?;
+        }
+        if is_null_comparison
+            && matches!(
+                operator,
+                TokenKind::OperatorEqual | TokenKind::OperatorNotEqual
+            )
+        {
+            let non_null_ty = if left_type == Type::Null {
+                right_type.unwrap_alias()
+            } else {
+                left_type.unwrap_alias()
+            };
+            let is_always_non_null = matches!(non_null_ty, Type::Enum { .. })
+                || matches!(
+                    non_null_ty,
+                    Type::Primitive(pk)
+                        if !matches!(pk, PrimitiveKind::TuplePrimitive)
+                );
+            if is_always_non_null {
+                let bool_val = u32::from(operator == TokenKind::OperatorNotEqual);
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadBool, 0, dst, bool_val),
+                    Some(span),
+                );
+                self.allocator.free_temp(register_left);
+                self.allocator.free_temp(register_right);
+                return Ok(());
+            }
         }
         let has_untyped_generic_equality = matches!(
             operator,

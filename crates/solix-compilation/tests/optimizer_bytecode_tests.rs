@@ -43,60 +43,64 @@ fn compile_and_execute(source_code: &str) -> (CompilationContext, Value) {
 #[test]
 fn test_fuse_load_i32_and_add_i32_into_add_i32_imm() {
     let source_code = r#"
-        int32 main() {
-            int32 base_val = 100;
+        int32 add_const(int32 base_val) {
             int32 sum_val = base_val + 42;
             return sum_val;
+        }
+        int32 main() {
+            return add_const(100);
         }
     "#;
     let (context, execution_result) = compile_and_execute(source_code);
     assert_eq!(execution_result, Value::I32(142));
 
     let artifacts = context.emission_artifacts.as_ref().unwrap();
-    let main_func = artifacts
+    let target_func = artifacts
         .program
         .functions
         .iter()
-        .find(|func| func.symbol.contains("main"))
-        .expect("main function must exist");
+        .find(|func| func.symbol.contains("add_const"))
+        .expect("add_const function must exist");
 
-    let has_add_imm = main_func
+    let has_add_imm = target_func
         .instructions
         .iter()
         .any(|inst| inst.raw_opcode() == OpCode::AddI32Imm as u8);
     assert!(
         has_add_imm,
-        "Expected AddI32Imm superinstruction in main function bytecode"
+        "Expected AddI32Imm superinstruction in add_const function bytecode"
     );
 }
 
 #[test]
 fn test_fuse_load_i32_and_sub_i32_into_sub_i32_imm() {
     let source_code = r#"
-        int32 main() {
-            int32 base_val = 100;
+        int32 sub_const(int32 base_val) {
             int32 diff_val = base_val - 25;
             return diff_val;
+        }
+        int32 main() {
+            return sub_const(100);
         }
     "#;
     let (context, execution_result) = compile_and_execute(source_code);
     assert_eq!(execution_result, Value::I32(75));
 
     let artifacts = context.emission_artifacts.as_ref().unwrap();
-    let main_func = artifacts
+    let target_func = artifacts
         .program
         .functions
         .iter()
-        .find(|func| func.symbol.contains("main"))
-        .expect("main function must exist");
+        .find(|func| func.symbol.contains("sub_const"))
+        .expect("sub_const function must exist");
 
-    let has_sub_imm = main_func
+    let has_sub_imm = target_func
         .instructions
         .iter()
         .any(|inst| inst.raw_opcode() == OpCode::SubI32Imm as u8);
     assert!(
         has_sub_imm,
-        "Expected SubI32Imm superinstruction in main function bytecode"
+        "Expected SubI32Imm superinstruction in sub_const function bytecode"
     );
 }
 
@@ -2394,5 +2398,105 @@ fn test_escape_analysis_sra_loop_with_disjoint_exception_handler() {
             .iter()
             .any(|inst| inst.raw_opcode() == OpCode::AllocObject as u8),
         "AllocObject inside loop must be scalar-replaced"
+    );
+}
+
+#[test]
+fn test_group1_type_aware_and_constant_cast_folding() {
+    let source_code = r#"
+        enum Color {
+            Red = 1,
+            Green = 2,
+            Blue = 3
+        }
+
+        class Checker<T> {
+            public bool is_null(T val) {
+                return val == null;
+            }
+            public bool is_str(T val) {
+                return val instanceof string;
+            }
+        }
+
+        int32 enum_to_i32(Color color_val) {
+            return (int32)color_val;
+        }
+
+        int32 while_true_fold(int32 limit) {
+            int32 acc = 0;
+            while (true) {
+                acc = acc + 1;
+                if (acc >= limit) {
+                    return acc;
+                }
+            }
+            return acc;
+        }
+
+        int32 main() {
+            Checker<int32> checker = new Checker<int32>();
+            if (checker.is_null(5)) {
+                return -1;
+            }
+            if (checker.is_str(5)) {
+                return -2;
+            }
+            int32 folded_sum = (100 + 42) - 25;
+            return enum_to_i32(Color::Green) + while_true_fold(3) + folded_sum;
+        }
+    "#;
+    let (context, execution_result) = compile_and_execute(source_code);
+    assert_eq!(execution_result, Value::I32(122));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let is_null_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("Checker<int32>::is_null"))
+        .expect("Checker<int32>::is_null must exist");
+    assert!(
+        !is_null_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::EqRef as u8),
+        "monomorphized primitive T == null must not emit EqRef"
+    );
+    let is_str_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("Checker<int32>::is_str"))
+        .expect("Checker<int32>::is_str must exist");
+    assert!(
+        !is_str_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::Instanceof as u8),
+        "monomorphized primitive T instanceof string must not emit Instanceof"
+    );
+    let enum_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("enum_to_i32"))
+        .expect("enum_to_i32 must exist");
+    assert!(
+        !enum_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::CastCheck as u8),
+        "enum-to-int32 cast must not emit CastCheck"
+    );
+    let while_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("while_true_fold"))
+        .expect("while_true_fold must exist");
+    assert!(
+        !while_fn.instructions.iter().any(|inst| matches!(
+            OpCode::from_raw_u8(inst.raw_opcode()),
+            Some(OpCode::LoadBool)
+        )),
+        "while (true) condition must be constant-folded away"
     );
 }

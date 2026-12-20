@@ -721,10 +721,12 @@ fn optimize_function(
     super::escape_analysis::apply_scalar_replacement(function, classes, function_summaries);
     super::escape_analysis::apply_arc_elision(function);
     elide_redundant_arc_ops(function);
+    fold_constants_and_casts(function);
     optimize_peephole_passes(function, false, constant_pool)?;
     elide_borrowed_local_arc_ops(function);
     elide_fresh_null_set_fields(function);
     propagate_entry_constants(function, false);
+    fold_constants_and_casts(function);
     optimize_peephole_passes(function, false, constant_pool)?;
     hoist_loop_invariant_constants(function)?;
     eliminate_common_subexpressions(function);
@@ -742,6 +744,172 @@ fn optimize_function(
     }
     prune_unowned_reference_registers(function);
     Ok(())
+}
+
+/// Folds basic-block-local integer constants, identity/constant `CastCheck`s,
+/// `AddI32`/`SubI32` on constant operands, and constant-boolean branches
+/// (such as `while (true)` emitting `LoadBool true; JumpIfFalse`).
+///
+/// Uses fixed stack arrays so per-function folding performs zero heap allocations.
+fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
+    if function.instructions.is_empty() {
+        return 0;
+    }
+    let critical_targets = collect_critical_targets(function);
+    let mut const_i32 = [None::<i32>; 256];
+    let mut const_bool = [None::<bool>; 256];
+    let mut folded = 0usize;
+
+    for (pc, inst_slot) in function.instructions.iter_mut().enumerate() {
+        if pc > 0 && critical_targets.contains(&pc) {
+            const_i32 = [None; 256];
+            const_bool = [None; 256];
+        }
+        let inst = *inst_slot;
+        let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+            continue;
+        };
+        match op {
+            OpCode::Nop => {}
+            OpCode::LoadI32 => {
+                let dst = inst.dst() as usize;
+                if dst < 256 {
+                    const_i32[dst] = Some(inst.imm32_signed());
+                    const_bool[dst] = None;
+                }
+            }
+            OpCode::LoadBool => {
+                let dst = inst.dst() as usize;
+                if dst < 256 {
+                    const_bool[dst] = Some(inst.imm32() != 0);
+                    const_i32[dst] = None;
+                }
+            }
+            OpCode::Mov => {
+                let dst = inst.dst() as usize;
+                let src = inst.src1() as usize;
+                if dst < 256 {
+                    const_i32[dst] = if src < 256 { const_i32[src] } else { None };
+                    const_bool[dst] = if src < 256 { const_bool[src] } else { None };
+                }
+            }
+            OpCode::CastCheck => {
+                let dst = inst.dst() as usize;
+                let src = inst.src1() as usize;
+                let tag = inst.flags();
+                let folded_val = if src < 256 {
+                    match (const_i32[src], tag) {
+                        (Some(k), 3) => Some(k),          // int32
+                        (Some(k), 5) => Some(k & 0xFF),   // uint8
+                        (Some(k), 6) => Some(k & 0xFFFF), // uint16
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(val) = folded_val {
+                    *inst_slot = Instruction::format_b_signed(OpCode::LoadI32, 0, inst.dst(), val);
+                    if dst < 256 {
+                        const_i32[dst] = Some(val);
+                        const_bool[dst] = None;
+                    }
+                    folded += 1;
+                } else if dst < 256 {
+                    const_i32[dst] = None;
+                    const_bool[dst] = None;
+                }
+            }
+            OpCode::AddI32 | OpCode::SubI32 => {
+                let dst = inst.dst() as usize;
+                let s1 = inst.src1() as usize;
+                let s2 = inst.src2() as usize;
+                let folded_val = if s1 < 256 && s2 < 256 {
+                    if let (Some(a), Some(b)) = (const_i32[s1], const_i32[s2]) {
+                        Some(if op == OpCode::AddI32 {
+                            a.wrapping_add(b)
+                        } else {
+                            a.wrapping_sub(b)
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(val) = folded_val {
+                    *inst_slot = Instruction::format_b_signed(OpCode::LoadI32, 0, inst.dst(), val);
+                    if dst < 256 {
+                        const_i32[dst] = Some(val);
+                        const_bool[dst] = None;
+                    }
+                    folded += 1;
+                } else if dst < 256 {
+                    const_i32[dst] = None;
+                    const_bool[dst] = None;
+                }
+            }
+            OpCode::JumpIfFalse => {
+                let cond = inst.cond_reg() as usize;
+                if cond < 256
+                    && let Some(b) = const_bool[cond]
+                {
+                    *inst_slot = if b {
+                        Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
+                    } else {
+                        Instruction::format_c(OpCode::Jump, 0, 0, inst.jump_offset())
+                    };
+                    folded += 1;
+                }
+                if cond < 256 && const_bool[cond] == Some(false) {
+                    const_i32 = [None; 256];
+                    const_bool = [None; 256];
+                }
+            }
+            OpCode::JumpIfTrue => {
+                let cond = inst.cond_reg() as usize;
+                if cond < 256
+                    && let Some(b) = const_bool[cond]
+                {
+                    *inst_slot = if b {
+                        Instruction::format_c(OpCode::Jump, 0, 0, inst.jump_offset())
+                    } else {
+                        Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
+                    };
+                    folded += 1;
+                }
+                if cond < 256 && const_bool[cond] == Some(true) {
+                    const_i32 = [None; 256];
+                    const_bool = [None; 256];
+                }
+            }
+            OpCode::Jump | OpCode::Return | OpCode::ReturnValue | OpCode::Throw => {
+                const_i32 = [None; 256];
+                const_bool = [None; 256];
+            }
+            OpCode::CallDirect
+            | OpCode::CallVirtual
+            | OpCode::CallVirtualDirect
+            | OpCode::CallInterface
+            | OpCode::CallSymbol
+            | OpCode::CallExtern
+            | OpCode::CallCallable
+            | OpCode::CallNativeDirect => {
+                let dst = inst.call_dst() as usize;
+                if dst < 256 {
+                    const_i32[dst] = None;
+                    const_bool[dst] = None;
+                }
+            }
+            _ => {
+                let dst = inst.dst() as usize;
+                if dst < 256 && instruction_writes_register(&inst, dst as u16) {
+                    const_i32[dst] = None;
+                    const_bool[dst] = None;
+                }
+            }
+        }
+    }
+    folded
 }
 
 /// Eliminates dead `Mov rX, rY; IncRef rX; ...; DecRef rX` triples left behind by
