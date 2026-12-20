@@ -146,6 +146,7 @@ pub(crate) fn ensure_osr_compiled_with_context(
         None,
         &sig_info,
         osr_clif_id,
+        None,
         &mut clif_ctx.func,
         &mut fb_ctx,
         engine,
@@ -398,10 +399,29 @@ fn ensure_compiled_inner(
         }
     }
 
+    let has_self_direct_call = should_emit_no_poll_self_body(&compiled_fn, func_id);
+    let inner_self_clif_id = if has_self_direct_call {
+        engine
+            .module
+            .declare_function(
+                &format!("solix_jit_fn_{func_id}_inner"),
+                Linkage::Local,
+                &clif_sig,
+            )
+            .ok()
+    } else {
+        None
+    };
+
     let mut clif_ctx = engine.module.make_context();
-    clif_ctx.func.signature = clif_sig;
+    clif_ctx.func.signature = clif_sig.clone();
 
     let mut fb_ctx = FunctionBuilderContext::new();
+    let (target_clif_id, emit_wrapper) = if let Some(inner_id) = inner_self_clif_id {
+        (inner_id, true)
+    } else {
+        (clif_func_id, false)
+    };
     let build_ok = translate_function(
         func_id,
         &compiled_fn,
@@ -412,6 +432,7 @@ fn ensure_compiled_inner(
         monomorphic_caches,
         &sig_info,
         clif_func_id,
+        inner_self_clif_id,
         &mut clif_ctx.func,
         &mut fb_ctx,
         engine,
@@ -429,7 +450,7 @@ fn ensure_compiled_inner(
 
     if engine
         .module
-        .define_function(clif_func_id, &mut clif_ctx)
+        .define_function(target_clif_id, &mut clif_ctx)
         .is_err()
     {
         engine.mark_unsupported_with_reason(idx, "Cranelift define_function failed");
@@ -440,6 +461,78 @@ fn ensure_compiled_inner(
         return None;
     }
     engine.module.clear_context(&mut clif_ctx);
+
+    if emit_wrapper {
+        // Emit a tiny public entry wrapper that performs `entry_safepoint_poll`
+        // once on external entry and then forwards into the no-poll self-recursive
+        // inner function (eliminating millions of redundant entry polls in `fib`/`ack`).
+        clif_ctx.func.signature = clif_sig;
+        let ptr_ty = engine.module.target_config().pointer_type();
+        let mut wrap_fb_ctx = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut clif_ctx.func, &mut wrap_fb_ctx);
+        let entry_blk = builder.create_block();
+        builder.append_block_params_for_function_params(entry_blk);
+        builder.switch_to_block(entry_blk);
+        let params: Vec<ClifVal> = builder.block_params(entry_blk).to_vec();
+        let ctx_ptr = params[0];
+
+        let rt_safepoint_poll_ref = engine
+            .module
+            .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
+        let safepoint_ptr_off =
+            std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
+        let safepoint_ptr_val = builder.ins().load(
+            ptr_ty,
+            MemFlagsData::trusted().with_readonly(true),
+            ctx_ptr,
+            safepoint_ptr_off,
+        );
+        let flags_word = builder
+            .ins()
+            .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
+        let has_work = builder.ins().icmp_imm_s(IntCC::NotEqual, flags_word, 0);
+        let poll_blk = builder.create_block();
+        let call_blk = builder.create_block();
+        let abort_blk = builder.create_block();
+        builder.ins().brif(has_work, poll_blk, &[], call_blk, &[]);
+
+        builder.switch_to_block(poll_blk);
+        let is_entry_poll = builder.ins().iconst(types::I8, 1);
+        let poll_call = builder
+            .ins()
+            .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
+        let poll_ret = builder.inst_results(poll_call)[0];
+        let trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, poll_ret, 0);
+        builder.ins().brif(trapped, abort_blk, &[], call_blk, &[]);
+
+        builder.switch_to_block(abort_blk);
+        let zero_ret = builder.ins().iconst(types::I64, 0);
+        builder.ins().return_(&[zero_ret]);
+
+        builder.switch_to_block(call_blk);
+        let inner_ref = engine
+            .module
+            .declare_func_in_func(target_clif_id, builder.func);
+        let call_inst = builder.ins().call(inner_ref, &params);
+        let ret_val = builder.inst_results(call_inst)[0];
+        builder.ins().return_(&[ret_val]);
+        builder.seal_all_blocks();
+        builder.finalize(engine.module.target_config());
+
+        if engine
+            .module
+            .define_function(clif_func_id, &mut clif_ctx)
+            .is_err()
+        {
+            engine.mark_unsupported_with_reason(idx, "Cranelift define_function wrapper failed");
+            engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
+            if engine.compiling_depth == 0 {
+                finalize_pending_definitions(engine);
+            }
+            return None;
+        }
+        engine.module.clear_context(&mut clif_ctx);
+    }
     engine.pending_finalization.push(idx);
     engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
     if engine.compiling_depth == 0 {
@@ -3767,6 +3860,17 @@ fn is_direct_jit_sig_compatible(
             || target_sig.return_type == inst_ty.dst_ty)
 }
 
+/// Returns `true` when a small function (`<= 64` insts) makes a direct
+/// self-recursive call, making it eligible for a no-poll inner body called from
+/// a safepoint-checked public entry wrapper.
+fn should_emit_no_poll_self_body(func: &CompiledFunction, func_id: u32) -> bool {
+    func.instructions.len() <= 64
+        && func.instructions.iter().any(|inst| {
+            OpCode::from_raw_u8(inst.raw_opcode()) == Some(OpCode::CallDirect)
+                && u32::from(inst.call_target()) == func_id
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn translate_function(
     func_id: u32,
@@ -3778,6 +3882,7 @@ fn translate_function(
     monomorphic_caches: Option<&[Option<crate::vm::engine::MonomorphicCallSite>]>,
     types_info: &InferredFunctionTypes,
     self_clif_id: FuncId,
+    no_poll_self_clif_id: Option<FuncId>,
     clif_func: &mut cranelift_codegen::ir::Function,
     fb_ctx: &mut FunctionBuilderContext,
     engine: &mut crate::vm::jit::JitEngine,
@@ -4035,36 +4140,40 @@ fn translate_function(
     } else {
         None
     };
-    let entry_flags_word =
+    if no_poll_self_clif_id.is_some() {
+        builder.ins().jump(body_entry_block, &[]);
+    } else {
+        let entry_flags_word =
+            builder
+                .ins()
+                .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
+        let entry_has_work = builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, entry_flags_word, 0);
+        let entry_poll_blk = builder.create_block();
         builder
             .ins()
-            .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
-    let entry_has_work = builder
-        .ins()
-        .icmp_imm_s(IntCC::NotEqual, entry_flags_word, 0);
-    let entry_poll_blk = builder.create_block();
-    builder
-        .ins()
-        .brif(entry_has_work, entry_poll_blk, &[], body_entry_block, &[]);
-    builder.switch_to_block(entry_poll_blk);
-    let is_entry_poll = builder.ins().iconst(types::I8, 1);
-    let entry_poll_call = builder
-        .ins()
-        .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
-    let entry_poll_ret = builder.inst_results(entry_poll_call)[0];
-    let entry_trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, entry_poll_ret, 0);
-    let entry_abort_blk = builder.create_block();
-    builder
-        .ins()
-        .brif(entry_trapped, entry_abort_blk, &[], body_entry_block, &[]);
-    builder.switch_to_block(entry_abort_blk);
-    builder.ins().jump(unwind_blk, &[]);
+            .brif(entry_has_work, entry_poll_blk, &[], body_entry_block, &[]);
+        builder.switch_to_block(entry_poll_blk);
+        let is_entry_poll = builder.ins().iconst(types::I8, 1);
+        let entry_poll_call = builder
+            .ins()
+            .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
+        let entry_poll_ret = builder.inst_results(entry_poll_call)[0];
+        let entry_trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, entry_poll_ret, 0);
+        let entry_abort_blk = builder.create_block();
+        builder
+            .ins()
+            .brif(entry_trapped, entry_abort_blk, &[], body_entry_block, &[]);
+        builder.switch_to_block(entry_abort_blk);
+        builder.ins().jump(unwind_blk, &[]);
+    }
 
     builder.switch_to_block(blocks_by_pc[&0]);
 
     let self_func_ref = engine
         .module
-        .declare_func_in_func(self_clif_id, builder.func);
+        .declare_func_in_func(no_poll_self_clif_id.unwrap_or(self_clif_id), builder.func);
     let rt_load_const_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_load_const, builder.func);
