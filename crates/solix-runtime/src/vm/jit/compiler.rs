@@ -2997,9 +2997,25 @@ fn infer_signature_and_types_inner(
                                             .and_then(|slot| slot.sig.as_ref())
                                             .and_then(|sig| sig.return_type)
                                             .or_else(|| {
-                                                context.all_functions.get(tid).and_then(|func| {
-                                                    reg_type_from_declared_type(&func.return_type)
-                                                })
+                                                // Generic callers dispatching through erased
+                                                // virtual/interface base stubs (e.g.
+                                                // `Algorithms::reverse<int32>` calling
+                                                // `List::get`) can receive specialized runtime
+                                                // values whose type does not match the uncompiled
+                                                // base declaration.
+                                                if is_method_call
+                                                    && compiled_fn.symbol.contains('<')
+                                                {
+                                                    None
+                                                } else {
+                                                    context.all_functions.get(tid).and_then(
+                                                        |func| {
+                                                            reg_type_from_declared_type(
+                                                                &func.return_type,
+                                                            )
+                                                        },
+                                                    )
+                                                }
                                             })
                                     })
                                 })
