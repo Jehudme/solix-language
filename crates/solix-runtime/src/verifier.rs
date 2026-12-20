@@ -21,23 +21,38 @@ struct ClassVerificationIndex {
 }
 
 impl ClassVerificationIndex {
-    fn from_classes(all_classes: &[CompiledClass]) -> Self {
+    fn from_classes(
+        all_classes: &[CompiledClass],
+        iface_dispatch_to_vtable_id: Option<&[u32]>,
+    ) -> Self {
         let mut class_sizes_by_vtable = HashMap::with_capacity(all_classes.len());
         let mut max_instance_size = 0usize;
         let mut max_vtable_len = 0usize;
-        let mut max_iface_slots: HashMap<u32, usize> = HashMap::new();
+        let mut max_slots_by_vtable: HashMap<u32, usize> = HashMap::new();
 
         for class_desc in all_classes {
             class_sizes_by_vtable.insert(class_desc.vtable_id, class_desc.instance_size);
             max_instance_size = max_instance_size.max(class_desc.instance_size);
             max_vtable_len = max_vtable_len.max(class_desc.vtable.len());
             for (iface_id, methods) in &class_desc.itable {
-                max_iface_slots
+                max_slots_by_vtable
                     .entry(*iface_id)
                     .and_modify(|cur| *cur = (*cur).max(methods.len()))
                     .or_insert(methods.len());
             }
         }
+
+        let max_iface_slots = if let Some(dispatch_map) = iface_dispatch_to_vtable_id {
+            let mut remapped = HashMap::with_capacity(dispatch_map.len().saturating_sub(1));
+            for (dispatch_id, &vtable_id) in dispatch_map.iter().enumerate().skip(1) {
+                if let Some(&slot_count) = max_slots_by_vtable.get(&vtable_id) {
+                    remapped.insert(dispatch_id as u32, slot_count);
+                }
+            }
+            remapped
+        } else {
+            max_slots_by_vtable
+        };
 
         Self {
             has_class_metadata: !all_classes.is_empty(),
@@ -82,8 +97,47 @@ pub fn verify_program_with_classes(
     all_classes: &[CompiledClass],
     total_static_space: u32,
 ) -> Result<(), RuntimeError> {
+    verify_program_inner(
+        loaded_binaries,
+        all_functions,
+        all_classes,
+        None,
+        total_static_space,
+    )
+}
+
+/// Verifies that all compiled functions satisfy bytecode safety proofs using relocated class tables
+/// and the dense `CallInterface` dispatch ID to interface `vtable_id` mapping.
+///
+/// # Errors
+/// Returns `RuntimeError::BinaryLoadError` if any register, branch target, constant pool index,
+/// class/vtable/field operand, or static variable offset violates integrity bounds.
+pub fn verify_program_with_classes_and_iface_map(
+    loaded_binaries: &[LoadedBinary],
+    all_functions: &[CompiledFunction],
+    all_classes: &[CompiledClass],
+    iface_dispatch_to_vtable_id: &[u32],
+    total_static_space: u32,
+) -> Result<(), RuntimeError> {
+    verify_program_inner(
+        loaded_binaries,
+        all_functions,
+        all_classes,
+        Some(iface_dispatch_to_vtable_id),
+        total_static_space,
+    )
+}
+
+fn verify_program_inner(
+    loaded_binaries: &[LoadedBinary],
+    all_functions: &[CompiledFunction],
+    all_classes: &[CompiledClass],
+    iface_dispatch_to_vtable_id: Option<&[u32]>,
+    total_static_space: u32,
+) -> Result<(), RuntimeError> {
     let total_functions = all_functions.len();
-    let class_index = ClassVerificationIndex::from_classes(all_classes);
+    let class_index =
+        ClassVerificationIndex::from_classes(all_classes, iface_dispatch_to_vtable_id);
     for (global_function_index, func) in all_functions.iter().enumerate() {
         let register_count = func.num_registers;
         if usize::from(func.param_count) > usize::from(register_count) {

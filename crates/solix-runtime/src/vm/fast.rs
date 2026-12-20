@@ -2452,11 +2452,20 @@ impl VirtualMachine {
             .context
             .get_class_by_vtable_id(vtable_id)
             .ok_or_else(|| vtable_not_found_error(vtable_id))?;
-        let resolved_func_id = if iface_id != 0 {
+        let target_iface_vtable_id = if iface_id != 0 {
+            self.context
+                .iface_dispatch_to_vtable_id
+                .get(iface_id as usize)
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let resolved_func_id = if target_iface_vtable_id != 0 {
             class_entry
                 .itable
                 .iter()
-                .find(|(interface_key, _)| *interface_key == iface_id)
+                .find(|(interface_key, _)| *interface_key == target_iface_vtable_id)
                 .and_then(|(_, method_slots)| method_slots.get(slot).copied())
         } else {
             None

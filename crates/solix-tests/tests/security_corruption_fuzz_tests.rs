@@ -589,7 +589,8 @@ fn test_verifier_rejects_i32_branch_overflow_and_object_tuple_step_bounds() {
         "Second binary with empty pool must not resolve constant index 0 via static_base_offset fallback"
     );
 
-    // 7. Relocating CallInterface across loaded modules must reject iface_id > 255 instead of wrapping u8
+    // 7. Relocating CallInterface across loaded modules uses dense dispatch IDs so >255 raw class
+    //    vtable offsets succeed as long as distinct interfaces <= 255.
     let mut mod_a = BinaryProgram::new();
     for class_idx in 0..250u32 {
         mod_a.classes.push(CompiledClass::new(
@@ -608,8 +609,24 @@ fn test_verifier_rejects_i32_branch_overflow_and_object_tuple_step_bounds() {
     let mut mod_b = BinaryProgram::new();
     let mut iface_b = CompiledClass::new("ModBIface", 7, None, 8);
     iface_b.itable.push((7, vec![0]));
+    let mut impl_b = CompiledClass::new("ModBImpl", 8, None, 8);
+    impl_b.itable.push((7, vec![0]));
     mod_b.classes.push(iface_b);
+    mod_b.classes.push(impl_b);
+
+    let mut impl_fn = CompiledFunction::new("mod_b_impl", 0, 1, 2);
+    impl_fn
+        .instructions
+        .push(Instruction::format_b(OpCode::LoadI32, 0, 1, 42));
+    impl_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0));
+
     let mut func_b = CompiledFunction::new("mod_b_main", 0, 0, 2);
+    func_b.reference_registers = vec![1];
+    func_b
+        .instructions
+        .push(Instruction::format_a(OpCode::AllocObject, 0, 1, 8, 8));
     func_b.instructions.push(Instruction::format_call(
         OpCode::CallInterface,
         0,
@@ -619,18 +636,81 @@ fn test_verifier_rejects_i32_branch_overflow_and_object_tuple_step_bounds() {
     ));
     func_b
         .instructions
-        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        .push(Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0));
+    func_b
+        .instructions
+        .push(Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0));
+    mod_b.functions.push(impl_fn);
     mod_b.functions.push(func_b);
     mod_b.entry_point = Some("mod_b_main".to_string());
 
-    let err_reloc = RuntimeContext::new(
-        RuntimeOptions::new().with_binary(mod_a).with_binary(mod_b),
+    let ctx_reloc = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(mod_a)
+            .with_binary(mod_b)
+            .with_entry_point("mod_b_main"),
     )
-    .expect_err(
-        "CallInterface iface_id > 255 after relocation must fail cleanly instead of truncating",
+    .expect(
+        "CallInterface with relocated vtable_id > 255 must succeed when distinct interfaces <= 255",
     );
+    assert_eq!(ctx_reloc.iface_dispatch_to_vtable_id, vec![0, 257]);
+    let main_fn = &ctx_reloc.all_functions[2];
+    assert_eq!(
+        main_fn.instructions[1].call_target(),
+        1 << 8,
+        "CallInterface high byte must be rewritten to dense dispatch_iface_id 1"
+    );
+    let mut vm_reloc = solix_runtime::VirtualMachine::new(ctx_reloc);
     assert!(
-        err_reloc.to_string().contains("255"),
-        "Unexpected error message for relocated CallInterface overflow: {err_reloc}"
+        vm_reloc.is_instance_of(258, 257),
+        "class.itable must remain keyed by relocated vtable_id 257 for is_instance_of"
+    );
+    let run_result = vm_reloc
+        .run()
+        .expect("relocated CallInterface must dispatch cleanly");
+    assert_eq!(run_result, solix_runtime::Value::I32(42));
+    assert_eq!(vm_reloc.last_return_value, solix_runtime::Value::I32(42));
+    vm_reloc.verify_clean_memory().expect("clean memory");
+
+    // 8. More than 255 distinct interfaces across loaded modules must fail cleanly instead of wrapping u8
+    let mut mod_c = BinaryProgram::new();
+    for iface_idx in 1..=128u32 {
+        let mut cls = CompiledClass::new(format!("ModCIface{iface_idx}"), iface_idx, None, 8);
+        cls.itable.push((iface_idx, vec![0]));
+        mod_c.classes.push(cls);
+    }
+    let mut func_c = CompiledFunction::new("mod_c_fn", 0, 0, 1);
+    func_c
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+    mod_c.functions.push(func_c);
+
+    let mut mod_d = BinaryProgram::new();
+    for iface_idx in 1..=128u32 {
+        let mut cls = CompiledClass::new(format!("ModDIface{iface_idx}"), iface_idx, None, 8);
+        cls.itable.push((iface_idx, vec![0]));
+        mod_d.classes.push(cls);
+    }
+    let mut func_d = CompiledFunction::new("mod_d_main", 0, 0, 2);
+    func_d.instructions.push(Instruction::format_call(
+        OpCode::CallInterface,
+        0,
+        1 << 8,
+        1,
+        1,
+    ));
+    func_d
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+    mod_d.functions.push(func_d);
+    mod_d.entry_point = Some("mod_d_main".to_string());
+
+    let err_distinct =
+        RuntimeContext::new(RuntimeOptions::new().with_binary(mod_c).with_binary(mod_d))
+            .expect_err("256 distinct interfaces must fail cleanly instead of truncating u8");
+    let err_msg = err_distinct.to_string();
+    assert!(
+        err_msg.contains("255") && err_msg.contains("256"),
+        "Unexpected error message for >255 distinct interfaces: {err_msg}"
     );
 }
