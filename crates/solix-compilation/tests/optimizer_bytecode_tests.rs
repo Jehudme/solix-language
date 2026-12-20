@@ -2557,3 +2557,49 @@ fn test_group2_redundant_load_elimination_and_call_arg_coalescing() {
         target_fn.instructions
     );
 }
+
+#[test]
+fn test_group3_readonly_static_hoisted_across_calls_and_fused() {
+    let source_code = r#"
+        class Cfg {
+            public static int32 LIMIT = 10;
+        }
+
+        int32 work(int32 idx) {
+            return idx * 2;
+        }
+
+        int32 sum_to_limit() {
+            int32 acc = 0;
+            for (int32 i = 0; i < Cfg::LIMIT; i = i + 1) {
+                acc = acc + work(i);
+            }
+            return acc;
+        }
+
+        int32 main() {
+            return sum_to_limit();
+        }
+    "#;
+    let (context, execution_result) = compile_and_execute(source_code);
+    assert_eq!(execution_result, Value::I32(90));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let sum_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("sum_to_limit"))
+        .expect("sum_to_limit must exist");
+    assert!(
+        sum_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::ForLoopI32 as u8),
+        "readonly static loop bound must hoist and fuse into ForLoopI32: {:?}",
+        sum_fn.instructions
+    );
+}

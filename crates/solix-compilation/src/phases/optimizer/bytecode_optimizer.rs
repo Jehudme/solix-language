@@ -48,6 +48,15 @@ impl CompilationPhase for BytecodeOptimizerPhase {
         let allow_arith_inline = context.options.inline_threshold > 0;
         let escape_summaries =
             super::escape_analysis::EscapeFunctionSummaries::from_functions(functions);
+        let mutated_statics_buf = if program.export_manifest.dependencies.is_empty() {
+            Some(compute_mutated_statics(
+                functions,
+                program.static_space_size as usize,
+            ))
+        } else {
+            None
+        };
+        let mutated_statics = mutated_statics_buf.as_deref();
 
         const PARALLEL_OPTIMIZE_THRESHOLD: usize = 16;
         let use_parallel = functions.len() >= PARALLEL_OPTIMIZE_THRESHOLD;
@@ -59,14 +68,26 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             functions
                 .par_iter_mut()
                 .try_for_each(|compiled_function| {
-                    optimize_function(compiled_function, classes, &escape_summaries, pool_ref)
+                    optimize_function(
+                        compiled_function,
+                        classes,
+                        &escape_summaries,
+                        pool_ref,
+                        mutated_statics,
+                    )
                 })
                 .map_err(|emission_err| vec![CompilationDiagnostic::from(emission_err)])?;
         } else {
             functions
                 .iter_mut()
                 .try_for_each(|compiled_function| {
-                    optimize_function(compiled_function, classes, &escape_summaries, pool_ref)
+                    optimize_function(
+                        compiled_function,
+                        classes,
+                        &escape_summaries,
+                        pool_ref,
+                        mutated_statics,
+                    )
                 })
                 .map_err(|emission_err| vec![CompilationDiagnostic::from(emission_err)])?;
         }
@@ -123,6 +144,7 @@ impl CompilationPhase for BytecodeOptimizerPhase {
                                         classes,
                                         &escape_summaries,
                                         pool_ref,
+                                        mutated_statics,
                                     )?;
                                 }
                                 Ok(())
@@ -146,6 +168,7 @@ impl CompilationPhase for BytecodeOptimizerPhase {
                                         classes,
                                         &escape_summaries,
                                         pool_ref,
+                                        mutated_statics,
                                     )?;
                                 }
                                 Ok(())
@@ -167,7 +190,7 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             specialize_primitive_field_accesses(compiled_function);
             rotate_bottom_tested_loops(compiled_function)?;
             optimize_peephole_passes(compiled_function, true, pool_ref)?;
-            hoist_loop_invariant_constants(compiled_function)?;
+            hoist_loop_invariant_constants(compiled_function, mutated_statics)?;
             propagate_entry_constants(compiled_function, true);
             eliminate_common_subexpressions(compiled_function);
             elide_borrowed_local_arc_ops(compiled_function);
@@ -712,25 +735,55 @@ fn is_unsigned_comparison_opcode(raw_opcode_value: u8) -> bool {
 /// closure specialization, dead closure elimination, constant propagation, CSE,
 /// redundant ARC/null field elimination, convergent peephole fusion with liveness analysis,
 /// and loop-invariant constant/expression hoisting.
+/// Computes a closed-world mutability bitmap over all static slots by scanning
+/// every non-initializer function for `SetStatic` / `SetStaticDirect` writes.
+///
+/// Any slot with `mutated[slot] == false` is provably immutable after `@init`
+/// completes and may be safely hoisted out of loops containing calls.
+fn compute_mutated_statics(functions: &[CompiledFunction], static_space_size: usize) -> Vec<bool> {
+    let mut mutated = vec![false; static_space_size];
+    for func in functions {
+        if func.symbol == "@init"
+            || func.symbol.ends_with("::@init")
+            || func.symbol == "<module_init>"
+            || func.symbol.ends_with("::<module_init>")
+        {
+            continue;
+        }
+        let base = func.static_base_offset as usize;
+        for inst in &func.instructions {
+            let raw = inst.raw_opcode();
+            if raw == OpCode::SetStatic as u8 || raw == OpCode::SetStaticDirect as u8 {
+                let slot = base.saturating_add(inst.imm32() as usize);
+                if slot < mutated.len() {
+                    mutated[slot] = true;
+                }
+            }
+        }
+    }
+    mutated
+}
+
 fn optimize_function(
     function: &mut CompiledFunction,
     classes: &[solix_common::bytecode::CompiledClass],
     function_summaries: &super::escape_analysis::EscapeFunctionSummaries,
     constant_pool: Option<&solix_common::bytecode::ConstantPool>,
+    mutated_statics: Option<&[bool]>,
 ) -> Result<(), EmissionError> {
     super::escape_analysis::apply_scalar_replacement(function, classes, function_summaries);
     super::escape_analysis::apply_arc_elision(function);
     elide_redundant_arc_ops(function);
     fold_constants_and_casts(function);
-    eliminate_redundant_loads(function, None);
+    eliminate_redundant_loads(function, mutated_statics);
     optimize_peephole_passes(function, false, constant_pool)?;
     elide_borrowed_local_arc_ops(function);
     elide_fresh_null_set_fields(function);
     propagate_entry_constants(function, false);
     fold_constants_and_casts(function);
-    eliminate_redundant_loads(function, None);
+    eliminate_redundant_loads(function, mutated_statics);
     optimize_peephole_passes(function, false, constant_pool)?;
-    hoist_loop_invariant_constants(function)?;
+    hoist_loop_invariant_constants(function, mutated_statics)?;
     eliminate_common_subexpressions(function);
     if eliminate_dead_pack_closures(function) {
         elide_redundant_arc_ops(function);
@@ -891,11 +944,13 @@ fn eliminate_redundant_loads(
             | OpCode::CallCallable
             | OpCode::CallNativeDirect => {
                 field_cache.clear();
+                let static_base = function.static_base_offset as usize;
                 static_cache.retain(|entry| {
                     if !entry.0
                         && let Some(mutated) = mutated_statics
                     {
-                        mutated.get(entry.1 as usize).is_some_and(|&is_mut| !is_mut)
+                        let abs_slot = static_base.saturating_add(entry.1 as usize);
+                        mutated.get(abs_slot).is_some_and(|&is_mut| !is_mut)
                     } else {
                         false
                     }
@@ -4826,7 +4881,10 @@ struct HoistCacheKey {
 /// Hoists loop-invariant constant loads (`LoadI32`, `LoadI64`, `LoadF64`, `LoadBool`,
 /// `LoadConst`) and pure loop-invariant arithmetic above loop bodies into fresh registers and
 /// rewrites in-loop consumers.
-fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(), EmissionError> {
+fn hoist_loop_invariant_constants(
+    function: &mut CompiledFunction,
+    mutated_statics: Option<&[bool]>,
+) -> Result<(), EmissionError> {
     let inst_count = function.instructions.len();
     if inst_count < 3 {
         return Ok(());
@@ -4935,11 +4993,19 @@ fn hoist_loop_invariant_constants(function: &mut CompiledFunction) -> Result<(),
                 saw_branch_in_body = true;
             }
 
+            let is_readonly_static_load = (raw == OpCode::GetStatic as u8
+                || raw == OpCode::GetStaticDirect as u8)
+                && mutated_statics.is_some_and(|mutated| {
+                    let abs_slot = (function.static_base_offset as usize)
+                        .saturating_add(inst.imm32() as usize);
+                    mutated.get(abs_slot).is_some_and(|&is_mut| !is_mut)
+                });
             let is_hoistable_load = raw == OpCode::LoadI32 as u8
                 || raw == OpCode::LoadI64 as u8
                 || raw == OpCode::LoadF64 as u8
                 || raw == OpCode::LoadBool as u8
                 || raw == OpCode::LoadConst as u8
+                || is_readonly_static_load
                 || (!saw_branch_in_body
                     && allow_arith_here
                     && (raw == OpCode::ArrayLength as u8
