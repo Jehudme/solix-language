@@ -3966,6 +3966,61 @@ fn translate_function(
         }
     }
 
+    // Compute exact CFG reachability from entry (plus exception handlers and OSR
+    // target) so dead self-loops left behind by constant branch folding (where
+    // `infer_types` never populated `inst_types[pc]`) are emitted as a single
+    // `trap` instead of falling back to `Variable::from_u32(0)`.
+    let has_switch = compiled_fn
+        .instructions
+        .iter()
+        .any(|inst| inst.raw_opcode() == OpCode::Switch as u8);
+    let mut reachable_pcs = vec![has_switch; inst_count];
+    if !has_switch {
+        let mut reach_stack: Vec<usize> = vec![0];
+        if let Some(target_pc) = osr_pc
+            && target_pc < inst_count
+        {
+            reach_stack.push(target_pc);
+        }
+        for handler in &compiled_fn.exception_handlers {
+            let h_pc = handler.handler_pc as usize;
+            if h_pc < inst_count {
+                reach_stack.push(h_pc);
+            }
+            if let Some(f_pc) = handler.finally_pc
+                && (f_pc as usize) < inst_count
+            {
+                reach_stack.push(f_pc as usize);
+            }
+        }
+        while let Some(cur_pc) = reach_stack.pop() {
+            if cur_pc >= inst_count || reachable_pcs[cur_pc] {
+                continue;
+            }
+            reachable_pcs[cur_pc] = true;
+            let cur_inst = compiled_fn.instructions[cur_pc];
+            let Some(cur_op) = OpCode::from_raw_u8(cur_inst.raw_opcode()) else {
+                continue;
+            };
+            if let Some(tgt) = decode_jit_branch_target(cur_inst, cur_pc, inst_count)
+                && tgt < inst_count
+            {
+                reach_stack.push(tgt);
+            }
+            let is_uncond_term = matches!(
+                cur_op,
+                OpCode::Jump
+                    | OpCode::Return
+                    | OpCode::ReturnValue
+                    | OpCode::Throw
+                    | OpCode::TailCallDirect
+            );
+            if !is_uncond_term && cur_pc + 1 < inst_count {
+                reach_stack.push(cur_pc + 1);
+            }
+        }
+    }
+
     let fn_entry = builder.create_block();
     builder.append_block_params_for_function_params(fn_entry);
     builder.switch_to_block(fn_entry);
@@ -4508,6 +4563,13 @@ fn translate_function(
             opt_state.reset_block();
         }
         if block_terminated {
+            continue;
+        }
+        if !reachable_pcs[pc] {
+            builder
+                .ins()
+                .trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+            block_terminated = true;
             continue;
         }
         if let Some(pc_var) = active_pc_var {
