@@ -223,6 +223,25 @@ fn ensure_compiled_locked(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Returns `true` for tiny forwarding wrappers (such as `println` or I/O
+/// stubs) whose body only dispatches to `CallSymbol`/`CallExtern` and returns.
+/// `Tiered` mode skips precompiling these so cold exit/I/O wrappers do not pay
+/// Cranelift compile time unless they become hot on their own.
+fn is_native_forwarding_stub(func: &CompiledFunction) -> bool {
+    if func.instructions.len() > 4 {
+        return false;
+    }
+    let mut saw_native_call = false;
+    for inst in &func.instructions {
+        match OpCode::from_raw_u8(inst.raw_opcode()) {
+            Some(OpCode::CallSymbol | OpCode::CallExtern) => saw_native_call = true,
+            Some(OpCode::Mov | OpCode::Return | OpCode::ReturnValue) => {}
+            _ => return false,
+        }
+    }
+    saw_native_call
+}
+
 fn ensure_compiled_inner(
     context: &crate::context::RuntimeContext,
     jit_mode: crate::options::JitMode,
@@ -358,7 +377,9 @@ fn ensure_compiled_inner(
                 || context
                     .all_functions
                     .get(target_id as usize)
-                    .is_some_and(|callee| callee.instructions.len() <= 64);
+                    .is_some_and(|callee| {
+                        callee.instructions.len() <= 64 && !is_native_forwarding_stub(callee)
+                    });
             let should_precompile = tiered_tiny_ok
                 && engine.slots.get(target_id as usize).is_some_and(|slot| {
                     slot.state == JitCompileState::Pending && slot.clif_id.is_none()
@@ -3969,10 +3990,12 @@ fn translate_function(
         .module
         .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
     let safepoint_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
-    let safepoint_ptr_val =
-        builder
-            .ins()
-            .load(ptr_ty, MemFlagsData::new(), ctx_ptr, safepoint_ptr_off);
+    let safepoint_ptr_val = builder.ins().load(
+        ptr_ty,
+        MemFlagsData::trusted().with_readonly(true),
+        ctx_ptr,
+        safepoint_ptr_off,
+    );
 
     let active_pc_var = if compiled_fn.exception_handlers.is_empty() {
         None
@@ -3987,7 +4010,24 @@ fn translate_function(
         OpCode::from_raw_u8(inst.raw_opcode()) == Some(OpCode::TailCallDirect)
             && u32::from(inst.call_target()) == func_id
     });
-    let tail_poll_countdown_var = if has_self_tail_call {
+    let has_non_tail_call = compiled_fn.instructions.iter().any(|inst| {
+        matches!(
+            OpCode::from_raw_u8(inst.raw_opcode()),
+            Some(
+                OpCode::CallDirect
+                    | OpCode::CallCallable
+                    | OpCode::CallExtern
+                    | OpCode::CallSymbol
+                    | OpCode::CallVirtual
+                    | OpCode::CallInterface
+                    | OpCode::CallVirtualDirect
+                    | OpCode::CallNativeDirect
+            )
+        )
+    });
+    // Avoid keeping a countdown variable live across non-tail calls (which
+    // forces callee-save spills/reloads on every recursive frame, e.g. `ack`).
+    let tail_poll_countdown_var = if has_self_tail_call && !has_non_tail_call {
         let var = builder.declare_var(types::I32);
         let init_val = builder.ins().iconst(types::I32, 63);
         builder.def_var(var, init_val);
@@ -7029,6 +7069,26 @@ fn translate_function(
                                 builder.def_var(countdown_var, reset_cnt);
                                 let backedge_pc: usize = 0;
                                 emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            } else if pc > 0
+                                && matches!(
+                                    OpCode::from_raw_u8(
+                                        compiled_fn.instructions[pc - 1].raw_opcode()
+                                    ),
+                                    Some(
+                                        OpCode::CallDirect
+                                            | OpCode::CallCallable
+                                            | OpCode::CallExtern
+                                            | OpCode::CallSymbol
+                                            | OpCode::CallVirtual
+                                            | OpCode::CallInterface
+                                            | OpCode::CallVirtualDirect
+                                            | OpCode::CallNativeDirect
+                                    )
+                                )
+                            {
+                                // The immediately preceding call already polled safepoints on
+                                // entry, so jump directly without allocating a live countdown.
+                                builder.ins().jump(body_entry_block, &[]);
                             } else {
                                 let backedge_pc: usize = 0;
                                 emit_backedge_jump!(pc, backedge_pc, body_entry_block);
