@@ -3983,6 +3983,18 @@ fn translate_function(
         Some(pc_var)
     };
     let body_entry_block = blocks_by_pc[&osr_pc.unwrap_or(0)];
+    let has_self_tail_call = compiled_fn.instructions.iter().any(|inst| {
+        OpCode::from_raw_u8(inst.raw_opcode()) == Some(OpCode::TailCallDirect)
+            && u32::from(inst.call_target()) == func_id
+    });
+    let tail_poll_countdown_var = if has_self_tail_call {
+        let var = builder.declare_var(types::I32);
+        let init_val = builder.ins().iconst(types::I32, 63);
+        builder.def_var(var, init_val);
+        Some(var)
+    } else {
+        None
+    };
     let entry_flags_word =
         builder
             .ins()
@@ -5213,6 +5225,115 @@ fn translate_function(
                 let count_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
                 let bytes_off = std::mem::offset_of!(JitContext, jit_alloc_bytes) as i32;
 
+                let bump_check_blk = builder.create_block();
+                let fast_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I32);
+
+                if required_block <= 256 {
+                    let class_index = (required_block / 8) - 1;
+                    let ql_ptr_off = std::mem::offset_of!(JitContext, quick_lists_ptr) as i32;
+                    let ql_cnt_off = std::mem::offset_of!(JitContext, quick_list_counts_ptr) as i32;
+                    let ql_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_ptr_off);
+                    let ql_slot_off = (class_index * 4) as i32;
+                    let cached_payload = builder.ins().load(
+                        types::I32,
+                        MemFlagsData::trusted(),
+                        ql_ptr,
+                        ql_slot_off,
+                    );
+                    let has_cached = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_payload, 0);
+                    let quick_blk = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(has_cached, quick_blk, &[], bump_check_blk, &[]);
+
+                    builder.switch_to_block(quick_blk);
+                    builder.seal_block(quick_blk);
+                    let heap_base =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, heap_off);
+                    let cached_ext = builder.ins().uextend(types::I64, cached_payload);
+                    let payload_ptr = builder.ins().iadd(heap_base, cached_ext);
+                    let next_cached =
+                        builder
+                            .ins()
+                            .load(types::I32, MemFlagsData::new(), payload_ptr, 0);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::trusted(), next_cached, ql_ptr, ql_slot_off);
+                    let ql_cnt_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_cnt_off);
+                    let ql_cnt_slot_off = (class_index * 2) as i32;
+                    let cur_qcnt = builder.ins().load(
+                        types::I16,
+                        MemFlagsData::trusted(),
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let new_qcnt = builder.ins().iadd_imm_s(cur_qcnt, -1);
+                    builder.ins().store(
+                        MemFlagsData::trusted(),
+                        new_qcnt,
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let cur_cnt =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, count_off);
+                    let new_cnt = builder.ins().iadd_imm_s(cur_cnt, 1);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_cnt, ctx_ptr, count_off);
+                    let cur_bytes =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, bytes_off);
+                    let new_bytes = builder.ins().iadd_imm_s(cur_bytes, required_block as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_bytes, ctx_ptr, bytes_off);
+                    let qblock_ptr = builder.ins().iadd_imm_s(payload_ptr, -8);
+                    let qhdr_const = builder.ins().iconst(types::I64, header_u64 as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qhdr_const, qblock_ptr, 0);
+                    let qvtable_const = builder.ins().iconst(types::I32, i64::from(vtable_id));
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qvtable_const, qblock_ptr, 8);
+                    let qzero_i64 = builder.ins().iconst(types::I64, 0);
+                    let mut qz_off = 12i32;
+                    while qz_off + 8 <= required_block as i32 {
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), qzero_i64, qblock_ptr, qz_off);
+                        qz_off += 8;
+                    }
+                    if qz_off + 4 <= required_block as i32 {
+                        let qzero_i32 = builder.ins().iconst(types::I32, 0);
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), qzero_i32, qblock_ptr, qz_off);
+                    }
+                    emit_clear_freed_bit_always(&mut builder, ctx_ptr, ptr_ty, cached_payload);
+                    builder
+                        .ins()
+                        .jump(merge_blk, &[BlockArg::Value(cached_payload)]);
+                } else {
+                    builder.ins().jump(bump_check_blk, &[]);
+                }
+
+                builder.switch_to_block(bump_check_blk);
+                builder.seal_block(bump_check_blk);
                 let cursor =
                     builder
                         .ins()
@@ -5224,11 +5345,6 @@ fn translate_function(
                 let fits = builder
                     .ins()
                     .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
-
-                let fast_blk = builder.create_block();
-                let slow_blk = builder.create_block();
-                let merge_blk = builder.create_block();
-                builder.append_block_param(merge_blk, types::I32);
                 builder.ins().brif(fits, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
@@ -6896,8 +7012,27 @@ fn translate_function(
                                     }
                                 }
                             }
-                            let backedge_pc: usize = 0;
-                            emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            if let Some(countdown_var) = tail_poll_countdown_var {
+                                let cur_cnt = builder.use_var(countdown_var);
+                                let next_cnt = builder.ins().iadd_imm_s(cur_cnt, -1);
+                                let poll_now = builder.ins().icmp_imm_s(IntCC::Equal, cur_cnt, 0);
+                                let poll_blk = builder.create_block();
+                                let skip_blk = builder.create_block();
+                                builder.ins().brif(poll_now, poll_blk, &[], skip_blk, &[]);
+                                builder.switch_to_block(skip_blk);
+                                builder.seal_block(skip_blk);
+                                builder.def_var(countdown_var, next_cnt);
+                                builder.ins().jump(body_entry_block, &[]);
+                                builder.switch_to_block(poll_blk);
+                                builder.seal_block(poll_blk);
+                                let reset_cnt = builder.ins().iconst(types::I32, 63);
+                                builder.def_var(countdown_var, reset_cnt);
+                                let backedge_pc: usize = 0;
+                                emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            } else {
+                                let backedge_pc: usize = 0;
+                                emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            }
                             block_terminated = true;
                         } else {
                             emit_slow_call_dispatch(
@@ -7537,6 +7672,110 @@ fn translate_function(
                 let count_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
                 let bytes_off = std::mem::offset_of!(JitContext, jit_alloc_bytes) as i32;
 
+                let bump_check_blk = builder.create_block();
+                let fast_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I32);
+
+                if required_block <= 256 {
+                    let class_index = (required_block / 8) - 1;
+                    let ql_ptr_off = std::mem::offset_of!(JitContext, quick_lists_ptr) as i32;
+                    let ql_cnt_off = std::mem::offset_of!(JitContext, quick_list_counts_ptr) as i32;
+                    let ql_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_ptr_off);
+                    let ql_slot_off = (class_index * 4) as i32;
+                    let cached_payload = builder.ins().load(
+                        types::I32,
+                        MemFlagsData::trusted(),
+                        ql_ptr,
+                        ql_slot_off,
+                    );
+                    let has_cached = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_payload, 0);
+                    let quick_blk = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(has_cached, quick_blk, &[], bump_check_blk, &[]);
+
+                    builder.switch_to_block(quick_blk);
+                    builder.seal_block(quick_blk);
+                    let heap_base =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, heap_off);
+                    let cached_ext = builder.ins().uextend(types::I64, cached_payload);
+                    let payload_ptr = builder.ins().iadd(heap_base, cached_ext);
+                    let next_cached =
+                        builder
+                            .ins()
+                            .load(types::I32, MemFlagsData::new(), payload_ptr, 0);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::trusted(), next_cached, ql_ptr, ql_slot_off);
+                    let ql_cnt_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_cnt_off);
+                    let ql_cnt_slot_off = (class_index * 2) as i32;
+                    let cur_qcnt = builder.ins().load(
+                        types::I16,
+                        MemFlagsData::trusted(),
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let new_qcnt = builder.ins().iadd_imm_s(cur_qcnt, -1);
+                    builder.ins().store(
+                        MemFlagsData::trusted(),
+                        new_qcnt,
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let cur_cnt =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, count_off);
+                    let new_cnt = builder.ins().iadd_imm_s(cur_cnt, 1);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_cnt, ctx_ptr, count_off);
+                    let cur_bytes =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, bytes_off);
+                    let new_bytes = builder.ins().iadd_imm_s(cur_bytes, required_block as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_bytes, ctx_ptr, bytes_off);
+                    let qblock_ptr = builder.ins().iadd_imm_s(payload_ptr, -8);
+                    let qhdr_const = builder.ins().iconst(types::I64, header_u64 as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qhdr_const, qblock_ptr, 0);
+                    let qmeta_word = (u64::from(tuple_count as u32)) | (16u64 << 32);
+                    let qmeta_const = builder.ins().iconst(types::I64, qmeta_word as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qmeta_const, qblock_ptr, 8);
+                    let qzero_val = builder.ins().iconst(types::I64, 0);
+                    let mut qzero_off = 16i32;
+                    while qzero_off < (8 + aligned_payload) as i32 {
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), qzero_val, qblock_ptr, qzero_off);
+                        qzero_off += 8;
+                    }
+                    emit_clear_freed_bit_always(&mut builder, ctx_ptr, ptr_ty, cached_payload);
+                    builder
+                        .ins()
+                        .jump(merge_blk, &[BlockArg::Value(cached_payload)]);
+                } else {
+                    builder.ins().jump(bump_check_blk, &[]);
+                }
+
+                builder.switch_to_block(bump_check_blk);
+                builder.seal_block(bump_check_blk);
                 let cursor =
                     builder
                         .ins()
@@ -7548,11 +7787,6 @@ fn translate_function(
                 let fits = builder
                     .ins()
                     .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
-
-                let fast_blk = builder.create_block();
-                let slow_blk = builder.create_block();
-                let merge_blk = builder.create_block();
-                builder.append_block_param(merge_blk, types::I32);
                 builder.ins().brif(fits, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
@@ -8828,12 +9062,16 @@ fn emit_auto_upgrading_direct_call(
 
     builder.switch_to_block(indirect_blk);
     let target_fn = builder.block_params(indirect_blk)[0];
-    let prev_depth =
-        emit_jit_depth_enter(builder, ctx_ptr, vars.rt_trap_stack_overflow, unwind_blk);
+    emit_jit_depth_enter(
+        builder,
+        ctx_ptr,
+        ptr_ty,
+        vars.rt_trap_stack_overflow,
+        unwind_blk,
+    );
     let ind_call = builder
         .ins()
         .call_indirect(jit_call_sig_ref, target_fn, &call_args);
-    emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
     let ind_ret = builder.inst_results(ind_call)[0];
     emit_trap_return_check(builder, ctx_ptr, unwind_blk);
     builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -8992,16 +9230,16 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
-        let prev_depth = emit_jit_depth_enter(
+        emit_jit_depth_enter(
             builder,
             ctx_ptr,
+            ptr_ty,
             vars.rt_trap_stack_overflow,
             opt_state.unwind_blk,
         );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
-        emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
         let ind_ret = builder.inst_results(ind_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -9115,16 +9353,16 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
-        let prev_depth = emit_jit_depth_enter(
+        emit_jit_depth_enter(
             builder,
             ctx_ptr,
+            ptr_ty,
             vars.rt_trap_stack_overflow,
             opt_state.unwind_blk,
         );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
-        emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
         let ind_ret = builder.inst_results(ind_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -9181,16 +9419,16 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
-        let prev_depth = emit_jit_depth_enter(
+        emit_jit_depth_enter(
             builder,
             ctx_ptr,
+            ptr_ty,
             vars.rt_trap_stack_overflow,
             opt_state.unwind_blk,
         );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
-        emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
         let ind_ret = builder.inst_results(ind_call)[0];
         emit_trap_return_check(builder, ctx_ptr, opt_state.unwind_blk);
         builder.ins().jump(merge_blk, &[BlockArg::Value(ind_ret)]);
@@ -9241,19 +9479,26 @@ fn emit_virtual_or_interface_call(
 fn emit_jit_depth_enter(
     builder: &mut FunctionBuilder<'_>,
     ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
     rt_trap_stack_overflow: cranelift_codegen::ir::FuncRef,
     unwind_blk: Block,
-) -> ClifVal {
+) {
     use crate::vm::jit::JitContext;
 
-    // `JitContext::call_depth` tracks remaining recursion frames so entry
-    // needs only a single load + zero check + decrement instead of loading
-    // both `call_depth` and `max_call_depth`.
-    let depth_off = std::mem::offset_of!(JitContext, call_depth) as i32;
-    let remaining = builder
+    // Zero-store native stack-pointer guard against read-only `stack_limit`:
+    // avoids the serial `call_depth` store-to-load forwarding chain across
+    // deep recursive calls while preserving `StackOverflow` (R0002) traps.
+    let limit_off = std::mem::offset_of!(JitContext, stack_limit) as i32;
+    let stack_limit = builder.ins().load(
+        ptr_ty,
+        MemFlagsData::trusted().with_readonly(true),
+        ctx_ptr,
+        limit_off,
+    );
+    let cur_sp = builder.ins().get_stack_pointer(ptr_ty);
+    let at_limit = builder
         .ins()
-        .load(types::I32, MemFlagsData::new(), ctx_ptr, depth_off);
-    let at_limit = builder.ins().icmp_imm_s(IntCC::Equal, remaining, 0);
+        .icmp(IntCC::UnsignedLessThanOrEqual, cur_sp, stack_limit);
     let overflow_blk = builder.create_block();
     let ok_blk = builder.create_block();
     builder.ins().brif(at_limit, overflow_blk, &[], ok_blk, &[]);
@@ -9261,20 +9506,6 @@ fn emit_jit_depth_enter(
     builder.ins().call(rt_trap_stack_overflow, &[ctx_ptr]);
     builder.ins().jump(unwind_blk, &[]);
     builder.switch_to_block(ok_blk);
-    let next_remaining = builder.ins().iadd_imm_s(remaining, -1);
-    builder
-        .ins()
-        .store(MemFlagsData::new(), next_remaining, ctx_ptr, depth_off);
-    remaining
-}
-
-fn emit_jit_depth_leave(builder: &mut FunctionBuilder<'_>, ctx_ptr: ClifVal, prev_depth: ClifVal) {
-    use crate::vm::jit::JitContext;
-
-    let depth_off = std::mem::offset_of!(JitContext, call_depth) as i32;
-    builder
-        .ins()
-        .store(MemFlagsData::new(), prev_depth, ctx_ptr, depth_off);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9288,13 +9519,14 @@ fn emit_direct_jit_call(
     vars: &VarTable,
     inst_ty: InstTypeInfo,
 ) -> cranelift_codegen::ir::Inst {
-    let prev_depth = emit_jit_depth_enter(
+    emit_jit_depth_enter(
         builder,
         ctx_ptr,
+        ptr_ty,
         vars.rt_trap_stack_overflow,
         vars.unwind_blk,
     );
-    let call_inst = if arg_count <= 4 {
+    if arg_count <= 4 {
         let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
         call_args[0] = ctx_ptr;
         for (arg_idx, arg_ty_opt) in inst_ty.call_args.iter().enumerate().take(arg_count) {
@@ -9323,9 +9555,7 @@ fn emit_direct_jit_call(
         builder
             .ins()
             .call(callee_ref, &[ctx_ptr, args_addr, cnt_val])
-    };
-    emit_jit_depth_leave(builder, ctx_ptr, prev_depth);
-    call_inst
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -10834,26 +11064,12 @@ fn merge_blk_add_param(builder: &mut FunctionBuilder<'_>, block: Block, ty: type
     builder.append_block_param(block, ty);
 }
 
-fn emit_clear_freed_bit(
+fn emit_clear_freed_bit_always(
     builder: &mut FunctionBuilder<'_>,
     ctx_ptr: ClifVal,
     ptr_ty: types::Type,
     payload_addr: ClifVal,
 ) {
-    let fresh_off = std::mem::offset_of!(crate::vm::jit::JitContext, tlab_is_fresh) as i32;
-    let is_fresh = builder
-        .ins()
-        .load(types::I8, MemFlagsData::trusted(), ctx_ptr, fresh_off);
-    let needs_check = builder.ins().icmp_imm_s(IntCC::Equal, is_fresh, 0);
-    let check_blk = builder.create_block();
-    let clear_blk = builder.create_block();
-    let done_blk = builder.create_block();
-    builder
-        .ins()
-        .brif(needs_check, check_blk, &[], done_blk, &[]);
-    builder.switch_to_block(check_blk);
-    builder.seal_block(check_blk);
-
     let freed_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, freed_bits_ptr) as i32;
     let freed_ptr = builder
         .ins()
@@ -10866,24 +11082,89 @@ fn emit_clear_freed_bit(
     let bit_pos = builder.ins().band_imm_u(bit_idx, 63);
     let one = builder.ins().iconst(types::I64, 1);
     let bit_mask = builder.ins().ishl(one, bit_pos);
-    let cur_word = builder
+
+    let mt_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, is_multithreaded_ptr) as i32;
+    let mt_ptr = builder
         .ins()
-        .atomic_load(types::I64, MemFlagsData::trusted(), word_ptr);
-    let is_set = builder.ins().band(cur_word, bit_mask);
-    let need_clear = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set, 0);
+        .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, mt_ptr_off);
+    let mt_flag = builder
+        .ins()
+        .load(types::I8, MemFlagsData::trusted(), mt_ptr, 0);
+    let is_mt = builder.ins().icmp_imm_s(IntCC::NotEqual, mt_flag, 0);
+
+    let mt_blk = builder.create_block();
+    let st_blk = builder.create_block();
+    let clear_mt_blk = builder.create_block();
+    let clear_st_blk = builder.create_block();
+    let done_blk = builder.create_block();
+    builder.ins().brif(is_mt, mt_blk, &[], st_blk, &[]);
+
+    // Single-threaded fast path: plain non-atomic load + store (no SeqCst / `lock and`).
+    builder.switch_to_block(st_blk);
+    builder.seal_block(st_blk);
+    let cur_word_st = builder
+        .ins()
+        .load(types::I64, MemFlagsData::trusted(), word_ptr, 0);
+    let is_set_st = builder.ins().band(cur_word_st, bit_mask);
+    let need_clear_st = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set_st, 0);
     builder
         .ins()
-        .brif(need_clear, clear_blk, &[], done_blk, &[]);
-    builder.switch_to_block(clear_blk);
-    builder.seal_block(clear_blk);
-    let inv_mask = builder.ins().bnot(bit_mask);
+        .brif(need_clear_st, clear_st_blk, &[], done_blk, &[]);
+    builder.switch_to_block(clear_st_blk);
+    builder.seal_block(clear_st_blk);
+    let inv_mask_st = builder.ins().bnot(bit_mask);
+    let cleared_word = builder.ins().band(cur_word_st, inv_mask_st);
+    builder
+        .ins()
+        .store(MemFlagsData::trusted(), cleared_word, word_ptr, 0);
+    builder.ins().jump(done_blk, &[]);
+
+    // Multithreaded path: atomic load + conditional atomic RMW.
+    builder.switch_to_block(mt_blk);
+    builder.seal_block(mt_blk);
+    let cur_word_mt = builder
+        .ins()
+        .atomic_load(types::I64, MemFlagsData::trusted(), word_ptr);
+    let is_set_mt = builder.ins().band(cur_word_mt, bit_mask);
+    let need_clear_mt = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set_mt, 0);
+    builder
+        .ins()
+        .brif(need_clear_mt, clear_mt_blk, &[], done_blk, &[]);
+    builder.switch_to_block(clear_mt_blk);
+    builder.seal_block(clear_mt_blk);
+    let inv_mask_mt = builder.ins().bnot(bit_mask);
     builder.ins().atomic_rmw(
         types::I64,
         MemFlagsData::trusted(),
         AtomicRmwOp::And,
         word_ptr,
-        inv_mask,
+        inv_mask_mt,
     );
+    builder.ins().jump(done_blk, &[]);
+
+    builder.switch_to_block(done_blk);
+    builder.seal_block(done_blk);
+}
+
+fn emit_clear_freed_bit(
+    builder: &mut FunctionBuilder<'_>,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    payload_addr: ClifVal,
+) {
+    let fresh_off = std::mem::offset_of!(crate::vm::jit::JitContext, tlab_is_fresh) as i32;
+    let is_fresh = builder
+        .ins()
+        .load(types::I8, MemFlagsData::trusted(), ctx_ptr, fresh_off);
+    let needs_check = builder.ins().icmp_imm_s(IntCC::Equal, is_fresh, 0);
+    let check_blk = builder.create_block();
+    let done_blk = builder.create_block();
+    builder
+        .ins()
+        .brif(needs_check, check_blk, &[], done_blk, &[]);
+    builder.switch_to_block(check_blk);
+    builder.seal_block(check_blk);
+    emit_clear_freed_bit_always(builder, ctx_ptr, ptr_ty, payload_addr);
     builder.ins().jump(done_blk, &[]);
     builder.switch_to_block(done_blk);
     builder.seal_block(done_blk);

@@ -311,6 +311,12 @@ pub struct JitContext {
     pub c_vm_context_ptr: *mut std::ffi::c_void,
     pub call_depth: u32,
     pub max_call_depth: u32,
+    /// Native stack-pointer floor for zero-store recursion guards (`sp <= stack_limit`).
+    pub stack_limit: usize,
+    /// Thread-local `VirtualHeap::quick_lists` array pointer for inline JIT small-object pops.
+    pub quick_lists_ptr: *mut u32,
+    /// Thread-local `VirtualHeap::quick_list_counts` array pointer paired with `quick_lists_ptr`.
+    pub quick_list_counts_ptr: *mut u16,
     pub(crate) tlab_epoch: u64,
     pub(crate) pending_trap: Option<VmTrap>,
     pub(crate) _c_vm_handle: Option<Box<crate::native::ffi::SolixVmHandle>>,
@@ -322,6 +328,19 @@ impl JitContext {
     fn from_vm(vm: &mut VirtualMachine) -> Self {
         let safepoint_ptr = vm.thread_handle.safepoint_flags.as_ptr();
         let is_multithreaded_ptr = vm.heap.multithreaded_flag_ptr();
+        let max_depth = vm
+            .context
+            .options
+            .max_call_stack_depth
+            .min(u32::MAX as usize) as u32;
+        let current_sp_probe = 0u8;
+        let entry_sp = (&current_sp_probe as *const u8) as usize;
+        // Budget 128 bytes per allowed frame (capped at 512 KB so default 2 MB worker stacks
+        // always trap cleanly with `StackOverflow` before hitting the OS guard page).
+        let stack_budget = (max_depth as usize).clamp(1, 4096).saturating_mul(128);
+        let stack_limit = entry_sp.saturating_sub(stack_budget);
+        let quick_lists_ptr = vm.heap.quick_lists.as_mut_ptr();
+        let quick_list_counts_ptr = vm.heap.quick_list_counts.as_mut_ptr();
         let mut ctx = Self {
             heap_ptr: std::ptr::null_mut(),
             freed_bits_ptr: std::ptr::null_mut(),
@@ -345,11 +364,10 @@ impl JitContext {
                 .max_call_stack_depth
                 .saturating_sub(vm.call_frames.len())
                 .min(u32::MAX as usize) as u32,
-            max_call_depth: vm
-                .context
-                .options
-                .max_call_stack_depth
-                .min(u32::MAX as usize) as u32,
+            max_call_depth: max_depth,
+            stack_limit,
+            quick_lists_ptr,
+            quick_list_counts_ptr,
             tlab_epoch: 0,
             pending_trap: None,
             _c_vm_handle: None,
@@ -2548,7 +2566,7 @@ unsafe extern "C" fn rt_trap_stack_overflow(ctx_ptr: *mut JitContext) {
     ctx.sync_to_vm(vm);
     ctx.set_trap(VmTrap::from_error(
         crate::exceptions::RuntimeError::StackOverflow {
-            current_depth: ctx.max_call_depth.saturating_sub(ctx.call_depth) as usize,
+            current_depth: ctx.max_call_depth as usize,
             max_depth: ctx.max_call_depth as usize,
         },
     ));
