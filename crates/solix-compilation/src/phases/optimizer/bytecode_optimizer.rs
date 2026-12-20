@@ -722,11 +722,13 @@ fn optimize_function(
     super::escape_analysis::apply_arc_elision(function);
     elide_redundant_arc_ops(function);
     fold_constants_and_casts(function);
+    eliminate_redundant_loads(function, None);
     optimize_peephole_passes(function, false, constant_pool)?;
     elide_borrowed_local_arc_ops(function);
     elide_fresh_null_set_fields(function);
     propagate_entry_constants(function, false);
     fold_constants_and_casts(function);
+    eliminate_redundant_loads(function, None);
     optimize_peephole_passes(function, false, constant_pool)?;
     hoist_loop_invariant_constants(function)?;
     eliminate_common_subexpressions(function);
@@ -742,8 +744,316 @@ fn optimize_function(
     if elide_dead_mov_arc_triples(function) > 0 {
         optimize_peephole_passes(function, false, constant_pool)?;
     }
+    if coalesce_call_arg_copies(function) > 0 {
+        optimize_peephole_passes(function, false, constant_pool)?;
+    }
     prune_unowned_reference_registers(function);
     Ok(())
+}
+
+/// Basic-block Redundant Load Elimination (RLE) for `GetField*`, `GetStatic`,
+/// and `GetStaticGlobal` with alias-safe invalidation and store-to-load forwarding.
+///
+/// Uses small stack-allocated `SmallVec` caches (`<= 16` fields, `<= 8` statics)
+/// so linear lookup performs zero heap allocations on hot blocks.
+fn eliminate_redundant_loads(
+    function: &mut CompiledFunction,
+    mutated_statics: Option<&[bool]>,
+) -> usize {
+    if function.instructions.is_empty() {
+        return 0;
+    }
+    let critical_targets = collect_critical_targets(function);
+    // (base_reg, offset, raw_get_op, flags, val_reg)
+    type FieldLoadEntry = (u16, u16, u8, u8, u16);
+    let mut field_cache: SmallVec<[FieldLoadEntry; 16]> = SmallVec::new();
+    // (is_global, slot_or_sym, val_reg)
+    let mut static_cache: SmallVec<[(bool, u32, u16); 8]> = SmallVec::new();
+    let mut eliminated = 0usize;
+
+    let matching_get_op = |set_op: OpCode| -> u8 {
+        match set_op {
+            OpCode::SetFieldI32 => OpCode::GetFieldI32 as u8,
+            OpCode::SetFieldF64 => OpCode::GetFieldF64 as u8,
+            _ => OpCode::GetField as u8,
+        }
+    };
+
+    for (pc, inst_slot) in function.instructions.iter_mut().enumerate() {
+        if pc > 0 && critical_targets.contains(&pc) {
+            field_cache.clear();
+            static_cache.clear();
+        }
+        let inst = *inst_slot;
+        let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+            continue;
+        };
+        match op {
+            OpCode::Nop => {}
+            OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64 => {
+                let dst = inst.dst();
+                let base = inst.src1();
+                let offset = inst.src2();
+                let flags = inst.flags();
+                let is_weak = op == OpCode::GetField && (flags & 1) != 0;
+                if is_weak {
+                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    static_cache.retain(|entry| entry.2 != dst);
+                    continue;
+                }
+                let raw_get = inst.raw_opcode();
+                if let Some(&(_, _, _, _, prev_reg)) = field_cache.iter().find(|entry| {
+                    entry.0 == base && entry.1 == offset && entry.2 == raw_get && entry.3 == flags
+                }) {
+                    *inst_slot = if prev_reg == dst {
+                        Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
+                    } else {
+                        Instruction::format_a(OpCode::Mov, 0, dst, prev_reg, 0)
+                    };
+                    eliminated += 1;
+                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    static_cache.retain(|entry| entry.2 != dst);
+                    if prev_reg != dst && field_cache.len() < 16 {
+                        field_cache.push((base, offset, raw_get, flags, dst));
+                    }
+                } else {
+                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    static_cache.retain(|entry| entry.2 != dst);
+                    if dst != base && field_cache.len() < 16 {
+                        field_cache.push((base, offset, raw_get, flags, dst));
+                    }
+                }
+            }
+            OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64 => {
+                let val_reg = inst.dst();
+                let base = inst.src1();
+                let offset = inst.src2();
+                let flags = inst.flags();
+                let is_move = op == OpCode::SetField && (flags & 0x01) != 0;
+                let is_weak = op == OpCode::SetField && (flags & 0x02) != 0;
+                // Invalidate all entries matching `offset` to stay alias-safe.
+                field_cache.retain(|entry| entry.1 != offset);
+                if is_move {
+                    field_cache.retain(|entry| entry.0 != val_reg && entry.4 != val_reg);
+                    static_cache.retain(|entry| entry.2 != val_reg);
+                } else if !is_weak && val_reg != base && field_cache.len() < 16 {
+                    // Only forward raw `GetField*` reads with identical tag/width flags.
+                    let get_flags = if op == OpCode::SetField { flags } else { 0 };
+                    field_cache.push((base, offset, matching_get_op(op), get_flags, val_reg));
+                }
+            }
+            OpCode::GetStatic | OpCode::GetStaticGlobal => {
+                let dst = inst.dst();
+                let slot = inst.imm32();
+                let is_global = op == OpCode::GetStaticGlobal;
+                if let Some(&(_, _, prev_reg)) = static_cache
+                    .iter()
+                    .find(|entry| entry.0 == is_global && entry.1 == slot)
+                {
+                    *inst_slot = if prev_reg == dst {
+                        Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
+                    } else {
+                        Instruction::format_a(OpCode::Mov, 0, dst, prev_reg, 0)
+                    };
+                    eliminated += 1;
+                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    static_cache.retain(|entry| entry.2 != dst);
+                    if prev_reg != dst && static_cache.len() < 8 {
+                        static_cache.push((is_global, slot, dst));
+                    }
+                } else {
+                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    static_cache.retain(|entry| entry.2 != dst);
+                    if static_cache.len() < 8 {
+                        static_cache.push((is_global, slot, dst));
+                    }
+                }
+            }
+            OpCode::SetStatic | OpCode::SetStaticGlobal => {
+                let val_reg = inst.dst();
+                let slot = inst.imm32();
+                let is_global = op == OpCode::SetStaticGlobal;
+                static_cache.retain(|entry| !(entry.0 == is_global && entry.1 == slot));
+                if static_cache.len() < 8 {
+                    static_cache.push((is_global, slot, val_reg));
+                }
+            }
+            OpCode::Jump | OpCode::Return | OpCode::ReturnValue | OpCode::Throw => {
+                field_cache.clear();
+                static_cache.clear();
+            }
+            OpCode::CallDirect
+            | OpCode::CallVirtual
+            | OpCode::CallVirtualDirect
+            | OpCode::CallInterface
+            | OpCode::CallSymbol
+            | OpCode::CallExtern
+            | OpCode::CallCallable
+            | OpCode::CallNativeDirect => {
+                field_cache.clear();
+                static_cache.retain(|entry| {
+                    if !entry.0
+                        && let Some(mutated) = mutated_statics
+                    {
+                        mutated.get(entry.1 as usize).is_some_and(|&is_mut| !is_mut)
+                    } else {
+                        false
+                    }
+                });
+                let dst = inst.call_dst();
+                static_cache.retain(|entry| entry.2 != dst);
+            }
+            _ => {
+                let dst = inst.dst();
+                if instruction_writes_register(&inst, dst) {
+                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    static_cache.retain(|entry| entry.2 != dst);
+                }
+            }
+        }
+    }
+    eliminated
+}
+
+/// Coalesces `def r_src; ...; Mov r_arg, r_src; Call* ..., rA..rB` directly
+/// into `def r_arg` when `r_src` is a single-use non-reference load inside the
+/// same basic block.
+fn coalesce_call_arg_copies(function: &mut CompiledFunction) -> usize {
+    let inst_count = function.instructions.len();
+    if inst_count < 3 {
+        return 0;
+    }
+    let critical_targets = collect_critical_targets(function);
+    let mut read_counts = [0u16; 256];
+    for inst in &function.instructions {
+        if inst.raw_opcode() == OpCode::Nop as u8 {
+            continue;
+        }
+        for reg in 0..256u16 {
+            if instruction_reads_register(inst, reg) {
+                read_counts[reg as usize] = read_counts[reg as usize].saturating_add(1);
+            }
+        }
+    }
+    let is_ref_reg = |reg: u16| -> bool { function.reference_registers.contains(&reg) };
+    let mut coalesced = 0usize;
+
+    for call_pc in 0..inst_count {
+        let call_inst = function.instructions[call_pc];
+        let Some(op) = OpCode::from_raw_u8(call_inst.raw_opcode()) else {
+            continue;
+        };
+        if !matches!(
+            op,
+            OpCode::CallDirect
+                | OpCode::CallVirtual
+                | OpCode::CallVirtualDirect
+                | OpCode::CallInterface
+                | OpCode::CallSymbol
+                | OpCode::CallExtern
+                | OpCode::CallCallable
+                | OpCode::CallNativeDirect
+        ) {
+            continue;
+        }
+        let arg_base = call_inst.arg_base();
+        let arg_count = call_inst.arg_count() as u16;
+        if arg_count == 0 {
+            continue;
+        }
+        for offset in 0..arg_count {
+            let r_arg = arg_base + offset;
+            if r_arg >= 256 || is_ref_reg(r_arg) {
+                continue;
+            }
+            // Find the latest non-Nop instruction writing `r_arg` in this basic block.
+            let mut mov_pc_opt = None;
+            for scan_pc in (0..call_pc).rev() {
+                if critical_targets.contains(&(scan_pc + 1)) {
+                    break;
+                }
+                let scan_inst = function.instructions[scan_pc];
+                if scan_inst.raw_opcode() == OpCode::Nop as u8 {
+                    continue;
+                }
+                if instruction_writes_register(&scan_inst, r_arg) {
+                    if scan_inst.raw_opcode() == OpCode::Mov as u8 {
+                        mov_pc_opt = Some(scan_pc);
+                    }
+                    break;
+                }
+                if instruction_reads_register(&scan_inst, r_arg) {
+                    break;
+                }
+                if critical_targets.contains(&scan_pc) {
+                    break;
+                }
+            }
+            let Some(mov_pc) = mov_pc_opt else {
+                continue;
+            };
+            let mov_inst = function.instructions[mov_pc];
+            let r_src = mov_inst.src1();
+            if r_src == r_arg
+                || r_src >= 256
+                || is_ref_reg(r_src)
+                || read_counts[r_src as usize] != 1
+            {
+                continue;
+            }
+            if mov_pc == 0 || critical_targets.contains(&mov_pc) {
+                continue;
+            }
+            // Only coalesce immediately preceding pure value loads to keep analysis O(1).
+            let def_pc = mov_pc - 1;
+            let def_inst = function.instructions[def_pc];
+            let Some(def_op) = OpCode::from_raw_u8(def_inst.raw_opcode()) else {
+                continue;
+            };
+            let is_pure_def = matches!(
+                def_op,
+                OpCode::LoadConst
+                    | OpCode::LoadI32
+                    | OpCode::LoadF64
+                    | OpCode::LoadBool
+                    | OpCode::LoadNull
+                    | OpCode::GetField
+                    | OpCode::GetFieldI32
+                    | OpCode::GetFieldF64
+                    | OpCode::GetStatic
+                    | OpCode::GetStaticGlobal
+            );
+            if !is_pure_def || def_inst.dst() != r_src {
+                continue;
+            }
+            let retargeted = match def_op {
+                OpCode::LoadConst
+                | OpCode::LoadI32
+                | OpCode::LoadF64
+                | OpCode::LoadBool
+                | OpCode::LoadNull
+                | OpCode::GetStatic
+                | OpCode::GetStaticGlobal => {
+                    Instruction::format_b(def_op, def_inst.flags(), r_arg, def_inst.imm32())
+                }
+                OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64 => {
+                    Instruction::format_a(
+                        def_op,
+                        def_inst.flags(),
+                        r_arg,
+                        def_inst.src1(),
+                        def_inst.src2(),
+                    )
+                }
+                _ => continue,
+            };
+            function.instructions[def_pc] = retargeted;
+            function.instructions[mov_pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+            read_counts[r_src as usize] = 0;
+            coalesced += 1;
+        }
+    }
+    coalesced
 }
 
 /// Folds basic-block-local integer constants, identity/constant `CastCheck`s,

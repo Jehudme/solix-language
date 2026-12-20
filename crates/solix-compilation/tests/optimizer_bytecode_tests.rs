@@ -2500,3 +2500,60 @@ fn test_group1_type_aware_and_constant_cast_folding() {
         "while (true) condition must be constant-folded away"
     );
 }
+
+#[test]
+fn test_group2_redundant_load_elimination_and_call_arg_coalescing() {
+    let source_code = r#"
+        public class VecLike {
+            public float64 x;
+            public float64 y;
+            public VecLike(float64 x, float64 y) {
+                this.x = x;
+                this.y = y;
+            }
+        }
+
+        float64 use_pair(float64 a, float64 b) {
+            return a + b;
+        }
+
+        float64 sum_repeated_fields(VecLike vec) {
+            float64 s1 = vec.x + vec.y;
+            float64 s2 = vec.x + vec.y;
+            return s1 + s2 + use_pair(vec.x, vec.y);
+        }
+
+        int32 main() {
+            VecLike v = new VecLike(3.0, 4.0);
+            return (int32)sum_repeated_fields(v);
+        }
+    "#;
+    let (context, execution_result) = compile_and_execute(source_code);
+    assert_eq!(execution_result, Value::I32(21));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let target_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("sum_repeated_fields"))
+        .expect("sum_repeated_fields must exist");
+    let field_loads = target_fn
+        .instructions
+        .iter()
+        .filter(|inst| {
+            matches!(
+                OpCode::from_raw_u8(inst.raw_opcode()),
+                Some(OpCode::GetField | OpCode::GetFieldF64)
+            )
+        })
+        .count();
+    assert!(
+        field_loads <= 3,
+        "RLE must eliminate duplicate reads of vec.x and vec.y (down from 6 loads; got {field_loads}): {:?}",
+        target_fn.instructions
+    );
+}
