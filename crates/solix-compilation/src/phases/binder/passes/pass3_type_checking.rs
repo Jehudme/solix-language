@@ -323,7 +323,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 if class_layout.method_slots.contains_key(&symbol_entry.name) {
                     return true;
                 }
-                if class_layout.field_offsets.contains_key(&symbol_entry.name) {
+                if class_layout.field_offsets.contains_key(&symbol_entry.name)
+                    || (symbol_entry.is_static
+                        && !matches!(symbol_entry.symbol_type, Type::FunctionPointer { .. }))
+                {
                     return false;
                 }
             }
@@ -344,7 +347,11 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             return true;
         }
 
-        matches!(symbol_entry.symbol_type, Type::Alias { .. })
+        matches!(
+            symbol_entry.symbol_type,
+            Type::Alias { ref alias_name, .. }
+                if alias_name == &symbol_entry.name || alias_name.ends_with(&format!("::{}", symbol_entry.name))
+        )
     }
 
     pub fn class_implements_equality_operator(&self, symbol_name: &str) -> bool {

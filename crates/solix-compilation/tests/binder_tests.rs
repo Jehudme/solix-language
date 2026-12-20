@@ -909,3 +909,38 @@ class PodWithStatics implements IDerived, IBase {
         "solix::core::Atomic::native_load"
     );
 }
+
+#[test]
+fn test_static_aliased_field_assignment_and_prelude_fqn_visibility() {
+    let source = r#"
+package alias_static_test;
+
+alias TextureHandle = int32;
+
+class Atlas {
+    public static TextureHandle handle = 0;
+
+    public static void init() {
+        Atlas::handle = 7;
+    }
+}
+
+class CustomError extends solix::core::RuntimeException {
+    public CustomError(string message) : super(message) {}
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source(
+            solix_compilation::phases::standard::BUILTIN_PRELUDE_NAME,
+            solix_compilation::phases::standard::BUILTIN_PRELUDE_SOURCE,
+        )
+        .with_source("alias_static.slx", source);
+    let mut context = CompilationContext::new(options);
+    lex(&mut context).expect("lex");
+    parse(&mut context).expect("parse");
+    let res = bind(&mut context);
+    assert!(
+        res.is_ok(),
+        "expected static aliased field assignment and prelude FQN inheritance to bind cleanly: {res:?}"
+    );
+}
