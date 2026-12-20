@@ -32,6 +32,7 @@ At context creation, `NativeRegistry::with_builtins()` invokes `register_all_bui
 | `assert` | `builtin_assert` | `Value::Null` | Traps with `RuntimeError::AssertionFailed` if the first argument is falsy |
 | `clock`, `now` | `builtin_clock` | `Value::I64` | Returns milliseconds elapsed since `UNIX_EPOCH` as a signed 64-bit integer |
 | `__builtin_str_concat` | `builtin_str_concat` | `Value::Ref` | Formats two arguments, concatenates their text, and allocates a `BlockTag::String` |
+| `__builtin_str_concat_n` | `builtin_str_concat_n` | `Value::Ref` | Formats three or more chained `+` operands into a single `BlockTag::String` allocation |
 
 ---
 
@@ -51,7 +52,7 @@ Both `builtin_print` and `builtin_println` format every argument in `args` and j
 
 `builtin_clock` (registered under both `"clock"` and `"now"`) queries `SystemTime::now().duration_since(UNIX_EPOCH)` and returns `Ok(Value::I64(duration.as_millis() as i64))`. If the host system clock precedes the Unix epoch, it returns `Err(RuntimeError::NativeFunctionError { name: "clock", reason })`.
 
-`builtin_str_concat` implements runtime string concatenation by formatting `args.first()` and `args.get(1)` with `format_vm_value` (defaulting missing arguments to `""`), joining them into a contiguous byte buffer, and calling `vm.heap.allocate(bytes.len(), BlockTag::String)` followed by `vm.heap.write_bytes(addr, bytes)`. It returns `Ok(Value::Ref(addr))` with an initial reference count of `1`, allowing the ARC subsystem to manage the newly allocated string's lifetime.
+`builtin_str_concat` implements runtime string concatenation by formatting `args.first()` and `args.get(1)` with `format_vm_value` (defaulting missing arguments to `""`), joining them into a contiguous byte buffer, and calling `vm.heap.allocate(bytes.len(), BlockTag::String)` followed by `vm.heap.write_bytes(addr, bytes)`. It returns `Ok(Value::Ref(addr))` with an initial reference count of `1`, allowing the ARC subsystem to manage the newly allocated string's lifetime. For left-associative string `+` chains of length `3..=32`, the emitter flattens the operands into a single `CallSymbol "__builtin_str_concat_n"` backed by `builtin_str_concat_n`, which formats every argument into one heap-allocated string buffer without intermediate allocations.
 
 > [!WARNING]
 > Because `builtin_str_concat` allocates on `vm.heap`, calling it when the heap is exhausted propagates `RuntimeError::OutOfMemory` (`R0005`). When invoked from Cranelift JIT code via `rt_call_symbol_slow`, the [Slow-Path Bridge](jit/slow_path_bridge.md) refreshes `JitContext.heap_ptr` and `bump_limit` upon return in case the underlying buffer moved or grew.

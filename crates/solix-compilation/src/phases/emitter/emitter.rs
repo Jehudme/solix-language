@@ -2739,6 +2739,75 @@ impl<'ctx> Emitter<'ctx> {
                 || is_string_literal(left)
                 || is_string_literal(right)
             {
+                // Flatten left-associative string `+` chains of length 3..=32 into a single
+                // `__builtin_str_concat_n` call so chained HUD/formatting lines avoid intermediate
+                // heap string allocations; 2-arg concats remain on the unboxed `__builtin_str_concat`.
+                let mut chain: Vec<&Expression> = Vec::new();
+                let mut cursor: &Expression = left;
+                chain.push(right);
+                while let Expression::Binary {
+                    left: inner_left,
+                    operator: TokenKind::OperatorPlus,
+                    right: inner_right,
+                    ..
+                } = cursor
+                {
+                    let inner_l_ty = self.query_type(inner_left.span());
+                    let inner_r_ty = self.query_type(inner_right.span());
+                    if !(is_string_type(&inner_l_ty)
+                        || is_string_type(&inner_r_ty)
+                        || is_string_literal(inner_left)
+                        || is_string_literal(inner_right))
+                    {
+                        break;
+                    }
+                    chain.push(inner_right);
+                    cursor = inner_left;
+                }
+                chain.push(cursor);
+                chain.reverse();
+
+                if chain.len() >= 3 && chain.len() <= 32 {
+                    let window_size = chain.len();
+                    let mut operand_regs = Vec::with_capacity(window_size);
+                    for operand_expr in &chain {
+                        operand_regs.push(self.emit_expression(operand_expr, None)?);
+                    }
+                    let arg_base = self.allocator.alloc_window(window_size)?;
+                    for (idx, &reg) in operand_regs.iter().enumerate() {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, arg_base + idx as u16, reg, 0),
+                            Some(span),
+                        );
+                    }
+                    let sym_idx = self.pool.add_string("__builtin_str_concat_n")?;
+                    self.emit_instruction(
+                        Instruction::format_call(
+                            OpCode::CallSymbol,
+                            dst,
+                            sym_idx,
+                            arg_base,
+                            window_size as u8,
+                        ),
+                        Some(span),
+                    );
+                    for (operand_expr, &reg) in chain.iter().zip(operand_regs.iter()) {
+                        if self.is_reference_expr(operand_expr)
+                            && !self.is_borrowed_reference(operand_expr)
+                        {
+                            self.emit_instruction(
+                                Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0),
+                                Some(span),
+                            );
+                        }
+                    }
+                    self.allocator.free_window(arg_base, window_size);
+                    for reg in operand_regs.into_iter().rev() {
+                        self.allocator.free_temp(reg);
+                    }
+                    return Ok(());
+                }
+
                 let r_left = self.emit_expression(left, None)?;
                 let r_right = self.emit_expression(right, None)?;
                 let window_size = 2;

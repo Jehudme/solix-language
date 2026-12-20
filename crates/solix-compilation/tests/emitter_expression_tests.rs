@@ -342,3 +342,72 @@ fn test_numeric_type_cast_conversions() {
     assert_eq!(u8_inst.dst(), u8_dst);
     assert_eq!(u8_inst.imm32_signed(), 44);
 }
+
+#[test]
+fn test_string_concat_chain_emits_multi_arg_builtin() {
+    let mut func = CompiledFunction::new("test_concat_chain()", 0, 0, 0);
+    let mut allocator = RegisterAllocator::new(0);
+    let mut pool = ConstantPoolBuilder::new();
+    let sources = vec!["a + b + c".to_string()];
+
+    let span_a = make_span(0, 1);
+    let span_b = make_span(4, 5);
+    let span_c = make_span(8, 9);
+    let span_ab = make_span(0, 5);
+    let span_abc = make_span(0, 9);
+    let str_ty = Type::Class {
+        symbol_name: "string".to_string(),
+        type_arguments: Vec::new(),
+    };
+    let mut node_types = HashMap::new();
+    for span in [span_a, span_b, span_c, span_ab, span_abc] {
+        node_types.insert(span, str_ty.clone());
+    }
+
+    let chain_expr = Expression::Binary {
+        span: span_abc,
+        left: Box::new(Expression::Binary {
+            span: span_ab,
+            left: Box::new(Expression::Literal {
+                span: span_a,
+                value: LiteralValue::String("FPS: ".to_string()),
+            }),
+            operator: TokenKind::OperatorPlus,
+            right: Box::new(Expression::Literal {
+                span: span_b,
+                value: LiteralValue::String("120".to_string()),
+            }),
+        }),
+        operator: TokenKind::OperatorPlus,
+        right: Box::new(Expression::Literal {
+            span: span_c,
+            value: LiteralValue::String(" ok".to_string()),
+        }),
+    };
+
+    let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
+        .with_sources(&sources)
+        .with_node_types(&node_types);
+    let _ = emitter.emit_expression(&chain_expr, None).unwrap();
+
+    let calls: Vec<_> = func
+        .instructions
+        .iter()
+        .filter(|inst| inst.raw_opcode() == OpCode::CallSymbol as u8)
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "expected single __builtin_str_concat_n call"
+    );
+    assert_eq!(calls[0].arg_count(), 3);
+    let built_pool = pool.finish();
+    assert!(
+        built_pool.values.iter().any(|val| matches!(
+            val,
+            solix_common::bytecode::ConstantPoolValue::String(text) if text == "__builtin_str_concat_n"
+        )),
+        "expected __builtin_str_concat_n in constant pool: {:?}",
+        built_pool.values
+    );
+}

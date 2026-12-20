@@ -205,6 +205,11 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             functions.iter_mut().for_each(run_tail_passes);
         }
 
+        prune_dead_functions_post_opt(
+            &mut emission_artifacts.program,
+            &mut emission_artifacts.functions_by_source,
+        );
+
         // Keep functions_by_source synchronized with optimized functions when emitting build artifacts
         if context.options.emit_export_metadata {
             for source_functions in &mut emission_artifacts.functions_by_source {
@@ -223,6 +228,264 @@ impl CompilationPhase for BytecodeOptimizerPhase {
 
         Ok(())
     }
+}
+
+/// Post-optimization function-level dead-code elimination for executable binaries.
+/// Strips helpers, constructors, lambdas, and unused monomorphized class methods
+/// orphaned by scalar replacement, inlining, or dead-closure elimination.
+fn prune_dead_functions_post_opt(
+    program: &mut solix_common::bytecode::BinaryProgram,
+    functions_by_source: &mut [Vec<CompiledFunction>],
+) -> usize {
+    if program.target_kind() == solix_common::bytecode::TargetKind::Library {
+        return 0;
+    }
+    let Some(entry_id_u32) = program.entry_point_id else {
+        return 0;
+    };
+    let entry_id = entry_id_u32 as usize;
+    let total_funcs = program.functions.len();
+    if total_funcs == 0 || entry_id >= total_funcs {
+        return 0;
+    }
+
+    let class_idx_by_vtable: HashMap<u32, usize> = program
+        .classes
+        .iter()
+        .enumerate()
+        .map(|(idx, cls)| (cls.vtable_id, idx))
+        .collect();
+
+    let mut live_funcs: HashSet<usize> = HashSet::new();
+    let mut work_queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+    let mut live_vtables: HashSet<u32> = HashSet::new();
+    let mut live_virtual_slots: HashSet<usize> = HashSet::new();
+    let mut live_iface_calls: HashSet<(u32, usize)> = HashSet::new();
+
+    let enqueue_func = |func_idx: usize,
+                        live: &mut HashSet<usize>,
+                        queue: &mut std::collections::VecDeque<usize>| {
+        if func_idx < total_funcs && live.insert(func_idx) {
+            queue.push_back(func_idx);
+        }
+    };
+
+    enqueue_func(entry_id, &mut live_funcs, &mut work_queue);
+    for (func_idx, func) in program.functions.iter().enumerate() {
+        let leaf = func.symbol.rsplit("::").next().unwrap_or(&func.symbol);
+        if leaf == solix_common::INIT_SYMBOL
+            || leaf.starts_with("<init")
+            || leaf == "<module_init>"
+            || func.symbol.starts_with("__static_init")
+            || leaf == "main"
+            || leaf.starts_with("main(")
+            || leaf.starts_with("main/")
+        {
+            enqueue_func(func_idx, &mut live_funcs, &mut work_queue);
+        }
+    }
+
+    let enqueue_vtable_chain =
+        |vt_id: u32,
+         live_vts: &mut HashSet<u32>,
+         live_slots: &HashSet<usize>,
+         live_ifaces: &HashSet<(u32, usize)>,
+         live_f: &mut HashSet<usize>,
+         queue: &mut std::collections::VecDeque<usize>| {
+            let mut cursor = Some(vt_id);
+            while let Some(active_vt) = cursor {
+                if !live_vts.insert(active_vt) {
+                    break;
+                }
+                let Some(&cls_idx) = class_idx_by_vtable.get(&active_vt) else {
+                    break;
+                };
+                let cls = &program.classes[cls_idx];
+                if let Some(dtor_id) = cls.destructor_id
+                    && dtor_id != u32::MAX
+                {
+                    enqueue_func(dtor_id as usize, live_f, queue);
+                }
+                for &slot in live_slots {
+                    if let Some(&func_id) = cls.vtable.get(slot)
+                        && func_id != u32::MAX
+                    {
+                        enqueue_func(func_id as usize, live_f, queue);
+                    }
+                }
+                for &(iface_id, slot) in live_ifaces {
+                    for (row_iface, row_methods) in &cls.itable {
+                        if *row_iface == iface_id
+                            && let Some(&func_id) = row_methods.get(slot)
+                            && func_id != u32::MAX
+                        {
+                            enqueue_func(func_id as usize, live_f, queue);
+                        }
+                    }
+                }
+                cursor = cls.base_vtable_id;
+            }
+        };
+
+    while let Some(func_idx) = work_queue.pop_front() {
+        for inst in &program.functions[func_idx].instructions {
+            let raw_op = inst.raw_opcode();
+            if raw_op == OpCode::CallDirect as u8
+                || raw_op == OpCode::TailCallDirect as u8
+                || raw_op == OpCode::CallVirtualDirect as u8
+                || raw_op == OpCode::PackClosure as u8
+            {
+                enqueue_func(
+                    inst.call_target() as usize,
+                    &mut live_funcs,
+                    &mut work_queue,
+                );
+            } else if raw_op == OpCode::AllocObject as u8 {
+                enqueue_vtable_chain(
+                    inst.src1() as u32,
+                    &mut live_vtables,
+                    &live_virtual_slots,
+                    &live_iface_calls,
+                    &mut live_funcs,
+                    &mut work_queue,
+                );
+            } else if ((raw_op == OpCode::AllocArray as u8 && inst.flags() >= 0x80)
+                || ((raw_op == OpCode::Instanceof as u8 || raw_op == OpCode::CastCheck as u8)
+                    && inst.flags() == 0))
+                && inst.src2() > 0
+            {
+                enqueue_vtable_chain(
+                    inst.src2() as u32,
+                    &mut live_vtables,
+                    &live_virtual_slots,
+                    &live_iface_calls,
+                    &mut live_funcs,
+                    &mut work_queue,
+                );
+            } else if raw_op == OpCode::TupleInstanceof as u8 && inst.flags() > 0 {
+                enqueue_vtable_chain(
+                    inst.flags() as u32,
+                    &mut live_vtables,
+                    &live_virtual_slots,
+                    &live_iface_calls,
+                    &mut live_funcs,
+                    &mut work_queue,
+                );
+            } else if raw_op == OpCode::CallVirtual as u8 {
+                let slot = (inst.call_target() & 0x7FFF) as usize;
+                if live_virtual_slots.insert(slot) {
+                    for &vt_id in &live_vtables {
+                        if let Some(&cls_idx) = class_idx_by_vtable.get(&vt_id)
+                            && let Some(&func_id) = program.classes[cls_idx].vtable.get(slot)
+                            && func_id != u32::MAX
+                        {
+                            enqueue_func(func_id as usize, &mut live_funcs, &mut work_queue);
+                        }
+                    }
+                }
+            } else if raw_op == OpCode::CallInterface as u8 {
+                let target = inst.call_target();
+                let iface_id = (target >> 8) as u32;
+                let slot = (target & 0xFF) as usize;
+                if live_iface_calls.insert((iface_id, slot)) {
+                    for &vt_id in &live_vtables {
+                        if let Some(&cls_idx) = class_idx_by_vtable.get(&vt_id) {
+                            for (row_iface, row_methods) in &program.classes[cls_idx].itable {
+                                if *row_iface == iface_id
+                                    && let Some(&func_id) = row_methods.get(slot)
+                                    && func_id != u32::MAX
+                                {
+                                    enqueue_func(
+                                        func_id as usize,
+                                        &mut live_funcs,
+                                        &mut work_queue,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if live_funcs.len() == total_funcs {
+        return 0;
+    }
+
+    let mut old_to_new: Vec<Option<usize>> = vec![None; total_funcs];
+    let mut new_functions: Vec<CompiledFunction> = Vec::with_capacity(live_funcs.len());
+    let mut surviving_symbols: HashSet<String> = HashSet::with_capacity(live_funcs.len());
+    for (old_idx, func) in program.functions.drain(..).enumerate() {
+        if live_funcs.contains(&old_idx) {
+            let new_idx = new_functions.len();
+            old_to_new[old_idx] = Some(new_idx);
+            surviving_symbols.insert(func.symbol.clone());
+            new_functions.push(func);
+        }
+    }
+
+    let removed_count = total_funcs - new_functions.len();
+    for func in &mut new_functions {
+        for inst in &mut func.instructions {
+            let raw_op = inst.raw_opcode();
+            if (raw_op == OpCode::CallDirect as u8
+                || raw_op == OpCode::TailCallDirect as u8
+                || raw_op == OpCode::CallVirtualDirect as u8
+                || raw_op == OpCode::PackClosure as u8)
+                && let Ok(call_op) = inst.opcode(0)
+                && let Some(Some(new_id)) = old_to_new.get(inst.call_target() as usize)
+            {
+                *inst = Instruction::format_call(
+                    call_op,
+                    inst.call_dst(),
+                    *new_id as u16,
+                    inst.arg_base(),
+                    inst.arg_count(),
+                );
+            }
+        }
+    }
+
+    if let Some(new_entry) = old_to_new.get(entry_id).and_then(|opt| *opt) {
+        program.entry_point_id = Some(new_entry as u32);
+    }
+
+    for cls in &mut program.classes {
+        for slot_func in &mut cls.vtable {
+            if *slot_func != u32::MAX {
+                *slot_func = old_to_new
+                    .get(*slot_func as usize)
+                    .and_then(|opt| *opt)
+                    .map_or(u32::MAX, |new_id| new_id as u32);
+            }
+        }
+        for (_iface_id, row_methods) in &mut cls.itable {
+            for slot_func in row_methods {
+                if *slot_func != u32::MAX {
+                    *slot_func = old_to_new
+                        .get(*slot_func as usize)
+                        .and_then(|opt| *opt)
+                        .map_or(u32::MAX, |new_id| new_id as u32);
+                }
+            }
+        }
+        if let Some(dtor_id) = cls.destructor_id
+            && dtor_id != u32::MAX
+        {
+            cls.destructor_id = old_to_new
+                .get(dtor_id as usize)
+                .and_then(|opt| *opt)
+                .map(|new_id| new_id as u32);
+        }
+    }
+
+    program.functions = new_functions;
+    for source_funcs in functions_by_source {
+        source_funcs.retain(|func| surviving_symbols.contains(&func.symbol));
+    }
+
+    removed_count
 }
 
 /// Dense register bitset avoiding SipHash `HashSet<u16>` allocations for common `<= 128`-register frames.
@@ -6693,5 +6956,46 @@ mod tests {
             "expected IncRef on borrowed param alias to be elided: {:?}",
             func.instructions
         );
+    }
+
+    #[test]
+    fn test_prune_dead_functions_post_opt_removes_orphans_and_unused_vtable_slots() {
+        use solix_common::bytecode::{BinaryProgram, CompiledClass};
+
+        let mut program = BinaryProgram::new();
+        // Function 0: main (allocates vtable 1, calls virtual slot 0, returns)
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 2);
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocObject, 0, 0, 1, 16),
+            Instruction::format_call(OpCode::CallVirtual, 1, 0, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        // Function 1: live virtual slot 0
+        let mut used_virt = CompiledFunction::new("Widget::draw".to_string(), 0, 1, 1);
+        used_virt.instructions = vec![Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0)];
+        // Function 2: unused virtual slot 1
+        let mut unused_virt = CompiledFunction::new("Widget::unused".to_string(), 0, 1, 1);
+        unused_virt.instructions = vec![Instruction::format_a(OpCode::Return, 0, 0, 0, 0)];
+        // Function 3: live destructor
+        let mut dtor = CompiledFunction::new("Widget::@dtor".to_string(), 0, 1, 1);
+        dtor.instructions = vec![Instruction::format_a(OpCode::Return, 0, 0, 0, 0)];
+        // Function 4: dead helper orphaned after inlining/SRA
+        let mut dead_helper = CompiledFunction::new("Helper::dead".to_string(), 0, 0, 1);
+        dead_helper.instructions = vec![Instruction::format_a(OpCode::Return, 0, 0, 0, 0)];
+
+        program.functions = vec![main_fn, used_virt, unused_virt, dtor, dead_helper];
+        program.entry_point_id = Some(0);
+        let mut cls = CompiledClass::new("Widget".to_string(), 1, None, 16);
+        cls.vtable = vec![1, 2];
+        cls.destructor_id = Some(3);
+        program.classes.push(cls);
+
+        let mut by_source = vec![program.functions.clone()];
+        let removed = prune_dead_functions_post_opt(&mut program, &mut by_source);
+        assert_eq!(removed, 2);
+        assert_eq!(program.functions.len(), 3);
+        assert_eq!(program.classes[0].vtable, vec![1, u32::MAX]);
+        assert_eq!(program.classes[0].destructor_id, Some(2));
+        assert_eq!(by_source[0].len(), 3);
     }
 }
