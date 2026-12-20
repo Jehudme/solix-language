@@ -166,7 +166,7 @@ fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
         }
         // Only allow internal jumps inside the callee's own instruction range.
         if decode_jump_target(*inst, pc, func.instructions.len())
-            .is_some_and(|t| t > func.instructions.len())
+            .is_some_and(|target| target > func.instructions.len())
         {
             return None;
         }
@@ -212,9 +212,9 @@ fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
             }
             _ => {}
         }
-        for p in 0..param_count.min(64) {
-            if instruction_writes_register(inst, p) {
-                mutated_params_mask |= 1u64 << p;
+        for param_idx in 0..param_count.min(64) {
+            if instruction_writes_register(inst, param_idx) {
+                mutated_params_mask |= 1u64 << param_idx;
             }
         }
     }
@@ -355,6 +355,73 @@ fn compute_in_loop_pcs(func: &CompiledFunction) -> Vec<bool> {
     in_loop
 }
 
+/// Computes the set of basic-block-local registers provably non-null at each PC so
+/// `CallVirtualDirect` inlining never drops a `NullReferenceAccess` trap on a nullable receiver.
+fn compute_non_null_at_call(instructions: &[Instruction]) -> Vec<HashSet<u16>> {
+    let inst_count = instructions.len();
+    let mut jump_targets = vec![false; inst_count];
+    for (pc, inst) in instructions.iter().enumerate() {
+        if let Some(target) = decode_jump_target(*inst, pc, inst_count)
+            && target < inst_count
+        {
+            jump_targets[target] = true;
+        }
+    }
+    let mut non_null: HashSet<u16> = HashSet::new();
+    let mut snapshots = Vec::with_capacity(inst_count);
+    for (pc, inst) in instructions.iter().enumerate() {
+        if pc > 0 && jump_targets[pc] {
+            non_null.clear();
+        }
+        let op = OpCode::from_raw_u8(inst.raw_opcode());
+        if matches!(op, Some(OpCode::CallVirtualDirect)) {
+            snapshots.push(non_null.clone());
+        } else {
+            snapshots.push(HashSet::new());
+        }
+        match op {
+            Some(
+                OpCode::AllocObject | OpCode::AllocArray | OpCode::AllocTuple | OpCode::PackClosure,
+            ) => {
+                non_null.insert(inst.dst());
+            }
+            Some(OpCode::Mov) => {
+                if non_null.contains(&inst.src1()) {
+                    non_null.insert(inst.dst());
+                } else {
+                    non_null.remove(&inst.dst());
+                }
+            }
+            Some(
+                OpCode::CallDirect
+                | OpCode::CallVirtual
+                | OpCode::CallVirtualDirect
+                | OpCode::CallInterface
+                | OpCode::CallSymbol
+                | OpCode::CallExtern
+                | OpCode::CallCallable
+                | OpCode::CallNativeDirect,
+            ) => {
+                non_null.remove(&inst.call_dst());
+            }
+            Some(OpCode::Jump | OpCode::Return | OpCode::ReturnValue | OpCode::Throw) => {
+                non_null.clear();
+            }
+            Some(OpCode::UnpackCaptures) => {
+                let base = inst.arg_base();
+                for offset in 0..u16::from(inst.arg_count()) {
+                    non_null.remove(&base.saturating_add(offset));
+                }
+            }
+            Some(OpCode::IncRef | OpCode::DecRef | OpCode::Nop) => {}
+            _ => {
+                non_null.remove(&inst.dst());
+            }
+        }
+    }
+    snapshots
+}
+
 fn inline_into_caller(
     caller_id: usize,
     caller: &mut CompiledFunction,
@@ -364,6 +431,7 @@ fn inline_into_caller(
 ) -> Result<usize, EmissionError> {
     let orig_len = caller.instructions.len();
     let in_loop_pcs = compute_in_loop_pcs(caller);
+    let non_null_at_call = compute_non_null_at_call(&caller.instructions);
     let growth_cap = orig_len.saturating_mul(2).clamp(64, MAX_CALLER_INSTS);
 
     let mut rebuilt: Vec<(Instruction, Option<usize>)> = Vec::with_capacity(orig_len + 16);
@@ -380,8 +448,11 @@ fn inline_into_caller(
 
         if is_direct || is_virtual_direct {
             let target_id = inst.call_target() as usize;
+            let receiver_non_null = !is_virtual_direct
+                || (inst.arg_count() > 0 && non_null_at_call[old_pc].contains(&inst.arg_base()));
             let callee_ok = target_id != caller_id
                 && target_id < snapshot.len()
+                && receiver_non_null
                 && (!is_virtual_direct
                     || !overridden_virtual_targets.contains(&(target_id as u32)));
             if callee_ok && let Some(summary) = summaries[target_id].as_ref() {
@@ -412,25 +483,26 @@ fn inline_into_caller(
                     let base = next_free_reg as u16;
                     let mut reg_map = [0u16; 256];
                     let callee_reg_count = callee.num_registers as usize;
-                    for (r, slot) in reg_map
+                    for (reg_idx, slot) in reg_map
                         .iter_mut()
                         .enumerate()
                         .take(callee_reg_count.min(256))
                     {
-                        *slot = base + r as u16;
+                        *slot = base + reg_idx as u16;
                     }
 
                     // Zero-copy unmutated parameters for pure leaf callees.
                     let mut copied_params = Vec::new();
-                    for (p, slot) in reg_map.iter_mut().enumerate().take(arg_count) {
-                        let caller_arg = arg_base + p as u16;
-                        let is_mutated = p < 64 && (summary.mutated_params_mask & (1u64 << p)) != 0;
+                    for (param_idx, slot) in reg_map.iter_mut().enumerate().take(arg_count) {
+                        let caller_arg = arg_base + param_idx as u16;
+                        let is_mutated = param_idx < 64
+                            && (summary.mutated_params_mask & (1u64 << param_idx)) != 0;
                         if summary.can_zero_copy_params && !is_mutated {
                             *slot = caller_arg;
                         } else {
-                            let dst_param = base + p as u16;
+                            let dst_param = base + param_idx as u16;
                             *slot = dst_param;
-                            copied_params.push((dst_param, caller_arg, p as u16));
+                            copied_params.push((dst_param, caller_arg, param_idx as u16));
                         }
                     }
 

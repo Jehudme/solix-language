@@ -2425,11 +2425,12 @@ fn index_function_symbols(
                         .collect::<Vec<_>>()
                         .join(",");
                     let is_instance = !method_declaration.modifiers.contains(&Modifier::Static);
-                    // Non-generic classes place generic instance methods (e.g.
-                    // ConditionVariable::wait<T>) into their vtable, so we must
-                    // still index and emit their unspecialized bodies to avoid
-                    // leaving `u32::MAX` holes in CALL_VIRTUAL dispatch slots.
-                    if method_declaration.generic_params.is_empty() || is_instance {
+                    // Keep indexing unspecialized generic methods on non-generic classes:
+                    // instance methods occupy vtable slots, and static generic methods
+                    // with implicit type deduction (e.g. `Deduce.identity(123)`) are
+                    // invoked without explicit `<T>` syntax in `generic_invocations`.
+                    let _ = is_instance;
+                    {
                         let func_id = *next_func_id;
                         *next_func_id += 1;
                         insert_member_function_keys(
@@ -2721,10 +2722,10 @@ fn compile_source_functions(
                         format!("{qualified_cls_name}::{method_name}({param_sig})")
                     };
                     let is_instance = !method_decl.modifiers.contains(&Modifier::Static);
-                    // Keep indexing and emission 1-to-1: emit unspecialized
-                    // generic instance methods on non-generic classes so their
-                    // vtable slots never remain `u32::MAX`.
-                    if method_decl.generic_params.is_empty() || is_instance {
+                    // Keep indexing and emission 1-to-1 for non-generic classes:
+                    // emit unspecialized generic instance and static methods so
+                    // vtable slots and implicitly deduced static generic calls resolve.
+                    {
                         let func = compile_single_method(
                             &full_sym,
                             ast.source_id,

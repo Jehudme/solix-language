@@ -1236,7 +1236,9 @@ fn infer_signature_and_types_inner(
         used[idx] |= 1 << ty.to_code();
         if cur[idx].is_some_and(|prev| prev != ty)
             || (cur[idx].is_none() && (idx >= params.len() || written[idx]))
-            || (idx < params.len() && !written[idx] && params[idx].is_some_and(|p| p != ty))
+            || (idx < params.len()
+                && !written[idx]
+                && params[idx].is_some_and(|param_ty| param_ty != ty))
         {
             used[idx] |= 1 << RegType::Boxed.to_code();
         }
@@ -6361,17 +6363,17 @@ fn translate_function(
                 let (arr_ptr, elem_sz, elem_ty_tag_u, is_arr_opt, arr_len_opt, in_bounds_opt) =
                     if let Some((c_ptr, c_sz, c_tag)) = cached_bounds {
                         (c_ptr, c_sz, c_tag, None, None, None)
-                    } else if let Some(h) = hoisted_arr {
+                    } else if let Some(hoisted) = hoisted_arr {
                         let in_bounds =
                             builder
                                 .ins()
-                                .icmp(IntCC::UnsignedLessThan, idx_i32, h.arr_len);
+                                .icmp(IntCC::UnsignedLessThan, idx_i32, hoisted.arr_len);
                         (
-                            h.arr_ptr,
-                            h.elem_sz,
-                            h.elem_ty_tag_u,
-                            Some(h.is_arr_valid),
-                            Some(h.arr_len),
+                            hoisted.arr_ptr,
+                            hoisted.elem_sz,
+                            hoisted.elem_ty_tag_u,
+                            Some(hoisted.is_arr_valid),
+                            Some(hoisted.arr_len),
                             Some(in_bounds),
                         )
                     } else {
@@ -6431,8 +6433,9 @@ fn translate_function(
 
                 match dst_ty {
                     RegType::I64 | RegType::F64 | RegType::Ref => {
-                        let is_arr = is_arr_opt.expect("uncached array check");
-                        let in_bounds = in_bounds_opt.expect("uncached bounds check");
+                        let (Some(is_arr), Some(in_bounds)) = (is_arr_opt, in_bounds_opt) else {
+                            return Err(());
+                        };
                         let is_8b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 8);
                         let tag_ok = match dst_ty {
                             RegType::F64 => {
@@ -6512,8 +6515,8 @@ fn translate_function(
                         }
 
                         builder.switch_to_block(bounds_ok_blk);
-                        let (is_4b_int, is_1b) = if let Some(h) = hoisted_arr {
-                            (h.is_4b_int, h.is_1b_arr)
+                        let (is_4b_int, is_1b) = if let Some(hoisted) = hoisted_arr {
+                            (hoisted.is_4b_int, hoisted.is_1b_arr)
                         } else {
                             let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
                             let not_f32 =
@@ -6553,8 +6556,9 @@ fn translate_function(
                         builder.ins().jump(merge_blk, &[BlockArg::Value(val1_i32)]);
                     }
                     RegType::Boxed => {
-                        let is_arr = is_arr_opt.expect("uncached array check");
-                        let in_bounds = in_bounds_opt.expect("uncached bounds check");
+                        let (Some(is_arr), Some(in_bounds)) = (is_arr_opt, in_bounds_opt) else {
+                            return Err(());
+                        };
                         builder.ins().brif(is_arr, arr_blk, &[], slow_blk, &[]);
                         builder.switch_to_block(arr_blk);
                         builder.ins().brif(in_bounds, slow_blk, &[], oob_blk, &[]);
@@ -6639,13 +6643,13 @@ fn translate_function(
                     opt_state.invalidate_heap();
                 } else {
                     let (arr_ptr, is_arr, elem_sz, arr_len, elem_ty_tag_u) =
-                        if let Some(h) = hoisted_arr {
+                        if let Some(hoisted) = hoisted_arr {
                             (
-                                h.arr_ptr,
-                                h.is_arr_valid,
-                                h.elem_sz,
-                                h.arr_len,
-                                h.elem_ty_tag_u,
+                                hoisted.arr_ptr,
+                                hoisted.is_arr_valid,
+                                hoisted.elem_sz,
+                                hoisted.arr_len,
+                                hoisted.elem_ty_tag_u,
                             )
                         } else {
                             let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
@@ -6696,8 +6700,8 @@ fn translate_function(
 
                             builder.switch_to_block(bounds_ok_blk);
                             if inst_ty.bool_args != 0 {
-                                let is_bool_arr = if let Some(h) = hoisted_arr {
-                                    h.is_1b_bool
+                                let is_bool_arr = if let Some(hoisted) = hoisted_arr {
+                                    hoisted.is_1b_bool
                                 } else {
                                     let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
                                     let is_bool_tag =
@@ -6708,8 +6712,8 @@ fn translate_function(
                                     .ins()
                                     .brif(is_bool_arr, fast_1b_blk, &[], slow_blk, &[]);
                             } else {
-                                let (is_4b_int, is_1b) = if let Some(h) = hoisted_arr {
-                                    (h.is_4b_int, h.is_1b_arr)
+                                let (is_4b_int, is_1b) = if let Some(hoisted) = hoisted_arr {
+                                    (hoisted.is_4b_int, hoisted.is_1b_arr)
                                 } else {
                                     let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
                                     let not_f32 =
@@ -6835,8 +6839,8 @@ fn translate_function(
                     );
                 }
                 let idx_i32 = vars.use_val(&mut builder, inst.src1(), RegType::I32);
-                let (arr_ptr, is_fast, hoisted_len) = if let Some(h) = hoisted_arr {
-                    (h.arr_ptr, h.is_1b_arr, Some(h.arr_len))
+                let (arr_ptr, is_fast, hoisted_len) = if let Some(hoisted) = hoisted_arr {
+                    (hoisted.arr_ptr, hoisted.is_1b_arr, Some(hoisted.arr_len))
                 } else {
                     let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                     emit_heap_addr_guard(
@@ -10353,10 +10357,9 @@ fn try_emit_jit_intrinsic(
                 vars.def(builder, call_dst as u16, RegType::F64, res_val);
                 return true;
             }
-            if matches!(inst_ty.call_args[0], Some(RegType::I32 | RegType::I64))
-                && inst_ty.dst_ty == inst_ty.call_args[0]
+            if let Some(int_ty @ (RegType::I32 | RegType::I64)) = inst_ty.call_args[0]
+                && inst_ty.dst_ty == Some(int_ty)
             {
-                let int_ty = inst_ty.call_args[0].expect("checked integer type");
                 let arg_val = vars.use_val(builder, arg_base as u16, int_ty);
                 let is_neg = builder.ins().icmp_imm_s(IntCC::SignedLessThan, arg_val, 0);
                 let neg_val = builder.ins().ineg(arg_val);
@@ -10416,10 +10419,9 @@ fn try_emit_jit_intrinsic(
                 vars.def(builder, call_dst as u16, RegType::F64, res_val);
                 return true;
             }
-            if matches!(inst_ty.call_args[0], Some(RegType::I32 | RegType::I64))
-                && inst_ty.dst_ty == inst_ty.call_args[0]
+            if let Some(int_ty @ (RegType::I32 | RegType::I64)) = inst_ty.call_args[0]
+                && inst_ty.dst_ty == Some(int_ty)
             {
-                let int_ty = inst_ty.call_args[0].expect("checked integer type");
                 let lhs_val = vars.use_val(builder, arg_base as u16, int_ty);
                 let rhs_val = vars.use_val(builder, (arg_base + 1) as u16, int_ty);
                 let cond = if intrinsic == JitIntrinsic::Min {

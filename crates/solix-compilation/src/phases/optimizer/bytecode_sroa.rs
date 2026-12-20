@@ -143,9 +143,9 @@ pub(super) fn apply_bytecode_sroa(
     // Mark PCs with explicit branch/handler incoming edges (not just sequential fallthrough).
     let mut has_non_fallthrough_pred = vec![false; inst_count];
     for (pc, succs) in cfg_successors.iter().enumerate() {
-        for &s in succs {
-            if s != pc + 1 {
-                has_non_fallthrough_pred[s] = true;
+        for &succ in succs {
+            if succ != pc + 1 {
+                has_non_fallthrough_pred[succ] = true;
             }
         }
     }
@@ -187,10 +187,10 @@ pub(super) fn apply_bytecode_sroa(
         if op == OpCode::UnpackCaptures {
             let base = inst.arg_base() as usize;
             let count = inst.arg_count() as usize;
-            for r in base..base.saturating_add(count).min(MAX_SROA_REGS) {
-                def_count[r] = def_count[r].saturating_add(1);
-                if candidates[r].is_some() {
-                    escaped[r] = true;
+            for reg in base..base.saturating_add(count).min(MAX_SROA_REGS) {
+                def_count[reg] = def_count[reg].saturating_add(1);
+                if candidates[reg].is_some() {
+                    escaped[reg] = true;
                 }
             }
         } else if let OpCode::AllocObject = op {
@@ -202,10 +202,10 @@ pub(super) fn apply_bytecode_sroa(
                     .get(&vtable_id)
                     .copied()
                     .unwrap_or(true);
-                let in_exception_try = function.exception_handlers.iter().any(|h| {
-                    pc >= h.try_start_pc as usize
-                        && pc < h.try_end_pc as usize
-                        && h.try_ref_regs.contains(&(dst as u16))
+                let in_exception_try = function.exception_handlers.iter().any(|handler| {
+                    pc >= handler.try_start_pc as usize
+                        && pc < handler.try_end_pc as usize
+                        && handler.try_ref_regs.contains(&(dst as u16))
                 });
                 if def_count[dst] == 1 && !has_dtor && !in_exception_try {
                     candidates[dst] = Some(AllocInfo {
@@ -223,10 +223,10 @@ pub(super) fn apply_bytecode_sroa(
             let tuple_len = inst.src1();
             if dst < MAX_SROA_REGS {
                 def_count[dst] = def_count[dst].saturating_add(1);
-                let in_exception_try = function.exception_handlers.iter().any(|h| {
-                    pc >= h.try_start_pc as usize
-                        && pc < h.try_end_pc as usize
-                        && h.try_ref_regs.contains(&(dst as u16))
+                let in_exception_try = function.exception_handlers.iter().any(|handler| {
+                    pc >= handler.try_start_pc as usize
+                        && pc < handler.try_end_pc as usize
+                        && handler.try_ref_regs.contains(&(dst as u16))
                 });
                 if def_count[dst] == 1 && tuple_len <= 16 && !in_exception_try {
                     candidates[dst] = Some(AllocInfo {
@@ -240,11 +240,11 @@ pub(super) fn apply_bytecode_sroa(
                 }
             }
         } else {
-            for r in 0..(function.num_registers as usize).min(MAX_SROA_REGS) {
-                if instruction_writes_register(inst, r as u16) {
-                    def_count[r] = def_count[r].saturating_add(1);
-                    if candidates[r].is_some() {
-                        escaped[r] = true;
+            for reg in 0..(function.num_registers as usize).min(MAX_SROA_REGS) {
+                if instruction_writes_register(inst, reg as u16) {
+                    def_count[reg] = def_count[reg].saturating_add(1);
+                    if candidates[reg].is_some() {
+                        escaped[reg] = true;
                     }
                 }
             }
@@ -339,8 +339,9 @@ pub(super) fn apply_bytecode_sroa(
                 {
                     let idx_ok = info.is_tuple
                         && idx_reg < MAX_SROA_REGS
-                        && const_i32[idx_reg]
-                            .is_some_and(|k| k >= 0 && (k as u16) < info.tuple_len);
+                        && const_i32[idx_reg].is_some_and(|idx_val| {
+                            idx_val >= 0 && (idx_val as u16) < info.tuple_len
+                        });
                     if !idx_ok {
                         escaped[base] = true;
                     }
@@ -355,8 +356,9 @@ pub(super) fn apply_bytecode_sroa(
                 {
                     let idx_ok = info.is_tuple
                         && idx_reg < MAX_SROA_REGS
-                        && const_i32[idx_reg]
-                            .is_some_and(|k| k >= 0 && (k as u16) < info.tuple_len);
+                        && const_i32[idx_reg].is_some_and(|idx_val| {
+                            idx_val >= 0 && (idx_val as u16) < info.tuple_len
+                        });
                     if !idx_ok {
                         escaped[base] = true;
                     }
@@ -388,19 +390,19 @@ pub(super) fn apply_bytecode_sroa(
             }
             _ => {
                 // Any other read of a candidate escapes it.
-                for r in 0..MAX_SROA_REGS {
-                    if candidates[r].is_some()
-                        && !escaped[r]
-                        && instruction_reads_register(inst, r as u16)
+                for reg in 0..MAX_SROA_REGS {
+                    if candidates[reg].is_some()
+                        && !escaped[reg]
+                        && instruction_reads_register(inst, reg as u16)
                     {
-                        escaped[r] = true;
+                        escaped[reg] = true;
                     }
                 }
                 // Any other write to a register invalidates per-block constant/null tracking.
-                for r in 0..(function.num_registers as usize).min(MAX_SROA_REGS) {
-                    if instruction_writes_register(inst, r as u16) {
-                        const_i32[r] = None;
-                        known_null[r] = false;
+                for reg in 0..(function.num_registers as usize).min(MAX_SROA_REGS) {
+                    if instruction_writes_register(inst, reg as u16) {
+                        const_i32[reg] = None;
+                        known_null[reg] = false;
                     }
                 }
             }
@@ -415,10 +417,10 @@ pub(super) fn apply_bytecode_sroa(
     // Collect non-escaping candidates and check register budget.
     let mut eligible = [false; MAX_SROA_REGS];
     let mut any_eligible = false;
-    for r in 0..MAX_SROA_REGS {
-        if let Some(info) = candidates[r]
-            && !escaped[r]
-            && def_count[r] == 1
+    for reg in 0..MAX_SROA_REGS {
+        if let Some(info) = candidates[reg]
+            && !escaped[reg]
+            && def_count[reg] == 1
         {
             // Conservative: if a candidate is allocated inside a loop and referenced outside it,
             // skip SROA for safety.
@@ -426,23 +428,23 @@ pub(super) fn apply_bytecode_sroa(
                 && function.instructions.iter().enumerate().any(|(pc, inst)| {
                     !in_loop[pc]
                         && pc != info.alloc_pc
-                        && instruction_reads_register(inst, r as u16)
+                        && instruction_reads_register(inst, reg as u16)
                 })
             {
                 continue;
             }
-            // Require `info.alloc_pc` to strictly dominate every reachable read of `r`
+            // Require `info.alloc_pc` to strictly dominate every reachable read of `reg`
             // so a branch-local allocation can never overwrite or bypass a merge-point read.
             let reachable_without_alloc =
                 compute_reachable_without_pc(&cfg_successors, info.alloc_pc);
             if function.instructions.iter().enumerate().any(|(pc, inst)| {
                 pc != info.alloc_pc
                     && reachable_without_alloc[pc]
-                    && instruction_reads_register(inst, r as u16)
+                    && instruction_reads_register(inst, reg as u16)
             }) {
                 continue;
             }
-            eligible[r] = true;
+            eligible[reg] = true;
             any_eligible = true;
         }
     }
@@ -472,79 +474,79 @@ pub(super) fn apply_bytecode_sroa(
             && op != OpCode::IncRef
             && op != OpCode::DecRef
         {
-            for (r, slot) in const_i32_pass2
+            for (reg, slot) in const_i32_pass2
                 .iter_mut()
                 .enumerate()
                 .take((function.num_registers as usize).min(MAX_SROA_REGS))
             {
-                if instruction_writes_register(inst, r as u16) {
+                if instruction_writes_register(inst, reg as u16) {
                     *slot = None;
                 }
             }
         }
         let key_opt = match op {
             OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64 => {
-                let b = inst.src1();
-                if (b as usize) < MAX_SROA_REGS && eligible[b as usize] {
-                    Some((b, inst.src2()))
+                let base_reg = inst.src1();
+                if (base_reg as usize) < MAX_SROA_REGS && eligible[base_reg as usize] {
+                    Some((base_reg, inst.src2()))
                 } else {
                     None
                 }
             }
             OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64 => {
-                let b = inst.src1();
-                if (b as usize) < MAX_SROA_REGS && eligible[b as usize] {
-                    Some((b, inst.src2()))
+                let base_reg = inst.src1();
+                if (base_reg as usize) < MAX_SROA_REGS && eligible[base_reg as usize] {
+                    Some((base_reg, inst.src2()))
                 } else {
                     None
                 }
             }
             OpCode::GetTuple => {
-                let b = inst.src1();
-                if (b as usize) < MAX_SROA_REGS && eligible[b as usize] {
-                    Some((b, inst.src2()))
+                let base_reg = inst.src1();
+                if (base_reg as usize) < MAX_SROA_REGS && eligible[base_reg as usize] {
+                    Some((base_reg, inst.src2()))
                 } else {
                     None
                 }
             }
             OpCode::SetArray => {
-                let b = inst.dst();
+                let base_reg = inst.dst();
                 let idx_r = inst.src1() as usize;
-                if (b as usize) < MAX_SROA_REGS
-                    && eligible[b as usize]
+                if (base_reg as usize) < MAX_SROA_REGS
+                    && eligible[base_reg as usize]
                     && idx_r < MAX_SROA_REGS
-                    && let Some(k) = const_i32_pass2[idx_r]
+                    && let Some(idx_val) = const_i32_pass2[idx_r]
                 {
-                    Some((b, k as u16))
+                    Some((base_reg, idx_val as u16))
                 } else {
                     None
                 }
             }
             OpCode::GetArray => {
-                let b = inst.src1();
+                let base_reg = inst.src1();
                 let idx_r = inst.src2() as usize;
-                if (b as usize) < MAX_SROA_REGS
-                    && eligible[b as usize]
+                if (base_reg as usize) < MAX_SROA_REGS
+                    && eligible[base_reg as usize]
                     && idx_r < MAX_SROA_REGS
-                    && let Some(k) = const_i32_pass2[idx_r]
+                    && let Some(idx_val) = const_i32_pass2[idx_r]
                 {
-                    Some((b, k as u16))
+                    Some((base_reg, idx_val as u16))
                 } else {
                     None
                 }
             }
             _ => None,
         };
-        if let Some((b, off)) = key_opt
-            && !field_to_reg.contains_key(&(b, off))
+        if let Some((base_reg, off)) = key_opt
+            && !field_to_reg.contains_key(&(base_reg, off))
         {
             if next_free_reg >= MAX_SROA_FRAME_REGS {
-                eligible[b as usize] = false;
+                eligible[base_reg as usize] = false;
                 continue;
             }
             let s_reg = next_free_reg as u16;
             next_free_reg += 1;
-            field_to_reg.insert((b, off), s_reg);
+            field_to_reg.insert((base_reg, off), s_reg);
             if op == OpCode::SetField && (inst.flags() & 0x01) != 0 {
                 // Moved reference into scalarized field: keep ownership tracked.
                 ref_scalar_regs.push(s_reg);
@@ -646,8 +648,8 @@ pub(super) fn apply_bytecode_sroa(
             {
                 let idx_r = inst.src1() as usize;
                 if idx_r < MAX_SROA_REGS
-                    && let Some(k) = const_i32_pass2[idx_r]
-                    && let Some(&s_reg) = field_to_reg.get(&(inst.dst(), k as u16))
+                    && let Some(idx_val) = const_i32_pass2[idx_r]
+                    && let Some(&s_reg) = field_to_reg.get(&(inst.dst(), idx_val as u16))
                 {
                     *inst = Instruction::format_a(OpCode::Mov, 0, s_reg, inst.src2(), 0);
                 }
@@ -658,8 +660,8 @@ pub(super) fn apply_bytecode_sroa(
                 let dst = inst.dst() as usize;
                 let idx_r = inst.src2() as usize;
                 if idx_r < MAX_SROA_REGS
-                    && let Some(k) = const_i32_pass2[idx_r]
-                    && let Some(&s_reg) = field_to_reg.get(&(inst.src1(), k as u16))
+                    && let Some(idx_val) = const_i32_pass2[idx_r]
+                    && let Some(&s_reg) = field_to_reg.get(&(inst.src1(), idx_val as u16))
                 {
                     *inst = Instruction::format_a(OpCode::Mov, 0, inst.dst(), s_reg, 0);
                 }
@@ -669,10 +671,10 @@ pub(super) fn apply_bytecode_sroa(
                 }
             }
             _ => {
-                for r in 0..(function.num_registers as usize).min(MAX_SROA_REGS) {
-                    if instruction_writes_register(inst, r as u16) {
-                        const_i32_pass2[r] = None;
-                        known_null_pass2[r] = false;
+                for reg in 0..(function.num_registers as usize).min(MAX_SROA_REGS) {
+                    if instruction_writes_register(inst, reg as u16) {
+                        const_i32_pass2[reg] = None;
+                        known_null_pass2[reg] = false;
                     }
                 }
                 if is_control_flow_boundary(op) {

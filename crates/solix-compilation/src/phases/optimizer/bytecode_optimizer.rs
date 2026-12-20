@@ -236,10 +236,12 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             functions.iter_mut().for_each(run_tail_passes);
         }
 
-        prune_dead_functions_post_opt(
-            &mut emission_artifacts.program,
-            &mut emission_artifacts.functions_by_source,
-        );
+        if context.options.strip_dead_code {
+            prune_dead_functions_post_opt(
+                &mut emission_artifacts.program,
+                &mut emission_artifacts.functions_by_source,
+            );
+        }
 
         // Keep functions_by_source synchronized with optimized functions when emitting build artifacts
         if context.options.emit_export_metadata {
@@ -1259,7 +1261,8 @@ fn eliminate_redundant_loads(
             | OpCode::CallSymbol
             | OpCode::CallExtern
             | OpCode::CallCallable
-            | OpCode::CallNativeDirect => {
+            | OpCode::CallNativeDirect
+            | OpCode::DecRef => {
                 field_cache.clear();
                 evicted_fields.clear();
                 let static_base = function.static_base_offset as usize;
@@ -1273,11 +1276,13 @@ fn eliminate_redundant_loads(
                 };
                 static_cache.retain(|entry| is_readonly_static(entry.0, entry.1));
                 evicted_statics.retain(|entry| is_readonly_static(entry.0, entry.1));
-                let dst = inst.call_dst();
-                static_cache.retain(|entry| entry.2 != dst);
-                for entry in &mut evicted_statics {
-                    if entry.3 == dst && entry.4.is_none() {
-                        entry.4 = Some(pc);
+                if op != OpCode::DecRef {
+                    let dst = inst.call_dst();
+                    static_cache.retain(|entry| entry.2 != dst);
+                    for entry in &mut evicted_statics {
+                        if entry.3 == dst && entry.4.is_none() {
+                            entry.4 = Some(pc);
+                        }
                     }
                 }
             }
@@ -1614,9 +1619,9 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 let tag = inst.flags();
                 let folded_val = if src < 256 {
                     match (const_i32[src], tag) {
-                        (Some(k), 3) => Some(k),          // int32
-                        (Some(k), 5) => Some(k & 0xFF),   // uint8
-                        (Some(k), 6) => Some(k & 0xFFFF), // uint16
+                        (Some(val), 3) => Some(val),          // int32
+                        (Some(val), 5) => Some(val & 0xFF),   // uint8
+                        (Some(val), 6) => Some(val & 0xFFFF), // uint16
                         _ => None,
                     }
                 } else {
@@ -1660,11 +1665,11 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 let s1 = inst.src1() as usize;
                 let s2 = inst.src2() as usize;
                 let folded_val = if s1 < 256 && s2 < 256 {
-                    if let (Some(a), Some(b)) = (const_i32[s1], const_i32[s2]) {
+                    if let (Some(lhs), Some(rhs)) = (const_i32[s1], const_i32[s2]) {
                         Some(if op == OpCode::AddI32 {
-                            a.wrapping_add(b)
+                            lhs.wrapping_add(rhs)
                         } else {
-                            a.wrapping_sub(b)
+                            lhs.wrapping_sub(rhs)
                         })
                     } else {
                         None
@@ -1691,9 +1696,9 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
             OpCode::JumpIfFalse => {
                 let cond = inst.cond_reg() as usize;
                 if cond < 256
-                    && let Some(b) = const_bool[cond]
+                    && let Some(flag) = const_bool[cond]
                 {
-                    *inst_slot = if b {
+                    *inst_slot = if flag {
                         Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
                     } else {
                         Instruction::format_c(OpCode::Jump, 0, 0, inst.jump_offset())
@@ -1710,9 +1715,9 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
             OpCode::JumpIfTrue => {
                 let cond = inst.cond_reg() as usize;
                 if cond < 256
-                    && let Some(b) = const_bool[cond]
+                    && let Some(flag) = const_bool[cond]
                 {
-                    *inst_slot = if b {
+                    *inst_slot = if flag {
                         Instruction::format_c(OpCode::Jump, 0, 0, inst.jump_offset())
                     } else {
                         Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
@@ -2776,15 +2781,19 @@ pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
         let mut writes_ok = true;
         let mut escapes = false;
         let mut has_inc_or_dec = false;
+        let mut inc_count = 0usize;
+        let mut dec_count = 0usize;
         let mut used_owners: Vec<u16> = Vec::new();
         let mut max_non_epilogue_use: usize = 0;
 
         for (pc_idx, inst) in function.instructions.iter().enumerate() {
             let raw = inst.raw_opcode();
-            if (raw == OpCode::IncRef as u8 || raw == OpCode::DecRef as u8)
-                && inst.dst() == candidate_reg
-            {
+            if raw == OpCode::IncRef as u8 && inst.dst() == candidate_reg {
                 has_inc_or_dec = true;
+                inc_count += 1;
+            } else if raw == OpCode::DecRef as u8 && inst.dst() == candidate_reg {
+                has_inc_or_dec = true;
+                dec_count += 1;
             }
             if instruction_write_dst(inst) == Some(candidate_reg) {
                 writes_count += 1;
@@ -2848,6 +2857,7 @@ pub fn elide_borrowed_local_arc_ops(function: &mut CompiledFunction) {
             && writes_count > 0
             && borrowed_ref_writes > 0
             && !escapes
+            && inc_count == dec_count
             && used_owners
                 .iter()
                 .all(|owner| stable_owners[owner] > max_non_epilogue_use)
@@ -3874,6 +3884,22 @@ fn elide_fresh_null_set_fields(function: &mut CompiledFunction) {
             continue;
         }
 
+        if raw == OpCode::SetField as u8
+            || raw == OpCode::SetFieldI32 as u8
+            || raw == OpCode::SetFieldF64 as u8
+        {
+            // Mutating any field invalidates whole-object all-zero state (and `[move]` clears src).
+            fresh_zero_regs.remove(inst.src1());
+            if raw == OpCode::SetField as u8 && (inst.flags() & 0x01) != 0 {
+                block_null_regs.remove(inst.dst());
+            }
+            continue;
+        }
+
+        if raw == OpCode::Mov as u8 {
+            fresh_zero_regs.remove(inst.src1());
+        }
+
         if let Some(written) = instruction_write_dst(&inst) {
             block_null_regs.remove(written);
             fresh_zero_regs.remove(written);
@@ -3890,6 +3916,7 @@ fn elide_fresh_null_set_fields(function: &mut CompiledFunction) {
             || raw == OpCode::CallCallable as u8
             || raw == OpCode::CallSymbol as u8
             || raw == OpCode::CallExtern as u8
+            || raw == OpCode::DecRef as u8
         {
             fresh_zero_regs.clear();
             block_null_regs.clear();
