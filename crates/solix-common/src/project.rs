@@ -1587,6 +1587,9 @@ pub struct LoadedSlxp {
     pub resource_files: Vec<PathBuf>,
     /// Total byte length of all extracted static resource files.
     pub resource_total_bytes: u64,
+    /// Verbatim raw `.slxb` bytes corresponding to `binaries` so caches never re-serialize
+    /// and alter `content_sha256`.
+    pub raw_binary_bytes: Vec<Vec<u8>>,
 }
 
 /// Backwards compatibility aliases for `.slxarc` terminology.
@@ -1957,6 +1960,8 @@ impl SlxpPackage {
                 .all(|res_path| res_path.is_file())
         {
             let mut cached_binaries = Vec::with_capacity(cached_meta.binary_cache_files.len());
+            let mut cached_raw_binary_bytes =
+                Vec::with_capacity(cached_meta.binary_cache_files.len());
             let mut cached_secondary =
                 Vec::with_capacity(cached_meta.secondary_binary_cache_files.len());
             let mut cache_hit_ok = true;
@@ -1966,6 +1971,7 @@ impl SlxpPackage {
                     && let Ok(decoded_bin) = BinaryProgram::from_bytes(&bin_bytes)
                 {
                     cached_binaries.push(decoded_bin);
+                    cached_raw_binary_bytes.push(bin_bytes);
                 } else {
                     cache_hit_ok = false;
                     break;
@@ -2006,6 +2012,7 @@ impl SlxpPackage {
                     extracted_files: cached_meta.extracted_files,
                     resource_files: cached_meta.resource_files,
                     resource_total_bytes: cached_meta.resource_total_bytes,
+                    raw_binary_bytes: cached_raw_binary_bytes,
                 });
             }
         }
@@ -2054,10 +2061,12 @@ impl SlxpPackage {
 
         let mut manifest_option = None;
         let mut binaries = Vec::new();
+        let mut raw_binary_bytes = Vec::new();
         let mut pending_bin_slxb: Vec<(String, Vec<u8>)> = Vec::new();
         let mut seen_binary_hashes: std::collections::HashSet<[u8; 32]> =
             std::collections::HashSet::new();
         let mut secondary_binaries = Vec::new();
+        let mut raw_secondary_bytes = Vec::new();
         let mut native_libraries = Vec::new();
         let mut native_entry_names: std::collections::HashMap<PathBuf, String> =
             std::collections::HashMap::new();
@@ -2123,6 +2132,7 @@ impl SlxpPackage {
                     }
                 })?;
                 binaries.insert(0, binary);
+                raw_binary_bytes.insert(0, binary_bytes);
             } else if entry_name.starts_with("bin/") && entry_name.ends_with(".slxb") {
                 let mut binary_bytes = Vec::new();
                 file_entry
@@ -2148,6 +2158,7 @@ impl SlxpPackage {
                     }
                 })?;
                 secondary_binaries.push(binary);
+                raw_secondary_bytes.push(binary_bytes);
             } else if (entry_name.starts_with("bin/") || entry_name.starts_with("lib/"))
                 && entry_name
                     .rsplit('.')
@@ -2305,6 +2316,7 @@ impl SlxpPackage {
                 }
             })?;
             binaries.push(binary);
+            raw_binary_bytes.push(binary_bytes);
         }
 
         // Enforce recorded archive platform compatibility before loading or trusting binaries
@@ -2357,6 +2369,7 @@ impl SlxpPackage {
                         }
                     })?;
                     binaries.push(binary);
+                    raw_binary_bytes.push(binary_bytes);
                 }
             }
         }
@@ -2389,12 +2402,10 @@ impl SlxpPackage {
             let mut secondary_binary_cache_files = Vec::with_capacity(secondary_binaries.len());
             let mut cached_ok = true;
 
-            for (bin_idx, binary_prog) in binaries.iter().enumerate() {
+            for (bin_idx, raw_bytes) in raw_binary_bytes.iter().enumerate() {
                 let bin_cache_path = extract_cache_directory
                     .join(format!(".slxb_bin_{sidecar_prefix}_{bin_idx}.slxb"));
-                if let Ok(raw_bytes) = binary_prog.try_to_bytes()
-                    && fs::write(&bin_cache_path, raw_bytes).is_ok()
-                {
+                if fs::write(&bin_cache_path, raw_bytes).is_ok() {
                     binary_cache_files.push(bin_cache_path);
                 } else {
                     cached_ok = false;
@@ -2402,12 +2413,10 @@ impl SlxpPackage {
                 }
             }
             if cached_ok {
-                for (sec_idx, sec_prog) in secondary_binaries.iter().enumerate() {
+                for (sec_idx, raw_bytes) in raw_secondary_bytes.iter().enumerate() {
                     let sec_cache_path = extract_cache_directory
                         .join(format!(".slxb_sec_{sidecar_prefix}_{sec_idx}.slxb"));
-                    if let Ok(raw_bytes) = sec_prog.try_to_bytes()
-                        && fs::write(&sec_cache_path, raw_bytes).is_ok()
-                    {
+                    if fs::write(&sec_cache_path, raw_bytes).is_ok() {
                         secondary_binary_cache_files.push(sec_cache_path);
                     } else {
                         cached_ok = false;
@@ -2442,6 +2451,7 @@ impl SlxpPackage {
             extracted_files,
             resource_files,
             resource_total_bytes,
+            raw_binary_bytes,
         })
     }
 }

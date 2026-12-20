@@ -4,3 +4,6 @@
 [submodule "libraries/raylib"]
 	path = libraries/raylib
 	url = https://github.com/Jehudme/solix-raylib.git
+[submodule "libraries/solix-cli"]
+	path = libraries/solix-cli
+	url = https://github.com/Jehudme/solix-cli.git

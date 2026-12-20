@@ -1229,8 +1229,11 @@ impl ClientModuleSolver {
                 }
             })?;
 
-            // 3. Populate authenticated extraction cache
-            if let Ok(primary_bytes) = primary_program.try_to_bytes() {
+            let raw_primary_bytes = loaded_archive.raw_binary_bytes.into_iter().next();
+
+            // 3. Populate authenticated extraction cache with verbatim raw bytes
+            // so `content_sha256` matches between cache miss and subsequent cache hits.
+            if let Some(primary_bytes) = raw_primary_bytes {
                 let _ = self.package_cache.put_cached_binary(
                     package_name,
                     version,

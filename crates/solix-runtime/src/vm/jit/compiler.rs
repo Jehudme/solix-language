@@ -187,12 +187,12 @@ pub(crate) fn ensure_osr_compiled_with_context(
         .collect();
     let _ = engine.shared.osr_reg_types[idx].set(reg_codes);
     let ret_code = if sig_info.func_sig.returns_bool {
-        4u8
+        5u8
     } else {
         sig_info
             .func_sig
             .return_type
-            .map_or(5u8, |ty| ty.to_code() as u8)
+            .map_or(6u8, |ty| ty.to_code() as u8)
     };
     engine.shared.osr_ret_types[idx].store(ret_code, Ordering::Release);
     engine.shared.osr_pcs[idx].store(target_pc as u32, Ordering::Release);
@@ -2936,38 +2936,91 @@ fn infer_signature_and_types_inner(
                                 resolve_const_symbol(const_pool, inst.call_target() as usize)
                                     .and_then(|sym| context.resolve_function_symbol(sym))
                                     .map(|gid| gid as usize)
-                            } else if opcode == OpCode::CallVirtual {
-                                let vtable_slot = (inst.call_target() & 0x7FFF) as usize;
-                                context
-                                    .flat_vtables
-                                    .iter()
-                                    .find_map(|row| row.get(vtable_slot).copied())
-                                    .map(|gid| gid as usize)
-                            } else if opcode == OpCode::CallInterface {
-                                let iface_id = (inst.call_target() >> 8) as usize;
-                                let iface_slot = (inst.call_target() & 0xFF) as usize;
-                                context
-                                    .flat_itables
-                                    .iter()
-                                    .find_map(|ifaces| {
-                                        ifaces
-                                            .get(iface_id)
-                                            .and_then(|row| row.get(iface_slot))
-                                            .copied()
-                                    })
-                                    .map(|gid| gid as usize)
                             } else {
                                 None
                             };
-                            let target_returns_bool = direct_target_id.is_some_and(|tid| {
-                                engine_slots
-                                    .get(tid)
-                                    .and_then(|slot| slot.sig.as_ref())
-                                    .is_some_and(|sig| sig.returns_bool)
-                                    || context.all_functions.get(tid).is_some_and(|func| {
-                                        declared_type_is_bool(&func.return_type)
-                                    })
-                            });
+                            let (virtual_common_ret_ty, virtual_all_bool) = if opcode
+                                == OpCode::CallVirtual
+                            {
+                                let vtable_slot = (inst.call_target() & 0x7FFF) as usize;
+                                let mut common_ty: Option<Option<RegType>> = None;
+                                let mut all_bool: Option<bool> = None;
+                                for row in &context.flat_vtables {
+                                    if let Some(&gid) = row.get(vtable_slot) {
+                                        let tid = gid as usize;
+                                        let is_b = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .is_some_and(|sig| sig.returns_bool)
+                                            || context.all_functions.get(tid).is_some_and(|func| {
+                                                declared_type_is_bool(&func.return_type)
+                                            });
+                                        all_bool = Some(all_bool.unwrap_or(true) && is_b);
+                                        let cand_ty = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .and_then(|sig| sig.return_type)
+                                            .or_else(|| {
+                                                context.all_functions.get(tid).and_then(|func| {
+                                                    reg_type_from_declared_type(&func.return_type)
+                                                })
+                                            });
+                                        common_ty = Some(match common_ty {
+                                            None => cand_ty,
+                                            Some(prev) if prev == cand_ty => prev,
+                                            Some(_) => None,
+                                        });
+                                    }
+                                }
+                                (common_ty.flatten(), all_bool.unwrap_or(false))
+                            } else if opcode == OpCode::CallInterface {
+                                let iface_id = (inst.call_target() >> 8) as usize;
+                                let iface_slot = (inst.call_target() & 0xFF) as usize;
+                                let mut common_ty: Option<Option<RegType>> = None;
+                                let mut all_bool: Option<bool> = None;
+                                for ifaces in &context.flat_itables {
+                                    if let Some(&gid) =
+                                        ifaces.get(iface_id).and_then(|row| row.get(iface_slot))
+                                    {
+                                        let tid = gid as usize;
+                                        let is_b = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .is_some_and(|sig| sig.returns_bool)
+                                            || context.all_functions.get(tid).is_some_and(|func| {
+                                                declared_type_is_bool(&func.return_type)
+                                            });
+                                        all_bool = Some(all_bool.unwrap_or(true) && is_b);
+                                        let cand_ty = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .and_then(|sig| sig.return_type)
+                                            .or_else(|| {
+                                                context.all_functions.get(tid).and_then(|func| {
+                                                    reg_type_from_declared_type(&func.return_type)
+                                                })
+                                            });
+                                        common_ty = Some(match common_ty {
+                                            None => cand_ty,
+                                            Some(prev) if prev == cand_ty => prev,
+                                            Some(_) => None,
+                                        });
+                                    }
+                                }
+                                (common_ty.flatten(), all_bool.unwrap_or(false))
+                            } else {
+                                (None, false)
+                            };
+                            let target_returns_bool = virtual_all_bool
+                                || direct_target_id.is_some_and(|tid| {
+                                    engine_slots
+                                        .get(tid)
+                                        .and_then(|slot| slot.sig.as_ref())
+                                        .is_some_and(|sig| sig.returns_bool)
+                                        || context.all_functions.get(tid).is_some_and(|func| {
+                                            declared_type_is_bool(&func.return_type)
+                                        })
+                                });
                             if let Some(is_bool) = is_bool_reg.get_mut(call_dst) {
                                 *is_bool = sync_ret_is_bool || target_returns_bool;
                             }
@@ -2981,17 +3034,17 @@ fn infer_signature_and_types_inner(
                                 })
                                 .or(inst_types[pc].dst_ty)
                                 .or_else(|| {
-                                    if compiled_fn
-                                        .instructions
-                                        .get(pc + 1)
-                                        .and_then(|next| OpCode::from_raw_u8(next.raw_opcode()))
+                                    let next = compiled_fn.instructions.get(pc + 1)?;
+                                    if OpCode::from_raw_u8(next.raw_opcode())
                                         == Some(OpCode::ReturnValue)
+                                        && next.dst() == inst.call_dst()
                                     {
                                         reg_type_from_declared_type(&compiled_fn.return_type)
                                     } else {
                                         None
                                     }
                                 })
+                                .or(virtual_common_ret_ty)
                                 .or_else(|| {
                                     direct_target_id.and_then(|tid| {
                                         engine_slots
@@ -2999,12 +3052,6 @@ fn infer_signature_and_types_inner(
                                             .and_then(|slot| slot.sig.as_ref())
                                             .and_then(|sig| sig.return_type)
                                             .or_else(|| {
-                                                // Generic callers dispatching through erased
-                                                // virtual/interface base stubs (e.g.
-                                                // `Algorithms::reverse<int32>` calling
-                                                // `List::get`) can receive specialized runtime
-                                                // values whose type does not match the uncompiled
-                                                // base declaration.
                                                 if is_method_call
                                                     && compiled_fn.symbol.contains('<')
                                                 {
@@ -9507,9 +9554,18 @@ fn emit_virtual_or_interface_call(
         let ret_val = builder
             .ins()
             .iconst(types::I32, i64::from(expected_ret_code));
+        let null_pic_ptr = builder.ins().iconst(ptr_ty, 0);
         let resolve_call = builder.ins().call(
             resolve_jit_ref,
-            &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+            &[
+                ctx_ptr,
+                obj,
+                target_val,
+                cnt_val,
+                mask_val,
+                ret_val,
+                null_pic_ptr,
+            ],
         );
         let fn_ptr = builder.inst_results(resolve_call)[0];
         let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
@@ -9696,9 +9752,18 @@ fn emit_virtual_or_interface_call(
         let ret_val = builder
             .ins()
             .iconst(types::I32, i64::from(expected_ret_code));
+        let null_pic_ptr = builder.ins().iconst(ptr_ty, 0);
         let resolve_call = builder.ins().call(
             resolve_jit_ref,
-            &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+            &[
+                ctx_ptr,
+                obj,
+                target_val,
+                cnt_val,
+                mask_val,
+                ret_val,
+                null_pic_ptr,
+            ],
         );
         let fn_ptr = builder.inst_results(resolve_call)[0];
         let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
