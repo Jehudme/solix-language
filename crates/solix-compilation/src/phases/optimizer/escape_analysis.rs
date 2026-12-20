@@ -729,6 +729,28 @@ fn build_forward_cfg_successors(function: &CompiledFunction, inst_limit: usize) 
     cfg_successors
 }
 
+/// Returns a bitvec of PCs reachable from function entry (`pc = 0`) without executing `blocked_pc`.
+/// Any PC with `result[pc] == true` is NOT strictly dominated by `blocked_pc`.
+fn compute_reachable_without_pc(cfg_successors: &[Vec<usize>], blocked_pc: usize) -> Vec<bool> {
+    let inst_count = cfg_successors.len();
+    let mut visited = vec![false; inst_count];
+    if inst_count == 0 || blocked_pc == 0 {
+        return visited;
+    }
+    let mut queue = VecDeque::new();
+    visited[0] = true;
+    queue.push_back(0);
+    while let Some(pc) = queue.pop_front() {
+        for &succ in &cfg_successors[pc] {
+            if succ != blocked_pc && !visited[succ] {
+                visited[succ] = true;
+                queue.push_back(succ);
+            }
+        }
+    }
+    visited
+}
+
 /// Performs flow-sensitive escape analysis on a compiled function, classifying
 /// candidate heap allocations into `NoEscape`, `ArgEscape`, or `GlobalEscape`.
 pub fn classify_allocations(
@@ -1121,6 +1143,22 @@ fn try_scalar_replace_one(
     let constructor_arg_base = ctor_info.map(|(_, arg_base, _)| arg_base);
     let constructor_target_func_index = ctor_info.map(|(_, _, func_id)| func_id);
 
+    // `decode_branch_target` does not enumerate `Switch` dispatch tables, so skip conservatively.
+    if function
+        .instructions
+        .iter()
+        .any(|inst| inst.raw_opcode() == OpCode::Switch as u8)
+    {
+        return false;
+    }
+    let full_cfg_successors = build_forward_cfg_successors(function, inst_count);
+    let reachable_without_alloc = compute_reachable_without_pc(&full_cfg_successors, allocation_pc);
+    if let Some(ctor_pc) = constructor_call_pc
+        && ((allocation_pc + 1)..=ctor_pc).any(|pc| reachable_without_alloc[pc])
+    {
+        return false;
+    }
+
     // Phase A: Pre-validate all constructor args, getter reads, and field reads before mutating anything
     let num_regs = function.num_registers as usize;
     let mut initial_known_fields: HashSet<u16> = HashSet::new();
@@ -1193,8 +1231,13 @@ fn try_scalar_replace_one(
         let cfg_successors = build_forward_cfg_successors(function, rewrite_limit);
         let start_pc = allocation_pc + 1;
         may_aliases[start_pc] = Some(RegisterBitSet::singleton(allocated_register, num_regs));
-        must_aliases[start_pc] = Some(RegisterBitSet::singleton(allocated_register, num_regs));
-        must_known_fields[start_pc] = Some(initial_known_fields);
+        if reachable_without_alloc[start_pc] {
+            must_aliases[start_pc] = Some(RegisterBitSet::new(num_regs));
+            must_known_fields[start_pc] = Some(HashSet::new());
+        } else {
+            must_aliases[start_pc] = Some(RegisterBitSet::singleton(allocated_register, num_regs));
+            must_known_fields[start_pc] = Some(initial_known_fields);
+        }
         let mut worklist = VecDeque::from([start_pc]);
 
         while let Some(inspection_index) = worklist.pop_front() {
@@ -1301,28 +1344,49 @@ fn try_scalar_replace_one(
                     }
                 }
 
+                let bypasses_alloc = reachable_without_alloc[succ_pc];
                 match &mut must_aliases[succ_pc] {
                     Some(existing_must) => {
-                        if existing_must.intersect_with(&cur_must) {
+                        if bypasses_alloc {
+                            if !existing_must.is_empty() {
+                                existing_must.clear();
+                                changed = true;
+                            }
+                        } else if existing_must.intersect_with(&cur_must) {
                             changed = true;
                         }
                     }
                     slot @ None => {
-                        *slot = Some(cur_must.clone());
+                        *slot = Some(if bypasses_alloc {
+                            RegisterBitSet::new(num_regs)
+                        } else {
+                            cur_must.clone()
+                        });
                         changed = true;
                     }
                 }
 
                 match &mut must_known_fields[succ_pc] {
                     Some(existing_known) => {
-                        let prev_len = existing_known.len();
-                        existing_known.retain(|field| cur_known.contains(field));
-                        if existing_known.len() != prev_len {
-                            changed = true;
+                        if bypasses_alloc {
+                            if !existing_known.is_empty() {
+                                existing_known.clear();
+                                changed = true;
+                            }
+                        } else {
+                            let prev_len = existing_known.len();
+                            existing_known.retain(|field| cur_known.contains(field));
+                            if existing_known.len() != prev_len {
+                                changed = true;
+                            }
                         }
                     }
                     slot @ None => {
-                        *slot = Some(cur_known.clone());
+                        *slot = Some(if bypasses_alloc {
+                            HashSet::new()
+                        } else {
+                            cur_known.clone()
+                        });
                         changed = true;
                     }
                 }

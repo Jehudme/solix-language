@@ -3250,3 +3250,145 @@ fn test_identity_float_cast_check_folding() {
         "only the single narrowing CastCheck(tag:9) must remain"
     );
 }
+
+#[test]
+fn test_sroa_does_not_scalarize_ternary_branch_allocation_across_merge() {
+    let source_code = r#"
+        class Vector3 {
+            public float64 x;
+            public float64 y;
+            public float64 z;
+
+            public Vector3(float64 x, float64 y, float64 z) {
+                this.x = x;
+                this.y = y;
+                this.z = z;
+            }
+        }
+
+        class World {
+            private Vector3 spawnPos;
+
+            public World(Vector3 s) {
+                this.spawnPos = s;
+            }
+
+            public Vector3 getSpawnPosition() {
+                return this.spawnPos;
+            }
+        }
+
+        class GameState {
+            private World world;
+
+            public GameState(World w) {
+                this.world = w;
+            }
+
+            public float64 initTempCamera() {
+                Vector3 spawn = (this.world != null)
+                    ? this.world.getSpawnPosition()
+                    : new Vector3(0.0, 14.0, 0.0);
+                Vector3 pos = new Vector3(spawn.x - 16.0, spawn.y + 18.0, spawn.z - 16.0);
+                return pos.x + pos.y + pos.z;
+            }
+        }
+
+        int32 main() {
+            World w = new World(new Vector3(10.0, 20.0, 30.0));
+            GameState withWorld = new GameState(w);
+            GameState withoutWorld = new GameState(null);
+            float64 a = withWorld.initTempCamera();
+            float64 b = withoutWorld.initTempCamera();
+            return (int32)(a * 10.0 + b);
+        }
+    "#;
+
+    // Test both with AST/bytecode inlining disabled (escape_analysis path) and enabled.
+    for inline_threshold in [0, 8] {
+        let options = CompilationOptions::new()
+            .with_source("test.slx", source_code)
+            .with_inline_threshold(inline_threshold);
+        let mut context = CompilationContext::new(options);
+        context
+            .execute()
+            .expect("compilation must succeed for ternary SROA regression test");
+        let artifacts = context
+            .emission_artifacts
+            .as_ref()
+            .expect("emission artifacts must exist");
+        let runtime_options = RuntimeOptions::new().with_binary(artifacts.program.clone());
+        let runtime_context =
+            RuntimeContext::new(runtime_options).expect("RuntimeContext creation failed");
+        let mut vm = VirtualMachine::new(runtime_context);
+        let result = vm.run().unwrap_or_else(|err| {
+            panic!("VM execution failed with inline_threshold={inline_threshold}: {err:?}")
+        });
+        assert_eq!(
+            result,
+            Value::I32(460),
+            "unexpected result with inline_threshold={inline_threshold}"
+        );
+    }
+}
+
+#[test]
+fn test_bytecode_sroa_skips_non_dominating_allocation_after_load_null() {
+    use solix_common::bytecode::{BinaryProgram, CompiledClass, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    let mut cls = CompiledClass::new("Vec3".to_string(), 1, None, 32);
+    cls.destructor_id = None;
+
+    let mut func = CompiledFunction::new("branch_alloc".to_string(), 0, 1, 6);
+    func.reference_registers = vec![1];
+    func.instructions = vec![
+        // r0 = bool condition, r1 = aggregate ref
+        Instruction::format_b(OpCode::LoadNull, 0, 1, 0),
+        Instruction::format_c(OpCode::JumpIfFalse, 0, 0, 4), // -> @0005
+        Instruction::format_a(OpCode::AllocObject, 0, 1, 1, 32),
+        Instruction::format_b(OpCode::LoadF64, 0, 2, 0),
+        Instruction::format_a(OpCode::SetFieldF64, 0, 2, 1, 8),
+        // Merge point @0005: NOT strictly dominated by AllocObject at @0002
+        Instruction::format_a(OpCode::GetFieldF64, 0, 3, 1, 8),
+        Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.classes.push(cls);
+    program.functions.push(func);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(0));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let optimized = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions[0];
+    assert!(
+        optimized
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::AllocObject as u8),
+        "non-dominating AllocObject must not be eliminated: {:?}",
+        optimized.instructions
+    );
+    assert!(
+        optimized
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::GetFieldF64 as u8),
+        "post-merge GetFieldF64 must not be rewritten to uninitialized scalar reg: {:?}",
+        optimized.instructions
+    );
+}
