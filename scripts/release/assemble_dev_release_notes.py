@@ -81,8 +81,15 @@ def assemble_dev_release_notes(
 > It contains cutting-edge compiler and runtime enhancements prior to official release.
 
 ### One-Line Dev Install
-```bash
+
+**Linux / macOS:**
+```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/{repository_name}/releases/download/dev/solix-toolchain-installer.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/{repository_name}/releases/download/dev/solix-toolchain-installer.ps1 | iex"
 ```
 
 ---
