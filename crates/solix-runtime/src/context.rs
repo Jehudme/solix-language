@@ -1765,7 +1765,9 @@ impl RuntimeContext {
                 && arg_params
                     .iter()
                     .zip(param_params.iter())
-                    .all(|(a, p)| Self::is_signature_type_compatible(a, p));
+                    .all(|(arg_item, param_item)| {
+                        Self::is_signature_type_compatible(arg_item, param_item)
+                    });
         }
         let arg_simple = stripped_arg
             .rsplit(['.', ':'])
