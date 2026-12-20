@@ -1,0 +1,521 @@
+//! Post-inlining bytecode Escape Analysis & Scalar Replacement of Aggregates (SROA).
+//!
+//! Runs immediately after `bytecode_inliner.rs` so newly exposed local allocations
+//! (such as `Vector3` returned from an inlined `Chunk::center()` or tuples returned
+//! from an inlined `localToGridCoords()`) are scalar-replaced into plain registers.
+
+#![forbid(unsafe_code)]
+
+use super::bytecode_optimizer::{instruction_reads_register, instruction_writes_register};
+use solix_common::bytecode::{CompiledClass, CompiledFunction, Instruction, OpCode};
+use std::collections::HashMap;
+
+/// Maximum register count supported by the fixed stack-array SROA analysis.
+const MAX_SROA_REGS: usize = 256;
+/// Maximum scalarized frame size (leaves headroom under the `u8` register limit).
+const MAX_SROA_FRAME_REGS: usize = 250;
+
+#[derive(Clone, Copy)]
+struct AllocInfo {
+    alloc_pc: usize,
+    is_tuple: bool,
+    tuple_len: u16,
+}
+
+/// Performs two-pass O(N) escape analysis and scalar replacement on a single function.
+///
+/// Returns the number of eliminated `ALLOC_OBJECT` / `ALLOC_TUPLE` instructions.
+pub(super) fn apply_bytecode_sroa(
+    function: &mut CompiledFunction,
+    classes: &[CompiledClass],
+) -> usize {
+    let inst_count = function.instructions.len();
+    if inst_count < 2 || (function.num_registers as usize) > MAX_SROA_REGS {
+        return 0;
+    }
+
+    let mut has_destructor_by_vtable: HashMap<u32, bool> = HashMap::new();
+    for cls in classes {
+        has_destructor_by_vtable.insert(cls.vtable_id, cls.destructor_id.is_some());
+    }
+
+    // Track single-definition candidate allocations and basic-block integer constants
+    // (for resolving constant tuple element indices in `SetArray` / `GetArray`).
+    let mut candidates = [None::<AllocInfo>; MAX_SROA_REGS];
+    let mut escaped = [false; MAX_SROA_REGS];
+    let mut def_count = [0u16; MAX_SROA_REGS];
+    let mut const_i32 = [None::<i32>; MAX_SROA_REGS];
+    let mut known_null = [false; MAX_SROA_REGS];
+
+    // Also identify which registers are allocated inside a loop body.
+    let mut in_loop = vec![false; inst_count];
+    for (pc, inst) in function.instructions.iter().enumerate() {
+        if let Some(target_pc) =
+            super::bytecode_optimizer::decode_jump_target(*inst, pc, inst_count)
+            && target_pc <= pc
+        {
+            for slot in &mut in_loop[target_pc..=pc] {
+                *slot = true;
+            }
+        }
+    }
+
+    // Pass 1: Collect single-def allocation candidates and mark escapes.
+    let mut any_candidate = false;
+    for (pc, inst) in function.instructions.iter().enumerate() {
+        let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+            continue;
+        };
+        match op {
+            OpCode::LoadI32 => {
+                let dst = inst.dst() as usize;
+                if dst < MAX_SROA_REGS {
+                    const_i32[dst] = Some(inst.imm32_signed());
+                    known_null[dst] = false;
+                }
+            }
+            OpCode::LoadNull => {
+                let dst = inst.dst() as usize;
+                if dst < MAX_SROA_REGS {
+                    known_null[dst] = true;
+                    const_i32[dst] = None;
+                }
+            }
+            OpCode::AllocObject => {
+                let dst = inst.dst() as usize;
+                let vtable_id = u32::from(inst.src1());
+                if dst < MAX_SROA_REGS {
+                    def_count[dst] = def_count[dst].saturating_add(1);
+                    const_i32[dst] = None;
+                    known_null[dst] = false;
+                    let has_dtor = has_destructor_by_vtable
+                        .get(&vtable_id)
+                        .copied()
+                        .unwrap_or(true);
+                    let in_exception_try = function.exception_handlers.iter().any(|h| {
+                        pc >= h.try_start_pc as usize
+                            && pc < h.try_end_pc as usize
+                            && h.try_ref_regs.contains(&(dst as u16))
+                    });
+                    if def_count[dst] == 1 && !has_dtor && !in_exception_try {
+                        candidates[dst] = Some(AllocInfo {
+                            alloc_pc: pc,
+                            is_tuple: false,
+                            tuple_len: 0,
+                        });
+                        any_candidate = true;
+                    } else {
+                        escaped[dst] = true;
+                    }
+                }
+            }
+            OpCode::AllocTuple => {
+                let dst = inst.dst() as usize;
+                let tuple_len = inst.src1();
+                if dst < MAX_SROA_REGS {
+                    def_count[dst] = def_count[dst].saturating_add(1);
+                    const_i32[dst] = None;
+                    known_null[dst] = false;
+                    let in_exception_try = function.exception_handlers.iter().any(|h| {
+                        pc >= h.try_start_pc as usize
+                            && pc < h.try_end_pc as usize
+                            && h.try_ref_regs.contains(&(dst as u16))
+                    });
+                    if def_count[dst] == 1 && tuple_len <= 16 && !in_exception_try {
+                        candidates[dst] = Some(AllocInfo {
+                            alloc_pc: pc,
+                            is_tuple: true,
+                            tuple_len,
+                        });
+                        any_candidate = true;
+                    } else {
+                        escaped[dst] = true;
+                    }
+                }
+            }
+            OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64 => {
+                let dst = inst.dst() as usize;
+                let base = inst.src1() as usize;
+                if base < MAX_SROA_REGS && candidates[base].is_some_and(|info| info.is_tuple) {
+                    escaped[base] = true;
+                }
+                if dst < MAX_SROA_REGS {
+                    def_count[dst] = def_count[dst].saturating_add(1);
+                    if def_count[dst] > 1 && candidates[dst].is_some() {
+                        escaped[dst] = true;
+                    }
+                    const_i32[dst] = None;
+                    known_null[dst] = false;
+                }
+            }
+            OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64 => {
+                let val = inst.dst() as usize;
+                let base = inst.src1() as usize;
+                let is_move = op == OpCode::SetField && (inst.flags() & 0x01) != 0;
+                let is_weak = op == OpCode::SetField && (inst.flags() & 0x02) != 0;
+                // Storing a candidate into another object field escapes it.
+                if val < MAX_SROA_REGS && candidates[val].is_some() {
+                    escaped[val] = true;
+                }
+                if base < MAX_SROA_REGS
+                    && (is_move || is_weak || candidates[base].is_some_and(|info| info.is_tuple))
+                {
+                    escaped[base] = true;
+                }
+            }
+            OpCode::GetTuple => {
+                let dst = inst.dst() as usize;
+                let base = inst.src1() as usize;
+                let idx = inst.src2();
+                if base < MAX_SROA_REGS
+                    && let Some(info) = candidates[base]
+                    && (!info.is_tuple || idx >= info.tuple_len)
+                {
+                    escaped[base] = true;
+                }
+                if dst < MAX_SROA_REGS {
+                    def_count[dst] = def_count[dst].saturating_add(1);
+                    if def_count[dst] > 1 && candidates[dst].is_some() {
+                        escaped[dst] = true;
+                    }
+                    const_i32[dst] = None;
+                    known_null[dst] = false;
+                }
+            }
+            OpCode::SetArray => {
+                let base = inst.dst() as usize;
+                let idx_reg = inst.src1() as usize;
+                let val_reg = inst.src2() as usize;
+                if val_reg < MAX_SROA_REGS && candidates[val_reg].is_some() {
+                    escaped[val_reg] = true;
+                }
+                if base < MAX_SROA_REGS
+                    && let Some(info) = candidates[base]
+                {
+                    let idx_ok = info.is_tuple
+                        && idx_reg < MAX_SROA_REGS
+                        && const_i32[idx_reg]
+                            .is_some_and(|k| k >= 0 && (k as u16) < info.tuple_len);
+                    if !idx_ok {
+                        escaped[base] = true;
+                    }
+                }
+            }
+            OpCode::GetArray => {
+                let dst = inst.dst() as usize;
+                let base = inst.src1() as usize;
+                let idx_reg = inst.src2() as usize;
+                if base < MAX_SROA_REGS
+                    && let Some(info) = candidates[base]
+                {
+                    let idx_ok = info.is_tuple
+                        && idx_reg < MAX_SROA_REGS
+                        && const_i32[idx_reg]
+                            .is_some_and(|k| k >= 0 && (k as u16) < info.tuple_len);
+                    if !idx_ok {
+                        escaped[base] = true;
+                    }
+                }
+                if dst < MAX_SROA_REGS {
+                    def_count[dst] = def_count[dst].saturating_add(1);
+                    if def_count[dst] > 1 && candidates[dst].is_some() {
+                        escaped[dst] = true;
+                    }
+                    const_i32[dst] = None;
+                    known_null[dst] = false;
+                }
+            }
+            OpCode::IncRef | OpCode::DecRef => {
+                // Safe no-op on scalarized non-escaping allocations.
+            }
+            OpCode::EqRef | OpCode::NeqRef => {
+                let dst = inst.dst() as usize;
+                let s1 = inst.src1() as usize;
+                let s2 = inst.src2() as usize;
+                let s1_is_cand = s1 < MAX_SROA_REGS && candidates[s1].is_some();
+                let s2_is_cand = s2 < MAX_SROA_REGS && candidates[s2].is_some();
+                if s1_is_cand && !(s2 < MAX_SROA_REGS && known_null[s2]) {
+                    escaped[s1] = true;
+                }
+                if s2_is_cand && !(s1 < MAX_SROA_REGS && known_null[s1]) {
+                    escaped[s2] = true;
+                }
+                if dst < MAX_SROA_REGS {
+                    const_i32[dst] = None;
+                    known_null[dst] = false;
+                }
+            }
+            _ => {
+                // Any other read of a candidate escapes it.
+                for r in 0..MAX_SROA_REGS {
+                    if candidates[r].is_some()
+                        && !escaped[r]
+                        && instruction_reads_register(inst, r as u16)
+                    {
+                        escaped[r] = true;
+                    }
+                }
+                // Any other write to a candidate or constant invalidates it.
+                for r in 0..function.num_registers as usize {
+                    if r >= MAX_SROA_REGS {
+                        break;
+                    }
+                    if instruction_writes_register(inst, r as u16) {
+                        def_count[r] = def_count[r].saturating_add(1);
+                        if candidates[r].is_some() {
+                            escaped[r] = true;
+                        }
+                        const_i32[r] = None;
+                        known_null[r] = false;
+                    }
+                }
+            }
+        }
+        // Reset per-block constant/null tracking on control-flow boundaries.
+        if matches!(
+            op,
+            OpCode::Jump
+                | OpCode::JumpIfTrue
+                | OpCode::JumpIfFalse
+                | OpCode::Return
+                | OpCode::ReturnValue
+                | OpCode::Throw
+        ) {
+            const_i32 = [None; MAX_SROA_REGS];
+            known_null = [false; MAX_SROA_REGS];
+        }
+    }
+
+    if !any_candidate {
+        return 0;
+    }
+
+    // Collect non-escaping candidates and check register budget.
+    let mut eligible = [false; MAX_SROA_REGS];
+    let mut any_eligible = false;
+    for r in 0..MAX_SROA_REGS {
+        if let Some(info) = candidates[r]
+            && !escaped[r]
+            && def_count[r] == 1
+        {
+            // Conservative: if a candidate is allocated inside a loop and referenced outside it,
+            // skip SROA for safety.
+            if in_loop[info.alloc_pc]
+                && function.instructions.iter().enumerate().any(|(pc, inst)| {
+                    !in_loop[pc]
+                        && pc != info.alloc_pc
+                        && instruction_reads_register(inst, r as u16)
+                })
+            {
+                continue;
+            }
+            eligible[r] = true;
+            any_eligible = true;
+        }
+    }
+    if !any_eligible {
+        return 0;
+    }
+
+    // Map `(cand_reg, field_offset_or_tuple_idx) -> scalar_reg`.
+    let mut field_to_reg: HashMap<(u16, u16), u16> = HashMap::new();
+    let mut next_free_reg = function.num_registers as usize;
+    let mut const_i32_pass2 = [None::<i32>; MAX_SROA_REGS];
+    let mut known_null_pass2 = [false; MAX_SROA_REGS];
+    let mut ref_scalar_regs: Vec<u16> = Vec::new();
+    let mut eliminated = 0usize;
+
+    // Pre-assign scalar registers so we can abort cleanly if frame budget is exceeded.
+    for (pc, inst) in function.instructions.iter().enumerate() {
+        let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+            continue;
+        };
+        if op == OpCode::LoadI32 && (inst.dst() as usize) < MAX_SROA_REGS {
+            const_i32_pass2[inst.dst() as usize] = Some(inst.imm32_signed());
+        }
+        let key_opt = match op {
+            OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64 => {
+                let b = inst.src1();
+                if (b as usize) < MAX_SROA_REGS && eligible[b as usize] {
+                    Some((b, inst.src2()))
+                } else {
+                    None
+                }
+            }
+            OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64 => {
+                let b = inst.src1();
+                if (b as usize) < MAX_SROA_REGS && eligible[b as usize] {
+                    Some((b, inst.src2()))
+                } else {
+                    None
+                }
+            }
+            OpCode::GetTuple => {
+                let b = inst.src1();
+                if (b as usize) < MAX_SROA_REGS && eligible[b as usize] {
+                    Some((b, inst.src2()))
+                } else {
+                    None
+                }
+            }
+            OpCode::SetArray => {
+                let b = inst.dst();
+                let idx_r = inst.src1() as usize;
+                if (b as usize) < MAX_SROA_REGS
+                    && eligible[b as usize]
+                    && idx_r < MAX_SROA_REGS
+                    && let Some(k) = const_i32_pass2[idx_r]
+                {
+                    Some((b, k as u16))
+                } else {
+                    None
+                }
+            }
+            OpCode::GetArray => {
+                let b = inst.src1();
+                let idx_r = inst.src2() as usize;
+                if (b as usize) < MAX_SROA_REGS
+                    && eligible[b as usize]
+                    && idx_r < MAX_SROA_REGS
+                    && let Some(k) = const_i32_pass2[idx_r]
+                {
+                    Some((b, k as u16))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((b, off)) = key_opt
+            && !field_to_reg.contains_key(&(b, off))
+        {
+            if next_free_reg >= MAX_SROA_FRAME_REGS {
+                eligible[b as usize] = false;
+                continue;
+            }
+            let s_reg = next_free_reg as u16;
+            next_free_reg += 1;
+            field_to_reg.insert((b, off), s_reg);
+            if op == OpCode::SetField && (inst.flags() & 0x01) != 0 {
+                // Moved reference into scalarized field: keep ownership tracked.
+                ref_scalar_regs.push(s_reg);
+            }
+        }
+        let _ = pc;
+    }
+
+    // Pass 2: Rewrite allocations and field/tuple accesses in place.
+    const_i32_pass2 = [None; MAX_SROA_REGS];
+    for inst in &mut function.instructions {
+        let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+            continue;
+        };
+        match op {
+            OpCode::LoadI32 if (inst.dst() as usize) < MAX_SROA_REGS => {
+                const_i32_pass2[inst.dst() as usize] = Some(inst.imm32_signed());
+                known_null_pass2[inst.dst() as usize] = false;
+            }
+            OpCode::LoadNull if (inst.dst() as usize) < MAX_SROA_REGS => {
+                known_null_pass2[inst.dst() as usize] = true;
+                const_i32_pass2[inst.dst() as usize] = None;
+            }
+            OpCode::AllocObject | OpCode::AllocTuple
+                if (inst.dst() as usize) < MAX_SROA_REGS && eligible[inst.dst() as usize] =>
+            {
+                *inst = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+                eliminated += 1;
+            }
+            OpCode::IncRef | OpCode::DecRef
+                if (inst.dst() as usize) < MAX_SROA_REGS && eligible[inst.dst() as usize] =>
+            {
+                *inst = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+            }
+            OpCode::EqRef | OpCode::NeqRef => {
+                let s1 = inst.src1() as usize;
+                let s2 = inst.src2() as usize;
+                let is_cand_null = (s1 < MAX_SROA_REGS
+                    && eligible[s1]
+                    && s2 < MAX_SROA_REGS
+                    && known_null_pass2[s2])
+                    || (s2 < MAX_SROA_REGS
+                        && eligible[s2]
+                        && s1 < MAX_SROA_REGS
+                        && known_null_pass2[s1]);
+                if is_cand_null {
+                    let result_bool = u32::from(op == OpCode::NeqRef);
+                    *inst = Instruction::format_b(OpCode::LoadBool, 0, inst.dst(), result_bool);
+                }
+            }
+            OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64
+                if (inst.src1() as usize) < MAX_SROA_REGS && eligible[inst.src1() as usize] =>
+            {
+                if let Some(&s_reg) = field_to_reg.get(&(inst.src1(), inst.src2())) {
+                    *inst = Instruction::format_a(OpCode::Mov, 0, inst.dst(), s_reg, 0);
+                }
+            }
+            OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64
+                if (inst.src1() as usize) < MAX_SROA_REGS && eligible[inst.src1() as usize] =>
+            {
+                if let Some(&s_reg) = field_to_reg.get(&(inst.src1(), inst.src2())) {
+                    *inst = Instruction::format_a(OpCode::Mov, 0, s_reg, inst.dst(), 0);
+                }
+            }
+            OpCode::GetTuple
+                if (inst.src1() as usize) < MAX_SROA_REGS && eligible[inst.src1() as usize] =>
+            {
+                if let Some(&s_reg) = field_to_reg.get(&(inst.src1(), inst.src2())) {
+                    *inst = Instruction::format_a(OpCode::Mov, 0, inst.dst(), s_reg, 0);
+                }
+            }
+            OpCode::SetArray
+                if (inst.dst() as usize) < MAX_SROA_REGS && eligible[inst.dst() as usize] =>
+            {
+                let idx_r = inst.src1() as usize;
+                if idx_r < MAX_SROA_REGS
+                    && let Some(k) = const_i32_pass2[idx_r]
+                    && let Some(&s_reg) = field_to_reg.get(&(inst.dst(), k as u16))
+                {
+                    *inst = Instruction::format_a(OpCode::Mov, 0, s_reg, inst.src2(), 0);
+                }
+            }
+            OpCode::GetArray
+                if (inst.src1() as usize) < MAX_SROA_REGS && eligible[inst.src1() as usize] =>
+            {
+                let idx_r = inst.src2() as usize;
+                if idx_r < MAX_SROA_REGS
+                    && let Some(k) = const_i32_pass2[idx_r]
+                    && let Some(&s_reg) = field_to_reg.get(&(inst.src1(), k as u16))
+                {
+                    *inst = Instruction::format_a(OpCode::Mov, 0, inst.dst(), s_reg, 0);
+                }
+            }
+            _ => {
+                if matches!(
+                    op,
+                    OpCode::Jump
+                        | OpCode::JumpIfTrue
+                        | OpCode::JumpIfFalse
+                        | OpCode::Return
+                        | OpCode::ReturnValue
+                        | OpCode::Throw
+                ) {
+                    const_i32_pass2 = [None; MAX_SROA_REGS];
+                    known_null_pass2 = [false; MAX_SROA_REGS];
+                }
+            }
+        }
+    }
+
+    if eliminated > 0 {
+        function.num_registers = function.num_registers.max(next_free_reg as u16);
+        function
+            .reference_registers
+            .retain(|&reg| (reg as usize) >= MAX_SROA_REGS || !eligible[reg as usize]);
+        for s_reg in ref_scalar_regs {
+            if !function.reference_registers.contains(&s_reg) {
+                function.reference_registers.push(s_reg);
+            }
+        }
+    }
+    eliminated
+}

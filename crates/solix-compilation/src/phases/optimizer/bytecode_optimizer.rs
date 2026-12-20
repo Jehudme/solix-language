@@ -776,6 +776,7 @@ fn optimize_function(
     constant_pool: Option<&solix_common::bytecode::ConstantPool>,
     mutated_statics: Option<&[bool]>,
 ) -> Result<(), EmissionError> {
+    super::bytecode_sroa::apply_bytecode_sroa(function, classes);
     super::escape_analysis::apply_scalar_replacement(function, classes, function_summaries);
     super::escape_analysis::apply_arc_elision(function);
     elide_redundant_arc_ops(function);

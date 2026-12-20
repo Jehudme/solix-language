@@ -2676,3 +2676,67 @@ fn test_group4_bytecode_inliner_inlines_multi_return_and_leaf_virtual_direct() {
         compute_fn.instructions
     );
 }
+
+#[test]
+fn test_group5_inlined_center_vec_is_scalar_replaced() {
+    let source_code = r#"
+        public class Vec3Pod {
+            public float64 x;
+            public float64 y;
+            public float64 z;
+            public Vec3Pod(float64 x, float64 y, float64 z) {
+                this.x = x;
+                this.y = y;
+                this.z = z;
+            }
+        }
+
+        public class BoxPod {
+            public float64 px;
+            public float64 py;
+            public float64 pz;
+            public BoxPod(float64 px, float64 py, float64 pz) {
+                this.px = px;
+                this.py = py;
+                this.pz = pz;
+            }
+            public Vec3Pod center() {
+                return new Vec3Pod(this.px + 8.0, this.py + 64.0, this.pz + 8.0);
+            }
+        }
+
+        float64 dist_xz(BoxPod b) {
+            Vec3Pod c = b.center();
+            return c.x + c.z;
+        }
+
+        int32 main() {
+            BoxPod b = new BoxPod(2.0, 0.0, 4.0);
+            return (int32)dist_xz(b);
+        }
+    "#;
+    let options = CompilationOptions::new()
+        .with_source("test_group5.slx", source_code)
+        .with_inline_threshold(16);
+    let mut context = CompilationContext::new(options);
+    context.execute().expect("compile test_group5");
+    let program = &context.emission_artifacts.as_ref().unwrap().program;
+    let runtime_ctx =
+        RuntimeContext::new(RuntimeOptions::new().with_binary(program.clone())).expect("rt ctx");
+    let mut vm = VirtualMachine::new(runtime_ctx);
+    assert_eq!(vm.run().expect("run test_group5"), Value::I32(22));
+
+    let dist_fn = program
+        .functions
+        .iter()
+        .find(|func| func.symbol.contains("dist_xz"))
+        .expect("dist_xz must exist");
+    assert!(
+        !dist_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::AllocObject as u8),
+        "inlined non-escaping Vec3Pod must be scalar-replaced by bytecode_sroa: {:?}",
+        dist_fn.instructions
+    );
+}
