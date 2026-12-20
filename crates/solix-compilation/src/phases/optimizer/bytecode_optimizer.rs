@@ -197,11 +197,14 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             optimize_peephole_passes(compiled_function, true, pool_ref)?;
             hoist_loop_invariant_constants(compiled_function, mutated_statics)?;
             propagate_entry_constants(compiled_function, true);
+            strip_unreachable_blocks(compiled_function)?;
             eliminate_common_subexpressions(compiled_function);
             elide_borrowed_local_arc_ops(compiled_function);
+            eliminate_dead_register_defs(compiled_function);
             optimize_peephole_passes(compiled_function, true, pool_ref)?;
             fuse_post_licm_add_load_band(compiled_function);
             propagate_entry_constants(compiled_function, true);
+            strip_unreachable_blocks(compiled_function)?;
             transform_binary_additive_self_recursion(compiled_function, func_idx);
             Ok(())
         };
@@ -781,16 +784,19 @@ fn optimize_function(
     super::escape_analysis::apply_arc_elision(function);
     elide_redundant_arc_ops(function);
     fold_constants_and_casts(function);
+    strip_unreachable_blocks(function)?;
     eliminate_redundant_loads(function, mutated_statics);
     optimize_peephole_passes(function, false, constant_pool)?;
     elide_borrowed_local_arc_ops(function);
     elide_fresh_null_set_fields(function);
     propagate_entry_constants(function, false);
     fold_constants_and_casts(function);
+    strip_unreachable_blocks(function)?;
     eliminate_redundant_loads(function, mutated_statics);
     optimize_peephole_passes(function, false, constant_pool)?;
     hoist_loop_invariant_constants(function, mutated_statics)?;
     eliminate_common_subexpressions(function);
+    eliminate_dead_register_defs(function);
     if eliminate_dead_pack_closures(function) {
         elide_redundant_arc_ops(function);
     }
@@ -806,12 +812,86 @@ fn optimize_function(
     if coalesce_call_arg_copies(function) > 0 {
         optimize_peephole_passes(function, false, constant_pool)?;
     }
+    if eliminate_dead_register_defs(function) > 0 {
+        optimize_peephole_passes(function, false, constant_pool)?;
+    }
     prune_unowned_reference_registers(function);
     Ok(())
 }
 
+/// Maximum frame register count when promoting evicted RLE loads into fresh non-clobbered registers.
+const MAX_RLE_FRAME_REGS: usize = 240;
+
+/// Checks whether `(first_pc + 1)..=clobber_pc` can safely have all reads of `first_dst`
+/// rewritten to `r_fresh` so `first_pc`'s loaded value survives emitter temp register reuse.
+fn try_promote_evicted_load(
+    function: &mut CompiledFunction,
+    critical_targets: &HashSet<usize>,
+    first_pc: usize,
+    first_dst: u16,
+    clobber_pc: usize,
+    r_fresh: u16,
+) -> bool {
+    if first_pc >= clobber_pc || clobber_pc >= function.instructions.len() {
+        return false;
+    }
+    if function.reference_registers.contains(&first_dst) {
+        return false;
+    }
+    let first_inst = function.instructions[first_pc];
+    if !can_change_instruction_destination(&first_inst, r_fresh) {
+        return false;
+    }
+    let has_handlers = !function.exception_handlers.is_empty();
+    let mut pending_rewrites: SmallVec<[(usize, Instruction); 8]> = SmallVec::new();
+    for pc in (first_pc + 1)..=clobber_pc {
+        if critical_targets.contains(&pc) {
+            return false;
+        }
+        let inst = function.instructions[pc];
+        let raw = inst.raw_opcode();
+        if raw == OpCode::Jump as u8
+            || is_conditional_branch(raw)
+            || is_control_flow_terminator(raw)
+            || raw == OpCode::Switch as u8
+        {
+            return false;
+        }
+        if has_handlers && can_instruction_throw(raw) {
+            let pc_u32 = pc as u32;
+            if function
+                .exception_handlers
+                .iter()
+                .any(|handler| pc_u32 >= handler.try_start_pc && pc_u32 < handler.try_end_pc)
+            {
+                return false;
+            }
+        }
+        if instruction_reads_register(&inst, first_dst) {
+            // Never promote a borrowed/primitive load if its temp register participates in ARC ops.
+            if raw == OpCode::IncRef as u8 || raw == OpCode::DecRef as u8 {
+                return false;
+            }
+            if !can_rewrite_read_register(&inst, first_dst) {
+                return false;
+            }
+            let Some(rewritten) = rewrite_instruction_read_register(&inst, first_dst, r_fresh)
+            else {
+                return false;
+            };
+            pending_rewrites.push((pc, rewritten));
+        }
+    }
+    function.instructions[first_pc] = rewrite_instruction_destination(&first_inst, r_fresh);
+    for (pc, rewritten) in pending_rewrites {
+        function.instructions[pc] = rewritten;
+    }
+    true
+}
+
 /// Basic-block Redundant Load Elimination (RLE) for `GetField*`, `GetStatic`,
-/// and `GetStaticGlobal` with alias-safe invalidation and store-to-load forwarding.
+/// and `GetStaticGlobal` with alias-safe invalidation, store-to-load forwarding,
+/// and register promotion so cached loads survive emitter temp register reuse.
 ///
 /// Uses small stack-allocated `SmallVec` caches (`<= 16` fields, `<= 8` statics)
 /// so linear lookup performs zero heap allocations on hot blocks.
@@ -825,9 +905,18 @@ fn eliminate_redundant_loads(
     let critical_targets = collect_critical_targets(function);
     // (base_reg, offset, raw_get_op, flags, val_reg)
     type FieldLoadEntry = (u16, u16, u8, u8, u16);
-    let mut field_cache: SmallVec<[FieldLoadEntry; 16]> = SmallVec::new();
+    // (base_reg, offset, raw_get_op, flags, first_pc, first_dst, clobber_pc)
+    type EvictedFieldEntry = (u16, u16, u8, u8, usize, u16, Option<usize>);
     // (is_global, slot_or_sym, val_reg)
-    let mut static_cache: SmallVec<[(bool, u32, u16); 8]> = SmallVec::new();
+    type StaticLoadEntry = (bool, u32, u16);
+    // (is_global, slot_or_sym, first_pc, first_dst, clobber_pc)
+    type EvictedStaticEntry = (bool, u32, usize, u16, Option<usize>);
+
+    let mut field_cache: SmallVec<[FieldLoadEntry; 16]> = SmallVec::new();
+    let mut evicted_fields: SmallVec<[EvictedFieldEntry; 16]> = SmallVec::new();
+    let mut static_cache: SmallVec<[StaticLoadEntry; 8]> = SmallVec::new();
+    let mut evicted_statics: SmallVec<[EvictedStaticEntry; 8]> = SmallVec::new();
+    let mut next_free_reg = function.num_registers as usize;
     let mut eliminated = 0usize;
 
     let matching_get_op = |set_op: OpCode| -> u8 {
@@ -838,12 +927,15 @@ fn eliminate_redundant_loads(
         }
     };
 
-    for (pc, inst_slot) in function.instructions.iter_mut().enumerate() {
+    let inst_count = function.instructions.len();
+    for pc in 0..inst_count {
         if pc > 0 && critical_targets.contains(&pc) {
             field_cache.clear();
+            evicted_fields.clear();
             static_cache.clear();
+            evicted_statics.clear();
         }
-        let inst = *inst_slot;
+        let inst = function.instructions[pc];
         let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
             continue;
         };
@@ -857,29 +949,145 @@ fn eliminate_redundant_loads(
                 let is_weak = op == OpCode::GetField && (flags & 1) != 0;
                 if is_weak {
                     field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    evicted_fields.retain(|entry| entry.0 != dst);
+                    for entry in &mut evicted_fields {
+                        if entry.5 == dst && entry.6.is_none() {
+                            entry.6 = Some(pc);
+                        }
+                    }
                     static_cache.retain(|entry| entry.2 != dst);
+                    for entry in &mut evicted_statics {
+                        if entry.3 == dst && entry.4.is_none() {
+                            entry.4 = Some(pc);
+                        }
+                    }
                     continue;
                 }
                 let raw_get = inst.raw_opcode();
                 if let Some(&(_, _, _, _, prev_reg)) = field_cache.iter().find(|entry| {
                     entry.0 == base && entry.1 == offset && entry.2 == raw_get && entry.3 == flags
                 }) {
-                    *inst_slot = if prev_reg == dst {
+                    function.instructions[pc] = if prev_reg == dst {
                         Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
                     } else {
                         Instruction::format_a(OpCode::Mov, 0, dst, prev_reg, 0)
                     };
                     eliminated += 1;
-                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
-                    static_cache.retain(|entry| entry.2 != dst);
-                    if prev_reg != dst && field_cache.len() < 16 {
-                        field_cache.push((base, offset, raw_get, flags, dst));
+                    // When `prev_reg == dst`, the load became a Nop and did not clobber any register.
+                    if prev_reg != dst {
+                        field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                        evicted_fields.retain(|entry| entry.0 != dst);
+                        for entry in &mut evicted_fields {
+                            if entry.5 == dst && entry.6.is_none() {
+                                entry.6 = Some(pc);
+                            }
+                        }
+                        static_cache.retain(|entry| entry.2 != dst);
+                        for entry in &mut evicted_statics {
+                            if entry.3 == dst && entry.4.is_none() {
+                                entry.4 = Some(pc);
+                            }
+                        }
+                        if field_cache.len() < 16 {
+                            field_cache.push((base, offset, raw_get, flags, dst));
+                        }
+                    }
+                } else if next_free_reg < MAX_RLE_FRAME_REGS
+                    && !function.reference_registers.contains(&dst)
+                    && let Some(evicted_idx) = evicted_fields.iter().position(|entry| {
+                        entry.0 == base
+                            && entry.1 == offset
+                            && entry.2 == raw_get
+                            && entry.3 == flags
+                            && entry.6.is_some()
+                    })
+                {
+                    let (_, _, _, _, first_pc, first_dst, clobber_opt) =
+                        evicted_fields[evicted_idx];
+                    let r_fresh = next_free_reg as u16;
+                    if let Some(clobber_pc) = clobber_opt
+                        && try_promote_evicted_load(
+                            function,
+                            &critical_targets,
+                            first_pc,
+                            first_dst,
+                            clobber_pc,
+                            r_fresh,
+                        )
+                    {
+                        next_free_reg += 1;
+                        evicted_fields.remove(evicted_idx);
+                        // Any evicted entry whose base was rewritten from `first_dst` to `r_fresh`
+                        // was already dropped when `clobber_pc` overwrote `first_dst`.
+                        function.instructions[pc] = if r_fresh == dst {
+                            Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
+                        } else {
+                            Instruction::format_a(OpCode::Mov, 0, dst, r_fresh, 0)
+                        };
+                        eliminated += 1;
+                        field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                        evicted_fields.retain(|entry| entry.0 != dst);
+                        for entry in &mut evicted_fields {
+                            if entry.5 == dst && entry.6.is_none() {
+                                entry.6 = Some(pc);
+                            }
+                        }
+                        static_cache.retain(|entry| entry.2 != dst);
+                        for entry in &mut evicted_statics {
+                            if entry.3 == dst && entry.4.is_none() {
+                                entry.4 = Some(pc);
+                            }
+                        }
+                        if field_cache.len() < 16 {
+                            field_cache.push((base, offset, raw_get, flags, r_fresh));
+                        }
+                    } else {
+                        evicted_fields.remove(evicted_idx);
+                        field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                        evicted_fields.retain(|entry| entry.0 != dst);
+                        for entry in &mut evicted_fields {
+                            if entry.5 == dst && entry.6.is_none() {
+                                entry.6 = Some(pc);
+                            }
+                        }
+                        static_cache.retain(|entry| entry.2 != dst);
+                        for entry in &mut evicted_statics {
+                            if entry.3 == dst && entry.4.is_none() {
+                                entry.4 = Some(pc);
+                            }
+                        }
+                        if dst != base && field_cache.len() < 16 {
+                            field_cache.push((base, offset, raw_get, flags, dst));
+                        }
+                        if dst != base
+                            && !function.reference_registers.contains(&dst)
+                            && evicted_fields.len() < 16
+                        {
+                            evicted_fields.push((base, offset, raw_get, flags, pc, dst, None));
+                        }
                     }
                 } else {
                     field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    evicted_fields.retain(|entry| entry.0 != dst);
+                    for entry in &mut evicted_fields {
+                        if entry.5 == dst && entry.6.is_none() {
+                            entry.6 = Some(pc);
+                        }
+                    }
                     static_cache.retain(|entry| entry.2 != dst);
+                    for entry in &mut evicted_statics {
+                        if entry.3 == dst && entry.4.is_none() {
+                            entry.4 = Some(pc);
+                        }
+                    }
                     if dst != base && field_cache.len() < 16 {
                         field_cache.push((base, offset, raw_get, flags, dst));
+                    }
+                    if dst != base
+                        && !function.reference_registers.contains(&dst)
+                        && evicted_fields.len() < 16
+                    {
+                        evicted_fields.push((base, offset, raw_get, flags, pc, dst, None));
                     }
                 }
             }
@@ -892,9 +1100,12 @@ fn eliminate_redundant_loads(
                 let is_weak = op == OpCode::SetField && (flags & 0x02) != 0;
                 // Invalidate all entries matching `offset` to stay alias-safe.
                 field_cache.retain(|entry| entry.1 != offset);
+                evicted_fields.retain(|entry| entry.1 != offset);
                 if is_move {
                     field_cache.retain(|entry| entry.0 != val_reg && entry.4 != val_reg);
+                    evicted_fields.retain(|entry| entry.0 != val_reg);
                     static_cache.retain(|entry| entry.2 != val_reg);
+                    evicted_statics.retain(|entry| entry.3 != val_reg);
                 } else if !is_weak && val_reg != base && field_cache.len() < 16 {
                     // Only forward raw `GetField*` reads with identical tag/width flags.
                     let get_flags = if op == OpCode::SetField { flags } else { 0 };
@@ -909,22 +1120,115 @@ fn eliminate_redundant_loads(
                     .iter()
                     .find(|entry| entry.0 == is_global && entry.1 == slot)
                 {
-                    *inst_slot = if prev_reg == dst {
+                    function.instructions[pc] = if prev_reg == dst {
                         Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
                     } else {
                         Instruction::format_a(OpCode::Mov, 0, dst, prev_reg, 0)
                     };
                     eliminated += 1;
-                    field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
-                    static_cache.retain(|entry| entry.2 != dst);
-                    if prev_reg != dst && static_cache.len() < 8 {
-                        static_cache.push((is_global, slot, dst));
+                    // When `prev_reg == dst`, the load became a Nop and did not clobber any register.
+                    if prev_reg != dst {
+                        field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                        evicted_fields.retain(|entry| entry.0 != dst);
+                        for entry in &mut evicted_fields {
+                            if entry.5 == dst && entry.6.is_none() {
+                                entry.6 = Some(pc);
+                            }
+                        }
+                        static_cache.retain(|entry| entry.2 != dst);
+                        for entry in &mut evicted_statics {
+                            if entry.3 == dst && entry.4.is_none() {
+                                entry.4 = Some(pc);
+                            }
+                        }
+                        if static_cache.len() < 8 {
+                            static_cache.push((is_global, slot, dst));
+                        }
+                    }
+                } else if next_free_reg < MAX_RLE_FRAME_REGS
+                    && !function.reference_registers.contains(&dst)
+                    && let Some(evicted_idx) = evicted_statics.iter().position(|entry| {
+                        entry.0 == is_global && entry.1 == slot && entry.4.is_some()
+                    })
+                {
+                    let (_, _, first_pc, first_dst, clobber_opt) = evicted_statics[evicted_idx];
+                    let r_fresh = next_free_reg as u16;
+                    if let Some(clobber_pc) = clobber_opt
+                        && try_promote_evicted_load(
+                            function,
+                            &critical_targets,
+                            first_pc,
+                            first_dst,
+                            clobber_pc,
+                            r_fresh,
+                        )
+                    {
+                        next_free_reg += 1;
+                        evicted_statics.remove(evicted_idx);
+                        function.instructions[pc] = if r_fresh == dst {
+                            Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
+                        } else {
+                            Instruction::format_a(OpCode::Mov, 0, dst, r_fresh, 0)
+                        };
+                        eliminated += 1;
+                        field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                        evicted_fields.retain(|entry| entry.0 != dst);
+                        for entry in &mut evicted_fields {
+                            if entry.5 == dst && entry.6.is_none() {
+                                entry.6 = Some(pc);
+                            }
+                        }
+                        static_cache.retain(|entry| entry.2 != dst);
+                        for entry in &mut evicted_statics {
+                            if entry.3 == dst && entry.4.is_none() {
+                                entry.4 = Some(pc);
+                            }
+                        }
+                        if static_cache.len() < 8 {
+                            static_cache.push((is_global, slot, r_fresh));
+                        }
+                    } else {
+                        evicted_statics.remove(evicted_idx);
+                        field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                        evicted_fields.retain(|entry| entry.0 != dst);
+                        for entry in &mut evicted_fields {
+                            if entry.5 == dst && entry.6.is_none() {
+                                entry.6 = Some(pc);
+                            }
+                        }
+                        static_cache.retain(|entry| entry.2 != dst);
+                        for entry in &mut evicted_statics {
+                            if entry.3 == dst && entry.4.is_none() {
+                                entry.4 = Some(pc);
+                            }
+                        }
+                        if static_cache.len() < 8 {
+                            static_cache.push((is_global, slot, dst));
+                        }
+                        if !function.reference_registers.contains(&dst) && evicted_statics.len() < 8
+                        {
+                            evicted_statics.push((is_global, slot, pc, dst, None));
+                        }
                     }
                 } else {
                     field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    evicted_fields.retain(|entry| entry.0 != dst);
+                    for entry in &mut evicted_fields {
+                        if entry.5 == dst && entry.6.is_none() {
+                            entry.6 = Some(pc);
+                        }
+                    }
                     static_cache.retain(|entry| entry.2 != dst);
+                    for entry in &mut evicted_statics {
+                        if entry.3 == dst && entry.4.is_none() {
+                            entry.4 = Some(pc);
+                        }
+                    }
                     if static_cache.len() < 8 {
                         static_cache.push((is_global, slot, dst));
+                    }
+                    if !function.reference_registers.contains(&dst) && evicted_statics.len() < 8 {
+                        evicted_statics.push((is_global, slot, pc, dst, None));
                     }
                 }
             }
@@ -933,13 +1237,20 @@ fn eliminate_redundant_loads(
                 let slot = inst.imm32();
                 let is_global = op == OpCode::SetStaticGlobal;
                 static_cache.retain(|entry| !(entry.0 == is_global && entry.1 == slot));
+                evicted_statics.retain(|entry| !(entry.0 == is_global && entry.1 == slot));
                 if static_cache.len() < 8 {
                     static_cache.push((is_global, slot, val_reg));
                 }
             }
-            OpCode::Jump | OpCode::Return | OpCode::ReturnValue | OpCode::Throw => {
+            OpCode::Jump
+            | OpCode::Return
+            | OpCode::ReturnValue
+            | OpCode::Throw
+            | OpCode::Switch => {
                 field_cache.clear();
+                evicted_fields.clear();
                 static_cache.clear();
+                evicted_statics.clear();
             }
             OpCode::CallDirect
             | OpCode::CallVirtual
@@ -950,28 +1261,78 @@ fn eliminate_redundant_loads(
             | OpCode::CallCallable
             | OpCode::CallNativeDirect => {
                 field_cache.clear();
+                evicted_fields.clear();
                 let static_base = function.static_base_offset as usize;
-                static_cache.retain(|entry| {
-                    if !entry.0
-                        && let Some(mutated) = mutated_statics
-                    {
-                        let abs_slot = static_base.saturating_add(entry.1 as usize);
+                let is_readonly_static = |is_global: bool, slot: u32| -> bool {
+                    if !is_global && let Some(mutated) = mutated_statics {
+                        let abs_slot = static_base.saturating_add(slot as usize);
                         mutated.get(abs_slot).is_some_and(|&is_mut| !is_mut)
                     } else {
                         false
                     }
-                });
+                };
+                static_cache.retain(|entry| is_readonly_static(entry.0, entry.1));
+                evicted_statics.retain(|entry| is_readonly_static(entry.0, entry.1));
                 let dst = inst.call_dst();
                 static_cache.retain(|entry| entry.2 != dst);
+                for entry in &mut evicted_statics {
+                    if entry.3 == dst && entry.4.is_none() {
+                        entry.4 = Some(pc);
+                    }
+                }
             }
             _ => {
-                let dst = inst.dst();
-                if instruction_writes_register(&inst, dst) {
+                let raw = inst.raw_opcode();
+                if is_conditional_branch(raw) {
+                    evicted_fields.clear();
+                    evicted_statics.clear();
+                } else if !function.exception_handlers.is_empty() && can_instruction_throw(raw) {
+                    let pc_u32 = pc as u32;
+                    if function.exception_handlers.iter().any(|handler| {
+                        pc_u32 >= handler.try_start_pc && pc_u32 < handler.try_end_pc
+                    }) {
+                        evicted_fields.retain(|entry| entry.6.is_some());
+                        evicted_statics.retain(|entry| entry.4.is_some());
+                    }
+                }
+                if raw == OpCode::UnpackCaptures as u8 {
+                    let base = inst.arg_base();
+                    let count = inst.arg_count() as u16;
+                    for reg in base..base.saturating_add(count) {
+                        field_cache.retain(|entry| entry.0 != reg && entry.4 != reg);
+                        evicted_fields.retain(|entry| entry.0 != reg);
+                        for entry in &mut evicted_fields {
+                            if entry.5 == reg && entry.6.is_none() {
+                                entry.6 = Some(pc);
+                            }
+                        }
+                        static_cache.retain(|entry| entry.2 != reg);
+                        for entry in &mut evicted_statics {
+                            if entry.3 == reg && entry.4.is_none() {
+                                entry.4 = Some(pc);
+                            }
+                        }
+                    }
+                } else if let Some(dst) = instruction_write_dst(&inst) {
                     field_cache.retain(|entry| entry.0 != dst && entry.4 != dst);
+                    evicted_fields.retain(|entry| entry.0 != dst);
+                    for entry in &mut evicted_fields {
+                        if entry.5 == dst && entry.6.is_none() {
+                            entry.6 = Some(pc);
+                        }
+                    }
                     static_cache.retain(|entry| entry.2 != dst);
+                    for entry in &mut evicted_statics {
+                        if entry.3 == dst && entry.4.is_none() {
+                            entry.4 = Some(pc);
+                        }
+                    }
                 }
             }
         }
+    }
+    if next_free_reg > function.num_registers as usize {
+        function.num_registers = next_free_reg as u16;
     }
     eliminated
 }
@@ -1065,49 +1426,93 @@ fn coalesce_call_arg_copies(function: &mut CompiledFunction) -> usize {
             if mov_pc == 0 || critical_targets.contains(&mov_pc) {
                 continue;
             }
-            // Only coalesce immediately preceding pure value loads to keep analysis O(1).
-            let def_pc = mov_pc - 1;
-            let def_inst = function.instructions[def_pc];
-            let Some(def_op) = OpCode::from_raw_u8(def_inst.raw_opcode()) else {
-                continue;
-            };
-            let is_pure_def = matches!(
-                def_op,
-                OpCode::LoadConst
-                    | OpCode::LoadI32
-                    | OpCode::LoadF64
-                    | OpCode::LoadBool
-                    | OpCode::LoadNull
-                    | OpCode::GetField
-                    | OpCode::GetFieldI32
-                    | OpCode::GetFieldF64
-                    | OpCode::GetStatic
-                    | OpCode::GetStaticGlobal
-            );
-            if !is_pure_def || def_inst.dst() != r_src {
-                continue;
-            }
-            let retargeted = match def_op {
-                OpCode::LoadConst
-                | OpCode::LoadI32
-                | OpCode::LoadF64
-                | OpCode::LoadBool
-                | OpCode::LoadNull
-                | OpCode::GetStatic
-                | OpCode::GetStaticGlobal => {
-                    Instruction::format_b(def_op, def_inst.flags(), r_arg, def_inst.imm32())
+            // Scan backward within the same basic block (bounded window) for the single-use
+            // pure definition of `r_src`, guarding against intervening reads/writes of `r_arg`,
+            // control flow, critical targets, and throwing ops inside try blocks.
+            const MAX_COALESCE_SCAN_WINDOW: usize = 16;
+            let has_handlers = !function.exception_handlers.is_empty();
+            let scan_floor = mov_pc.saturating_sub(MAX_COALESCE_SCAN_WINDOW);
+            let mut def_pc_opt = None;
+            for scan_pc in (scan_floor..mov_pc).rev() {
+                if critical_targets.contains(&(scan_pc + 1)) {
+                    break;
                 }
-                OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64 => {
-                    Instruction::format_a(
+                let scan_inst = function.instructions[scan_pc];
+                let raw = scan_inst.raw_opcode();
+                if raw == OpCode::Nop as u8 {
+                    continue;
+                }
+                if raw == OpCode::Jump as u8
+                    || is_conditional_branch(raw)
+                    || is_control_flow_terminator(raw)
+                    || raw == OpCode::Switch as u8
+                {
+                    break;
+                }
+                if has_handlers && can_instruction_throw(raw) {
+                    let pc_u32 = scan_pc as u32;
+                    if function.exception_handlers.iter().any(|handler| {
+                        pc_u32 >= handler.try_start_pc && pc_u32 < handler.try_end_pc
+                    }) {
+                        break;
+                    }
+                }
+                if instruction_writes_register(&scan_inst, r_arg) {
+                    break;
+                }
+                if instruction_writes_register(&scan_inst, r_src) {
+                    let Some(def_op) = OpCode::from_raw_u8(raw) else {
+                        break;
+                    };
+                    let is_coalescible_def = matches!(
                         def_op,
-                        def_inst.flags(),
-                        r_arg,
-                        def_inst.src1(),
-                        def_inst.src2(),
-                    )
+                        OpCode::LoadConst
+                            | OpCode::LoadI32
+                            | OpCode::LoadI64
+                            | OpCode::LoadF64
+                            | OpCode::LoadBool
+                            | OpCode::LoadNull
+                            | OpCode::GetField
+                            | OpCode::GetFieldI32
+                            | OpCode::GetFieldF64
+                            | OpCode::GetStatic
+                            | OpCode::GetStaticGlobal
+                            | OpCode::AddI32
+                            | OpCode::SubI32
+                            | OpCode::MulI32
+                            | OpCode::AddF64
+                            | OpCode::SubF64
+                            | OpCode::MulF64
+                            | OpCode::DivF64
+                            | OpCode::AddI32Imm
+                            | OpCode::SubI32Imm
+                            | OpCode::MulI32Imm
+                            | OpCode::AddF64Imm
+                            | OpCode::SubF64Imm
+                            | OpCode::MulF64Imm
+                            | OpCode::MulAddF64
+                    );
+                    if is_coalescible_def
+                        && instruction_write_dst(&scan_inst) == Some(r_src)
+                        && can_change_instruction_destination(&scan_inst, r_arg)
+                        && !instruction_reads_register(&scan_inst, r_arg)
+                    {
+                        def_pc_opt = Some(scan_pc);
+                    }
+                    break;
                 }
-                _ => continue,
+                if instruction_reads_register(&scan_inst, r_arg)
+                    || instruction_reads_register(&scan_inst, r_src)
+                    || critical_targets.contains(&scan_pc)
+                {
+                    break;
+                }
+            }
+            let Some(def_pc) = def_pc_opt else {
+                continue;
             };
+            let def_inst = function.instructions[def_pc];
+            let retargeted = rewrite_instruction_destination(&def_inst, r_arg);
             function.instructions[def_pc] = retargeted;
             function.instructions[mov_pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
             read_counts[r_src as usize] = 0;
@@ -1129,12 +1534,16 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
     let critical_targets = collect_critical_targets(function);
     let mut const_i32 = [None::<i32>; 256];
     let mut const_bool = [None::<bool>; 256];
+    let mut known_f64 = [false; 256];
+    let mut known_f32 = [false; 256];
     let mut folded = 0usize;
 
     for (pc, inst_slot) in function.instructions.iter_mut().enumerate() {
         if pc > 0 && critical_targets.contains(&pc) {
             const_i32 = [None; 256];
             const_bool = [None; 256];
+            known_f64 = [false; 256];
+            known_f32 = [false; 256];
         }
         let inst = *inst_slot;
         let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
@@ -1147,6 +1556,17 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 if dst < 256 {
                     const_i32[dst] = Some(inst.imm32_signed());
                     const_bool[dst] = None;
+                    known_f64[dst] = false;
+                    known_f32[dst] = false;
+                }
+            }
+            OpCode::LoadF64 => {
+                let dst = inst.dst() as usize;
+                if dst < 256 {
+                    const_i32[dst] = None;
+                    const_bool[dst] = None;
+                    known_f64[dst] = true;
+                    known_f32[dst] = false;
                 }
             }
             OpCode::LoadBool => {
@@ -1154,6 +1574,8 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 if dst < 256 {
                     const_bool[dst] = Some(inst.imm32() != 0);
                     const_i32[dst] = None;
+                    known_f64[dst] = false;
+                    known_f32[dst] = false;
                 }
             }
             OpCode::Mov => {
@@ -1162,6 +1584,28 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 if dst < 256 {
                     const_i32[dst] = if src < 256 { const_i32[src] } else { None };
                     const_bool[dst] = if src < 256 { const_bool[src] } else { None };
+                    known_f64[dst] = src < 256 && known_f64[src];
+                    known_f32[dst] = src < 256 && known_f32[src];
+                }
+            }
+            OpCode::AddF64
+            | OpCode::SubF64
+            | OpCode::MulF64
+            | OpCode::DivF64
+            | OpCode::ModF64
+            | OpCode::NegF64
+            | OpCode::AddF64Imm
+            | OpCode::SubF64Imm
+            | OpCode::MulF64Imm
+            | OpCode::MulAddF64
+            | OpCode::ConvIToF
+            | OpCode::GetFieldF64 => {
+                let dst = inst.dst() as usize;
+                if dst < 256 {
+                    const_i32[dst] = None;
+                    const_bool[dst] = None;
+                    known_f64[dst] = true;
+                    known_f32[dst] = false;
                 }
             }
             OpCode::CastCheck => {
@@ -1183,11 +1627,32 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                     if dst < 256 {
                         const_i32[dst] = Some(val);
                         const_bool[dst] = None;
+                        known_f64[dst] = false;
+                        known_f32[dst] = false;
+                    }
+                    folded += 1;
+                } else if src < 256
+                    && ((tag == 10 && known_f64[src]) || (tag == 9 && known_f32[src]))
+                {
+                    // Identity float64 cast on a provably-F64 value, or idempotent float32 cast
+                    // on a value already rounded to f32 by an earlier CastCheck(tag:9).
+                    *inst_slot = if inst.dst() == inst.src1() {
+                        Instruction::format_a(OpCode::Nop, 0, 0, 0, 0)
+                    } else {
+                        Instruction::format_a(OpCode::Mov, 0, inst.dst(), inst.src1(), 0)
+                    };
+                    if dst < 256 {
+                        const_i32[dst] = None;
+                        const_bool[dst] = None;
+                        known_f64[dst] = true;
+                        known_f32[dst] = tag == 9 || known_f32[src];
                     }
                     folded += 1;
                 } else if dst < 256 {
                     const_i32[dst] = None;
                     const_bool[dst] = None;
+                    known_f64[dst] = tag == 9 || tag == 10;
+                    known_f32[dst] = tag == 9;
                 }
             }
             OpCode::AddI32 | OpCode::SubI32 => {
@@ -1212,11 +1677,15 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                     if dst < 256 {
                         const_i32[dst] = Some(val);
                         const_bool[dst] = None;
+                        known_f64[dst] = false;
+                        known_f32[dst] = false;
                     }
                     folded += 1;
                 } else if dst < 256 {
                     const_i32[dst] = None;
                     const_bool[dst] = None;
+                    known_f64[dst] = false;
+                    known_f32[dst] = false;
                 }
             }
             OpCode::JumpIfFalse => {
@@ -1234,6 +1703,8 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 if cond < 256 && const_bool[cond] == Some(false) {
                     const_i32 = [None; 256];
                     const_bool = [None; 256];
+                    known_f64 = [false; 256];
+                    known_f32 = [false; 256];
                 }
             }
             OpCode::JumpIfTrue => {
@@ -1251,11 +1722,19 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 if cond < 256 && const_bool[cond] == Some(true) {
                     const_i32 = [None; 256];
                     const_bool = [None; 256];
+                    known_f64 = [false; 256];
+                    known_f32 = [false; 256];
                 }
             }
-            OpCode::Jump | OpCode::Return | OpCode::ReturnValue | OpCode::Throw => {
+            OpCode::Jump
+            | OpCode::Return
+            | OpCode::ReturnValue
+            | OpCode::Throw
+            | OpCode::Switch => {
                 const_i32 = [None; 256];
                 const_bool = [None; 256];
+                known_f64 = [false; 256];
+                known_f32 = [false; 256];
             }
             OpCode::CallDirect
             | OpCode::CallVirtual
@@ -1269,6 +1748,8 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 if dst < 256 {
                     const_i32[dst] = None;
                     const_bool[dst] = None;
+                    known_f64[dst] = false;
+                    known_f32[dst] = false;
                 }
             }
             _ => {
@@ -1276,11 +1757,308 @@ fn fold_constants_and_casts(function: &mut CompiledFunction) -> usize {
                 if dst < 256 && instruction_writes_register(&inst, dst as u16) {
                     const_i32[dst] = None;
                     const_bool[dst] = None;
+                    known_f64[dst] = false;
+                    known_f32[dst] = false;
                 }
             }
         }
     }
     folded
+}
+
+/// Checks whether `op` is a pure, side-effect-free, non-trapping register definition
+/// eligible for dead-register-def elimination (when its destination is never read).
+fn is_pure_dead_def_opcode(op: OpCode) -> bool {
+    matches!(
+        op,
+        OpCode::Mov
+            | OpCode::LoadI32
+            | OpCode::LoadI64
+            | OpCode::LoadF64
+            | OpCode::LoadBool
+            | OpCode::LoadNull
+            | OpCode::LoadConst
+            | OpCode::AddI32
+            | OpCode::SubI32
+            | OpCode::MulI32
+            | OpCode::NegI32
+            | OpCode::AddI32Imm
+            | OpCode::SubI32Imm
+            | OpCode::MulI32Imm
+            | OpCode::AddBandI32
+            | OpCode::AddI64
+            | OpCode::SubI64
+            | OpCode::MulI64
+            | OpCode::NegI64
+            | OpCode::AddI64Imm
+            | OpCode::AddF64
+            | OpCode::SubF64
+            | OpCode::MulF64
+            | OpCode::DivF64
+            | OpCode::ModF64
+            | OpCode::NegF64
+            | OpCode::AddF64Imm
+            | OpCode::SubF64Imm
+            | OpCode::MulF64Imm
+            | OpCode::MulAddF64
+            | OpCode::Band
+            | OpCode::Bor
+            | OpCode::Bxor
+            | OpCode::Bnot
+            | OpCode::Shl
+            | OpCode::Shr
+            | OpCode::Lshr
+            | OpCode::EqI32
+            | OpCode::NeqI32
+            | OpCode::LtI32
+            | OpCode::LteI32
+            | OpCode::GtI32
+            | OpCode::GteI32
+            | OpCode::EqI64
+            | OpCode::NeqI64
+            | OpCode::LtI64
+            | OpCode::LteI64
+            | OpCode::GtI64
+            | OpCode::GteI64
+            | OpCode::EqF64
+            | OpCode::NeqF64
+            | OpCode::LtF64
+            | OpCode::LteF64
+            | OpCode::GtF64
+            | OpCode::GteF64
+            | OpCode::LtU32
+            | OpCode::LteU32
+            | OpCode::GtU32
+            | OpCode::GteU32
+            | OpCode::LtU64
+            | OpCode::LteU64
+            | OpCode::GtU64
+            | OpCode::GteU64
+            | OpCode::EqRef
+            | OpCode::NeqRef
+            | OpCode::Not
+            | OpCode::ConvIToF
+            | OpCode::ConvFToI
+    )
+}
+
+/// Eliminates dead pure register definitions (and dead non-weak `GetField*` reads whose
+/// base register was already dereferenced earlier in the same basic block outside any try
+/// region), iterating to a bounded fixpoint to clean up SROA/RLE/CSE leftover chains.
+fn eliminate_dead_register_defs(function: &mut CompiledFunction) -> usize {
+    let inst_count = function.instructions.len();
+    if inst_count == 0 {
+        return 0;
+    }
+    let critical_targets = collect_critical_targets(function);
+    let jump_targets: Vec<Option<usize>> = function
+        .instructions
+        .iter()
+        .enumerate()
+        .map(|(pc, inst)| decode_jump_target(*inst, pc, inst_count))
+        .collect();
+    let has_handlers = !function.exception_handlers.is_empty();
+    let mut scratch = DeadnessScratch::default();
+    let mut total_removed = 0usize;
+    let max_rounds = 8;
+
+    for _round in 0..max_rounds {
+        let mut non_null_regs = RegisterBitSet::new(function.num_registers as usize);
+        let mut removed_this_round = 0usize;
+
+        for pc in 0..inst_count {
+            if pc > 0 && critical_targets.contains(&pc) {
+                non_null_regs.clear();
+            }
+            let inst = function.instructions[pc];
+            let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+                continue;
+            };
+            if op == OpCode::Nop {
+                continue;
+            }
+            let in_try_block = has_handlers && {
+                let pc_u32 = pc as u32;
+                function
+                    .exception_handlers
+                    .iter()
+                    .any(|handler| pc_u32 >= handler.try_start_pc && pc_u32 < handler.try_end_pc)
+            };
+
+            let is_non_weak_get_field = matches!(
+                op,
+                OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64
+            ) && !(op == OpCode::GetField && (inst.flags() & 1) != 0);
+            let eligible_get_field =
+                is_non_weak_get_field && !in_try_block && non_null_regs.contains(&inst.src1());
+
+            if (is_pure_dead_def_opcode(op) || eligible_get_field)
+                && let Some(dst) = instruction_write_dst(&inst)
+            {
+                let ref_safe = !function.reference_registers.contains(&dst)
+                    || is_reg_non_reference_raw(function, pc, dst, &critical_targets);
+                if ref_safe
+                    && is_dead_after_use_raw(
+                        function,
+                        &jump_targets,
+                        &critical_targets,
+                        pc,
+                        dst,
+                        &mut scratch,
+                    )
+                {
+                    function.instructions[pc] = Instruction::format_a(OpCode::Nop, 0, 0, 0, 0);
+                    removed_this_round += 1;
+                    // Update non_null_regs for the removed write.
+                    non_null_regs.remove(dst);
+                    continue;
+                }
+            }
+
+            // Update basic-block non-null base tracking after keeping the instruction.
+            match op {
+                OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64 => {
+                    non_null_regs.insert(inst.src1());
+                    non_null_regs.remove(inst.dst());
+                }
+                OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64 => {
+                    non_null_regs.insert(inst.src1());
+                }
+                OpCode::GetArray | OpCode::ArrayLength => {
+                    non_null_regs.insert(inst.src1());
+                    non_null_regs.remove(inst.dst());
+                }
+                OpCode::SetArray => {
+                    non_null_regs.insert(inst.dst());
+                }
+                OpCode::AllocObject
+                | OpCode::AllocObjectExtern
+                | OpCode::AllocArray
+                | OpCode::AllocTuple => {
+                    non_null_regs.insert(inst.dst());
+                }
+                OpCode::Jump
+                | OpCode::Return
+                | OpCode::ReturnValue
+                | OpCode::Throw
+                | OpCode::Exit
+                | OpCode::Switch => {
+                    non_null_regs.clear();
+                }
+                _ => {
+                    if inst.raw_opcode() == OpCode::UnpackCaptures as u8 {
+                        let base = inst.arg_base();
+                        let count = inst.arg_count() as u16;
+                        for reg in base..base.saturating_add(count) {
+                            non_null_regs.remove(reg);
+                        }
+                    } else if let Some(dst) = instruction_write_dst(&inst) {
+                        non_null_regs.remove(dst);
+                    }
+                }
+            }
+        }
+
+        total_removed += removed_this_round;
+        if removed_this_round == 0 {
+            break;
+        }
+    }
+
+    total_removed
+}
+
+/// Removes CFG-unreachable basic blocks (including dead self-loops left behind after
+/// constant folding) and relocates jumps, exception handlers, source maps, and debug info.
+///
+/// Skips functions containing `OpCode::Switch`, whose jump-table targets are outside
+/// `decode_jump_target`.
+fn strip_unreachable_blocks(function: &mut CompiledFunction) -> Result<usize, EmissionError> {
+    let inst_count = function.instructions.len();
+    if inst_count == 0 {
+        return Ok(0);
+    }
+    if function
+        .instructions
+        .iter()
+        .any(|inst| inst.raw_opcode() == OpCode::Switch as u8)
+    {
+        return Ok(0);
+    }
+
+    let mut reachable = vec![false; inst_count];
+    let mut worklist: Vec<usize> = Vec::with_capacity(16);
+    worklist.push(0);
+    for handler in &function.exception_handlers {
+        let h_pc = handler.handler_pc as usize;
+        if h_pc < inst_count {
+            worklist.push(h_pc);
+        }
+        if let Some(finally_pc) = handler.finally_pc {
+            let f_pc = finally_pc as usize;
+            if f_pc < inst_count {
+                worklist.push(f_pc);
+            }
+        }
+    }
+
+    while let Some(pc) = worklist.pop() {
+        if pc >= inst_count || reachable[pc] {
+            continue;
+        }
+        reachable[pc] = true;
+        let inst = function.instructions[pc];
+        let raw = inst.raw_opcode();
+        if raw == OpCode::Jump as u8 || is_conditional_branch(raw) {
+            let Some(target_pc) = decode_jump_target(inst, pc, inst_count) else {
+                // Bail out conservatively if a reachable branch target cannot be decoded.
+                return Ok(0);
+            };
+            if target_pc < inst_count {
+                worklist.push(target_pc);
+            }
+        }
+        if !is_control_flow_terminator(raw) && raw != OpCode::Jump as u8 && pc + 1 < inst_count {
+            worklist.push(pc + 1);
+        }
+    }
+
+    if reachable.iter().all(|&is_live| is_live) {
+        return Ok(0);
+    }
+
+    let mut old_pc_to_new_pc = vec![u32::MAX; inst_count + 1];
+    let mut surviving: Vec<(Instruction, Option<usize>)> = Vec::with_capacity(inst_count);
+    for (old_pc, &inst) in function.instructions.iter().enumerate() {
+        if reachable[old_pc] {
+            old_pc_to_new_pc[old_pc] = surviving.len() as u32;
+            surviving.push((inst, decode_jump_target(inst, old_pc, inst_count)));
+        }
+    }
+    old_pc_to_new_pc[inst_count] = surviving.len() as u32;
+    for reverse_pc in (0..inst_count).rev() {
+        if old_pc_to_new_pc[reverse_pc] == u32::MAX {
+            old_pc_to_new_pc[reverse_pc] = old_pc_to_new_pc[reverse_pc + 1];
+        }
+    }
+
+    let mut final_instructions = Vec::with_capacity(surviving.len());
+    for (new_pc, (inst, target_opt)) in surviving.into_iter().enumerate() {
+        let mut final_inst = inst;
+        if let Some(target_old_pc) = target_opt {
+            let target_new_pc = if target_old_pc < old_pc_to_new_pc.len() {
+                old_pc_to_new_pc[target_old_pc]
+            } else {
+                old_pc_to_new_pc[inst_count]
+            };
+            final_inst = relocate_jump_instruction(final_inst, new_pc, target_new_pc)?;
+        }
+        final_instructions.push(final_inst);
+    }
+
+    let removed = inst_count - final_instructions.len();
+    apply_pc_relocation(function, final_instructions, &old_pc_to_new_pc);
+    Ok(removed)
 }
 
 /// Eliminates dead `Mov rX, rY; IncRef rX; ...; DecRef rX` triples left behind by
@@ -3612,6 +4390,9 @@ fn optimize_peephole_passes(
         pending_orphaned_pcs.clear();
         let mut cursor = 0;
 
+        let has_switch = stream
+            .iter()
+            .any(|entry| entry.instruction.raw_opcode() == OpCode::Switch as u8);
         let mut in_unreachable = false;
         while cursor < stream.len() {
             if stream_critical.get(cursor).copied().unwrap_or(false) {
@@ -4707,16 +5488,18 @@ fn optimize_peephole_passes(
                 cloned_entry.covered_original_pcs = combined;
             }
             next_stream.push(cloned_entry);
-            if matches!(
-                OpCode::from_raw_u8(current_raw),
-                Some(
-                    OpCode::Return
-                        | OpCode::ReturnValue
-                        | OpCode::Throw
-                        | OpCode::Jump
-                        | OpCode::Exit
+            if !has_switch
+                && matches!(
+                    OpCode::from_raw_u8(current_raw),
+                    Some(
+                        OpCode::Return
+                            | OpCode::ReturnValue
+                            | OpCode::Throw
+                            | OpCode::Jump
+                            | OpCode::Exit
+                    )
                 )
-            ) {
+            {
                 in_unreachable = true;
             }
             cursor += 1;

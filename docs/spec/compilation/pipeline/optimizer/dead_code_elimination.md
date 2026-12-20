@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/phases/emitter/ast_dce.rs`](../../../../../crates/solix-compilation/src/phases/emitter/ast_dce.rs), [`crates/solix-compilation/src/phases/emitter/reachability.rs`](../../../../../crates/solix-compilation/src/phases/emitter/reachability.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-20` |
 
 ## Summary
 
@@ -15,7 +15,7 @@ Solix performs dead-code elimination at two distinct boundaries of the emission 
 Pre-emission pruning is governed by `CompilationOptions::target_kind` and `CompilationOptions::strip_dead_code`. For `TargetKind::Executable` or any build with `strip_dead_code = true`, `enforce_and_prune_ast` first verifies that a local entrypoint exists (emitting `E0310` if absent) and then runs a fixed-point reachability worklist over local AST declarations before bytecode emission or `SLXAST01` serialization.
 
 > [!NOTE]
-> `strip_dead_code` defaults to `true` for `TargetKind::Executable` when `opt_level >= 2` (and `false` for `TargetKind::Library` unless overridden in `manifest.yaml`); see [Target Kinds](../../project_config/target_kinds.md) and [Optimization Presets](../../project_config/optimization_presets.md).
+> `strip_dead_code` defaults to `true` for `TargetKind::Executable` when `opt_level >= 2` (and `false` for `TargetKind::Library` unless overridden in `manifest.yaml`); see [Target Kinds](../../project_config/target_kinds.md) and [Optimization Presets](../../project_config/optimization_presets.md). Within individual functions, post-emission CFG unreachable-block stripping (`strip_unreachable_blocks`) and dead-register-def elimination (`eliminate_dead_register_defs`) are specified in [Bytecode Peephole Optimizer](bytecode_optimizer.md).
 
 ## Entrypoint Guardrail & AST Reachability (`ast_dce.rs`)
 

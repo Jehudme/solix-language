@@ -30,6 +30,7 @@ struct CalleeSummary {
     mutated_params_mask: u64,
     has_calls_or_windows: bool,
     has_static_relative_access: bool,
+    has_throw: bool,
     can_zero_copy_params: bool,
 }
 
@@ -154,6 +155,7 @@ fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
     let mut mutated_params_mask = 0u64;
     let mut has_calls_or_windows = false;
     let mut has_static_relative_access = false;
+    let mut has_throw = false;
     let mut param_has_arc_or_move = false;
     let param_count = func.param_count;
 
@@ -200,6 +202,14 @@ fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
             OpCode::SetArray if (inst.flags() & 0x01) != 0 && inst.src2() < param_count => {
                 param_has_arc_or_move = true;
             }
+            OpCode::Throw => {
+                has_throw = true;
+                // Avoid zero-copy aliasing a parameter into Throw so execute_throw_with_ownership
+                // never clears a caller local register that might still be referenced on catch.
+                if inst.dst() < param_count {
+                    param_has_arc_or_move = true;
+                }
+            }
             _ => {}
         }
         for p in 0..param_count.min(64) {
@@ -220,6 +230,7 @@ fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
         mutated_params_mask,
         has_calls_or_windows,
         has_static_relative_access,
+        has_throw,
         can_zero_copy_params,
     })
 }
@@ -322,6 +333,7 @@ fn is_safely_remappable_opcode(op: OpCode) -> bool {
             | OpCode::JumpIfI32Imm
             | OpCode::Return
             | OpCode::ReturnValue
+            | OpCode::Throw
             | OpCode::CallDirect
             | OpCode::CallVirtualDirect
     )
@@ -386,8 +398,16 @@ fn inline_into_caller(
                 let frame_ok =
                     next_free_reg + callee.num_registers as usize <= MAX_CALLER_FRAME_REGS;
                 let growth_ok = rebuilt.len() + callee_len + 4 <= growth_cap;
+                // If the callee can throw and holds its own owned ref registers, skip inlining
+                // inside a caller try block so catch unwinding cannot leak callee-owned locals.
+                let throw_ok = !summary.has_throw
+                    || callee.reference_registers.is_empty()
+                    || !caller.exception_handlers.iter().any(|handler| {
+                        old_pc >= handler.try_start_pc as usize
+                            && old_pc < handler.try_end_pc as usize
+                    });
 
-                if cost_ok && static_ok && arity_ok && frame_ok && growth_ok {
+                if cost_ok && static_ok && arity_ok && frame_ok && growth_ok && throw_ok {
                     // Build register mapping table for this callee instance.
                     let base = next_free_reg as u16;
                     let mut reg_map = [0u16; 256];
@@ -600,7 +620,7 @@ fn remap_callee_inst(
             inst.jump_offset(),
         ),
         // Format-A single-register ops (`dst` only):
-        OpCode::IncRef | OpCode::DecRef => {
+        OpCode::IncRef | OpCode::DecRef | OpCode::Throw => {
             Instruction::format_a(op, inst.flags(), remap_reg(inst.dst(), reg_map), 0, 0)
         }
         // Format-A (`dst`, `src1`, immediate `src2`):
