@@ -1564,30 +1564,41 @@ fn infer_signature_and_types_inner(
                     }
                     OpCode::Band | OpCode::Bor | OpCode::Bxor => {
                         // Avoid locking unknown polymorphic operands to I32 before backedges
-                        // propagate I64; only fall back to I32 on the final inference pass.
-                        let op_ty_opt = current_ty
-                            .get(inst.src1() as usize)
-                            .copied()
-                            .flatten()
-                            .or_else(|| current_ty.get(inst.src2() as usize).copied().flatten())
-                            .or(inst_types[pc].dst_ty)
-                            .or_else(|| {
-                                infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
-                            })
-                            .or(if _iter == 2 { Some(RegType::I32) } else { None });
+                        // propagate I64; widen mixed I32/I64 operands to I64 to match `fast.rs`.
+                        let lhs_ty = current_ty.get(inst.src1() as usize).copied().flatten();
+                        let rhs_ty = current_ty.get(inst.src2() as usize).copied().flatten();
+                        let op_ty_opt =
+                            if lhs_ty == Some(RegType::I64) || rhs_ty == Some(RegType::I64) {
+                                Some(RegType::I64)
+                            } else {
+                                lhs_ty
+                                    .or(rhs_ty)
+                                    .or(inst_types[pc].dst_ty)
+                                    .or_else(|| {
+                                        infer_next_consumer_type(
+                                            &compiled_fn.instructions,
+                                            pc,
+                                            inst.dst(),
+                                        )
+                                    })
+                                    .or(if _iter == 2 { Some(RegType::I32) } else { None })
+                            };
                         if let Some(op_ty) = op_ty_opt {
-                            inst_types[pc].src_ty = Some(op_ty);
+                            let src1_ty = lhs_ty.unwrap_or(op_ty);
+                            let src2_ty = rhs_ty.unwrap_or(op_ty);
+                            inst_types[pc].src_ty = Some(src1_ty);
+                            inst_types[pc].src2_ty = Some(src2_ty);
                             inst_types[pc].dst_ty = Some(op_ty);
                             if !mark_read(
                                 inst.src1(),
-                                op_ty,
+                                src1_ty,
                                 &mut used_masks,
                                 &mut current_ty,
                                 &mut param_types,
                                 &written_param,
                             ) || !mark_read(
                                 inst.src2(),
-                                op_ty,
+                                src2_ty,
                                 &mut used_masks,
                                 &mut current_ty,
                                 &mut param_types,
@@ -2211,7 +2222,7 @@ fn infer_signature_and_types_inner(
                         let dst_ty =
                             infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
                                 .or(inst_types[pc].dst_ty)
-                                .unwrap_or(RegType::I32);
+                                .unwrap_or(RegType::I64);
                         inst_types[pc].dst_ty = Some(dst_ty);
                         if !mark_read(
                             inst.src1(),
@@ -4733,25 +4744,32 @@ fn translate_function(
                 let merged = builder.block_params(merge_blk)[0];
                 vars.def(&mut builder, inst.dst(), RegType::I32, merged);
             }
-            OpCode::Band => {
+            OpCode::Band | OpCode::Bor | OpCode::Bxor => {
                 let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
-                let lhs = vars.use_val(&mut builder, inst.src1(), op_ty);
-                let rhs = vars.use_val(&mut builder, inst.src2(), op_ty);
-                let res = builder.ins().band(lhs, rhs);
-                vars.def(&mut builder, inst.dst(), op_ty, res);
-            }
-            OpCode::Bor => {
-                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
-                let lhs = vars.use_val(&mut builder, inst.src1(), op_ty);
-                let rhs = vars.use_val(&mut builder, inst.src2(), op_ty);
-                let res = builder.ins().bor(lhs, rhs);
-                vars.def(&mut builder, inst.dst(), op_ty, res);
-            }
-            OpCode::Bxor => {
-                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
-                let lhs = vars.use_val(&mut builder, inst.src1(), op_ty);
-                let rhs = vars.use_val(&mut builder, inst.src2(), op_ty);
-                let res = builder.ins().bxor(lhs, rhs);
+                let src1_ty = inst_ty.src_ty.unwrap_or(op_ty);
+                let src2_ty = inst_ty.src2_ty.unwrap_or(op_ty);
+                let mut lhs = vars.use_val(&mut builder, inst.src1(), src1_ty);
+                let mut rhs = vars.use_val(&mut builder, inst.src2(), src2_ty);
+                if op_ty == RegType::I64 {
+                    if src1_ty == RegType::I32 {
+                        lhs = builder.ins().sextend(types::I64, lhs);
+                    }
+                    if src2_ty == RegType::I32 {
+                        rhs = builder.ins().sextend(types::I64, rhs);
+                    }
+                } else if op_ty == RegType::I32 {
+                    if src1_ty == RegType::I64 {
+                        lhs = builder.ins().ireduce(types::I32, lhs);
+                    }
+                    if src2_ty == RegType::I64 {
+                        rhs = builder.ins().ireduce(types::I32, rhs);
+                    }
+                }
+                let res = match opcode {
+                    OpCode::Band => builder.ins().band(lhs, rhs),
+                    OpCode::Bor => builder.ins().bor(lhs, rhs),
+                    _ => builder.ins().bxor(lhs, rhs),
+                };
                 vars.def(&mut builder, inst.dst(), op_ty, res);
             }
             OpCode::Shl | OpCode::Shr | OpCode::Lshr => {
@@ -5047,23 +5065,42 @@ fn translate_function(
             | OpCode::GteU32
             | OpCode::EqBool
             | OpCode::NeqBool => {
-                let lhs = vars.use_val(&mut builder, inst.src1(), RegType::I32);
-                let rhs = vars.use_val(&mut builder, inst.src2(), RegType::I32);
-                let cc = match opcode {
-                    OpCode::EqI32 | OpCode::EqBool => IntCC::Equal,
-                    OpCode::NeqI32 | OpCode::NeqBool => IntCC::NotEqual,
-                    OpCode::LtI32 => IntCC::SignedLessThan,
-                    OpCode::LteI32 => IntCC::SignedLessThanOrEqual,
-                    OpCode::GtI32 => IntCC::SignedGreaterThan,
-                    OpCode::GteI32 => IntCC::SignedGreaterThanOrEqual,
-                    OpCode::LtU32 => IntCC::UnsignedLessThan,
-                    OpCode::LteU32 => IntCC::UnsignedLessThanOrEqual,
-                    OpCode::GtU32 => IntCC::UnsignedGreaterThan,
-                    _ => IntCC::UnsignedGreaterThanOrEqual,
-                };
-                let cmp = builder.ins().icmp(cc, lhs, rhs);
-                let res = builder.ins().uextend(types::I32, cmp);
-                vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                if matches!(opcode, OpCode::EqI32 | OpCode::NeqI32)
+                    && (vars.is_boxed(inst.src1()) || vars.is_boxed(inst.src2()))
+                {
+                    let lhs = vars.use_val(&mut builder, inst.src1(), RegType::Boxed);
+                    let rhs = vars.use_val(&mut builder, inst.src2(), RegType::Boxed);
+                    let rt_eq_ref = engine
+                        .module
+                        .declare_func_in_func(engine.rt_symbols.rt_values_equal, builder.func);
+                    let call = builder.ins().call(rt_eq_ref, &[lhs, rhs]);
+                    let eq = builder.inst_results(call)[0];
+                    let res = if opcode == OpCode::NeqI32 {
+                        let one = builder.ins().iconst(types::I32, 1);
+                        builder.ins().bxor(eq, one)
+                    } else {
+                        eq
+                    };
+                    vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                } else {
+                    let lhs = vars.use_val(&mut builder, inst.src1(), RegType::I32);
+                    let rhs = vars.use_val(&mut builder, inst.src2(), RegType::I32);
+                    let cc = match opcode {
+                        OpCode::EqI32 | OpCode::EqBool => IntCC::Equal,
+                        OpCode::NeqI32 | OpCode::NeqBool => IntCC::NotEqual,
+                        OpCode::LtI32 => IntCC::SignedLessThan,
+                        OpCode::LteI32 => IntCC::SignedLessThanOrEqual,
+                        OpCode::GtI32 => IntCC::SignedGreaterThan,
+                        OpCode::GteI32 => IntCC::SignedGreaterThanOrEqual,
+                        OpCode::LtU32 => IntCC::UnsignedLessThan,
+                        OpCode::LteU32 => IntCC::UnsignedLessThanOrEqual,
+                        OpCode::GtU32 => IntCC::UnsignedGreaterThan,
+                        _ => IntCC::UnsignedGreaterThanOrEqual,
+                    };
+                    let cmp = builder.ins().icmp(cc, lhs, rhs);
+                    let res = builder.ins().uextend(types::I32, cmp);
+                    vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                }
             }
             OpCode::EqI64
             | OpCode::NeqI64
@@ -5121,7 +5158,7 @@ fn translate_function(
             }
             OpCode::ConvFToI => {
                 let src = vars.use_val(&mut builder, inst.src1(), RegType::F64);
-                let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I64);
                 let res = builder
                     .ins()
                     .fcvt_to_sint_sat(reg_type_to_clif(dst_ty), src);

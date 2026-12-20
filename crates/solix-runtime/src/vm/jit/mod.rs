@@ -453,6 +453,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_neg_shift: FuncId,
     pub rt_trap_stack_overflow: FuncId,
     pub rt_trap_type_mismatch: FuncId,
+    pub rt_values_equal: FuncId,
     pub rt_box_i64: FuncId,
     pub rt_get_tuple: FuncId,
     pub rt_tuple_instanceof: FuncId,
@@ -666,6 +667,7 @@ impl JitEngine {
             "solix_rt_trap_type_mismatch",
             rt_trap_type_mismatch as *const u8,
         );
+        builder.symbol("solix_rt_values_equal", rt_values_equal as *const u8);
         builder.symbol("solix_rt_box_i64", rt_box_i64 as *const u8);
         builder.symbol("solix_rt_get_tuple", rt_get_tuple as *const u8);
         builder.symbol(
@@ -1025,6 +1027,11 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
             "solix_rt_trap_type_mismatch",
             &[ptr_ty, types::I64, types::I32],
             None,
+        )?,
+        rt_values_equal: declare(
+            "solix_rt_values_equal",
+            &[types::I64, types::I64],
+            Some(types::I32),
         )?,
         rt_box_i64: declare("solix_rt_box_i64", &[types::I64], Some(types::I64))?,
         rt_get_tuple: declare(
@@ -2592,6 +2599,12 @@ unsafe extern "C" fn rt_trap_type_mismatch(
         RegType::Boxed => "any",
     };
     ctx.set_trap(VmTrap::type_mismatch(expected, &val));
+}
+
+unsafe extern "C" fn rt_values_equal(lhs_bits: u64, rhs_bits: u64) -> u32 {
+    let lhs = Value::from_raw_u64(lhs_bits);
+    let rhs = Value::from_raw_u64(rhs_bits);
+    u32::from(lhs.is_equal_to(&rhs))
 }
 
 unsafe extern "C" fn rt_box_i64(val: i64) -> u64 {
@@ -6135,7 +6148,7 @@ mod tests {
             // sum: round + copysign + clamp = -4.0 + -2.0 + 0.0 = -6.0 -> i32(-6)
             Instruction::format_a(OpCode::AddF64, 0, 1, 1, 4),
             Instruction::format_a(OpCode::AddF64, 0, 1, 1, 7),
-            Instruction::format_a(OpCode::ConvFToI, 0, 0, 1, 0),
+            Instruction::format_a(OpCode::CastCheck, 3, 0, 1, 0),
             // sign(-6) == -1
             Instruction::format_call(OpCode::CallDirect, 2, 3, 0, 1),
             Instruction::format_a(OpCode::AddI32, 0, 0, 0, 2), // -7
@@ -6742,5 +6755,159 @@ mod tests {
             ),
             "expected IndexOutOfBounds(3, 3), got {oob_err:?}"
         );
+    }
+
+    #[test]
+    fn jit_conv_f_to_i_defaults_to_i64_with_i64_shift_and_mask() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        // Mirrors EntityBytes::writeFixed32: ConvFToI -> Shr(i64) -> Band(i64) -> CastCheck(i8).
+        let mut program = BinaryProgram::new();
+        let c_f64 = u32::from(
+            program
+                .constant_pool
+                .add_f64(0x0123_4567_89AB_0000_i64 as f64)
+                .expect("add_f64"),
+        );
+        let c_shift = u32::from(program.constant_pool.add_i64(48).expect("add_i64"));
+        let c_mask = u32::from(program.constant_pool.add_i64(255).expect("add_i64"));
+
+        let mut main_fn = CompiledFunction::new("Main::conv_shift_mask".to_string(), 0, 0, 8);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadF64, 0, 0, c_f64),
+            Instruction::format_a(OpCode::ConvFToI, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadConst, 0, 2, c_shift),
+            Instruction::format_a(OpCode::Shr, 0, 3, 1, 2),
+            Instruction::format_b(OpCode::LoadConst, 0, 2, c_mask),
+            Instruction::format_a(OpCode::Band, 0, 4, 3, 2),
+            Instruction::format_a(OpCode::CastCheck, 1, 5, 4, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let interp_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program.clone())
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("interp ctx");
+        let mut interp_vm = VirtualMachine::new(interp_ctx);
+        let interp_res = interp_vm.run().expect("interp run");
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        let jit_res = jit_vm.run().expect("jit run");
+        assert_eq!(jit_res, interp_res);
+    }
+
+    #[test]
+    fn jit_mixed_i32_i64_bitwise_ops_match_interpreter() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        let mut program = BinaryProgram::new();
+        let c_mask = u32::from(program.constant_pool.add_i64(0xFF).expect("add_i64"));
+        let c_hi = u32::from(program.constant_pool.add_i64(1_i64 << 40).expect("add_i64"));
+
+        let mut main_fn = CompiledFunction::new("Main::mixed_bitwise".to_string(), 0, 0, 8);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0x1234),
+            Instruction::format_b(OpCode::LoadConst, 0, 1, c_mask),
+            // (i32 & i64) -> i64
+            Instruction::format_a(OpCode::Band, 0, 2, 0, 1),
+            // (i64 | i32) -> i64
+            Instruction::format_b(OpCode::LoadConst, 0, 3, c_hi),
+            Instruction::format_a(OpCode::Bor, 0, 4, 3, 2),
+            // (i32 ^ i64) -> i64
+            Instruction::format_a(OpCode::Bxor, 0, 5, 0, 4),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let interp_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program.clone())
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("interp ctx");
+        let mut interp_vm = VirtualMachine::new(interp_ctx);
+        let interp_res = interp_vm.run().expect("interp run");
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        let jit_res = jit_vm.run().expect("jit run");
+        assert_eq!(jit_res, interp_res);
+    }
+
+    #[test]
+    fn jit_polymorphic_eq_i32_and_neq_i32_handle_boxed_refs() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        // Mirrors Collections::are_equal<String>: EqI32/NeqI32 followed by EqRef on the same regs.
+        let mut program = BinaryProgram::new();
+        let mut helper_fn = CompiledFunction::new("Main::poly_eq".to_string(), 2, 0, 6);
+        helper_fn.instructions = vec![
+            Instruction::format_a(OpCode::EqI32, 0, 2, 0, 1),
+            Instruction::format_c(OpCode::JumpIfFalse, 0, 2, 3),
+            Instruction::format_b(OpCode::LoadBool, 0, 2, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::NeqI32, 0, 4, 0, 1),
+            Instruction::format_a(OpCode::LoadNull, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::EqRef, 0, 2, 0, 3),
+            Instruction::format_a(OpCode::DecRef, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::LoadNull, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::EqRef, 0, 5, 1, 3),
+            Instruction::format_a(OpCode::DecRef, 0, 3, 0, 0),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 2, 3),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 5, 2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0),
+            Instruction::format_b(OpCode::LoadBool, 0, 2, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 8);
+        main_fn.reference_registers = vec![0, 1];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 1),
+            Instruction::format_a(OpCode::AllocArray, 6, 0, 2, 4),
+            Instruction::format_a(OpCode::AllocArray, 6, 1, 2, 4),
+            // Same ref -> helper returns true
+            Instruction::format_a(OpCode::Mov, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::Mov, 0, 4, 0, 0),
+            Instruction::format_call(OpCode::CallDirect, 5, 0, 3, 2),
+            Instruction::format_c(OpCode::JumpIfFalse, 0, 5, 6),
+            // Distinct refs -> helper returns true (NeqI32 == true)
+            Instruction::format_a(OpCode::Mov, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::Mov, 0, 4, 1, 0),
+            Instruction::format_call(OpCode::CallDirect, 6, 0, 3, 2),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 6, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadBool, 0, 6, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 6, 0, 0),
+        ];
+        program.functions.push(helper_fn);
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(1);
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        assert_eq!(jit_vm.run().expect("jit poly eq"), Value::Bool(true));
+        jit_vm.verify_clean_memory().expect("clean memory");
     }
 }
