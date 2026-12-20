@@ -481,7 +481,7 @@ jobs:
       - pr-risk-audit
       - lint-and-docs
       - test-matrix
-    if: false # Temporarily disabled during unified FFI migration
+    if: vars.ENABLE_SOLIXLIB_COMPAT == 'true' # Temporarily disabled during unified FFI migration
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

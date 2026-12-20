@@ -43,60 +43,64 @@ fn compile_and_execute(source_code: &str) -> (CompilationContext, Value) {
 #[test]
 fn test_fuse_load_i32_and_add_i32_into_add_i32_imm() {
     let source_code = r#"
-        int32 main() {
-            int32 base_val = 100;
+        int32 add_const(int32 base_val) {
             int32 sum_val = base_val + 42;
             return sum_val;
+        }
+        int32 main() {
+            return add_const(100);
         }
     "#;
     let (context, execution_result) = compile_and_execute(source_code);
     assert_eq!(execution_result, Value::I32(142));
 
     let artifacts = context.emission_artifacts.as_ref().unwrap();
-    let main_func = artifacts
+    let target_func = artifacts
         .program
         .functions
         .iter()
-        .find(|func| func.symbol.contains("main"))
-        .expect("main function must exist");
+        .find(|func| func.symbol.contains("add_const"))
+        .expect("add_const function must exist");
 
-    let has_add_imm = main_func
+    let has_add_imm = target_func
         .instructions
         .iter()
         .any(|inst| inst.raw_opcode() == OpCode::AddI32Imm as u8);
     assert!(
         has_add_imm,
-        "Expected AddI32Imm superinstruction in main function bytecode"
+        "Expected AddI32Imm superinstruction in add_const function bytecode"
     );
 }
 
 #[test]
 fn test_fuse_load_i32_and_sub_i32_into_sub_i32_imm() {
     let source_code = r#"
-        int32 main() {
-            int32 base_val = 100;
+        int32 sub_const(int32 base_val) {
             int32 diff_val = base_val - 25;
             return diff_val;
+        }
+        int32 main() {
+            return sub_const(100);
         }
     "#;
     let (context, execution_result) = compile_and_execute(source_code);
     assert_eq!(execution_result, Value::I32(75));
 
     let artifacts = context.emission_artifacts.as_ref().unwrap();
-    let main_func = artifacts
+    let target_func = artifacts
         .program
         .functions
         .iter()
-        .find(|func| func.symbol.contains("main"))
-        .expect("main function must exist");
+        .find(|func| func.symbol.contains("sub_const"))
+        .expect("sub_const function must exist");
 
-    let has_sub_imm = main_func
+    let has_sub_imm = target_func
         .instructions
         .iter()
         .any(|inst| inst.raw_opcode() == OpCode::SubI32Imm as u8);
     assert!(
         has_sub_imm,
-        "Expected SubI32Imm superinstruction in main function bytecode"
+        "Expected SubI32Imm superinstruction in sub_const function bytecode"
     );
 }
 
@@ -2133,9 +2137,10 @@ fn test_relocate_jump_instruction_guards_range_and_optimizer_emits_error() {
     huge_func
         .instructions
         .push(Instruction::format_call(OpCode::CallDirect, 2, 1, 3, 1));
-    huge_func
-        .instructions
-        .resize(32_768, Instruction::format_a(OpCode::Bxor, 0, 0, 0, 1));
+    huge_func.instructions.resize(
+        32_768,
+        Instruction::format_a(OpCode::SetFieldI32, 0, 0, 1, 8),
+    );
     huge_func
         .instructions
         .push(Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0));
@@ -2317,12 +2322,14 @@ fn test_leaf_ctor_param_mutation_and_binary_rec_arg1_zero_skipped() {
         .unwrap()
         .program
         .functions;
+    // The post-link bytecode inliner copies mutated parameters to fresh registers,
+    // so if `"Pair::Pair"` is inlined it must never overwrite the caller's `r1` (7).
     assert!(
-        funcs[1]
-            .instructions
-            .iter()
-            .any(|i| i.raw_opcode() == OpCode::CallDirect as u8),
-        "leaf constructor mutating param r1 must not be inlined"
+        !funcs[1].instructions.iter().any(|i| {
+            i.raw_opcode() == OpCode::LoadI32 as u8 && i.dst() == 1 && i.imm32() == 99
+        }),
+        "inlining a callee that mutates param r1 must not clobber caller r1: {:?}",
+        funcs[1].instructions
     );
     assert!(
         funcs[2]
@@ -2394,5 +2401,994 @@ fn test_escape_analysis_sra_loop_with_disjoint_exception_handler() {
             .iter()
             .any(|inst| inst.raw_opcode() == OpCode::AllocObject as u8),
         "AllocObject inside loop must be scalar-replaced"
+    );
+}
+
+#[test]
+fn test_group1_type_aware_and_constant_cast_folding() {
+    let source_code = r#"
+        enum Color {
+            Red = 1,
+            Green = 2,
+            Blue = 3
+        }
+
+        class Checker<T> {
+            public bool is_null(T val) {
+                return val == null;
+            }
+            public bool is_str(T val) {
+                return val instanceof string;
+            }
+        }
+
+        int32 enum_to_i32(Color color_val) {
+            return (int32)color_val;
+        }
+
+        int32 while_true_fold(int32 limit) {
+            int32 acc = 0;
+            while (true) {
+                acc = acc + 1;
+                if (acc >= limit) {
+                    return acc;
+                }
+            }
+            return acc;
+        }
+
+        int32 main() {
+            Checker<int32> checker = new Checker<int32>();
+            if (checker.is_null(5)) {
+                return -1;
+            }
+            if (checker.is_str(5)) {
+                return -2;
+            }
+            int32 folded_sum = (100 + 42) - 25;
+            return enum_to_i32(Color::Green) + while_true_fold(3) + folded_sum;
+        }
+    "#;
+    let (context, execution_result) = compile_and_execute(source_code);
+    assert_eq!(execution_result, Value::I32(122));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let is_null_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("Checker<int32>::is_null"))
+        .expect("Checker<int32>::is_null must exist");
+    assert!(
+        !is_null_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::EqRef as u8),
+        "monomorphized primitive T == null must not emit EqRef"
+    );
+    let is_str_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("Checker<int32>::is_str"))
+        .expect("Checker<int32>::is_str must exist");
+    assert!(
+        !is_str_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::Instanceof as u8),
+        "monomorphized primitive T instanceof string must not emit Instanceof"
+    );
+    let enum_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("enum_to_i32"))
+        .expect("enum_to_i32 must exist");
+    assert!(
+        !enum_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::CastCheck as u8),
+        "enum-to-int32 cast must not emit CastCheck"
+    );
+    let while_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("while_true_fold"))
+        .expect("while_true_fold must exist");
+    assert!(
+        !while_fn.instructions.iter().any(|inst| matches!(
+            OpCode::from_raw_u8(inst.raw_opcode()),
+            Some(OpCode::LoadBool)
+        )),
+        "while (true) condition must be constant-folded away"
+    );
+}
+
+#[test]
+fn test_group2_redundant_load_elimination_and_call_arg_coalescing() {
+    let source_code = r#"
+        public class VecLike {
+            public float64 x;
+            public float64 y;
+            public VecLike(float64 x, float64 y) {
+                this.x = x;
+                this.y = y;
+            }
+        }
+
+        float64 use_pair(float64 a, float64 b) {
+            return a + b;
+        }
+
+        float64 sum_repeated_fields(VecLike vec) {
+            float64 s1 = vec.x + vec.y;
+            float64 s2 = vec.x + vec.y;
+            return s1 + s2 + use_pair(vec.x, vec.y);
+        }
+
+        int32 main() {
+            VecLike v = new VecLike(3.0, 4.0);
+            return (int32)sum_repeated_fields(v);
+        }
+    "#;
+    let (context, execution_result) = compile_and_execute(source_code);
+    assert_eq!(execution_result, Value::I32(21));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let target_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("sum_repeated_fields"))
+        .expect("sum_repeated_fields must exist");
+    let field_loads = target_fn
+        .instructions
+        .iter()
+        .filter(|inst| {
+            matches!(
+                OpCode::from_raw_u8(inst.raw_opcode()),
+                Some(OpCode::GetField | OpCode::GetFieldF64)
+            )
+        })
+        .count();
+    assert!(
+        field_loads <= 3,
+        "RLE must eliminate duplicate reads of vec.x and vec.y (down from 6 loads; got {field_loads}): {:?}",
+        target_fn.instructions
+    );
+}
+
+#[test]
+fn test_group3_readonly_static_hoisted_across_calls_and_fused() {
+    let source_code = r#"
+        class Cfg {
+            public static int32 LIMIT = 10;
+        }
+
+        int32 work(int32 idx) {
+            return idx * 2;
+        }
+
+        int32 sum_to_limit() {
+            int32 acc = 0;
+            for (int32 i = 0; i < Cfg::LIMIT; i = i + 1) {
+                acc = acc + work(i);
+            }
+            return acc;
+        }
+
+        int32 main() {
+            return sum_to_limit();
+        }
+    "#;
+    let (context, execution_result) = compile_and_execute(source_code);
+    assert_eq!(execution_result, Value::I32(90));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let sum_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("sum_to_limit"))
+        .expect("sum_to_limit must exist");
+    assert!(
+        sum_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::ForLoopI32 as u8),
+        "readonly static loop bound must hoist and fuse into ForLoopI32: {:?}",
+        sum_fn.instructions
+    );
+}
+
+#[test]
+fn test_group4_bytecode_inliner_inlines_multi_return_and_leaf_virtual_direct() {
+    let source_code = r#"
+        public class BoxCounter {
+            public int32 count;
+            public BoxCounter(int32 count) {
+                this.count = count;
+            }
+            public int32 size() {
+                return this.count;
+            }
+        }
+
+        int32 floor_like(float64 value) {
+            int32 truncated = (int32)value;
+            if (value < 0.0 && (float64)truncated != value) {
+                return truncated - 1;
+            }
+            return truncated;
+        }
+
+        int32 compute(BoxCounter counter, float64 raw) {
+            return counter.size() + floor_like(raw);
+        }
+
+        int32 main() {
+            BoxCounter counter = new BoxCounter(10);
+            return compute(counter, -2.3);
+        }
+    "#;
+    let options = CompilationOptions::new()
+        .with_source("test_group4.slx", source_code)
+        .with_inline_threshold(16);
+    let mut context = CompilationContext::new(options);
+    context.execute().expect("compile test_group4");
+    let runtime_ctx = RuntimeContext::new(
+        RuntimeOptions::new()
+            .with_binary(context.emission_artifacts.as_ref().unwrap().program.clone()),
+    )
+    .expect("runtime ctx");
+    let mut vm = VirtualMachine::new(runtime_ctx);
+    let execution_result = vm.run().expect("execute test_group4");
+    assert_eq!(execution_result, Value::I32(7));
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let compute_fn = funcs
+        .iter()
+        .find(|func| func.symbol.contains("compute"))
+        .expect("compute must exist");
+    let remaining_calls = compute_fn
+        .instructions
+        .iter()
+        .filter(|inst| {
+            matches!(
+                OpCode::from_raw_u8(inst.raw_opcode()),
+                Some(OpCode::CallDirect | OpCode::CallVirtualDirect)
+            )
+        })
+        .count();
+    assert_eq!(
+        remaining_calls, 0,
+        "bytecode inliner must inline both leaf virtual size() and multi-return floor_like(): {:?}",
+        compute_fn.instructions
+    );
+}
+
+#[test]
+fn test_group5_inlined_center_vec_is_scalar_replaced() {
+    let source_code = r#"
+        public class Vec3Pod {
+            public float64 x;
+            public float64 y;
+            public float64 z;
+            public Vec3Pod(float64 x, float64 y, float64 z) {
+                this.x = x;
+                this.y = y;
+                this.z = z;
+            }
+        }
+
+        public class BoxPod {
+            public float64 px;
+            public float64 py;
+            public float64 pz;
+            public BoxPod(float64 px, float64 py, float64 pz) {
+                this.px = px;
+                this.py = py;
+                this.pz = pz;
+            }
+            public Vec3Pod center() {
+                return new Vec3Pod(this.px + 8.0, this.py + 64.0, this.pz + 8.0);
+            }
+        }
+
+        float64 dist_xz(BoxPod b) {
+            Vec3Pod c = b.center();
+            return c.x + c.z;
+        }
+
+        int32 main() {
+            BoxPod b = new BoxPod(2.0, 0.0, 4.0);
+            return (int32)dist_xz(b);
+        }
+    "#;
+    let options = CompilationOptions::new()
+        .with_source("test_group5.slx", source_code)
+        .with_inline_threshold(16);
+    let mut context = CompilationContext::new(options);
+    context.execute().expect("compile test_group5");
+    let program = &context.emission_artifacts.as_ref().unwrap().program;
+    let runtime_ctx =
+        RuntimeContext::new(RuntimeOptions::new().with_binary(program.clone())).expect("rt ctx");
+    let mut vm = VirtualMachine::new(runtime_ctx);
+    assert_eq!(vm.run().expect("run test_group5"), Value::I32(22));
+
+    let dist_fn = program
+        .functions
+        .iter()
+        .find(|func| func.symbol.contains("dist_xz"))
+        .expect("dist_xz must exist");
+    assert!(
+        !dist_fn
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::AllocObject as u8),
+        "inlined non-escaping Vec3Pod must be scalar-replaced by bytecode_sroa: {:?}",
+        dist_fn.instructions
+    );
+}
+
+#[test]
+fn test_rle_survives_temp_register_reuse_and_invalidates_on_store_or_call() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    // 1. Positive: mirror Chunks::render:0018..0032 where r2 is clobbered between
+    //    repeated GET_FIELD loads of r0.offset:40 with no intervening store or call.
+    let mut reuse_fn = CompiledFunction::new("rle_reuse_ok".to_string(), 0, 1, 8);
+    reuse_fn.instructions = vec![
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40), // load #1 -> should promote
+        Instruction::format_a(OpCode::GetFieldF64, 0, 3, 2, 8),
+        Instruction::format_a(OpCode::AddF64, 0, 2, 3, 3), // clobbers r2!
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40), // reload #2 -> eliminated
+        Instruction::format_a(OpCode::GetFieldF64, 0, 4, 2, 12),
+        Instruction::format_a(OpCode::AddF64, 0, 2, 4, 4), // clobbers r2!
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40), // reload #3 -> eliminated
+        Instruction::format_a(OpCode::GetFieldF64, 0, 5, 2, 16),
+        Instruction::format_a(OpCode::AddF64, 0, 6, 3, 4),
+        Instruction::format_a(OpCode::AddF64, 0, 7, 6, 5),
+        Instruction::format_a(OpCode::ReturnValue, 0, 7, 0, 0),
+    ];
+
+    // 2. Negative: aliasing SetField to offset:40 on another object (r1) between loads
+    //    MUST invalidate offset 40 and prevent RLE reuse (no store-to-load forwarding).
+    let mut store_inval_fn = CompiledFunction::new("rle_store_invalidates".to_string(), 0, 2, 8);
+    store_inval_fn.instructions = vec![
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40),
+        Instruction::format_a(OpCode::GetFieldF64, 0, 3, 2, 8),
+        Instruction::format_a(OpCode::SetField, 0, 6, 1, 40), // aliasing write to offset 40!
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40),
+        Instruction::format_a(OpCode::GetFieldF64, 0, 4, 2, 8),
+        Instruction::format_a(OpCode::AddF64, 0, 5, 3, 4),
+        Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+    ];
+
+    // 3. Negative: CallDirect between loads MUST prevent RLE reuse.
+    let mut callee_fn = CompiledFunction::new("noop_callee".to_string(), 0, 0, 1);
+    callee_fn.instructions = vec![Instruction::format_a(OpCode::Return, 0, 0, 0, 0)];
+
+    let mut call_inval_fn = CompiledFunction::new("rle_call_invalidates".to_string(), 0, 1, 8);
+    call_inval_fn.instructions = vec![
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40),
+        Instruction::format_a(OpCode::GetFieldF64, 0, 3, 2, 8),
+        Instruction::format_call(OpCode::CallDirect, 6, 2, 0, 0), // invalidates field cache!
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40),
+        Instruction::format_a(OpCode::GetFieldF64, 0, 4, 2, 8),
+        Instruction::format_a(OpCode::AddF64, 0, 5, 3, 4),
+        Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.functions.push(reuse_fn);
+    program.functions.push(store_inval_fn);
+    program.functions.push(callee_fn);
+    program.functions.push(call_inval_fn);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(0));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    let count_get_40 = |func: &CompiledFunction| {
+        func.instructions
+            .iter()
+            .filter(|inst| inst.raw_opcode() == OpCode::GetField as u8 && inst.src2() == 40)
+            .count()
+    };
+    assert_eq!(
+        count_get_40(&funcs[0]),
+        1,
+        "RLE must promote and eliminate clobbered reloads of offset 40: {:?}",
+        funcs[0].instructions
+    );
+    assert_eq!(
+        count_get_40(&funcs[1]),
+        2,
+        "RLE must invalidate offset 40 across SetField: {:?}",
+        funcs[1].instructions
+    );
+    assert_eq!(
+        count_get_40(&funcs[3]),
+        2,
+        "RLE must invalidate field cache across CallDirect: {:?}",
+        funcs[3].instructions
+    );
+}
+
+#[test]
+fn test_dead_register_def_elimination_and_side_effect_safety() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    // 1. Positive: mirror Chunks::render:0018..0027 where center.y (r7) is dead,
+    //    and its entire chain (GetFieldF64 on already-dereferenced r2/r1 + AddF64/MulF64)
+    //    should be eliminated while live center.x (r6) stays intact.
+    let mut dead_chain_fn = CompiledFunction::new("dead_chain".to_string(), 0, 2, 10);
+    dead_chain_fn.instructions = vec![
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 40),
+        Instruction::format_a(OpCode::GetFieldF64, 0, 3, 2, 8),
+        Instruction::format_a(OpCode::GetFieldF64, 0, 4, 1, 8),
+        Instruction::format_a(OpCode::AddF64, 0, 6, 3, 4), // live
+        // Dead chain (r7 never read):
+        Instruction::format_a(OpCode::GetFieldF64, 0, 5, 2, 12), // r2 proven non-null
+        Instruction::format_a(OpCode::GetFieldF64, 0, 8, 1, 12), // r1 proven non-null
+        Instruction::format_a(OpCode::MulF64, 0, 9, 8, 8),
+        Instruction::format_a(OpCode::AddF64, 0, 7, 5, 9),
+        Instruction::format_a(OpCode::ReturnValue, 0, 6, 0, 0),
+    ];
+
+    // 2. Negative: trapping DivI32 and side-effecting CallDirect must NOT be removed
+    //    even when their destination registers are never read.
+    let mut side_effect_callee = CompiledFunction::new("side_effect".to_string(), 0, 0, 1);
+    side_effect_callee.instructions = vec![Instruction::format_a(OpCode::Return, 0, 0, 0, 0)];
+
+    let mut keep_effects_fn = CompiledFunction::new("keep_effects".to_string(), 0, 2, 6);
+    keep_effects_fn.instructions = vec![
+        Instruction::format_a(OpCode::DivI32, 0, 3, 0, 1), // may trap on div-by-zero!
+        Instruction::format_call(OpCode::CallDirect, 4, 1, 0, 0), // may have side effects!
+        Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.functions.push(dead_chain_fn);
+    program.functions.push(side_effect_callee);
+    program.functions.push(keep_effects_fn);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(0));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    assert_eq!(
+        funcs[0].instructions.len(),
+        5,
+        "dead center.y chain must be completely removed: {:?}",
+        funcs[0].instructions
+    );
+    assert!(
+        funcs[2]
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::DivI32 as u8),
+        "trapping DivI32 must NOT be removed as a dead def: {:?}",
+        funcs[2].instructions
+    );
+    assert!(
+        funcs[2]
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::CallDirect as u8),
+        "side-effecting CallDirect must NOT be removed as a dead def: {:?}",
+        funcs[2].instructions
+    );
+}
+
+#[test]
+fn test_throw_safe_inlining_in_loop_and_try_catch_and_ref_guard() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction, ExceptionHandlerEntry};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    // 1. End-to-end: loop calling a bounds-checked getter (with cold throw) gets inlined,
+    //    preserves IncRef on returned element, and catches out-of-bounds exceptions properly.
+    let source_code = r#"
+        public class BoxVal {
+            public int32 v;
+            public BoxVal(int32 v) { this.v = v; }
+        }
+
+        public class MiniList {
+            private BoxVal[] items;
+            private int32 len;
+            public MiniList(BoxVal[] items, int32 len) {
+                this.items = items;
+                this.len = len;
+            }
+            public BoxVal get(int32 idx) {
+                if (idx < 0 || idx >= this.len) {
+                    throw new Exception("oob");
+                }
+                return this.items[idx];
+            }
+        }
+
+        int32 sum_list(MiniList list, int32 n) {
+            int32 acc = 0;
+            for (int32 i = 0; i < n; i = i + 1) {
+                BoxVal b = list.get(i);
+                acc = acc + b.v;
+            }
+            return acc;
+        }
+
+        int32 catch_oob(MiniList list) {
+            try {
+                BoxVal b = list.get(99);
+                return b.v;
+            } catch (Exception e) {
+                return -7;
+            }
+        }
+
+        int32 main() {
+            BoxVal[] arr = new BoxVal[3];
+            arr[0] = new BoxVal(10);
+            arr[1] = new BoxVal(20);
+            arr[2] = new BoxVal(30);
+            MiniList list = new MiniList(arr, 3);
+            return sum_list(list, 3) + catch_oob(list);
+        }
+    "#;
+    let options = CompilationOptions::new()
+        .with_source("test_throw_inline.slx", source_code)
+        .with_inline_threshold(16);
+    let mut context = CompilationContext::new(options);
+    context.execute().expect("compile test_throw_inline");
+    let program = &context.emission_artifacts.as_ref().unwrap().program;
+    let runtime_ctx =
+        RuntimeContext::new(RuntimeOptions::new().with_binary(program.clone())).expect("rt ctx");
+    let mut vm = VirtualMachine::new(runtime_ctx);
+    assert_eq!(vm.run().expect("run test_throw_inline"), Value::I32(53));
+
+    let sum_fn = program
+        .functions
+        .iter()
+        .find(|func| func.symbol.contains("sum_list"))
+        .expect("sum_list must exist");
+    assert!(
+        !sum_fn.instructions.iter().any(|inst| {
+            inst.raw_opcode() == OpCode::CallDirect as u8
+                || inst.raw_opcode() == OpCode::CallVirtualDirect as u8
+        }),
+        "Throw-containing MiniList::get must be inlined into sum_list loop: {:?}",
+        sum_fn.instructions
+    );
+
+    // 2. Negative: Throw-containing callee with owned reference_registers must NOT be
+    //    inlined into a caller try block so catch unwinding cannot leak callee locals.
+    let mut ref_throw_callee = CompiledFunction::new("ref_throw_callee".to_string(), 0, 1, 3);
+    ref_throw_callee.reference_registers = vec![1];
+    ref_throw_callee.instructions = vec![
+        Instruction::format_a(OpCode::AllocObject, 0, 1, 0, 16),
+        Instruction::format_a(OpCode::Throw, 0, 1, 0, 0),
+    ];
+
+    let mut try_caller = CompiledFunction::new("try_caller".to_string(), 0, 1, 4);
+    try_caller.instructions = vec![
+        Instruction::format_call(OpCode::CallDirect, 2, 0, 0, 1), // inside try [0, 2)
+        Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        Instruction::format_b_signed(OpCode::LoadI32, 0, 3, -1), // catch handler
+        Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+    ];
+    try_caller.exception_handlers.push(ExceptionHandlerEntry {
+        try_start_pc: 0,
+        try_end_pc: 2,
+        handler_pc: 2,
+        finally_pc: None,
+        catch_type_symbol: None,
+        catch_reg: 3,
+        try_ref_regs: Vec::new(),
+    });
+
+    let mut syn_program = BinaryProgram::new();
+    syn_program.functions.push(ref_throw_callee);
+    syn_program.functions.push(try_caller);
+    let mut syn_ctx = CompilationContext::new(CompilationOptions::new().with_inline_threshold(16));
+    syn_ctx.emission_artifacts = Some(EmissionArtifacts {
+        program: syn_program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut syn_ctx)
+        .expect("optimizer must succeed");
+    let syn_caller = &syn_ctx
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions[1];
+    assert!(
+        syn_caller
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::CallDirect as u8),
+        "Throw-containing callee with owned reference_registers must NOT inline into caller try block: {:?}",
+        syn_caller.instructions
+    );
+}
+
+#[test]
+fn test_coalesce_call_arg_copies_backward_scan_and_safety() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    let mut callee = CompiledFunction::new("take_two".to_string(), 0, 2, 3);
+    callee.instructions = vec![
+        Instruction::format_a(OpCode::AddI32, 0, 2, 0, 1),
+        Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+    ];
+
+    // 1. Positive: non-adjacent LoadI32 r2, LoadI32 r3 coalesced into r5, r6 across intervening defs.
+    let mut ok_caller = CompiledFunction::new("coalesce_multi".to_string(), 0, 0, 8);
+    ok_caller.instructions = vec![
+        Instruction::format_b(OpCode::LoadI32, 0, 2, 10),
+        Instruction::format_b(OpCode::LoadI32, 0, 3, 20),
+        Instruction::format_a(OpCode::Mov, 0, 5, 2, 0),
+        Instruction::format_a(OpCode::Mov, 0, 6, 3, 0),
+        Instruction::format_call(OpCode::CallDirect, 4, 0, 5, 2),
+        Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0),
+    ];
+
+    // 2. Negative: intervening read of r_arg (r5) prevents backward coalescing of r2 -> r5.
+    let mut blocked_caller = CompiledFunction::new("coalesce_blocked".to_string(), 0, 1, 8);
+    blocked_caller.instructions = vec![
+        Instruction::format_b(OpCode::LoadI32, 0, 2, 10),
+        Instruction::format_a(OpCode::AddI32, 0, 7, 5, 0), // reads r5 between def and mov!
+        Instruction::format_a(OpCode::Mov, 0, 5, 2, 0),
+        Instruction::format_a(OpCode::Mov, 0, 6, 7, 0),
+        Instruction::format_call(OpCode::CallDirect, 4, 0, 5, 2),
+        Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.functions.push(callee);
+    program.functions.push(ok_caller);
+    program.functions.push(blocked_caller);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(0));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    assert!(
+        !funcs[1]
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::Mov as u8),
+        "both single-use LoadI32 defs must coalesce directly into call arg window: {:?}",
+        funcs[1].instructions
+    );
+    assert!(
+        funcs[2]
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::Mov as u8
+                && inst.dst() == 5
+                && inst.src1() == 2),
+        "intervening read of r5 must prevent coalescing r2 into r5: {:?}",
+        funcs[2].instructions
+    );
+}
+
+#[test]
+fn test_strip_unreachable_blocks_and_switch_skip() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    // 1. Positive: dead self-loop left behind after constant folding (mirroring
+    //    HashMap::calculate_hash:0010..0021) is completely stripped and exit jump relocated.
+    let mut dead_loop_fn = CompiledFunction::new("dead_loop_after_fold".to_string(), 0, 1, 6);
+    dead_loop_fn.instructions = vec![
+        Instruction::format_b(OpCode::LoadBool, 0, 1, 0), // always false
+        Instruction::format_c(OpCode::JumpIfFalse, 0, 1, 5), // folds to Jump @0006
+        // Dead self-loop [0002..0006):
+        Instruction::format_a(OpCode::GetField, 0, 2, 0, 8),
+        Instruction::format_a(OpCode::ArrayLength, 0, 3, 2, 0),
+        Instruction::format_a(OpCode::JumpIfGteI32, 0, 4, 3, 2), // -> @0006
+        Instruction::format_c(OpCode::Jump, 0, 0, -3),           // -> @0002 (backedge!)
+        // Reachable exit @0006:
+        Instruction::format_b(OpCode::LoadI32, 0, 5, 42),
+        Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+    ];
+
+    // 2. Negative: function containing OpCode::Switch MUST skip unreachable-block stripping.
+    let mut switch_fn = CompiledFunction::new("switch_skip".to_string(), 0, 1, 4);
+    switch_fn.instructions = vec![
+        Instruction::format_c(OpCode::Switch, 0, 0, 0),
+        Instruction::format_c(OpCode::Jump, 0, 0, 3), // jumps past dead block
+        Instruction::format_b(OpCode::LoadI32, 0, 2, 99), // looks unreachable without switch table
+        Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        Instruction::format_b(OpCode::LoadI32, 0, 3, 1),
+        Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.functions.push(dead_loop_fn);
+    program.functions.push(switch_fn);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(0));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let funcs = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions;
+    assert!(
+        !funcs[0]
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::ArrayLength as u8),
+        "unreachable dead self-loop must be stripped: {:?}",
+        funcs[0].instructions
+    );
+    assert!(
+        funcs[1]
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::LoadI32 as u8 && inst.imm32() == 99),
+        "Switch-containing function must skip unreachable-block stripping: {:?}",
+        funcs[1].instructions
+    );
+}
+
+#[test]
+fn test_identity_float_cast_check_folding() {
+    use solix_common::bytecode::{BinaryProgram, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    // 1. AddF64 -> CastCheck(tag:10, f64) is an identity and must fold out.
+    // 2. AddF64 -> CastCheck(tag:9, f32) narrows and MUST be preserved.
+    // 3. CastCheck(tag:9) -> CastCheck(tag:9) is idempotent and must fold out.
+    let mut fn_cast = CompiledFunction::new("float_casts".to_string(), 0, 2, 8);
+    fn_cast.instructions = vec![
+        Instruction::format_a(OpCode::AddF64, 0, 2, 0, 1),
+        Instruction::format_a(OpCode::CastCheck, 10, 3, 2, 0), // identity f64 -> folded!
+        Instruction::format_a(OpCode::CastCheck, 9, 4, 3, 0),  // narrowing f32 -> kept!
+        Instruction::format_a(OpCode::CastCheck, 9, 5, 4, 0),  // idempotent f32 -> folded!
+        Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.functions.push(fn_cast);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(0));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let cast_checks: Vec<u8> = context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions[0]
+        .instructions
+        .iter()
+        .filter(|inst| inst.raw_opcode() == OpCode::CastCheck as u8)
+        .map(|inst| inst.flags())
+        .collect();
+    assert_eq!(
+        cast_checks,
+        vec![9],
+        "only the single narrowing CastCheck(tag:9) must remain"
+    );
+}
+
+#[test]
+fn test_sroa_does_not_scalarize_ternary_branch_allocation_across_merge() {
+    let source_code = r#"
+        class Vector3 {
+            public float64 x;
+            public float64 y;
+            public float64 z;
+
+            public Vector3(float64 x, float64 y, float64 z) {
+                this.x = x;
+                this.y = y;
+                this.z = z;
+            }
+        }
+
+        class World {
+            private Vector3 spawnPos;
+
+            public World(Vector3 s) {
+                this.spawnPos = s;
+            }
+
+            public Vector3 getSpawnPosition() {
+                return this.spawnPos;
+            }
+        }
+
+        class GameState {
+            private World world;
+
+            public GameState(World w) {
+                this.world = w;
+            }
+
+            public float64 initTempCamera() {
+                Vector3 spawn = (this.world != null)
+                    ? this.world.getSpawnPosition()
+                    : new Vector3(0.0, 14.0, 0.0);
+                Vector3 pos = new Vector3(spawn.x - 16.0, spawn.y + 18.0, spawn.z - 16.0);
+                return pos.x + pos.y + pos.z;
+            }
+        }
+
+        int32 main() {
+            World w = new World(new Vector3(10.0, 20.0, 30.0));
+            GameState withWorld = new GameState(w);
+            GameState withoutWorld = new GameState(null);
+            float64 a = withWorld.initTempCamera();
+            float64 b = withoutWorld.initTempCamera();
+            return (int32)(a * 10.0 + b);
+        }
+    "#;
+
+    // Test both with AST/bytecode inlining disabled (escape_analysis path) and enabled.
+    for inline_threshold in [0, 8] {
+        let options = CompilationOptions::new()
+            .with_source("test.slx", source_code)
+            .with_inline_threshold(inline_threshold);
+        let mut context = CompilationContext::new(options);
+        context
+            .execute()
+            .expect("compilation must succeed for ternary SROA regression test");
+        let artifacts = context
+            .emission_artifacts
+            .as_ref()
+            .expect("emission artifacts must exist");
+        let runtime_options = RuntimeOptions::new().with_binary(artifacts.program.clone());
+        let runtime_context =
+            RuntimeContext::new(runtime_options).expect("RuntimeContext creation failed");
+        let mut vm = VirtualMachine::new(runtime_context);
+        let result = vm.run().unwrap_or_else(|err| {
+            panic!("VM execution failed with inline_threshold={inline_threshold}: {err:?}")
+        });
+        assert_eq!(
+            result,
+            Value::I32(460),
+            "unexpected result with inline_threshold={inline_threshold}"
+        );
+    }
+}
+
+#[test]
+fn test_bytecode_sroa_skips_non_dominating_allocation_after_load_null() {
+    use solix_common::bytecode::{BinaryProgram, CompiledClass, CompiledFunction};
+    use solix_compilation::phases::emitter::EmissionArtifacts;
+    use solix_compilation::phases::optimizer::bytecode_optimizer::BytecodeOptimizerPhase;
+    use solix_compilation::phases::phase::CompilationPhase;
+
+    let mut cls = CompiledClass::new("Vec3".to_string(), 1, None, 32);
+    cls.destructor_id = None;
+
+    let mut func = CompiledFunction::new("branch_alloc".to_string(), 0, 1, 6);
+    func.reference_registers = vec![1];
+    func.instructions = vec![
+        // r0 = bool condition, r1 = aggregate ref
+        Instruction::format_b(OpCode::LoadNull, 0, 1, 0),
+        Instruction::format_c(OpCode::JumpIfFalse, 0, 0, 4), // -> @0005
+        Instruction::format_a(OpCode::AllocObject, 0, 1, 1, 32),
+        Instruction::format_b(OpCode::LoadF64, 0, 2, 0),
+        Instruction::format_a(OpCode::SetFieldF64, 0, 2, 1, 8),
+        // Merge point @0005: NOT strictly dominated by AllocObject at @0002
+        Instruction::format_a(OpCode::GetFieldF64, 0, 3, 1, 8),
+        Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+    ];
+
+    let mut program = BinaryProgram::new();
+    program.classes.push(cls);
+    program.functions.push(func);
+
+    let mut context = CompilationContext::new(CompilationOptions::new().with_inline_threshold(0));
+    context.emission_artifacts = Some(EmissionArtifacts {
+        program,
+        functions_by_source: Vec::new(),
+    });
+    BytecodeOptimizerPhase::new()
+        .run(&mut context)
+        .expect("optimizer must succeed");
+
+    let optimized = &context
+        .emission_artifacts
+        .as_ref()
+        .unwrap()
+        .program
+        .functions[0];
+    assert!(
+        optimized
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::AllocObject as u8),
+        "non-dominating AllocObject must not be eliminated: {:?}",
+        optimized.instructions
+    );
+    assert!(
+        optimized
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::GetFieldF64 as u8),
+        "post-merge GetFieldF64 must not be rewritten to uninitialized scalar reg: {:?}",
+        optimized.instructions
     );
 }

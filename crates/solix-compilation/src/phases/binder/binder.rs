@@ -76,11 +76,77 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
     )
 }
 
-/// Strips duplicate `<builtin::prelude>` declarations across external API sources and
-/// `<builtin::prelude>` itself so independent `--no-std` or older libraries link cleanly.
+/// Strips duplicate `<builtin::prelude>` declarations across external API sources so
+/// `<builtin::prelude>`'s authoritative declarations (including destructors on `Atomic`,
+/// `Mutex`, `ReadLock`, and `WriteLock`) always take precedence.
 fn deduplicate_external_prelude_declarations(context: &mut CompilationContext) {
     let mut seen_prelude_symbols: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+
+    // First pass: seed `seen_prelude_symbols` with `<builtin::prelude>` declarations so
+    // external `.slxp` API copies never shadow the real prelude definitions.
+    for source_index in 0..context.ast.len() {
+        let is_prelude_source = context
+            .source_names
+            .get(source_index)
+            .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME);
+        if !is_prelude_source {
+            continue;
+        }
+        let source_text = context
+            .sources
+            .get(source_index)
+            .map(String::as_str)
+            .unwrap_or("");
+        let Some(Some(program_ast)) = context.ast.get(source_index) else {
+            continue;
+        };
+        let file_package = program_ast
+            .package
+            .as_ref()
+            .map(|pkg| {
+                pkg.path
+                    .iter()
+                    .filter_map(|span| source_text.get(span.start as usize..span.end as usize))
+                    .filter(|seg| !seg.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("::")
+            })
+            .unwrap_or_default();
+
+        for declaration in &program_ast.declarations {
+            let (name_span, namespace_path) = match declaration {
+                crate::phases::parser::Declaration::Class(class_decl) => {
+                    (class_decl.name_span, &class_decl.namespace_path)
+                }
+                crate::phases::parser::Declaration::Enum(enum_decl) => {
+                    (enum_decl.name_span, &enum_decl.namespace_path)
+                }
+                _ => continue,
+            };
+            let symbol_name = source_text
+                .get(name_span.start as usize..name_span.end as usize)
+                .unwrap_or("");
+            let namespace_prefix = namespace_path
+                .iter()
+                .filter_map(|span| source_text.get(span.start as usize..span.end as usize))
+                .filter(|seg| !seg.is_empty())
+                .collect::<Vec<_>>()
+                .join("::");
+            let qualified_name = if !namespace_prefix.is_empty() {
+                format!("{namespace_prefix}::{symbol_name}")
+            } else if !file_package.is_empty() {
+                format!("{file_package}::{symbol_name}")
+            } else {
+                symbol_name.to_string()
+            };
+            if is_builtin_prelude_symbol(&qualified_name) {
+                seen_prelude_symbols.insert(qualified_name);
+            }
+        }
+    }
+
+    // Second pass: remove duplicate prelude declarations from external API sources.
     for source_index in 0..context.ast.len() {
         let Ok(source_id) = u16::try_from(source_index) else {
             break;
@@ -89,7 +155,7 @@ fn deduplicate_external_prelude_declarations(context: &mut CompilationContext) {
             .source_names
             .get(source_index)
             .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME);
-        if !context.is_external_source(source_id) && !is_prelude_source {
+        if is_prelude_source || !context.is_external_source(source_id) {
             continue;
         }
         let source_text = context
@@ -374,7 +440,7 @@ pub fn bind_context(
             visitor.visit_class_declaration(&mono_cls);
             for (mono_span, mono_ty) in mono_node_types {
                 monomorphized_node_types.insert((mono_fqn.clone(), mono_span), mono_ty.clone());
-                node_types.insert(mono_span, mono_ty);
+                node_types.entry(mono_span).or_insert(mono_ty);
             }
             // Pass 3b populates `node_types` and `resolved_symbols` for monomorphized bodies;
             // template declarations are already type-checked in Pass 3a.

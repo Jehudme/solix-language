@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+use super::bytecode_optimizer::RegisterBitSet;
 use rayon::prelude::*;
 use solix_common::bytecode::{CompiledClass, CompiledFunction, Instruction, OpCode};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -18,18 +19,22 @@ pub struct EscapeFunctionSummaries {
 }
 
 impl EscapeFunctionSummaries {
-    /// Extracts constructor and getter summaries for all compiled functions in parallel.
+    /// Extracts constructor and getter summaries for all compiled functions.
     #[must_use]
     pub fn from_functions(functions: &[CompiledFunction]) -> Self {
-        let (forwarding_constructors, forwarding_getters): (Vec<_>, Vec<_>) = functions
-            .par_iter()
-            .map(|func| {
-                (
-                    analyze_forwarding_constructor(func),
-                    analyze_forwarding_getter(func),
-                )
-            })
-            .unzip();
+        const PARALLEL_ESCAPE_THRESHOLD: usize = 16;
+        let summarize = |func: &CompiledFunction| {
+            (
+                analyze_forwarding_constructor(func),
+                analyze_forwarding_getter(func),
+            )
+        };
+        let (forwarding_constructors, forwarding_getters): (Vec<_>, Vec<_>) =
+            if functions.len() >= PARALLEL_ESCAPE_THRESHOLD {
+                functions.par_iter().map(summarize).unzip()
+            } else {
+                functions.iter().map(summarize).unzip()
+            };
         Self {
             forwarding_constructors,
             forwarding_getters,
@@ -83,25 +88,32 @@ pub fn evaluate_instruction_escape(
     instruction: &Instruction,
     target_registers: &HashSet<u16>,
 ) -> Option<EscapeCategory> {
+    evaluate_instruction_escape_with(instruction, |reg| target_registers.contains(&reg))
+}
+
+fn evaluate_instruction_escape_with(
+    instruction: &Instruction,
+    contains: impl Fn(u16) -> bool,
+) -> Option<EscapeCategory> {
     let raw_opcode = instruction.raw_opcode();
 
     // 1. ReturnValue: variable returned from function -> GlobalEscape
-    if raw_opcode == OpCode::ReturnValue as u8 && target_registers.contains(&instruction.dst()) {
+    if raw_opcode == OpCode::ReturnValue as u8 && contains(instruction.dst()) {
         return Some(EscapeCategory::GlobalEscape);
     }
 
     // 2. Throw: variable thrown as exception -> GlobalEscape
-    if raw_opcode == OpCode::Throw as u8 && target_registers.contains(&instruction.dst()) {
+    if raw_opcode == OpCode::Throw as u8 && contains(instruction.dst()) {
         return Some(EscapeCategory::GlobalEscape);
     }
 
     // 3. SetField: if candidate is the value being stored into a field -> GlobalEscape
-    if is_set_field_opcode(raw_opcode) && target_registers.contains(&instruction.dst()) {
+    if is_set_field_opcode(raw_opcode) && contains(instruction.dst()) {
         return Some(EscapeCategory::GlobalEscape);
     }
 
     // 4. SetArray: if candidate is stored into an array -> GlobalEscape
-    if raw_opcode == OpCode::SetArray as u8 && target_registers.contains(&instruction.src2()) {
+    if raw_opcode == OpCode::SetArray as u8 && contains(instruction.src2()) {
         return Some(EscapeCategory::GlobalEscape);
     }
 
@@ -109,8 +121,7 @@ pub fn evaluate_instruction_escape(
     if (raw_opcode == OpCode::SetStatic as u8
         || raw_opcode == OpCode::SetStaticDirect as u8
         || raw_opcode == OpCode::SetStaticGlobal as u8)
-        && (target_registers.contains(&instruction.dst())
-            || target_registers.contains(&instruction.src1()))
+        && (contains(instruction.dst()) || contains(instruction.src1()))
     {
         return Some(EscapeCategory::GlobalEscape);
     }
@@ -126,7 +137,7 @@ pub fn evaluate_instruction_escape(
         let argument_base = instruction.arg_base();
         let argument_count = instruction.arg_count() as u16;
         for reg_offset in 0..argument_count {
-            if target_registers.contains(&(argument_base + reg_offset)) {
+            if contains(argument_base + reg_offset) {
                 return Some(EscapeCategory::GlobalEscape);
             }
         }
@@ -137,7 +148,7 @@ pub fn evaluate_instruction_escape(
         let argument_base = instruction.arg_base();
         let argument_count = instruction.arg_count() as u16;
         for reg_offset in 0..argument_count {
-            if target_registers.contains(&(argument_base + reg_offset)) {
+            if contains(argument_base + reg_offset) {
                 return Some(EscapeCategory::GlobalEscape);
             }
         }
@@ -148,7 +159,7 @@ pub fn evaluate_instruction_escape(
         let argument_base = instruction.arg_base();
         let argument_count = instruction.arg_count() as u16;
         for reg_offset in 0..argument_count {
-            if target_registers.contains(&(argument_base + reg_offset)) {
+            if contains(argument_base + reg_offset) {
                 return Some(EscapeCategory::GlobalEscape);
             }
         }
@@ -158,14 +169,12 @@ pub fn evaluate_instruction_escape(
     if (raw_opcode == OpCode::Instanceof as u8
         || raw_opcode == OpCode::CastCheck as u8
         || raw_opcode == OpCode::TupleInstanceof as u8)
-        && (target_registers.contains(&instruction.dst())
-            || target_registers.contains(&instruction.src1()))
+        && (contains(instruction.dst()) || contains(instruction.src1()))
     {
         return Some(EscapeCategory::GlobalEscape);
     }
     if (raw_opcode == OpCode::EqRef as u8 || raw_opcode == OpCode::NeqRef as u8)
-        && (target_registers.contains(&instruction.src1())
-            || target_registers.contains(&instruction.src2()))
+        && (contains(instruction.src1()) || contains(instruction.src2()))
     {
         return Some(EscapeCategory::GlobalEscape);
     }
@@ -292,7 +301,6 @@ fn decode_branch_target(
 fn is_unsigned_comparison_opcode(raw_opcode_value: u8) -> bool {
     (raw_opcode_value >= OpCode::LtU32 as u8 && raw_opcode_value <= OpCode::GtU64 as u8)
         || raw_opcode_value == OpCode::GteU64 as u8
-        || raw_opcode_value == OpCode::ModF64 as u8
 }
 
 /// Returns `Some(reg)` if `instruction` overwrites a single destination register `reg`.
@@ -302,8 +310,7 @@ pub fn instruction_write_dst(instruction: &Instruction) -> Option<u16> {
     if (OpCode::Mov as u8..=OpCode::LoadConst as u8).contains(&raw)
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
-        || is_unsigned_comparison_opcode(raw)
-        || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -450,6 +457,7 @@ pub fn instruction_reads_reg(instruction: &Instruction, target_reg: u16) -> bool
     }
     if (OpCode::AddI32 as u8..=OpCode::GteF64 as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
     {
         return instruction.src1() == target_reg || instruction.src2() == target_reg;
     }
@@ -570,7 +578,7 @@ fn rewrite_any_write_dst(instruction: &Instruction, new_dst: u16) -> Option<Inst
     if (OpCode::Mov as u8..=OpCode::LoadConst as u8).contains(&raw)
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
-        || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -721,6 +729,28 @@ fn build_forward_cfg_successors(function: &CompiledFunction, inst_limit: usize) 
     cfg_successors
 }
 
+/// Returns a bitvec of PCs reachable from function entry (`pc = 0`) without executing `blocked_pc`.
+/// Any PC with `result[pc] == true` is NOT strictly dominated by `blocked_pc`.
+fn compute_reachable_without_pc(cfg_successors: &[Vec<usize>], blocked_pc: usize) -> Vec<bool> {
+    let inst_count = cfg_successors.len();
+    let mut visited = vec![false; inst_count];
+    if inst_count == 0 || blocked_pc == 0 {
+        return visited;
+    }
+    let mut queue = VecDeque::new();
+    visited[0] = true;
+    queue.push_back(0);
+    while let Some(pc) = queue.pop_front() {
+        for &succ in &cfg_successors[pc] {
+            if succ != blocked_pc && !visited[succ] {
+                visited[succ] = true;
+                queue.push_back(succ);
+            }
+        }
+    }
+    visited
+}
+
 /// Performs flow-sensitive escape analysis on a compiled function, classifying
 /// candidate heap allocations into `NoEscape`, `ArgEscape`, or `GlobalEscape`.
 pub fn classify_allocations(
@@ -823,16 +853,18 @@ pub fn classify_allocations(
                 }
             }
 
+            let num_regs = function.num_registers as usize;
             let scan_end = enclosing_outer_back.map_or(inst_count, |outer_back| outer_back + 1);
-            let mut ever_aliased_registers = HashSet::new();
-            ever_aliased_registers.insert(allocated_register);
+            let mut ever_aliased_registers =
+                RegisterBitSet::singleton(allocated_register, num_regs);
             let mut overall_category = EscapeCategory::NoEscape;
 
             let start_pc = instruction_index + 1;
             if start_pc < scan_end {
-                let mut in_aliases: Vec<Option<HashSet<u16>>> = vec![None; scan_end];
+                let mut in_aliases: Vec<Option<RegisterBitSet>> = vec![None; scan_end];
                 let mut worklist = VecDeque::new();
-                in_aliases[start_pc] = Some(HashSet::from([allocated_register]));
+                in_aliases[start_pc] =
+                    Some(RegisterBitSet::singleton(allocated_register, num_regs));
                 worklist.push_back(start_pc);
 
                 while let Some(inspection_index) = worklist.pop_front() {
@@ -854,7 +886,7 @@ pub fn classify_allocations(
                             aliases.insert(destination_register);
                             ever_aliased_registers.insert(destination_register);
                         } else {
-                            aliases.remove(&destination_register);
+                            aliases.remove(destination_register);
                         }
                     } else if raw_opcode == OpCode::CallDirect as u8 {
                         let argument_base = inspection_instruction.arg_base();
@@ -866,14 +898,14 @@ pub fn classify_allocations(
 
                         if is_immediate_constructor {
                             if let Some(window_base) = constructor_window_base {
-                                aliases.remove(&window_base);
+                                aliases.remove(window_base);
                             }
-                            aliases.remove(&call_dst);
+                            aliases.remove(call_dst);
                         } else if argument_count == 1 && aliases.contains(&argument_base) {
                             let getter_offset = function_summaries
                                 .forwarding_getter(inspection_instruction.call_target() as usize);
                             if getter_offset.is_some() {
-                                aliases.remove(&call_dst);
+                                aliases.remove(call_dst);
                             } else {
                                 overall_category = EscapeCategory::GlobalEscape;
                                 break;
@@ -890,11 +922,13 @@ pub fn classify_allocations(
                                 overall_category = EscapeCategory::GlobalEscape;
                                 break;
                             }
-                            aliases.remove(&call_dst);
+                            aliases.remove(call_dst);
                         }
                     } else {
                         if let Some(category) =
-                            evaluate_instruction_escape(inspection_instruction, &aliases)
+                            evaluate_instruction_escape_with(inspection_instruction, |reg| {
+                                aliases.contains(&reg)
+                            })
                         {
                             if category == EscapeCategory::GlobalEscape {
                                 overall_category = EscapeCategory::GlobalEscape;
@@ -910,12 +944,12 @@ pub fn classify_allocations(
                             let capture_base = inspection_instruction.arg_base();
                             let capture_count = inspection_instruction.arg_count() as u16;
                             for reg_offset in 0..capture_count {
-                                aliases.remove(&(capture_base + reg_offset));
+                                aliases.remove(capture_base + reg_offset);
                             }
                         } else if let Some(written_reg) =
                             instruction_write_dst(inspection_instruction)
                         {
-                            aliases.remove(&written_reg);
+                            aliases.remove(written_reg);
                         }
                     }
 
@@ -924,15 +958,7 @@ pub fn classify_allocations(
                             continue;
                         }
                         let changed = match &mut in_aliases[succ_pc] {
-                            Some(existing) => {
-                                let mut updated = false;
-                                for &alias_reg in &aliases {
-                                    if existing.insert(alias_reg) {
-                                        updated = true;
-                                    }
-                                }
-                                updated
-                            }
+                            Some(existing) => existing.union_with(&aliases),
                             slot @ None => {
                                 *slot = Some(aliases.clone());
                                 true
@@ -951,16 +977,18 @@ pub fn classify_allocations(
                 for &(hdr, back) in &backward_loops {
                     if instruction_index < hdr && back < inst_count {
                         let loop_slice = &function.instructions[hdr..=back];
-                        let overwritten_in_loop: HashSet<u16> = loop_slice
-                            .iter()
-                            .filter_map(instruction_write_dst)
-                            .filter(|reg| ever_aliased_registers.contains(reg))
-                            .collect();
+                        let mut overwritten_in_loop = RegisterBitSet::new(num_regs);
+                        for loop_inst in loop_slice {
+                            if let Some(dst_reg) = instruction_write_dst(loop_inst)
+                                && ever_aliased_registers.contains(&dst_reg)
+                            {
+                                overwritten_in_loop.insert(dst_reg);
+                            }
+                        }
                         if !overwritten_in_loop.is_empty()
                             && loop_slice.iter().any(|loop_inst| {
                                 overwritten_in_loop
-                                    .iter()
-                                    .any(|&reg| instruction_reads_reg(loop_inst, reg))
+                                    .any_set(|reg| instruction_reads_reg(loop_inst, reg))
                             })
                         {
                             overall_category = EscapeCategory::GlobalEscape;
@@ -980,7 +1008,7 @@ pub fn classify_allocations(
                     if let Some(target_pc) = jump_targets[pre_pc]
                         && target_pc > instruction_index
                         && target_pc <= outer_back
-                        && ever_aliased_registers.iter().any(|&reg| {
+                        && ever_aliased_registers.any_set(|reg| {
                             is_reg_read_before_write_from(function, &jump_targets, target_pc, reg)
                         })
                     {
@@ -994,7 +1022,7 @@ pub fn classify_allocations(
                     let backedge_carries_alias = backward_loops.iter().any(|&(hdr, back)| {
                         hdr <= instruction_index
                             && instruction_index <= back
-                            && ever_aliased_registers.iter().any(|&reg| {
+                            && ever_aliased_registers.any_set(|reg| {
                                 is_reg_read_before_write_from(function, &jump_targets, hdr, reg)
                             })
                     });
@@ -1008,7 +1036,7 @@ pub fn classify_allocations(
                     for body_pc in instruction_index..=outer_back {
                         if let Some(target_pc) = jump_targets[body_pc]
                             && target_pc > outer_back
-                            && ever_aliased_registers.iter().any(|&reg| {
+                            && ever_aliased_registers.any_set(|reg| {
                                 is_reg_read_before_write_from(
                                     function,
                                     &jump_targets,
@@ -1027,7 +1055,7 @@ pub fn classify_allocations(
                 if overall_category == EscapeCategory::NoEscape
                     && (outer_back + 1) < inst_count
                     && function.instructions[outer_back].raw_opcode() != OpCode::Jump as u8
-                    && ever_aliased_registers.iter().any(|&reg| {
+                    && ever_aliased_registers.any_set(|reg| {
                         is_reg_read_before_write_from(function, &jump_targets, outer_back + 1, reg)
                     })
                 {
@@ -1115,10 +1143,27 @@ fn try_scalar_replace_one(
     let constructor_arg_base = ctor_info.map(|(_, arg_base, _)| arg_base);
     let constructor_target_func_index = ctor_info.map(|(_, _, func_id)| func_id);
 
+    // `decode_branch_target` does not enumerate `Switch` dispatch tables, so skip conservatively.
+    if function
+        .instructions
+        .iter()
+        .any(|inst| inst.raw_opcode() == OpCode::Switch as u8)
+    {
+        return false;
+    }
+    let full_cfg_successors = build_forward_cfg_successors(function, inst_count);
+    let reachable_without_alloc = compute_reachable_without_pc(&full_cfg_successors, allocation_pc);
+    if let Some(ctor_pc) = constructor_call_pc
+        && ((allocation_pc + 1)..=ctor_pc).any(|pc| reachable_without_alloc[pc])
+    {
+        return false;
+    }
+
     // Phase A: Pre-validate all constructor args, getter reads, and field reads before mutating anything
+    let num_regs = function.num_registers as usize;
     let mut initial_known_fields: HashSet<u16> = HashSet::new();
-    let mut ever_aliases = HashSet::from([allocated_register]);
-    let mut sim_check_aliases = HashSet::from([allocated_register]);
+    let mut ever_aliases = RegisterBitSet::singleton(allocated_register, num_regs);
+    let mut sim_check_aliases = RegisterBitSet::singleton(allocated_register, num_regs);
     let mut sim_known_fields: HashSet<u16> = HashSet::new();
 
     let ctor_field_to_param = if let (Some(target_func_idx), Some(_)) =
@@ -1178,16 +1223,21 @@ fn try_scalar_replace_one(
     }
 
     let mut last_use_or_write_pc = allocation_pc;
-    let mut may_aliases: Vec<Option<HashSet<u16>>> = vec![None; rewrite_limit];
-    let mut must_aliases: Vec<Option<HashSet<u16>>> = vec![None; rewrite_limit];
+    let mut may_aliases: Vec<Option<RegisterBitSet>> = vec![None; rewrite_limit];
+    let mut must_aliases: Vec<Option<RegisterBitSet>> = vec![None; rewrite_limit];
     let mut must_known_fields: Vec<Option<HashSet<u16>>> = vec![None; rewrite_limit];
 
     if allocation_pc + 1 < rewrite_limit {
         let cfg_successors = build_forward_cfg_successors(function, rewrite_limit);
         let start_pc = allocation_pc + 1;
-        may_aliases[start_pc] = Some(HashSet::from([allocated_register]));
-        must_aliases[start_pc] = Some(HashSet::from([allocated_register]));
-        must_known_fields[start_pc] = Some(initial_known_fields);
+        may_aliases[start_pc] = Some(RegisterBitSet::singleton(allocated_register, num_regs));
+        if reachable_without_alloc[start_pc] {
+            must_aliases[start_pc] = Some(RegisterBitSet::new(num_regs));
+            must_known_fields[start_pc] = Some(HashSet::new());
+        } else {
+            must_aliases[start_pc] = Some(RegisterBitSet::singleton(allocated_register, num_regs));
+            must_known_fields[start_pc] = Some(initial_known_fields);
+        }
         let mut worklist = VecDeque::from([start_pc]);
 
         while let Some(inspection_index) = worklist.pop_front() {
@@ -1205,9 +1255,7 @@ fn try_scalar_replace_one(
             if raw_opcode == OpCode::Switch as u8 && !cur_may.is_empty() {
                 return false;
             }
-            if cur_may
-                .iter()
-                .any(|&reg| !cur_must.contains(&reg) && instruction_reads_reg(&inst, reg))
+            if cur_may.any_set(|reg| !cur_must.contains(&reg) && instruction_reads_reg(&inst, reg))
             {
                 return false;
             }
@@ -1219,8 +1267,8 @@ fn try_scalar_replace_one(
                     ever_aliases.insert(inst.dst());
                     sim_check_aliases.insert(inst.dst());
                 } else {
-                    cur_may.remove(&inst.dst());
-                    cur_must.remove(&inst.dst());
+                    cur_may.remove(inst.dst());
+                    cur_must.remove(inst.dst());
                 }
             } else if is_set_field_opcode(raw_opcode) && cur_must.contains(&inst.src1()) {
                 cur_known.insert(inst.src2());
@@ -1231,18 +1279,18 @@ fn try_scalar_replace_one(
                     return false;
                 }
                 last_use_or_write_pc = last_use_or_write_pc.max(inspection_index);
-                cur_may.remove(&inst.dst());
-                cur_must.remove(&inst.dst());
+                cur_may.remove(inst.dst());
+                cur_must.remove(inst.dst());
             } else if raw_opcode == OpCode::CallDirect as u8 {
                 let arg_base = inst.arg_base();
                 let arg_count = inst.arg_count();
                 let call_dst = inst.call_dst();
                 let is_ctor = Some(inspection_index) == constructor_call_pc;
                 if is_ctor {
-                    cur_may.remove(&arg_base);
-                    cur_must.remove(&arg_base);
-                    cur_may.remove(&call_dst);
-                    cur_must.remove(&call_dst);
+                    cur_may.remove(arg_base);
+                    cur_must.remove(arg_base);
+                    cur_may.remove(call_dst);
+                    cur_must.remove(call_dst);
                     last_use_or_write_pc = last_use_or_write_pc.max(inspection_index);
                 } else if arg_count == 1 && cur_must.contains(&arg_base) {
                     let Some(getter_offset) =
@@ -1253,8 +1301,8 @@ fn try_scalar_replace_one(
                     if !cur_known.contains(&getter_offset) {
                         return false;
                     }
-                    cur_may.remove(&call_dst);
-                    cur_must.remove(&call_dst);
+                    cur_may.remove(call_dst);
+                    cur_must.remove(call_dst);
                     last_use_or_write_pc = last_use_or_write_pc.max(inspection_index);
                 } else {
                     for offset in 0..arg_count as u16 {
@@ -1262,20 +1310,20 @@ fn try_scalar_replace_one(
                             return false;
                         }
                     }
-                    cur_may.remove(&call_dst);
-                    cur_must.remove(&call_dst);
+                    cur_may.remove(call_dst);
+                    cur_must.remove(call_dst);
                 }
             } else if raw_opcode == OpCode::UnpackCaptures as u8 {
                 let capture_base = inst.arg_base();
                 let capture_count = inst.arg_count() as u16;
                 for offset in 0..capture_count {
                     let capture_reg = capture_base + offset;
-                    cur_may.remove(&capture_reg);
-                    cur_must.remove(&capture_reg);
+                    cur_may.remove(capture_reg);
+                    cur_must.remove(capture_reg);
                 }
             } else if let Some(written) = instruction_write_dst(&inst) {
-                cur_may.remove(&written);
-                cur_must.remove(&written);
+                cur_may.remove(written);
+                cur_must.remove(written);
             }
 
             for &succ_pc in &cfg_successors[inspection_index] {
@@ -1286,10 +1334,8 @@ fn try_scalar_replace_one(
 
                 match &mut may_aliases[succ_pc] {
                     Some(existing_may) => {
-                        for &reg in &cur_may {
-                            if existing_may.insert(reg) {
-                                changed = true;
-                            }
+                        if existing_may.union_with(&cur_may) {
+                            changed = true;
                         }
                     }
                     slot @ None => {
@@ -1298,30 +1344,49 @@ fn try_scalar_replace_one(
                     }
                 }
 
+                let bypasses_alloc = reachable_without_alloc[succ_pc];
                 match &mut must_aliases[succ_pc] {
                     Some(existing_must) => {
-                        let prev_len = existing_must.len();
-                        existing_must.retain(|reg| cur_must.contains(reg));
-                        if existing_must.len() != prev_len {
+                        if bypasses_alloc {
+                            if !existing_must.is_empty() {
+                                existing_must.clear();
+                                changed = true;
+                            }
+                        } else if existing_must.intersect_with(&cur_must) {
                             changed = true;
                         }
                     }
                     slot @ None => {
-                        *slot = Some(cur_must.clone());
+                        *slot = Some(if bypasses_alloc {
+                            RegisterBitSet::new(num_regs)
+                        } else {
+                            cur_must.clone()
+                        });
                         changed = true;
                     }
                 }
 
                 match &mut must_known_fields[succ_pc] {
                     Some(existing_known) => {
-                        let prev_len = existing_known.len();
-                        existing_known.retain(|field| cur_known.contains(field));
-                        if existing_known.len() != prev_len {
-                            changed = true;
+                        if bypasses_alloc {
+                            if !existing_known.is_empty() {
+                                existing_known.clear();
+                                changed = true;
+                            }
+                        } else {
+                            let prev_len = existing_known.len();
+                            existing_known.retain(|field| cur_known.contains(field));
+                            if existing_known.len() != prev_len {
+                                changed = true;
+                            }
                         }
                     }
                     slot @ None => {
-                        *slot = Some(cur_known.clone());
+                        *slot = Some(if bypasses_alloc {
+                            HashSet::new()
+                        } else {
+                            cur_known.clone()
+                        });
                         changed = true;
                     }
                 }
@@ -1546,7 +1611,7 @@ fn try_scalar_replace_one(
     }
 
     // 4. Clean up reference_registers when no remaining instruction writes a potential reference to that register
-    for &alias_register in &ever_aliases {
+    ever_aliases.for_each_set(|alias_register| {
         let is_catch_reg = function
             .exception_handlers
             .iter()
@@ -1561,7 +1626,7 @@ fn try_scalar_replace_one(
                 .reference_registers
                 .retain(|candidate_register| *candidate_register != alias_register);
         }
-    }
+    });
 
     true
 }
@@ -1575,6 +1640,7 @@ fn instruction_can_write_reference(raw: u8) -> bool {
         || raw == OpCode::LoadNull as u8
         || (OpCode::AddI32 as u8..=OpCode::Not as u8).contains(&raw)
         || is_unsigned_comparison_opcode(raw)
+        || raw == OpCode::ModF64 as u8
         || raw == OpCode::AddI32Imm as u8
         || raw == OpCode::SubI32Imm as u8
         || raw == OpCode::MulI32Imm as u8
@@ -1640,12 +1706,13 @@ pub fn apply_arc_elision(function: &mut CompiledFunction) -> usize {
                 if forward_raw == OpCode::DecRef as u8 && forward_inst.dst() == target_register {
                     let branch_span_ok =
                         max_forward_target.is_none_or(|max_target| max_target == forward_index);
-                    let overlaps_try_with_throw = contains_throwing_op
-                        && function.exception_handlers.iter().any(|handler| {
-                            (handler.try_start_pc as usize) <= forward_index
-                                && start_index < (handler.try_end_pc as usize)
-                        });
-                    if branch_span_ok && !overlaps_try_with_throw {
+                    let overlaps_unwind_with_throw = contains_throwing_op
+                        && (function.reference_registers.contains(&target_register)
+                            || function.exception_handlers.iter().any(|handler| {
+                                (handler.try_start_pc as usize) <= forward_index
+                                    && start_index < (handler.try_end_pc as usize)
+                            }));
+                    if branch_span_ok && !overlaps_unwind_with_throw {
                         matching_dec_index = Some(forward_index);
                     }
                     break;

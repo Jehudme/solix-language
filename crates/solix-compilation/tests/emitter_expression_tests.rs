@@ -269,21 +269,40 @@ fn test_numeric_type_cast_conversions() {
     let mut func = CompiledFunction::new("test_casts()", 0, 0, 0);
     let mut allocator = RegisterAllocator::new(0);
     let mut pool = ConstantPoolBuilder::new();
-    let sources = vec!["".to_string()];
+    let sources = vec!["     x    ".to_string()];
 
     let cast_span = make_span(0, 10);
-    let inner_span = make_span(5, 7);
+    let inner_span = make_span(5, 6);
 
     // Map inner expression to Int32 and cast expression to Float64
     let mut node_types = HashMap::new();
     node_types.insert(inner_span, Type::Primitive(PrimitiveKind::Int32));
     node_types.insert(cast_span, Type::Primitive(PrimitiveKind::Float64));
 
+    let x_reg = allocator.alloc_temp().unwrap();
+    allocator.bind_local("x", x_reg);
     let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
         .with_sources(&sources)
         .with_node_types(&node_types);
 
+    // Non-literal int32 -> float64 emits ConvIToF.
     let expr_cast = Expression::Cast {
+        span: cast_span,
+        expression: Box::new(Expression::Identifier { span: inner_span }),
+        target_type:
+            solix_compilation::phases::parser::statements::types::TypeAnnotation::Primitive {
+                span: cast_span,
+                kind: TokenKind::PrimitiveFloat64,
+            },
+    };
+    let dst = emitter.emit_expression(&expr_cast, None).unwrap();
+    let cast_inst = emitter.function.instructions.last().unwrap();
+    assert_eq!(cast_inst.opcode(0).unwrap(), OpCode::ConvIToF);
+    assert_eq!(cast_inst.dst(), dst);
+    let _ = x_reg;
+
+    // Literal numeric casts fold directly without emitting CastCheck.
+    let folded_cast = Expression::Cast {
         span: cast_span,
         expression: Box::new(Expression::Literal {
             span: inner_span,
@@ -295,9 +314,100 @@ fn test_numeric_type_cast_conversions() {
                 kind: TokenKind::PrimitiveFloat64,
             },
     };
+    let folded_dst = emitter.emit_expression(&folded_cast, None).unwrap();
+    let folded_inst = emitter.function.instructions.last().unwrap();
+    assert_eq!(folded_inst.opcode(0).unwrap(), OpCode::LoadF64);
+    assert_eq!(folded_inst.dst(), folded_dst);
 
-    let dst = emitter.emit_expression(&expr_cast, None).unwrap();
-    let cast_inst = emitter.function.instructions.last().unwrap();
-    assert_eq!(cast_inst.opcode(0).unwrap(), OpCode::ConvIToF);
-    assert_eq!(cast_inst.dst(), dst);
+    let u8_span = make_span(2, 9);
+    node_types.insert(u8_span, Type::Primitive(PrimitiveKind::UInt8));
+    let mut emitter2 = Emitter::new(&mut func, &mut allocator, &mut pool)
+        .with_sources(&sources)
+        .with_node_types(&node_types);
+    let u8_cast = Expression::Cast {
+        span: u8_span,
+        expression: Box::new(Expression::Literal {
+            span: inner_span,
+            value: LiteralValue::Int(300),
+        }),
+        target_type:
+            solix_compilation::phases::parser::statements::types::TypeAnnotation::Primitive {
+                span: u8_span,
+                kind: TokenKind::PrimitiveUint8,
+            },
+    };
+    let u8_dst = emitter2.emit_expression(&u8_cast, None).unwrap();
+    let u8_inst = emitter2.function.instructions.last().unwrap();
+    assert_eq!(u8_inst.opcode(0).unwrap(), OpCode::LoadI32);
+    assert_eq!(u8_inst.dst(), u8_dst);
+    assert_eq!(u8_inst.imm32_signed(), 44);
+}
+
+#[test]
+fn test_string_concat_chain_emits_multi_arg_builtin() {
+    let mut func = CompiledFunction::new("test_concat_chain()", 0, 0, 0);
+    let mut allocator = RegisterAllocator::new(0);
+    let mut pool = ConstantPoolBuilder::new();
+    let sources = vec!["a + b + c".to_string()];
+
+    let span_a = make_span(0, 1);
+    let span_b = make_span(4, 5);
+    let span_c = make_span(8, 9);
+    let span_ab = make_span(0, 5);
+    let span_abc = make_span(0, 9);
+    let str_ty = Type::Class {
+        symbol_name: "string".to_string(),
+        type_arguments: Vec::new(),
+    };
+    let mut node_types = HashMap::new();
+    for span in [span_a, span_b, span_c, span_ab, span_abc] {
+        node_types.insert(span, str_ty.clone());
+    }
+
+    let chain_expr = Expression::Binary {
+        span: span_abc,
+        left: Box::new(Expression::Binary {
+            span: span_ab,
+            left: Box::new(Expression::Literal {
+                span: span_a,
+                value: LiteralValue::String("FPS: ".to_string()),
+            }),
+            operator: TokenKind::OperatorPlus,
+            right: Box::new(Expression::Literal {
+                span: span_b,
+                value: LiteralValue::String("120".to_string()),
+            }),
+        }),
+        operator: TokenKind::OperatorPlus,
+        right: Box::new(Expression::Literal {
+            span: span_c,
+            value: LiteralValue::String(" ok".to_string()),
+        }),
+    };
+
+    let mut emitter = Emitter::new(&mut func, &mut allocator, &mut pool)
+        .with_sources(&sources)
+        .with_node_types(&node_types);
+    let _ = emitter.emit_expression(&chain_expr, None).unwrap();
+
+    let calls: Vec<_> = func
+        .instructions
+        .iter()
+        .filter(|inst| inst.raw_opcode() == OpCode::CallSymbol as u8)
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "expected single __builtin_str_concat_n call"
+    );
+    assert_eq!(calls[0].arg_count(), 3);
+    let built_pool = pool.finish();
+    assert!(
+        built_pool.values.iter().any(|val| matches!(
+            val,
+            solix_common::bytecode::ConstantPoolValue::String(text) if text == "__builtin_str_concat_n"
+        )),
+        "expected __builtin_str_concat_n in constant pool: {:?}",
+        built_pool.values
+    );
 }

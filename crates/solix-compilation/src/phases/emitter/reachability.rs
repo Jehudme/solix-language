@@ -507,18 +507,107 @@ impl<'program> StaticLinker<'program> {
             .map(String::as_str)
             .unwrap_or("");
         let normalized_dep_sym = normalize_symbol(&dep_class.symbol);
-        if let Some(existing_class) = self.program.classes.iter().find(|candidate| {
-            normalize_symbol(&candidate.symbol) == normalized_dep_sym
-                && self
-                    .imported_class_sha256
-                    .get(&candidate.vtable_id)
-                    .is_some_and(|existing_sha| {
-                        !existing_sha.is_empty() && existing_sha == dep_sha256
-                    })
+        let is_canonical_core = normalized_dep_sym.starts_with("solix::core::");
+        if let Some(existing_pos) = self.program.classes.iter().position(|candidate| {
+            if normalize_symbol(&candidate.symbol) != normalized_dep_sym {
+                return false;
+            }
+            if is_canonical_core
+                && candidate.instance_size == dep_class.instance_size
+                && candidate.field_types == dep_class.field_types
+            {
+                return true;
+            }
+            self.imported_class_sha256
+                .get(&candidate.vtable_id)
+                .is_some_and(|existing_sha| !existing_sha.is_empty() && existing_sha == dep_sha256)
         }) {
-            let existing_id = existing_class.vtable_id;
+            let existing_id = self.program.classes[existing_pos].vtable_id;
             self.imported_classes
                 .insert((dep_idx, dep_vtable_id), existing_id);
+
+            // When a canonical `solix::core::*` class was emitted locally from `<builtin::prelude>`
+            // without compiled method bodies (`u32::MAX` slots), backfill its vtable/itable/dtor
+            // slots from the dependency's compiled implementation.
+            if is_canonical_core {
+                let dep_vtable = dep_class.vtable.clone();
+                let dep_itable = dep_class.itable.clone();
+                let dep_dtor = dep_class.destructor_id;
+                let existing_vtable_len = self.program.classes[existing_pos].vtable.len();
+                for (slot_idx, &dep_func_id) in dep_vtable.iter().enumerate() {
+                    if dep_func_id == u32::MAX {
+                        continue;
+                    }
+                    let slot_empty = self.program.classes[existing_pos]
+                        .vtable
+                        .get(slot_idx)
+                        .is_none_or(|&existing_fn| existing_fn == u32::MAX);
+                    if slot_empty
+                        && let Some(relocated_id) =
+                            self.import_dep_function(dep_idx, dep_func_id as usize)
+                    {
+                        if slot_idx < existing_vtable_len {
+                            self.program.classes[existing_pos].vtable[slot_idx] =
+                                relocated_id as u32;
+                        } else {
+                            while self.program.classes[existing_pos].vtable.len() < slot_idx {
+                                self.program.classes[existing_pos].vtable.push(u32::MAX);
+                            }
+                            self.program.classes[existing_pos]
+                                .vtable
+                                .push(relocated_id as u32);
+                        }
+                    }
+                }
+                if self.program.classes[existing_pos].destructor_id.is_none()
+                    && let Some(dtor_func_id) = dep_dtor
+                    && dtor_func_id != u32::MAX
+                    && let Some(relocated_dtor) =
+                        self.import_dep_function(dep_idx, dtor_func_id as usize)
+                {
+                    self.program.classes[existing_pos].destructor_id = Some(relocated_dtor as u32);
+                }
+                for (dep_iface_id, dep_methods) in dep_itable {
+                    if dep_iface_id == 0 {
+                        continue;
+                    }
+                    let mapped_iface_id = self.reserve_dep_vtable_id(dep_idx, dep_iface_id);
+                    let mut relocated_methods = Vec::with_capacity(dep_methods.len());
+                    for method_func_id in dep_methods {
+                        if method_func_id == u32::MAX {
+                            relocated_methods.push(u32::MAX);
+                        } else if let Some(relocated_id) =
+                            self.import_dep_function(dep_idx, method_func_id as usize)
+                        {
+                            relocated_methods.push(relocated_id as u32);
+                        } else {
+                            relocated_methods.push(u32::MAX);
+                        }
+                    }
+                    if let Some((_, existing_methods)) = self.program.classes[existing_pos]
+                        .itable
+                        .iter_mut()
+                        .find(|(iface_id, _)| *iface_id == mapped_iface_id)
+                    {
+                        for (slot_idx, &new_fn) in relocated_methods.iter().enumerate() {
+                            if new_fn == u32::MAX {
+                                continue;
+                            }
+                            if slot_idx < existing_methods.len() {
+                                if existing_methods[slot_idx] == u32::MAX {
+                                    existing_methods[slot_idx] = new_fn;
+                                }
+                            } else {
+                                existing_methods.push(new_fn);
+                            }
+                        }
+                    } else {
+                        self.program.classes[existing_pos]
+                            .itable
+                            .push((mapped_iface_id, relocated_methods));
+                    }
+                }
+            }
             return Some(existing_id);
         }
 
@@ -1831,6 +1920,114 @@ mod tests {
             u32::from(call_iface_inst.call_target() >> 8),
             compacted_iface.vtable_id,
             "CallInterface target high byte must match compacted interface ID"
+        );
+    }
+
+    #[test]
+    fn test_static_linker_backfills_canonical_core_stubs_and_rejects_layout_mismatch() {
+        let mut dep = BinaryProgram::new();
+        dep.package_name = "core_dep".to_string();
+        let mut dep_cv = CompiledClass::new("solix::core::ConditionVariable", 10, None, 16);
+        dep_cv.field_types = vec![(8, 7)];
+        dep_cv.vtable = vec![1, 2];
+        dep_cv.destructor_id = Some(3);
+        dep.classes.push(dep_cv);
+
+        let mut dep_thread = CompiledClass::new("solix::core::Thread", 11, None, 72);
+        dep_thread.field_types = vec![(8, 7), (16, 11), (24, 7)];
+        dep.classes.push(dep_thread);
+
+        let mut dep_entry = CompiledFunction::new("dep_use_core", 0, 0, 2);
+        dep_entry
+            .instructions
+            .push(Instruction::format_a(OpCode::AllocObject, 0, 0, 10, 16));
+        dep_entry
+            .instructions
+            .push(Instruction::format_a(OpCode::AllocObject, 1, 0, 11, 72));
+        dep_entry
+            .instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+        let mut cv_wait = CompiledFunction::new("solix::core::ConditionVariable::wait", 0, 1, 1);
+        cv_wait
+            .instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        let mut cv_notify =
+            CompiledFunction::new("solix::core::ConditionVariable::notify_one", 0, 1, 1);
+        cv_notify
+            .instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        let mut cv_dtor = CompiledFunction::new("solix::core::ConditionVariable::@dtor", 0, 1, 1);
+        cv_dtor
+            .instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+
+        dep.functions.push(dep_entry);
+        dep.functions.push(cv_wait);
+        dep.functions.push(cv_notify);
+        dep.functions.push(cv_dtor);
+
+        let mut program = BinaryProgram::new();
+        let mut local_cv = CompiledClass::new("solix::core::ConditionVariable", 1, None, 16);
+        local_cv.field_types = vec![(8, 7)];
+        local_cv.vtable = vec![u32::MAX, u32::MAX];
+        program.classes.push(local_cv);
+
+        let mut local_thread = CompiledClass::new("solix::core::Thread", 2, None, 68);
+        local_thread.field_types = vec![(8, 7), (16, 11), (20, 7)];
+        program.classes.push(local_thread);
+
+        let ext_idx = program
+            .constant_pool
+            .add_string("dep_use_core")
+            .expect("add dep_use_core");
+        let mut main_fn = CompiledFunction::new("Main::main", 0, 0, 1);
+        main_fn.instructions.push(Instruction::format_call(
+            OpCode::CallExtern,
+            0,
+            ext_idx,
+            0,
+            0,
+        ));
+        main_fn
+            .instructions
+            .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+        program.functions.push(main_fn);
+        program.entry_point = Some("Main::main".to_string());
+        program.entry_point_id = Some(0);
+
+        apply_reachability_and_static_linking(&mut program, &[dep], true)
+            .expect("linking canonical core stubs must succeed");
+
+        let merged_cv = program
+            .classes
+            .iter()
+            .find(|cls| cls.symbol == "solix::core::ConditionVariable")
+            .expect("ConditionVariable present");
+        assert_eq!(merged_cv.vtable_id, 1, "matching layout must deduplicate");
+        assert_eq!(merged_cv.vtable.len(), 2);
+        assert!(
+            merged_cv
+                .vtable
+                .iter()
+                .all(|&id| id != u32::MAX && (id as usize) < program.functions.len()),
+            "ConditionVariable stub vtable slots must be backfilled: {:?}",
+            merged_cv.vtable
+        );
+        assert!(
+            merged_cv.destructor_id.is_some_and(|id| id != u32::MAX),
+            "ConditionVariable missing destructor must be backfilled"
+        );
+
+        let thread_classes: Vec<_> = program
+            .classes
+            .iter()
+            .filter(|cls| cls.symbol == "solix::core::Thread")
+            .collect();
+        assert_eq!(
+            thread_classes.len(),
+            2,
+            "layout-mismatched 68B vs 72B Thread must NOT be deduplicated together"
         );
     }
 }

@@ -674,9 +674,14 @@ fn try_complete_array_fill_loop(
                     )
                     .ok()?;
             } else {
+                // SAFETY: `end_offset <= heap_buf.len()` was verified above, and each iteration
+                // writes a single exclusive byte at `data_base + cursor < end_offset`.
+                let base_ptr = unsafe { heap_buf.as_mut_ptr().add(data_base) };
                 let mut cursor = next_usize;
                 while cursor <= last_usize {
-                    heap_buf.write_at(data_base + cursor, &[byte_val]).ok()?;
+                    unsafe {
+                        *base_ptr.add(cursor) = byte_val;
+                    }
                     cursor += step_usize;
                 }
             }
@@ -686,14 +691,18 @@ fn try_complete_array_fill_loop(
             if end_offset > heap_buf.len() {
                 return None;
             }
-            let word_bytes = match fill_val {
-                Value::I32(num_val) => (num_val as u32).to_le_bytes(),
+            let word_le = match fill_val {
+                Value::I32(num_val) => (num_val as u32).to_le(),
                 _ => return None,
             };
+            // SAFETY: `end_offset <= heap_buf.len()` was verified above; unaligned 4-byte writes
+            // avoid per-element bounds checks and slice copies inside the hot fill loop.
+            let base_ptr = unsafe { heap_buf.as_mut_ptr().add(data_base) };
             let mut cursor = next_usize;
             while cursor <= last_usize {
-                let byte_idx = cursor << 2;
-                heap_buf.write_at(data_base + byte_idx, &word_bytes).ok()?;
+                unsafe {
+                    std::ptr::write_unaligned(base_ptr.add(cursor << 2).cast::<u32>(), word_le);
+                }
                 cursor += step_usize;
             }
         }
@@ -702,14 +711,18 @@ fn try_complete_array_fill_loop(
             if end_offset > heap_buf.len() {
                 return None;
             }
-            let float_bytes = match fill_val {
-                Value::F64(float_val) => float_val.to_bits().to_le_bytes(),
+            let float_le = match fill_val {
+                Value::F64(float_val) => float_val.to_bits().to_le(),
                 _ => return None,
             };
+            // SAFETY: `end_offset <= heap_buf.len()` was verified above; unaligned 8-byte writes
+            // avoid per-element bounds checks and slice copies inside the hot fill loop.
+            let base_ptr = unsafe { heap_buf.as_mut_ptr().add(data_base) };
             let mut cursor = next_usize;
             while cursor <= last_usize {
-                let byte_idx = cursor << 3;
-                heap_buf.write_at(data_base + byte_idx, &float_bytes).ok()?;
+                unsafe {
+                    std::ptr::write_unaligned(base_ptr.add(cursor << 3).cast::<u64>(), float_le);
+                }
                 cursor += step_usize;
             }
         }
@@ -2439,11 +2452,20 @@ impl VirtualMachine {
             .context
             .get_class_by_vtable_id(vtable_id)
             .ok_or_else(|| vtable_not_found_error(vtable_id))?;
-        let resolved_func_id = if iface_id != 0 {
+        let target_iface_vtable_id = if iface_id != 0 {
+            self.context
+                .iface_dispatch_to_vtable_id
+                .get(iface_id as usize)
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let resolved_func_id = if target_iface_vtable_id != 0 {
             class_entry
                 .itable
                 .iter()
-                .find(|(interface_key, _)| *interface_key == iface_id)
+                .find(|(interface_key, _)| *interface_key == target_iface_vtable_id)
                 .and_then(|(_, method_slots)| method_slots.get(slot).copied())
         } else {
             None
@@ -4852,36 +4874,68 @@ impl VirtualMachine {
         val: Value,
         is_move: bool,
     ) -> Result<(), VmTrap> {
+        let moved_ref_addr = if is_move
+            && let Value::Ref(ref_addr) = val
+            && ref_addr > 0
+        {
+            ref_addr
+        } else {
+            0
+        };
+        let release_moved = |vm_ref: &mut Self| {
+            if moved_ref_addr > 0 {
+                let _ = vm_ref.release_reference_cold(moved_ref_addr);
+            }
+        };
         let arr_offset = arr_addr as usize;
         if arr_offset < 8 || arr_offset + 8 > self.heap.buffer.len() {
+            release_moved(self);
             return Err(VmTrap::null_reference());
         }
-        let header = self
-            .heap
-            .read_header(arr_addr)
-            .map_err(VmTrap::from_error)?;
+        let header = match self.heap.read_header(arr_addr) {
+            Ok(header) => header,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
         if header.tag == BlockTag::Tuple {
             if index_i64 < 0 {
+                release_moved(self);
                 return Err(VmTrap::index_out_of_bounds(index_i64, 0));
             }
             self.execute_set_tuple(arr_offset, index_i64 as usize, val, is_move)?;
             return Ok(());
         }
         if !header.tag.is_array_header_layout() {
+            release_moved(self);
             return Err(VmTrap::type_mismatch("array", &Value::Ref(arr_addr)));
         }
-        let arr_len = self.heap.read_u32(arr_addr).map_err(VmTrap::from_error)? as usize;
+        let arr_len = match self.heap.read_u32(arr_addr) {
+            Ok(length) => length as usize,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
         if index_i64 < 0 || (index_i64 as usize) >= arr_len {
+            release_moved(self);
             return Err(VmTrap::index_out_of_bounds(index_i64, arr_len));
         }
-        let elem_size = self
-            .heap
-            .read_u8(arr_addr + 4)
-            .map_err(VmTrap::from_error)? as usize;
-        let type_tag = self
-            .heap
-            .read_u8(arr_addr + 7)
-            .map_err(VmTrap::from_error)?;
+        let elem_size = match self.heap.read_u8(arr_addr + 4) {
+            Ok(size) => size as usize,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
+        let type_tag = match self.heap.read_u8(arr_addr + 7) {
+            Ok(tag) => tag,
+            Err(error) => {
+                release_moved(self);
+                return Err(VmTrap::from_error(error));
+            }
+        };
         let elem_addr = arr_addr + 8 + ((index_i64 as usize) * elem_size) as u32;
         let is_reference_element = type_tag == 13 || type_tag >= 0x80;
         if is_reference_element && elem_size == 8 {
@@ -4889,35 +4943,45 @@ impl VirtualMachine {
                 && let Value::Ref(assigned_address) = val
                 && assigned_address > 0
             {
-                let vtable_u16 = u32::from(
-                    self.heap
-                        .read_u16(arr_addr + 5)
-                        .map_err(VmTrap::from_error)?,
-                );
+                let vtable_u16 = match self.heap.read_u16(arr_addr + 5) {
+                    Ok(value) => u32::from(value),
+                    Err(error) => {
+                        release_moved(self);
+                        return Err(VmTrap::from_error(error));
+                    }
+                };
                 let target_vtable_id = if vtable_u16 > 0 {
                     vtable_u16
                 } else {
                     u32::from(type_tag & 0x7F)
                 };
                 if target_vtable_id > 0 {
-                    let assigned_header = self
-                        .heap
-                        .read_header(assigned_address)
-                        .map_err(VmTrap::from_error)?;
+                    let assigned_header = match self.heap.read_header(assigned_address) {
+                        Ok(assigned_header) => assigned_header,
+                        Err(error) => {
+                            release_moved(self);
+                            return Err(VmTrap::from_error(error));
+                        }
+                    };
                     if assigned_header.tag == BlockTag::Object
                         || assigned_header.tag == BlockTag::ObjectPod
                     {
-                        let assigned_vtable_id = self
-                            .heap
-                            .read_u32(assigned_address)
-                            .map_err(VmTrap::from_error)?;
+                        let assigned_vtable_id = match self.heap.read_u32(assigned_address) {
+                            Ok(vtable_id) => vtable_id,
+                            Err(error) => {
+                                release_moved(self);
+                                return Err(VmTrap::from_error(error));
+                            }
+                        };
                         if !self.is_instance_of(assigned_vtable_id, target_vtable_id) {
+                            release_moved(self);
                             return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
                                 assigned_class: assigned_vtable_id,
                                 array_element_class: target_vtable_id,
                             }));
                         }
                     } else {
+                        release_moved(self);
                         return Err(VmTrap::from_error(RuntimeError::ArrayStoreMismatch {
                             assigned_class: 0,
                             array_element_class: target_vtable_id,
@@ -4925,13 +4989,15 @@ impl VirtualMachine {
                     }
                 }
             }
-            let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
             let new_raw = match val {
                 Value::Null => 0,
                 Value::Ref(addr) => u64::from(addr),
-                _ => return Err(VmTrap::type_mismatch("ref", &val)),
+                _ => {
+                    release_moved(self);
+                    return Err(VmTrap::type_mismatch("ref", &val));
+                }
             };
-            // Retain-before-publish: increment refcount before storing into a potentially shared
+            // Retain-before-publish: increment refcount before swapping into a potentially shared
             // array slot so concurrent readers/writers cannot drop new_addr to rc=0 first.
             let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
@@ -4942,12 +5008,26 @@ impl VirtualMachine {
             } else {
                 None
             };
-            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
-                if let Some(new_addr) = retained_new {
-                    let _ = self.release_reference_cold(new_addr);
+            let swap_result = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_addr as usize, new_raw)
+            } else {
+                self.heap
+                    .read_u64(elem_addr)
+                    .and_then(|previous| self.heap.write_u64(elem_addr, new_raw).map(|()| previous))
+            };
+            let old_raw = match swap_result {
+                Ok(previous) => previous,
+                Err(error) => {
+                    if let Some(new_addr) = retained_new {
+                        let _ = self.release_reference_cold(new_addr);
+                    } else {
+                        release_moved(self);
+                    }
+                    return Err(VmTrap::from_error(error));
                 }
-                return Err(VmTrap::from_error(err));
-            }
+            };
             if old_raw != 0 && old_raw != Value::TAG_NULL {
                 let old_addr = old_raw as u32;
                 if old_addr > 0 {
@@ -4987,9 +5067,8 @@ impl VirtualMachine {
             return Ok(());
         }
         if type_tag == 0 && elem_size == 8 {
-            let old_raw = self.heap.read_u64(elem_addr).map_err(VmTrap::from_error)?;
             let new_raw = val.to_raw_u64();
-            // Retain-before-publish: increment refcount before writing to shared array slot.
+            // Retain-before-publish: increment refcount before swapping into a shared array slot.
             let retained_new = if !is_move
                 && let Value::Ref(new_addr) = val
                 && new_addr > 0
@@ -4999,18 +5078,35 @@ impl VirtualMachine {
             } else {
                 None
             };
-            if let Err(err) = self.heap.write_u64(elem_addr, new_raw) {
-                if let Some(new_addr) = retained_new {
-                    let _ = self.release_reference_cold(new_addr);
+            let swap_result = if self.heap.is_multithreaded() {
+                self.heap
+                    .buffer
+                    .atomic_swap_u64(elem_addr as usize, new_raw)
+            } else {
+                self.heap
+                    .read_u64(elem_addr)
+                    .and_then(|previous| self.heap.write_u64(elem_addr, new_raw).map(|()| previous))
+            };
+            let old_raw = match swap_result {
+                Ok(previous) => previous,
+                Err(error) => {
+                    if let Some(new_addr) = retained_new {
+                        let _ = self.release_reference_cold(new_addr);
+                    } else {
+                        release_moved(self);
+                    }
+                    return Err(VmTrap::from_error(error));
                 }
-                return Err(VmTrap::from_error(err));
-            }
+            };
             if let Value::Ref(old_addr) = Value::from_raw_u64(old_raw)
                 && old_addr > 0
             {
                 self.release_reference_cold(old_addr)?;
             }
             return Ok(());
+        }
+        if moved_ref_addr > 0 {
+            release_moved(self);
         }
         match (elem_size, type_tag) {
             (1, 11) => self
@@ -5181,6 +5277,7 @@ impl VirtualMachine {
         let mut pc: usize;
         let mut reg_base: *mut Value;
         let mut current_binary_id: usize;
+        let mut current_func_id: usize;
         let mut current_static_base: u32;
         let mut local_inst_count: u64 = 0;
 
@@ -5189,9 +5286,10 @@ impl VirtualMachine {
                 let curr = self.current_frame_fast()?;
                 inst_ptr = curr.inst_ptr;
                 current_binary_id = curr.binary_id as usize;
-                current_static_base = self.func_code[curr.function_id as usize].static_base_offset;
+                current_func_id = curr.function_id as usize;
+                current_static_base = self.func_code[current_func_id].static_base_offset;
                 if SINGLE_STEP {
-                    inst_len = self.func_code[curr.function_id as usize].inst_len;
+                    inst_len = self.func_code[current_func_id].inst_len;
                 }
                 pc = curr.pc as usize;
                 let curr_reg_base = curr.register_base as usize;
@@ -5295,9 +5393,10 @@ impl VirtualMachine {
                 let caller_frame = self.current_frame_fast()?;
                 inst_ptr = caller_frame.inst_ptr;
                 current_binary_id = caller_frame.binary_id as usize;
-                current_static_base = self.func_code[caller_frame.function_id as usize].static_base_offset;
+                current_func_id = caller_frame.function_id as usize;
+                current_static_base = self.func_code[current_func_id].static_base_offset;
                 if SINGLE_STEP {
-                    inst_len = self.func_code[caller_frame.function_id as usize].inst_len;
+                    inst_len = self.func_code[current_func_id].inst_len;
                 }
                 pc = caller_frame.pc as usize;
                 let caller_reg_offset = caller_frame.register_base as usize;
@@ -6317,8 +6416,10 @@ impl VirtualMachine {
                                 caller_frame.active_closure = None;
                                 inst_ptr = span.inst_ptr;
                                 current_binary_id = span.binary_id as usize;
+                                current_func_id = call_func_id as usize;
                                 current_static_base = span.static_base_offset;
                                 pc = 0;
+                                poll_safepoint_tick!('dispatch_loop, pc, target_depth, None);
                                 continue 'dispatch_loop;
                             }
                         }
@@ -6432,27 +6533,27 @@ impl VirtualMachine {
                         let arg_base = inst.arg_base() as usize;
                         let obj_addr = read_nonnull_ref_fast(unsafe { &*reg_base.add(arg_base) })?;
                         let vtable_id = read_heap_u32_fast(&self.heap.buffer, obj_addr)?;
-                        let caller_func_id = self.call_frames.last().map(|frame| frame.function_id);
                         let caller_pc = pc.saturating_sub(1);
-                        let cached_site = caller_func_id.and_then(|func_id| {
-                            self.monomorphic_call_caches
-                                .get(func_id as usize)
-                                .and_then(|slots| slots.get(caller_pc).copied().flatten())
-                        });
+                        let cached_site = self
+                            .monomorphic_call_caches
+                            .get(current_func_id)
+                            .and_then(|slots| slots.get(caller_pc))
+                            .and_then(Option::as_ref);
 
-                        if let (Some(site), Some(func_id)) = (cached_site, caller_func_id) {
+                        if let Some(site) = cached_site {
                             if site.expected_vtable_id == vtable_id {
                                 break 'call_dispatch (site.target_func_id, 0);
                             }
+                            let original_slot = site.original_slot;
                             let unquickened = Instruction::format_call(
                                 OpCode::CallVirtual,
                                 inst.call_dst(),
-                                site.original_slot | 0x8000,
+                                original_slot | 0x8000,
                                 inst.arg_base(),
                                 inst.arg_count(),
                             );
-                            self.patch_instruction(func_id, caller_pc, unquickened);
-                            let slot = site.original_slot as usize;
+                            self.patch_instruction(current_func_id as u32, caller_pc, unquickened);
+                            let slot = original_slot as usize;
                             let global_func_id = match self
                                 .context
                                 .flat_vtables
@@ -7425,7 +7526,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a < val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7440,7 +7550,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a <= val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7455,7 +7574,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a > val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7470,7 +7598,16 @@ impl VirtualMachine {
                                 read_i32_pair_slow(left_ref, right_ref)?
                             };
                         if val_a >= val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7486,7 +7623,16 @@ impl VirtualMachine {
                             values_equal_slow(first_ref, second_ref)
                         };
                         if is_equal {
-                            pc = ((pc as i32 - 1) + target_offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + target_offset) as usize;
+                            pc = target_pc;
+                            if target_offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7502,7 +7648,16 @@ impl VirtualMachine {
                             values_equal_slow(first_ref, second_ref)
                         };
                         if !is_equal {
-                            pc = ((pc as i32 - 1) + target_offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + target_offset) as usize;
+                            pc = target_pc;
+                            if target_offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7592,7 +7747,16 @@ impl VirtualMachine {
                             _ => val_a >= imm_val,
                         };
                         if take_branch {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7684,7 +7848,16 @@ impl VirtualMachine {
                         };
                         if take_branch {
                             let offset = inst.src2() as i16 as i32;
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7758,7 +7931,16 @@ impl VirtualMachine {
                         };
                         if take_branch {
                             let offset = inst.src2() as i16 as i32;
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7827,7 +8009,16 @@ impl VirtualMachine {
                                 (read_f64_fast(left_ref)?, read_f64_fast(right_ref)?)
                             };
                         if val_a < val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7842,7 +8033,16 @@ impl VirtualMachine {
                                 (read_f64_fast(left_ref)?, read_f64_fast(right_ref)?)
                             };
                         if val_a <= val_b {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7871,7 +8071,16 @@ impl VirtualMachine {
                                 (read_i64_fast(left_ref)?, read_i64_fast(right_ref)?)
                             };
                         if val_lhs < val_rhs {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7886,7 +8095,16 @@ impl VirtualMachine {
                                 (read_i64_fast(left_ref)?, read_i64_fast(right_ref)?)
                             };
                         if val_lhs <= val_rhs {
-                            pc = ((pc as i32 - 1) + offset) as usize;
+                            let target_pc = ((pc as i32 - 1) + offset) as usize;
+                            pc = target_pc;
+                            if offset <= 0 {
+                                poll_safepoint_tick!(
+                                    'dispatch_loop,
+                                    pc,
+                                    target_depth,
+                                    Some(target_pc)
+                                );
+                            }
                         }
                     }
 
@@ -7975,19 +8193,25 @@ impl VirtualMachine {
             let call_arg_base = inst.arg_base() as usize;
             let call_arg_count = inst.arg_count() as usize;
 
-            let span = *self
-                .func_code
-                .get(call_func_id as usize)
-                .ok_or_else(|| function_not_found_error(call_func_id))?;
+            let (leaf_kind, leaf_param, leaf_imm) = {
+                let span = self
+                    .func_code
+                    .get(call_func_id as usize)
+                    .ok_or_else(|| function_not_found_error(call_func_id))?;
+                (
+                    span.trivial_leaf_kind,
+                    span.trivial_leaf_param,
+                    span.trivial_leaf_imm,
+                )
+            };
 
             if !SINGLE_STEP
-                && span.trivial_leaf_kind != 0
-                && (span.trivial_leaf_param as usize) < call_arg_count
+                && leaf_kind != 0
+                && (leaf_param as usize) < call_arg_count
                 && self.call_frames.len() < self.context.options.max_call_stack_depth
             {
-                let arg_val =
-                    unsafe { *reg_base.add(call_arg_base + span.trivial_leaf_param as usize) };
-                let leaf_done = match span.trivial_leaf_kind {
+                let arg_val = unsafe { *reg_base.add(call_arg_base + leaf_param as usize) };
+                let leaf_done = match leaf_kind {
                     1 => {
                         unsafe {
                             *reg_base.add(call_dst as usize) = arg_val;
@@ -8001,7 +8225,7 @@ impl VirtualMachine {
                         if let Value::I32(num_val) = arg_val {
                             unsafe {
                                 *reg_base.add(call_dst as usize) =
-                                    Value::I32(num_val.wrapping_add(span.trivial_leaf_imm as i32));
+                                    Value::I32(num_val.wrapping_add(leaf_imm as i32));
                             }
                             if TRACK_METRICS {
                                 local_inst_count += 2;
@@ -8015,7 +8239,7 @@ impl VirtualMachine {
                         if let Value::I32(num_val) = arg_val {
                             unsafe {
                                 *reg_base.add(call_dst as usize) =
-                                    Value::I32(num_val.wrapping_sub(span.trivial_leaf_imm as i32));
+                                    Value::I32(num_val.wrapping_sub(leaf_imm as i32));
                             }
                             if TRACK_METRICS {
                                 local_inst_count += 2;
@@ -8029,7 +8253,7 @@ impl VirtualMachine {
                         if let Value::I32(num_val) = arg_val {
                             unsafe {
                                 *reg_base.add(call_dst as usize) =
-                                    Value::I32(num_val.wrapping_mul(span.trivial_leaf_imm as i32));
+                                    Value::I32(num_val.wrapping_mul(leaf_imm as i32));
                             }
                             if TRACK_METRICS {
                                 local_inst_count += 2;
@@ -8062,8 +8286,10 @@ impl VirtualMachine {
                 not(target_family = "wasm")
             ))]
             if !SINGLE_STEP
-                && self.jit_mode != Some(crate::options::JitMode::Off)
-                && self.effective_jit_mode(call_func_id) != crate::options::JitMode::Off
+                && let Some(active_jit_mode) = self
+                    .jit_mode
+                    .or_else(|| Some(self.effective_jit_mode(call_func_id)))
+                && active_jit_mode != crate::options::JitMode::Off
                 && call_closure_addr == 0
                 && let Some(jit_ok) = crate::vm::jit::try_invoke_jit(
                     self,
@@ -8094,13 +8320,23 @@ impl VirtualMachine {
                 continue 'dispatch_loop;
             }
 
+            let span = self
+                .func_code
+                .get(call_func_id as usize)
+                .ok_or_else(|| function_not_found_error(call_func_id))?;
             let num_regs = (span.num_registers as usize).max(call_arg_count);
+            let span_is_native = span.is_native;
+            let span_has_references = span.has_references;
+            let span_binary_id = span.binary_id as usize;
+            let span_inst_ptr = span.inst_ptr;
+            let span_inst_len = span.inst_len;
+            let span_static_base = span.static_base_offset;
             let (new_reg_base, needs_arg_copy) = (caller_frame_end, call_arg_count > 0);
             let required_regs = new_reg_base + num_regs;
             let frame_len = self.call_frames.len();
 
-            if !span.is_native
-                && !span.has_references
+            if !span_is_native
+                && !span_has_references
                 && required_regs <= self.register_stack.len()
                 && call_arg_count <= 2
                 && frame_len < self.call_frames.capacity()
@@ -8121,10 +8357,10 @@ impl VirtualMachine {
                 reg_base = unsafe { self.register_stack.as_mut_ptr().add(new_reg_base) };
                 let mut new_frame = CallFrame::new(
                     call_func_id,
-                    span.binary_id as usize,
+                    span_binary_id,
                     new_reg_base,
                     num_regs,
-                    span.inst_ptr,
+                    span_inst_ptr,
                     call_dst,
                 );
                 new_frame.active_closure = std::num::NonZeroU32::new(call_closure_addr);
@@ -8140,13 +8376,14 @@ impl VirtualMachine {
                 if TRACK_METRICS {
                     self.peak_call_stack_depth = self.peak_call_stack_depth.max(new_len);
                 }
-                inst_ptr = span.inst_ptr;
-                inst_len = span.inst_len;
-                current_binary_id = span.binary_id as usize;
-                current_static_base = span.static_base_offset;
+                inst_ptr = span_inst_ptr;
+                inst_len = span_inst_len;
+                current_binary_id = span_binary_id;
+                current_func_id = call_func_id as usize;
+                current_static_base = span_static_base;
                 pc = 0;
             } else {
-                if span.is_native {
+                if span_is_native {
                     flush_inst_count!();
                 }
                 match self.dispatch_call_slow(
@@ -8169,8 +8406,11 @@ impl VirtualMachine {
                         reg_base = next_reg_base;
                         current_binary_id = next_binary_id;
                         current_static_base = next_static_base;
+                        if let Some(active_frame) = self.call_frames.last() {
+                            current_func_id = active_frame.function_id as usize;
+                        }
                         if let Some(closure_nonnull) = std::num::NonZeroU32::new(call_closure_addr)
-                            && !span.is_native
+                            && !span_is_native
                             && let Some(new_frame) = self.call_frames.last_mut()
                         {
                             new_frame.active_closure = Some(closure_nonnull);

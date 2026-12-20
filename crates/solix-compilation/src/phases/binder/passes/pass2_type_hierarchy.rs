@@ -833,7 +833,7 @@ pub fn execute_pass2_type_hierarchy(
                     if let Some(variant_sym_id) = variant_sym_id_opt
                         && let Some(variant_entry) = symbol_table.get_symbol_mut(variant_sym_id)
                     {
-                        variant_entry.slot_index = Some(current_value as u32);
+                        variant_entry.slot_index = u32::try_from(current_value).ok();
                     }
                 }
 
@@ -902,11 +902,17 @@ pub fn execute_pass2_type_hierarchy(
                             } else {
                                 "class"
                             };
-                        let nested_fqn = format!("{class_name}::{nested_name}");
-                        let nested_dot = format!("{class_name}.{nested_name}");
+                        let nested_fqn = format!("{fqn}::{nested_name}");
+                        let nested_dot = format!("{fqn}.{nested_name}");
                         if let Some(nested_id) = symbol_table
                             .resolve_symbol(source_id, &nested_fqn)
                             .or_else(|| symbol_table.resolve_symbol(source_id, &nested_dot))
+                            .or_else(|| {
+                                symbol_table.resolve_symbol(
+                                    source_id,
+                                    &format!("{class_name}::{nested_name}"),
+                                )
+                            })
                             .or_else(|| symbol_table.resolve_symbol(source_id, nested_name))
                         {
                             class_ast_map.insert(nested_id, (source_id, nested_class));
@@ -920,8 +926,8 @@ pub fn execute_pass2_type_hierarchy(
                             } else {
                                 "interface"
                             };
-                        let nested_fqn = format!("{class_name}::{nested_name}");
-                        let nested_dot = format!("{class_name}.{nested_name}");
+                        let nested_fqn = format!("{fqn}::{nested_name}");
+                        let nested_dot = format!("{fqn}.{nested_name}");
                         interface_by_name
                             .insert(nested_name.to_string(), (source_id, nested_iface));
                         interface_by_name.insert(nested_fqn.clone(), (source_id, nested_iface));
@@ -930,6 +936,12 @@ pub fn execute_pass2_type_hierarchy(
                         if let Some(iface_symbol_id) = symbol_table
                             .resolve_symbol(source_id, &nested_fqn)
                             .or_else(|| symbol_table.resolve_symbol(source_id, &nested_dot))
+                            .or_else(|| {
+                                symbol_table.resolve_symbol(
+                                    source_id,
+                                    &format!("{class_name}::{nested_name}"),
+                                )
+                            })
                             .or_else(|| symbol_table.resolve_symbol(source_id, nested_name))
                         {
                             let iface_vtable_id = *next_vtable_id;
@@ -1294,21 +1306,28 @@ pub fn execute_pass2_type_hierarchy(
     }
 
     // 3. Construct class layouts and virtual dispatch tables in topological order (base classes before derived)
-    let compute_depth = |mut current_id: SymbolId| -> usize {
+    let mut class_depths: HashMap<SymbolId, usize> = HashMap::with_capacity(class_ast_map.len());
+    let mut depth_visited = HashSet::new();
+    for &initial_id in class_ast_map.keys() {
         let mut depth = 0usize;
-        let mut visited = HashSet::new();
+        let mut current_id = initial_id;
+        depth_visited.clear();
         while let Some(&super_id) = class_inheritance_edges.get(&current_id) {
-            if !visited.insert(current_id) {
+            if !depth_visited.insert(current_id) {
+                break;
+            }
+            if let Some(&cached_depth) = class_depths.get(&super_id) {
+                depth += cached_depth + 1;
                 break;
             }
             depth += 1;
             current_id = super_id;
         }
-        depth
-    };
+        class_depths.insert(initial_id, depth);
+    }
 
     let mut sorted_class_ids: Vec<SymbolId> = class_ast_map.keys().copied().collect();
-    sorted_class_ids.sort_by_key(|&class_id| compute_depth(class_id));
+    sorted_class_ids.sort_by_key(|class_id| class_depths.get(class_id).copied().unwrap_or(0));
 
     for class_symbol_id in sorted_class_ids {
         let (source_id, class_declaration) = class_ast_map[&class_symbol_id];
@@ -1460,60 +1479,65 @@ pub fn execute_pass2_type_hierarchy(
                         }
                     }
 
-                    let unwrapped_field_type = field_type.unwrap_alias();
-                    let is_ref = unwrapped_field_type.is_reference_type();
-                    // `std.string` (BlockTag::String) is a raw byte buffer managed by its own
-                    // internal allocator — it is not an ARC object and must not appear in
-                    // `reference_field_offsets` or be passed to `release_reference`.
-                    let is_gc_managed_ref = unwrapped_field_type.is_gc_managed_reference_type();
-                    let field_size = match unwrapped_field_type {
-                        Type::Primitive(prim) => prim.byte_size(),
-                        Type::Enum { .. } => 4,
-                        _ => 8,
-                    };
+                    if !field_declaration.modifiers.contains(&Modifier::Static) {
+                        let unwrapped_field_type = field_type.unwrap_alias();
+                        let is_ref = unwrapped_field_type.is_reference_type();
+                        // `std.string` (BlockTag::String) is a raw byte buffer managed by its own
+                        // internal allocator — it is not an ARC object and must not appear in
+                        // `reference_field_offsets` or be passed to `release_reference`.
+                        let is_gc_managed_ref = unwrapped_field_type.is_gc_managed_reference_type();
+                        let field_size = match unwrapped_field_type {
+                            Type::Primitive(prim) => prim.byte_size(),
+                            Type::Enum { .. } => 4,
+                            _ => 8,
+                        };
+                        let field_align = field_size.clamp(4, 8);
+                        current_field_offset =
+                            (current_field_offset + field_align - 1) & !(field_align - 1);
 
-                    class_layout
-                        .field_offsets
-                        .insert(field_name.to_string(), current_field_offset);
-                    if field_declaration.modifiers.contains(&Modifier::Weak) {
-                        if is_ref {
-                            class_layout.weak_field_offsets.push(current_field_offset);
-                        } else {
-                            accumulated_errors.push(BindingError::InvalidWeakModifier {
-                                found: field_type.to_string(),
-                                span: field_declaration.span.to_source_span(),
-                            });
-                        }
-                    } else if is_gc_managed_ref {
                         class_layout
-                            .reference_field_offsets
-                            .push(current_field_offset);
+                            .field_offsets
+                            .insert(field_name.to_string(), current_field_offset);
+                        if field_declaration.modifiers.contains(&Modifier::Weak) {
+                            if is_ref {
+                                class_layout.weak_field_offsets.push(current_field_offset);
+                            } else {
+                                accumulated_errors.push(BindingError::InvalidWeakModifier {
+                                    found: field_type.to_string(),
+                                    span: field_declaration.span.to_source_span(),
+                                });
+                            }
+                        } else if is_gc_managed_ref {
+                            class_layout
+                                .reference_field_offsets
+                                .push(current_field_offset);
+                        }
+
+                        let field_type_tag: u8 = match unwrapped_field_type {
+                            Type::Primitive(prim) => match prim {
+                                PrimitiveKind::Int8 => 1,
+                                PrimitiveKind::UInt8 | PrimitiveKind::Char => 2,
+                                PrimitiveKind::Int16 => 3,
+                                PrimitiveKind::UInt16 => 4,
+                                PrimitiveKind::Int32 => 5,
+                                PrimitiveKind::UInt32 => 6,
+                                PrimitiveKind::Int64 => 7,
+                                PrimitiveKind::UInt64 => 8,
+                                PrimitiveKind::Float32 => 9,
+                                PrimitiveKind::Float64 => 10,
+                                PrimitiveKind::Bool => 11,
+                                PrimitiveKind::TuplePrimitive => 12,
+                                PrimitiveKind::Void => 0,
+                            },
+                            Type::Enum { .. } => 5,
+                            _ => 12,
+                        };
+                        class_layout
+                            .field_types
+                            .insert(current_field_offset, field_type_tag);
+
+                        current_field_offset += field_size.max(4);
                     }
-
-                    let field_type_tag: u8 = match unwrapped_field_type {
-                        Type::Primitive(prim) => match prim {
-                            PrimitiveKind::Int8 => 1,
-                            PrimitiveKind::UInt8 | PrimitiveKind::Char => 2,
-                            PrimitiveKind::Int16 => 3,
-                            PrimitiveKind::UInt16 => 4,
-                            PrimitiveKind::Int32 => 5,
-                            PrimitiveKind::UInt32 => 6,
-                            PrimitiveKind::Int64 => 7,
-                            PrimitiveKind::UInt64 => 8,
-                            PrimitiveKind::Float32 => 9,
-                            PrimitiveKind::Float64 => 10,
-                            PrimitiveKind::Bool => 11,
-                            PrimitiveKind::TuplePrimitive => 12,
-                            PrimitiveKind::Void => 0,
-                        },
-                        Type::Enum { .. } => 5,
-                        _ => 12,
-                    };
-                    class_layout
-                        .field_types
-                        .insert(current_field_offset, field_type_tag);
-
-                    current_field_offset += field_size.max(4);
 
                     let field_symbol = SymbolEntry {
                         id: SymbolId(0),
@@ -1831,8 +1855,16 @@ pub fn execute_pass2_type_hierarchy(
                                     return_type: ref base_ret,
                                     parameter_types: ref base_params,
                                 } = base_entry.symbol_type
-                                    && (base_params != &parameter_types
-                                        || **base_ret != return_type)
+                                    && (base_params.len() != parameter_types.len()
+                                        || !base_params.iter().zip(parameter_types.iter()).all(
+                                            |(base_param, method_param)| {
+                                                types_match_unwrapping_aliases(
+                                                    base_param,
+                                                    method_param,
+                                                )
+                                            },
+                                        )
+                                        || !types_match_unwrapping_aliases(base_ret, &return_type))
                                 {
                                     let expected_params = base_params
                                         .iter()
@@ -2392,7 +2424,7 @@ pub fn execute_pass2_type_hierarchy(
                             members: Vec::new(),
                             is_static: true,
                             is_const: true,
-                            slot_index: Some(current_value as u32),
+                            slot_index: u32::try_from(current_value).ok(),
                             parameter_names: Vec::new(),
                         };
                         let variant_id = symbol_table.insert_symbol(variant_symbol);
@@ -2515,15 +2547,19 @@ pub fn execute_pass2_type_hierarchy(
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 );
-                                required_methods.push(RequiredInterfaceMethod {
-                                    name: method_name.to_string(),
-                                    param_sig,
-                                    expected_fn: Type::FunctionPointer {
-                                        return_type: Box::new(req_ret),
-                                        parameter_types: req_params,
-                                    },
-                                    display_sig,
-                                });
+                                if !required_methods.iter().any(|existing| {
+                                    existing.name == method_name && existing.param_sig == param_sig
+                                }) {
+                                    required_methods.push(RequiredInterfaceMethod {
+                                        name: method_name.to_string(),
+                                        param_sig,
+                                        expected_fn: Type::FunctionPointer {
+                                            return_type: Box::new(req_ret),
+                                            parameter_types: req_params,
+                                        },
+                                        display_sig,
+                                    });
+                                }
                             }
                             for super_annot in &iface_decl.super_interfaces {
                                 let super_res = resolve_type_annotation(
@@ -2564,7 +2600,10 @@ pub fn execute_pass2_type_hierarchy(
                                 &impl_entry.symbol_type,
                                 &req_method.expected_fn,
                             ) {
-                            iface_methods.push(class_layout.vtable_methods[cls_slot]);
+                            let method_sym = class_layout.vtable_methods[cls_slot];
+                            if !iface_methods.contains(&method_sym) {
+                                iface_methods.push(method_sym);
+                            }
                             true
                         } else {
                             false
@@ -2581,9 +2620,8 @@ pub fn execute_pass2_type_hierarchy(
                         }
                     }
 
-                    if iface_methods.is_empty() {
-                        iface_methods = class_layout.vtable_methods.clone();
-                    }
+                    // Leave `iface_methods` empty for 0-method marker interfaces instead of
+                    // copying the concrete class vtable into the interface dispatch table.
 
                     for visited_name in &visited_ifaces {
                         if let Some(&(vis_src_id, vis_decl)) = interface_by_name.get(visited_name) {

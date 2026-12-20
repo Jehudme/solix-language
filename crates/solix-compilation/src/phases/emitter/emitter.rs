@@ -785,14 +785,20 @@ impl<'ctx> Emitter<'ctx> {
                 target_type,
             } => {
                 let dst = self.resolve_dst(target_reg)?;
-                let src = self.emit_expression(expression, None)?;
-
                 let has_known_expr_type = self
                     .node_types
                     .and_then(|types| types.get(&expression.span()))
                     .is_some();
                 let expr_type = self.query_type(expression.span());
                 let result_type = self.query_type(*span);
+                if has_known_expr_type
+                    && self.get_lexeme(target_type.span()) != "string"
+                    && let Expression::Literal { value, .. } = &**expression
+                    && self.try_emit_folded_numeric_cast(dst, value, &result_type, *span)?
+                {
+                    return Ok(dst);
+                }
+                let src = self.emit_expression(expression, None)?;
                 let is_dynamic_tuple_access =
                     if let Expression::ArrayAccess { array, .. } = &**expression {
                         matches!(
@@ -811,6 +817,25 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::CastCheck, 13, dst, src, 0),
                         Some(*span),
                     );
+                } else if has_known_expr_type
+                    && !is_dynamic_tuple_access
+                    && ((matches!(expr_type.unwrap_alias(), Type::Enum { .. })
+                        && matches!(
+                            result_type.unwrap_alias(),
+                            Type::Primitive(PrimitiveKind::Int32 | PrimitiveKind::UInt32)
+                        ))
+                        || (expr_type.unwrap_alias() == result_type.unwrap_alias()
+                            && matches!(
+                                result_type.unwrap_alias(),
+                                Type::Enum { .. } | Type::Primitive(_)
+                            )))
+                {
+                    if dst != src {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
+                            Some(*span),
+                        );
+                    }
                 } else if has_known_expr_type
                     && !is_dynamic_tuple_access
                     && self.emit_numeric_conversion(dst, src, &expr_type, &result_type, *span)?
@@ -1094,25 +1119,10 @@ impl<'ctx> Emitter<'ctx> {
                 let generic_substitutions = self.get_enclosing_generic_substitutions();
                 let mut resolved_element_name = element_lexeme.to_string();
                 if !generic_substitutions.is_empty() {
-                    if let Some(substituted) = generic_substitutions.get(element_lexeme) {
-                        resolved_element_name = substituted.clone();
-                    } else if resolved_element_name.contains('<')
-                        && let Some((base_name, args_part)) = resolved_element_name.split_once('<')
-                        && let Some(args_string) = args_part.strip_suffix('>')
-                    {
-                        let substituted_args: Vec<String> =
-                            split_top_level_generic_arguments(args_string)
-                                .into_iter()
-                                .map(|arg| {
-                                    generic_substitutions
-                                        .get(arg)
-                                        .cloned()
-                                        .unwrap_or_else(|| arg.to_string())
-                                })
-                                .collect();
-                        resolved_element_name =
-                            format!("{base_name}<{}>", substituted_args.join(", "));
-                    }
+                    resolved_element_name = substitute_generic_type_string(
+                        &resolved_element_name,
+                        &generic_substitutions,
+                    );
                 }
                 let array_type = self.query_type(*span);
                 let has_concrete_query_array = match &array_type {
@@ -1288,9 +1298,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::SetArray, 0, dst, r_idx, r_val),
                         Some(*span),
                     );
-                    if self.query_type(elem.span()).is_reference_type()
-                        && !self.is_borrowed_reference(elem)
-                    {
+                    if self.is_reference_expr(elem) && !self.is_borrowed_reference(elem) {
                         self.emit_instruction(
                             Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                             Some(*span),
@@ -1319,9 +1327,7 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::SetArray, 0, dst, r_idx, r_val),
                         Some(*span),
                     );
-                    if self.query_type(elem.span()).is_reference_type()
-                        && !self.is_borrowed_reference(elem)
-                    {
+                    if self.is_reference_expr(elem) && !self.is_borrowed_reference(elem) {
                         self.emit_instruction(
                             Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                             Some(*span),
@@ -1423,26 +1429,10 @@ impl<'ctx> Emitter<'ctx> {
                     _ => self.get_lexeme(instance_type.span()).to_string(),
                 };
                 if !generic_substitutions.is_empty() {
-                    if let Some(substituted_name) = generic_substitutions.get(&resolved_class_name)
-                    {
-                        resolved_class_name = substituted_name.clone();
-                    } else if resolved_class_name.contains('<')
-                        && let Some((base_name, args_part)) = resolved_class_name.split_once('<')
-                        && let Some(args_string) = args_part.strip_suffix('>')
-                    {
-                        let substituted_arguments: Vec<String> =
-                            split_top_level_generic_arguments(args_string)
-                                .into_iter()
-                                .map(|argument| {
-                                    generic_substitutions
-                                        .get(argument)
-                                        .cloned()
-                                        .unwrap_or_else(|| argument.to_string())
-                                })
-                                .collect();
-                        resolved_class_name =
-                            format!("{base_name}<{}>", substituted_arguments.join(", "));
-                    }
+                    resolved_class_name = substitute_generic_type_string(
+                        &resolved_class_name,
+                        &generic_substitutions,
+                    );
                 }
                 if resolved_class_name.contains("unresolved")
                     && let Some(enclosing_class) = self.enclosing_class.as_deref()
@@ -2368,11 +2358,35 @@ impl<'ctx> Emitter<'ctx> {
                     0
                 };
 
+                let has_known_subject_type = self
+                    .node_types
+                    .and_then(|types| types.get(&expression.span()))
+                    .is_some();
+                let subject_type = self.query_type(expression.span());
+                let is_non_ref_primitive_subject = has_known_subject_type
+                    && matches!(
+                        subject_type.unwrap_alias(),
+                        Type::Primitive(pk)
+                            if !matches!(pk, PrimitiveKind::TuplePrimitive)
+                    );
                 let r_obj = self.emit_expression(expression, None)?;
-                self.emit_instruction(
-                    Instruction::format_a(OpCode::Instanceof, flags, dst, r_obj, vtable_id as u16),
-                    Some(*span),
-                );
+                if is_non_ref_primitive_subject && (vtable_id > 0 || flags == 13) {
+                    self.emit_instruction(
+                        Instruction::format_b(OpCode::LoadBool, 0, dst, 0),
+                        Some(*span),
+                    );
+                } else {
+                    self.emit_instruction(
+                        Instruction::format_a(
+                            OpCode::Instanceof,
+                            flags,
+                            dst,
+                            r_obj,
+                            vtable_id as u16,
+                        ),
+                        Some(*span),
+                    );
+                }
                 self.allocator.free_temp(r_obj);
                 Ok(dst)
             }
@@ -2754,7 +2768,89 @@ impl<'ctx> Emitter<'ctx> {
                             || symbol_name == "string"
                 )
             };
-            if is_string_type(&left_type) || is_string_type(&right_type) {
+            let is_string_literal = |expr: &Expression| {
+                matches!(
+                    expr,
+                    Expression::Literal {
+                        value: LiteralValue::String(_),
+                        ..
+                    }
+                )
+            };
+            if is_string_type(&left_type)
+                || is_string_type(&right_type)
+                || is_string_literal(left)
+                || is_string_literal(right)
+            {
+                // Flatten left-associative string `+` chains of length 3..=32 into a single
+                // `__builtin_str_concat_n` call so chained HUD/formatting lines avoid intermediate
+                // heap string allocations; 2-arg concats remain on the unboxed `__builtin_str_concat`.
+                let mut chain: Vec<&Expression> = Vec::new();
+                let mut cursor: &Expression = left;
+                chain.push(right);
+                while let Expression::Binary {
+                    left: inner_left,
+                    operator: TokenKind::OperatorPlus,
+                    right: inner_right,
+                    ..
+                } = cursor
+                {
+                    let inner_l_ty = self.query_type(inner_left.span());
+                    let inner_r_ty = self.query_type(inner_right.span());
+                    if !(is_string_type(&inner_l_ty)
+                        || is_string_type(&inner_r_ty)
+                        || is_string_literal(inner_left)
+                        || is_string_literal(inner_right))
+                    {
+                        break;
+                    }
+                    chain.push(inner_right);
+                    cursor = inner_left;
+                }
+                chain.push(cursor);
+                chain.reverse();
+
+                if chain.len() >= 3 && chain.len() <= 32 {
+                    let window_size = chain.len();
+                    let mut operand_regs = Vec::with_capacity(window_size);
+                    for operand_expr in &chain {
+                        operand_regs.push(self.emit_expression(operand_expr, None)?);
+                    }
+                    let arg_base = self.allocator.alloc_window(window_size)?;
+                    for (idx, &reg) in operand_regs.iter().enumerate() {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::Mov, 0, arg_base + idx as u16, reg, 0),
+                            Some(span),
+                        );
+                    }
+                    let sym_idx = self.pool.add_string("__builtin_str_concat_n")?;
+                    self.emit_instruction(
+                        Instruction::format_call(
+                            OpCode::CallSymbol,
+                            dst,
+                            sym_idx,
+                            arg_base,
+                            window_size as u8,
+                        ),
+                        Some(span),
+                    );
+                    for (operand_expr, &reg) in chain.iter().zip(operand_regs.iter()) {
+                        if self.is_reference_expr(operand_expr)
+                            && !self.is_borrowed_reference(operand_expr)
+                        {
+                            self.emit_instruction(
+                                Instruction::format_a(OpCode::DecRef, 0, reg, 0, 0),
+                                Some(span),
+                            );
+                        }
+                    }
+                    self.allocator.free_window(arg_base, window_size);
+                    for reg in operand_regs.into_iter().rev() {
+                        self.allocator.free_temp(reg);
+                    }
+                    return Ok(());
+                }
+
                 let r_left = self.emit_expression(left, None)?;
                 let r_right = self.emit_expression(right, None)?;
                 let window_size = 2;
@@ -2870,7 +2966,41 @@ impl<'ctx> Emitter<'ctx> {
                 span,
             )?;
         }
-        let opcode = if is_null_comparison {
+        if is_null_comparison
+            && matches!(
+                operator,
+                TokenKind::OperatorEqual | TokenKind::OperatorNotEqual
+            )
+        {
+            let non_null_ty = if left_type == Type::Null {
+                right_type.unwrap_alias()
+            } else {
+                left_type.unwrap_alias()
+            };
+            let is_always_non_null = matches!(non_null_ty, Type::Enum { .. })
+                || matches!(
+                    non_null_ty,
+                    Type::Primitive(pk)
+                        if !matches!(pk, PrimitiveKind::TuplePrimitive)
+                );
+            if is_always_non_null {
+                let bool_val = u32::from(operator == TokenKind::OperatorNotEqual);
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadBool, 0, dst, bool_val),
+                    Some(span),
+                );
+                self.allocator.free_temp(register_left);
+                self.allocator.free_temp(register_right);
+                return Ok(());
+            }
+        }
+        let has_untyped_generic_equality = matches!(
+            operator,
+            TokenKind::OperatorEqual | TokenKind::OperatorNotEqual
+        ) && self.function.symbol.contains('<')
+            && !self.has_semantic_type(left.span())
+            && !self.has_semantic_type(right.span());
+        let opcode = if is_null_comparison || has_untyped_generic_equality {
             match operator {
                 TokenKind::OperatorEqual => OpCode::EqRef,
                 TokenKind::OperatorNotEqual => OpCode::NeqRef,
@@ -3029,7 +3159,12 @@ impl<'ctx> Emitter<'ctx> {
             if matches!(operand_type, Type::Class { symbol_name, .. } if symbol_name == "std::string" || symbol_name == "std.string" || symbol_name == "string")
             {
                 OpCode::EqString
-            } else if operand_type.is_reference_type() {
+            } else if operand_type.is_reference_type()
+                || matches!(
+                    operand_type,
+                    Type::GenericParameter { .. } | Type::Unresolved(_)
+                )
+            {
                 OpCode::EqRef
             } else if matches!(operand_type, Type::Primitive(PrimitiveKind::Bool)) {
                 OpCode::EqBool
@@ -3040,7 +3175,12 @@ impl<'ctx> Emitter<'ctx> {
             if matches!(operand_type, Type::Class { symbol_name, .. } if symbol_name == "std::string" || symbol_name == "std.string" || symbol_name == "string")
             {
                 OpCode::NeqString
-            } else if operand_type.is_reference_type() {
+            } else if operand_type.is_reference_type()
+                || matches!(
+                    operand_type,
+                    Type::GenericParameter { .. } | Type::Unresolved(_)
+                )
+            {
                 OpCode::NeqRef
             } else if matches!(operand_type, Type::Primitive(PrimitiveKind::Bool)) {
                 OpCode::NeqBool
@@ -3622,6 +3762,27 @@ impl<'ctx> Emitter<'ctx> {
         }
         let target_hint = self.resolve_assignment_target_local(expr);
         let temp = self.emit_expression(expr, target_hint)?;
+        if self.is_reference_expr(expr)
+            && matches!(
+                expr,
+                Expression::MethodCall { .. }
+                    | Expression::NewInstance { .. }
+                    | Expression::ArrayCreation { .. }
+                    | Expression::ArrayLiteral { .. }
+                    | Expression::TupleCreation { .. }
+                    | Expression::Lambda { .. }
+                    | Expression::Block { .. }
+                    | Expression::Ternary { .. }
+                    | Expression::Unary { .. }
+                    | Expression::Binary { .. }
+                    | Expression::Cast { .. }
+            )
+        {
+            self.emit_instruction(
+                Instruction::format_a(OpCode::DecRef, 0, temp, 0, 0),
+                Some(expr.span()),
+            );
+        }
         if target_hint != Some(temp) {
             self.allocator.free_temp(temp);
         }
@@ -4127,9 +4288,7 @@ impl<'ctx> Emitter<'ctx> {
                 Some(*arr_span),
             );
 
-            if self.query_type(value.span()).is_reference_type()
-                && !self.is_borrowed_reference(value)
-            {
+            if self.is_reference_expr(value) && !self.is_borrowed_reference(value) {
                 self.emit_instruction(
                     Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                     Some(*arr_span),
@@ -4349,6 +4508,18 @@ impl<'ctx> Emitter<'ctx> {
             Instruction::format_c(OpCode::Jump, 0, 0, exit_offset);
 
         Ok(())
+    }
+
+    #[must_use]
+    pub fn has_semantic_type(&self, span: Span) -> bool {
+        if let Some(enclosing_class) = self.enclosing_class.as_deref()
+            && let Some(mono_types) = self.monomorphized_node_types
+            && mono_types.contains_key(&(enclosing_class.to_string(), span))
+        {
+            return true;
+        }
+        self.node_types
+            .is_some_and(|types| types.contains_key(&span))
     }
 
     #[must_use]
@@ -4791,25 +4962,10 @@ impl<'ctx> Emitter<'ctx> {
                     };
                     let generic_substitutions = self.get_enclosing_generic_substitutions();
                     if !generic_substitutions.is_empty() {
-                        if let Some(sub) = generic_substitutions.get(&specialized_name) {
-                            specialized_name = sub.clone();
-                        } else if specialized_name.contains('<')
-                            && let Some((base_name, args_part)) = specialized_name.split_once('<')
-                            && let Some(args_string) = args_part.strip_suffix('>')
-                        {
-                            let substituted_args: Vec<String> =
-                                split_top_level_generic_arguments(args_string)
-                                    .into_iter()
-                                    .map(|arg| {
-                                        generic_substitutions
-                                            .get(arg)
-                                            .cloned()
-                                            .unwrap_or_else(|| arg.to_string())
-                                    })
-                                    .collect();
-                            specialized_name =
-                                format!("{base_name}<{}>", substituted_args.join(", "));
-                        }
+                        specialized_name = substitute_generic_type_string(
+                            &specialized_name,
+                            &generic_substitutions,
+                        );
                     }
                     let specialized_vtable = self.resolve_vtable_id(&specialized_name);
                     if specialized_vtable > 0 {
@@ -4936,6 +5092,283 @@ impl<'ctx> Emitter<'ctx> {
         )
     }
 
+    fn try_emit_folded_numeric_cast(
+        &mut self,
+        dst: u16,
+        literal: &LiteralValue,
+        target_type: &Type,
+        span: Span,
+    ) -> Result<bool, EmissionError> {
+        let target_prim = match target_type.unwrap_alias() {
+            Type::Primitive(prim) => *prim,
+            _ => return Ok(false),
+        };
+        let emitted = match literal {
+            LiteralValue::Int(val) => {
+                match target_prim {
+                    PrimitiveKind::Int8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int32 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(OpCode::LoadI32, 0, dst, *val as i32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt32 | PrimitiveKind::Char => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u32 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int64 | PrimitiveKind::UInt64 => {
+                        let const_idx = self.pool.add_i64(*val)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float32 => {
+                        let const_idx = self.pool.add_f64((*val as f32) as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float64 => {
+                        let const_idx = self.pool.add_f64(*val as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    _ => return Ok(false),
+                }
+                true
+            }
+            LiteralValue::UInt(val) => {
+                match target_prim {
+                    PrimitiveKind::Int8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int32 | PrimitiveKind::UInt32 | PrimitiveKind::Char => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(OpCode::LoadI32, 0, dst, *val as i32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int64 | PrimitiveKind::UInt64 => {
+                        let const_idx = self.pool.add_i64(*val as i64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float32 => {
+                        let const_idx = self.pool.add_f64((*val as f32) as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float64 => {
+                        let const_idx = self.pool.add_f64(*val as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    _ => return Ok(false),
+                }
+                true
+            }
+            LiteralValue::Float(val) => {
+                match target_prim {
+                    PrimitiveKind::Float32 => {
+                        let const_idx = self.pool.add_f64((*val as f32) as f64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Float64 => {
+                        let const_idx = self.pool.add_f64(*val)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadF64, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as i16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int32 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(OpCode::LoadI32, 0, dst, *val as i32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt8 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u8 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt16 => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u16 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt32 | PrimitiveKind::Char => {
+                        self.emit_instruction(
+                            Instruction::format_b_signed(
+                                OpCode::LoadI32,
+                                0,
+                                dst,
+                                *val as u32 as i32,
+                            ),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::Int64 => {
+                        let const_idx = self.pool.add_i64(*val as i64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    PrimitiveKind::UInt64 => {
+                        let const_idx = self.pool.add_i64(*val as u64 as i64)?;
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadConst, 0, dst, const_idx as u32),
+                            Some(span),
+                        );
+                    }
+                    _ => return Ok(false),
+                }
+                true
+            }
+            _ => false,
+        };
+        Ok(emitted)
+    }
+
     pub(super) fn emit_numeric_conversion(
         &mut self,
         dst: u16,
@@ -4949,7 +5382,29 @@ impl<'ctx> Emitter<'ctx> {
         if !Self::is_numeric_or_char(src_unwrapped) || !Self::is_numeric_or_char(target_unwrapped) {
             return Ok(false);
         }
-        if src_unwrapped == target_unwrapped {
+        if src_unwrapped == target_unwrapped
+            || matches!(
+                (src_unwrapped, target_unwrapped),
+                (
+                    Type::Primitive(PrimitiveKind::UInt8),
+                    Type::Primitive(
+                        PrimitiveKind::UInt16 | PrimitiveKind::UInt32 | PrimitiveKind::Int32
+                    )
+                ) | (
+                    Type::Primitive(PrimitiveKind::UInt16),
+                    Type::Primitive(PrimitiveKind::UInt32 | PrimitiveKind::Int32)
+                ) | (
+                    Type::Primitive(PrimitiveKind::Int8),
+                    Type::Primitive(PrimitiveKind::Int16 | PrimitiveKind::Int32)
+                ) | (
+                    Type::Primitive(PrimitiveKind::Int16),
+                    Type::Primitive(PrimitiveKind::Int32)
+                ) | (
+                    Type::Primitive(PrimitiveKind::Char),
+                    Type::Primitive(PrimitiveKind::Int32 | PrimitiveKind::UInt32)
+                )
+            )
+        {
             if dst != src {
                 self.emit_instruction(
                     Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
@@ -5065,25 +5520,10 @@ impl<'ctx> Emitter<'ctx> {
                     };
                     let generic_substitutions = self.get_enclosing_generic_substitutions();
                     if !generic_substitutions.is_empty() {
-                        if let Some(sub) = generic_substitutions.get(&specialized_name) {
-                            specialized_name = sub.clone();
-                        } else if specialized_name.contains('<')
-                            && let Some((base_name, args_part)) = specialized_name.split_once('<')
-                            && let Some(args_string) = args_part.strip_suffix('>')
-                        {
-                            let substituted_args: Vec<String> =
-                                split_top_level_generic_arguments(args_string)
-                                    .into_iter()
-                                    .map(|arg| {
-                                        generic_substitutions
-                                            .get(arg)
-                                            .cloned()
-                                            .unwrap_or_else(|| arg.to_string())
-                                    })
-                                    .collect();
-                            specialized_name =
-                                format!("{base_name}<{}>", substituted_args.join(", "));
-                        }
+                        specialized_name = substitute_generic_type_string(
+                            &specialized_name,
+                            &generic_substitutions,
+                        );
                     }
                     let specialized_tag = self.resolve_type_tag(&specialized_name);
                     if specialized_tag != 0x80 {
@@ -5647,6 +6087,32 @@ fn is_static_non_null_literal_or_alloc(expr: &Expression) -> bool {
     )
 }
 
+/// Recursively substitutes generic type parameters in a type name string
+/// (including nested generics like `List<KeyValuePair<K, V>>` and array suffixes `T[]`).
+fn substitute_generic_type_string(
+    type_name: &str,
+    substitutions: &HashMap<String, String>,
+) -> String {
+    let trimmed = type_name.trim();
+    if let Some(substituted) = substitutions.get(trimmed) {
+        return substituted.clone();
+    }
+    if let Some(element_name) = trimmed.strip_suffix("[]") {
+        let substituted_element = substitute_generic_type_string(element_name, substitutions);
+        return format!("{substituted_element}[]");
+    }
+    if let Some((base_name, args_part)) = trimmed.split_once('<')
+        && let Some(args_string) = args_part.strip_suffix('>')
+    {
+        let substituted_args: Vec<String> = split_top_level_generic_arguments(args_string)
+            .into_iter()
+            .map(|argument| substitute_generic_type_string(argument, substitutions))
+            .collect();
+        return format!("{base_name}<{}>", substituted_args.join(", "));
+    }
+    trimmed.to_string()
+}
+
 /// Splits generic arguments at top-level commas, respecting nested angle brackets.
 fn split_top_level_generic_arguments(arguments_string: &str) -> Vec<&str> {
     let mut split_arguments = Vec::new();
@@ -5669,4 +6135,27 @@ fn split_top_level_generic_arguments(arguments_string: &str) -> Vec<&str> {
         split_arguments.push(arguments_string[slice_start_index..].trim());
     }
     split_arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_substitute_generic_type_string_handles_nested_and_arrays() {
+        let mut subs = HashMap::new();
+        subs.insert("K".to_string(), "int32".to_string());
+        subs.insert("V".to_string(), "string".to_string());
+        subs.insert("T".to_string(), "float64".to_string());
+
+        assert_eq!(
+            substitute_generic_type_string("List<KeyValuePair<K, V>>", &subs),
+            "List<KeyValuePair<int32, string>>"
+        );
+        assert_eq!(substitute_generic_type_string("T[]", &subs), "float64[]");
+        assert_eq!(
+            substitute_generic_type_string("T[][]", &subs),
+            "float64[][]"
+        );
+    }
 }

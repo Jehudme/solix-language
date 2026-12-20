@@ -110,10 +110,13 @@ pub struct VirtualHeap {
     tlab_limit: usize,
     /// Monotonic epoch incremented whenever this thread's TLAB slab changes.
     tlab_epoch: u64,
+    /// `true` when the active TLAB slab came directly from never-used `global_bump_cursor` memory
+    /// (so no address in it can have a stale `freed_bits` bit set).
+    tlab_is_fresh: bool,
     /// Thread-local O(1) intrusive quick-lists for size classes 8B..256B in 8-byte increments.
     pub quick_lists: [u32; 32],
     /// Number of blocks currently cached in each `quick_lists` bin (capped at `MAX_QUICK_LIST_PER_BIN`).
-    quick_list_counts: [u16; 32],
+    pub quick_list_counts: [u16; 32],
     /// Local delta counters flushed to `shared_meta` on TLAB refill, telemetry, or drop.
     local_alloc_count: u64,
     local_dealloc_count: u64,
@@ -155,6 +158,7 @@ impl VirtualHeap {
             bump_cursor: 0,
             tlab_limit: initial_tlab,
             tlab_epoch: 0,
+            tlab_is_fresh: true,
             quick_lists: [0u32; 32],
             quick_list_counts: [0u16; 32],
             local_alloc_count: 0,
@@ -180,6 +184,7 @@ impl VirtualHeap {
             bump_cursor: 0,
             tlab_limit: 0,
             tlab_epoch: 0,
+            tlab_is_fresh: false,
             quick_lists: [0u32; 32],
             quick_list_counts: [0u16; 32],
             local_alloc_count: 0,
@@ -280,23 +285,50 @@ impl VirtualHeap {
         self.flush_local_deltas_into(&mut meta);
     }
 
-    /// Ensures the current thread has a non-empty TLAB (or returns current TLAB bounds) for JIT.
+    /// Ensures the current thread has a TLAB with at least `min_bytes` remaining (or refills it).
+    #[cfg(test)]
     pub(crate) fn ensure_tlab_for_jit(&mut self) -> (usize, usize) {
-        if self.bump_cursor >= self.tlab_limit {
-            let mut reused_slab: Option<(usize, usize)> = None;
-            {
-                let shared = Arc::clone(&self.shared_meta);
-                let mut meta = shared
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                self.retire_tlab_into(&mut meta);
+        self.ensure_tlab_for_jit_min(256)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_tlab_reused_for_test(&mut self) {
+        self.tlab_is_fresh = false;
+    }
+
+    /// Ensures the current thread has at least `min_bytes` remaining in its TLAB for JIT bump alloc.
+    ///
+    /// Prevents the 8-byte slab tail trap where `bump_cursor < tlab_limit` prevents refilling
+    /// and forces every subsequent `quick_lists` pop onto the slow `rt_alloc_object` path.
+    pub(crate) fn ensure_tlab_for_jit_min(&mut self, min_bytes: usize) -> (usize, usize) {
+        let needed = min_bytes.max(1);
+        if self.tlab_limit.saturating_sub(self.bump_cursor) < needed {
+            let multithreaded = self.is_multithreaded();
+            let shared = Arc::clone(&self.shared_meta);
+            let mut meta = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.retire_tlab_into(&mut meta);
+            if multithreaded {
                 self.flush_quick_lists_into(&mut meta);
-                self.flush_local_deltas_into(&mut meta);
+            }
+            self.flush_local_deltas_into(&mut meta);
+            if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
+                self.bump_cursor = start;
+                self.tlab_limit = start + slab;
+                self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
+                self.tlab_is_fresh = false;
+            } else {
+                // Reclaim thread-local quick-list blocks before advancing `global_bump_cursor`
+                // into cold OS pages so allocation-heavy loops stay hot in L1/L2 cache.
+                if !multithreaded {
+                    self.flush_quick_lists_into(&mut meta);
+                }
                 if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
                     self.bump_cursor = start;
                     self.tlab_limit = start + slab;
                     self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
-                    reused_slab = Some((start, slab));
+                    self.tlab_is_fresh = false;
                 } else {
                     let remaining_global = self
                         .dynamic_capacity
@@ -308,19 +340,40 @@ impl VirtualHeap {
                         self.bump_cursor = start;
                         self.tlab_limit = start + slab;
                         self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
+                        self.tlab_is_fresh = true;
                     }
                 }
             }
-            if let Some((start, slab)) = reused_slab {
-                let abs_start = self.static_size + start;
-                let _ = self.buffer.fill_at(abs_start, slab, 0);
-                // Do NOT clear `freed_bits` across the whole slab: unallocated offsets and
-                // interior offsets of larger blocks must stay marked freed so stale
-                // `purple_buffer` entries cannot misread newly allocated fields as BlockHeaders.
-                // Each allocation clears its own exact `payload_addr` bit when allocated.
-            }
+            // Do NOT bulk-zero reused slabs here or clear `freed_bits` across the whole slab:
+            // - JIT `AllocObject`/`AllocArray`/`AllocTuple` zero their own payloads exactly once.
+            // - Interpreter `VirtualHeap::allocate` zeroes reused bump allocations when
+            //   `!self.tlab_is_fresh`.
+            // - Each allocation clears its own exact `payload_addr` bit in `freed_bits`.
         }
         (self.bump_cursor, self.tlab_limit)
+    }
+
+    #[inline(always)]
+    pub(crate) fn tlab_is_fresh(&self) -> bool {
+        self.tlab_is_fresh
+    }
+
+    #[inline(always)]
+    fn mark_freed_addr(&self, payload_addr: u32) {
+        if self.is_multithreaded() {
+            self.buffer.mark_freed(payload_addr);
+        } else {
+            self.buffer.mark_freed_relaxed(payload_addr);
+        }
+    }
+
+    #[inline(always)]
+    fn clear_freed_addr(&self, payload_addr: u32) {
+        if self.is_multithreaded() {
+            self.buffer.clear_freed(payload_addr);
+        } else {
+            self.buffer.clear_freed_relaxed(payload_addr);
+        }
     }
 
     /// Registers or clears generation-validated weak tracking for a weak field slot.
@@ -472,6 +525,7 @@ impl VirtualHeap {
             self.bump_cursor = 0;
             self.tlab_limit = initial_tlab;
             self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
+            self.tlab_is_fresh = true;
             self.quick_lists = [0u32; 32];
             self.quick_list_counts = [0u16; 32];
             self.local_alloc_count = 0;
@@ -541,7 +595,7 @@ impl VirtualHeap {
                 self.quick_lists[class_index] = next_cached;
                 self.quick_list_counts[class_index] =
                     self.quick_list_counts[class_index].saturating_sub(1);
-                self.buffer.clear_freed(cached_payload);
+                self.clear_freed_addr(cached_payload);
 
                 let block_abs_addr = cached_payload as usize - HEADER_SIZE;
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
@@ -566,8 +620,10 @@ impl VirtualHeap {
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
                 let header_bytes = header.to_bytes();
                 self.buffer.write_at(block_abs_addr, &header_bytes)?;
-                if self.buffer.is_freed(payload_addr) {
-                    self.buffer.clear_freed(payload_addr);
+                if !self.tlab_is_fresh {
+                    self.buffer
+                        .fill_at(payload_addr as usize, aligned_payload, 0)?;
+                    self.clear_freed_addr(payload_addr);
                 }
 
                 (payload_addr, required_block_size)
@@ -610,6 +666,7 @@ impl VirtualHeap {
             self.bump_cursor = slab_start + required_block_size;
             self.tlab_limit = slab_start + slab_size;
             self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
+            self.tlab_is_fresh = true;
 
             let block_abs_addr = self.static_size + slab_start;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
@@ -648,12 +705,13 @@ impl VirtualHeap {
                 self.bump_cursor = slab_start + required_block_size;
                 self.tlab_limit = slab_start + slab_size;
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
+                self.tlab_is_fresh = false;
 
                 let block_abs_addr = self.static_size + slab_start;
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
                 self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
-                self.buffer.clear_freed(payload_addr);
+                self.clear_freed_addr(payload_addr);
                 return Ok((payload_addr, required_block_size));
             }
         }
@@ -733,7 +791,7 @@ impl VirtualHeap {
         let header = BlockHeader::new(payload_size as u32, tag, 1);
         let header_bytes = header.to_bytes();
         self.buffer.write_at(block_abs_addr, &header_bytes)?;
-        self.buffer.clear_freed(payload_abs_addr);
+        self.clear_freed_addr(payload_abs_addr);
 
         let payload_end = block_abs_addr + allocated_block_size;
         self.buffer.fill_at(
@@ -785,7 +843,7 @@ impl VirtualHeap {
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
         self.buffer.write_at(block_abs_addr, &dead_bytes)?;
-        self.buffer.mark_freed(payload_addr);
+        self.mark_freed_addr(payload_addr);
 
         self.local_dealloc_count += 1;
         self.local_live_delta -= 1;
@@ -847,7 +905,7 @@ impl VirtualHeap {
         let dead_header = BlockHeader::new(header.size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
         self.buffer.write_at(block_abs_addr, &dead_bytes)?;
-        self.buffer.mark_freed(payload_addr);
+        self.mark_freed_addr(payload_addr);
 
         if total_block_size <= 256 {
             let class_index = (total_block_size / 8) - 1;
@@ -907,7 +965,7 @@ impl VirtualHeap {
         let dead_header = BlockHeader::new(size, BlockTag::Raw, 0);
         let dead_bytes = dead_header.to_bytes();
         self.buffer.write_at(block_abs_addr, &dead_bytes)?;
-        self.buffer.mark_freed(payload_addr);
+        self.mark_freed_addr(payload_addr);
 
         self.local_dealloc_count += 1;
         self.local_live_delta -= 1;
@@ -944,7 +1002,7 @@ impl VirtualHeap {
         self.quick_lists[class_index] = payload_addr;
         self.quick_list_counts[class_index] = self.quick_list_counts[class_index].saturating_add(1);
 
-        if self.quick_list_counts[class_index] > MAX_QUICK_LIST_PER_BIN {
+        if self.is_multithreaded() && self.quick_list_counts[class_index] > MAX_QUICK_LIST_PER_BIN {
             let block_size = (class_index + 1) * 8;
             let mut drained = [0u32; FLUSH_BATCH as usize];
             let mut drained_len = 0usize;

@@ -146,6 +146,7 @@ pub(crate) fn ensure_osr_compiled_with_context(
         None,
         &sig_info,
         osr_clif_id,
+        None,
         &mut clif_ctx.func,
         &mut fb_ctx,
         engine,
@@ -223,6 +224,25 @@ fn ensure_compiled_locked(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Returns `true` for tiny forwarding wrappers (such as `println` or I/O
+/// stubs) whose body only dispatches to `CallSymbol`/`CallExtern` and returns.
+/// `Tiered` mode skips precompiling these so cold exit/I/O wrappers do not pay
+/// Cranelift compile time unless they become hot on their own.
+fn is_native_forwarding_stub(func: &CompiledFunction) -> bool {
+    if func.instructions.len() > 4 {
+        return false;
+    }
+    let mut saw_native_call = false;
+    for inst in &func.instructions {
+        match OpCode::from_raw_u8(inst.raw_opcode()) {
+            Some(OpCode::CallSymbol | OpCode::CallExtern) => saw_native_call = true,
+            Some(OpCode::Mov | OpCode::Return | OpCode::ReturnValue) => {}
+            _ => return false,
+        }
+    }
+    saw_native_call
+}
+
 fn ensure_compiled_inner(
     context: &crate::context::RuntimeContext,
     jit_mode: crate::options::JitMode,
@@ -319,7 +339,9 @@ fn ensure_compiled_inner(
         id
     };
 
-    if jit_mode == crate::options::JitMode::Eager {
+    if jit_mode == crate::options::JitMode::Eager
+        || (jit_mode == crate::options::JitMode::Tiered && engine.compiling_depth <= 2)
+    {
         let mut direct_callees: Vec<u32> = Vec::new();
         for inst in &compiled_fn.instructions {
             match OpCode::from_raw_u8(inst.raw_opcode()) {
@@ -352,9 +374,17 @@ fn ensure_compiled_inner(
             }
         }
         for target_id in direct_callees {
-            let should_precompile = engine.slots.get(target_id as usize).is_some_and(|slot| {
-                slot.state == JitCompileState::Pending && slot.clif_id.is_none()
-            });
+            let tiered_tiny_ok = jit_mode != crate::options::JitMode::Tiered
+                || context
+                    .all_functions
+                    .get(target_id as usize)
+                    .is_some_and(|callee| {
+                        callee.instructions.len() <= 64 && !is_native_forwarding_stub(callee)
+                    });
+            let should_precompile = tiered_tiny_ok
+                && engine.slots.get(target_id as usize).is_some_and(|slot| {
+                    slot.state == JitCompileState::Pending && slot.clif_id.is_none()
+                });
             if should_precompile {
                 let _ = ensure_compiled_inner(
                     context,
@@ -369,10 +399,29 @@ fn ensure_compiled_inner(
         }
     }
 
+    let has_self_direct_call = should_emit_no_poll_self_body(&compiled_fn, func_id);
+    let inner_self_clif_id = if has_self_direct_call {
+        engine
+            .module
+            .declare_function(
+                &format!("solix_jit_fn_{func_id}_inner"),
+                Linkage::Local,
+                &clif_sig,
+            )
+            .ok()
+    } else {
+        None
+    };
+
     let mut clif_ctx = engine.module.make_context();
-    clif_ctx.func.signature = clif_sig;
+    clif_ctx.func.signature = clif_sig.clone();
 
     let mut fb_ctx = FunctionBuilderContext::new();
+    let (target_clif_id, emit_wrapper) = if let Some(inner_id) = inner_self_clif_id {
+        (inner_id, true)
+    } else {
+        (clif_func_id, false)
+    };
     let build_ok = translate_function(
         func_id,
         &compiled_fn,
@@ -383,6 +432,7 @@ fn ensure_compiled_inner(
         monomorphic_caches,
         &sig_info,
         clif_func_id,
+        inner_self_clif_id,
         &mut clif_ctx.func,
         &mut fb_ctx,
         engine,
@@ -400,7 +450,7 @@ fn ensure_compiled_inner(
 
     if engine
         .module
-        .define_function(clif_func_id, &mut clif_ctx)
+        .define_function(target_clif_id, &mut clif_ctx)
         .is_err()
     {
         engine.mark_unsupported_with_reason(idx, "Cranelift define_function failed");
@@ -411,6 +461,78 @@ fn ensure_compiled_inner(
         return None;
     }
     engine.module.clear_context(&mut clif_ctx);
+
+    if emit_wrapper {
+        // Emit a tiny public entry wrapper that performs `entry_safepoint_poll`
+        // once on external entry and then forwards into the no-poll self-recursive
+        // inner function (eliminating millions of redundant entry polls in `fib`/`ack`).
+        clif_ctx.func.signature = clif_sig;
+        let ptr_ty = engine.module.target_config().pointer_type();
+        let mut wrap_fb_ctx = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut clif_ctx.func, &mut wrap_fb_ctx);
+        let entry_blk = builder.create_block();
+        builder.append_block_params_for_function_params(entry_blk);
+        builder.switch_to_block(entry_blk);
+        let params: Vec<ClifVal> = builder.block_params(entry_blk).to_vec();
+        let ctx_ptr = params[0];
+
+        let rt_safepoint_poll_ref = engine
+            .module
+            .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
+        let safepoint_ptr_off =
+            std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
+        let safepoint_ptr_val = builder.ins().load(
+            ptr_ty,
+            MemFlagsData::trusted().with_readonly(true),
+            ctx_ptr,
+            safepoint_ptr_off,
+        );
+        let flags_word = builder
+            .ins()
+            .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
+        let has_work = builder.ins().icmp_imm_s(IntCC::NotEqual, flags_word, 0);
+        let poll_blk = builder.create_block();
+        let call_blk = builder.create_block();
+        let abort_blk = builder.create_block();
+        builder.ins().brif(has_work, poll_blk, &[], call_blk, &[]);
+
+        builder.switch_to_block(poll_blk);
+        let is_entry_poll = builder.ins().iconst(types::I8, 1);
+        let poll_call = builder
+            .ins()
+            .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
+        let poll_ret = builder.inst_results(poll_call)[0];
+        let trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, poll_ret, 0);
+        builder.ins().brif(trapped, abort_blk, &[], call_blk, &[]);
+
+        builder.switch_to_block(abort_blk);
+        let zero_ret = builder.ins().iconst(types::I64, 0);
+        builder.ins().return_(&[zero_ret]);
+
+        builder.switch_to_block(call_blk);
+        let inner_ref = engine
+            .module
+            .declare_func_in_func(target_clif_id, builder.func);
+        let call_inst = builder.ins().call(inner_ref, &params);
+        let ret_val = builder.inst_results(call_inst)[0];
+        builder.ins().return_(&[ret_val]);
+        builder.seal_all_blocks();
+        builder.finalize(engine.module.target_config());
+
+        if engine
+            .module
+            .define_function(clif_func_id, &mut clif_ctx)
+            .is_err()
+        {
+            engine.mark_unsupported_with_reason(idx, "Cranelift define_function wrapper failed");
+            engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
+            if engine.compiling_depth == 0 {
+                finalize_pending_definitions(engine);
+            }
+            return None;
+        }
+        engine.module.clear_context(&mut clif_ctx);
+    }
     engine.pending_finalization.push(idx);
     engine.compiling_depth = engine.compiling_depth.saturating_sub(1);
     if engine.compiling_depth == 0 {
@@ -501,6 +623,7 @@ struct VarTable {
     ctx_ptr: ClifVal,
     unwind_blk: Block,
     rt_trap_type_mismatch: cranelift_codegen::ir::FuncRef,
+    rt_trap_stack_overflow: cranelift_codegen::ir::FuncRef,
     rt_box_i64: cranelift_codegen::ir::FuncRef,
 }
 
@@ -1113,7 +1236,9 @@ fn infer_signature_and_types_inner(
         used[idx] |= 1 << ty.to_code();
         if cur[idx].is_some_and(|prev| prev != ty)
             || (cur[idx].is_none() && (idx >= params.len() || written[idx]))
-            || (idx < params.len() && !written[idx] && params[idx].is_some_and(|p| p != ty))
+            || (idx < params.len()
+                && !written[idx]
+                && params[idx].is_some_and(|param_ty| param_ty != ty))
         {
             used[idx] |= 1 << RegType::Boxed.to_code();
         }
@@ -1441,30 +1566,41 @@ fn infer_signature_and_types_inner(
                     }
                     OpCode::Band | OpCode::Bor | OpCode::Bxor => {
                         // Avoid locking unknown polymorphic operands to I32 before backedges
-                        // propagate I64; only fall back to I32 on the final inference pass.
-                        let op_ty_opt = current_ty
-                            .get(inst.src1() as usize)
-                            .copied()
-                            .flatten()
-                            .or_else(|| current_ty.get(inst.src2() as usize).copied().flatten())
-                            .or(inst_types[pc].dst_ty)
-                            .or_else(|| {
-                                infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
-                            })
-                            .or(if _iter == 2 { Some(RegType::I32) } else { None });
+                        // propagate I64; widen mixed I32/I64 operands to I64 to match `fast.rs`.
+                        let lhs_ty = current_ty.get(inst.src1() as usize).copied().flatten();
+                        let rhs_ty = current_ty.get(inst.src2() as usize).copied().flatten();
+                        let op_ty_opt =
+                            if lhs_ty == Some(RegType::I64) || rhs_ty == Some(RegType::I64) {
+                                Some(RegType::I64)
+                            } else {
+                                lhs_ty
+                                    .or(rhs_ty)
+                                    .or(inst_types[pc].dst_ty)
+                                    .or_else(|| {
+                                        infer_next_consumer_type(
+                                            &compiled_fn.instructions,
+                                            pc,
+                                            inst.dst(),
+                                        )
+                                    })
+                                    .or(if _iter == 2 { Some(RegType::I32) } else { None })
+                            };
                         if let Some(op_ty) = op_ty_opt {
-                            inst_types[pc].src_ty = Some(op_ty);
+                            let src1_ty = lhs_ty.unwrap_or(op_ty);
+                            let src2_ty = rhs_ty.unwrap_or(op_ty);
+                            inst_types[pc].src_ty = Some(src1_ty);
+                            inst_types[pc].src2_ty = Some(src2_ty);
                             inst_types[pc].dst_ty = Some(op_ty);
                             if !mark_read(
                                 inst.src1(),
-                                op_ty,
+                                src1_ty,
                                 &mut used_masks,
                                 &mut current_ty,
                                 &mut param_types,
                                 &written_param,
                             ) || !mark_read(
                                 inst.src2(),
-                                op_ty,
+                                src2_ty,
                                 &mut used_masks,
                                 &mut current_ty,
                                 &mut param_types,
@@ -2088,7 +2224,7 @@ fn infer_signature_and_types_inner(
                         let dst_ty =
                             infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
                                 .or(inst_types[pc].dst_ty)
-                                .unwrap_or(RegType::I32);
+                                .unwrap_or(RegType::I64);
                         inst_types[pc].dst_ty = Some(dst_ty);
                         if !mark_read(
                             inst.src1(),
@@ -2272,9 +2408,13 @@ fn infer_signature_and_types_inner(
                         }
                     }
                     OpCode::IncRef | OpCode::DecRef => {
+                        let ty = match current_ty.get(inst.dst() as usize).copied().flatten() {
+                            Some(RegType::Ref) => RegType::Ref,
+                            _ => RegType::Boxed,
+                        };
                         if !mark_read(
                             inst.dst(),
-                            RegType::Ref,
+                            ty,
                             &mut used_masks,
                             &mut current_ty,
                             &mut param_types,
@@ -2859,9 +2999,25 @@ fn infer_signature_and_types_inner(
                                             .and_then(|slot| slot.sig.as_ref())
                                             .and_then(|sig| sig.return_type)
                                             .or_else(|| {
-                                                context.all_functions.get(tid).and_then(|func| {
-                                                    reg_type_from_declared_type(&func.return_type)
-                                                })
+                                                // Generic callers dispatching through erased
+                                                // virtual/interface base stubs (e.g.
+                                                // `Algorithms::reverse<int32>` calling
+                                                // `List::get`) can receive specialized runtime
+                                                // values whose type does not match the uncompiled
+                                                // base declaration.
+                                                if is_method_call
+                                                    && compiled_fn.symbol.contains('<')
+                                                {
+                                                    None
+                                                } else {
+                                                    context.all_functions.get(tid).and_then(
+                                                        |func| {
+                                                            reg_type_from_declared_type(
+                                                                &func.return_type,
+                                                            )
+                                                        },
+                                                    )
+                                                }
                                             })
                                     })
                                 })
@@ -3536,7 +3692,9 @@ fn infer_next_consumer_type(
             {
                 return Some(RegType::I32);
             }
-            OpCode::IncRef | OpCode::DecRef if inst.dst() == reg => return Some(RegType::Ref),
+            // `IncRef`/`DecRef` are no-ops on non-`Ref` values (see `fast.rs` and
+            // `extract_optional_ref_addr`), so they must not force generic registers to `Ref`.
+            OpCode::IncRef | OpCode::DecRef if inst.dst() == reg => {}
             OpCode::SetFieldI32 if inst.dst() == reg => return Some(RegType::I32),
             OpCode::SetFieldF64 if inst.dst() == reg => return Some(RegType::F64),
             OpCode::SetField if inst.dst() == reg => {
@@ -3737,6 +3895,17 @@ fn is_direct_jit_sig_compatible(
             || target_sig.return_type == inst_ty.dst_ty)
 }
 
+/// Returns `true` when a small function (`<= 64` insts) makes a direct
+/// self-recursive call, making it eligible for a no-poll inner body called from
+/// a safepoint-checked public entry wrapper.
+fn should_emit_no_poll_self_body(func: &CompiledFunction, func_id: u32) -> bool {
+    func.instructions.len() <= 64
+        && func.instructions.iter().any(|inst| {
+            OpCode::from_raw_u8(inst.raw_opcode()) == Some(OpCode::CallDirect)
+                && u32::from(inst.call_target()) == func_id
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn translate_function(
     func_id: u32,
@@ -3748,6 +3917,7 @@ fn translate_function(
     monomorphic_caches: Option<&[Option<crate::vm::engine::MonomorphicCallSite>]>,
     types_info: &InferredFunctionTypes,
     self_clif_id: FuncId,
+    no_poll_self_clif_id: Option<FuncId>,
     clif_func: &mut cranelift_codegen::ir::Function,
     fb_ctx: &mut FunctionBuilderContext,
     engine: &mut crate::vm::jit::JitEngine,
@@ -3831,6 +4001,61 @@ fn translate_function(
         }
     }
 
+    // Compute exact CFG reachability from entry (plus exception handlers and OSR
+    // target) so dead self-loops left behind by constant branch folding (where
+    // `infer_types` never populated `inst_types[pc]`) are emitted as a single
+    // `trap` instead of falling back to `Variable::from_u32(0)`.
+    let has_switch = compiled_fn
+        .instructions
+        .iter()
+        .any(|inst| inst.raw_opcode() == OpCode::Switch as u8);
+    let mut reachable_pcs = vec![has_switch; inst_count];
+    if !has_switch {
+        let mut reach_stack: Vec<usize> = vec![0];
+        if let Some(target_pc) = osr_pc
+            && target_pc < inst_count
+        {
+            reach_stack.push(target_pc);
+        }
+        for handler in &compiled_fn.exception_handlers {
+            let h_pc = handler.handler_pc as usize;
+            if h_pc < inst_count {
+                reach_stack.push(h_pc);
+            }
+            if let Some(f_pc) = handler.finally_pc
+                && (f_pc as usize) < inst_count
+            {
+                reach_stack.push(f_pc as usize);
+            }
+        }
+        while let Some(cur_pc) = reach_stack.pop() {
+            if cur_pc >= inst_count || reachable_pcs[cur_pc] {
+                continue;
+            }
+            reachable_pcs[cur_pc] = true;
+            let cur_inst = compiled_fn.instructions[cur_pc];
+            let Some(cur_op) = OpCode::from_raw_u8(cur_inst.raw_opcode()) else {
+                continue;
+            };
+            if let Some(tgt) = decode_jit_branch_target(cur_inst, cur_pc, inst_count)
+                && tgt < inst_count
+            {
+                reach_stack.push(tgt);
+            }
+            let is_uncond_term = matches!(
+                cur_op,
+                OpCode::Jump
+                    | OpCode::Return
+                    | OpCode::ReturnValue
+                    | OpCode::Throw
+                    | OpCode::TailCallDirect
+            );
+            if !is_uncond_term && cur_pc + 1 < inst_count {
+                reach_stack.push(cur_pc + 1);
+            }
+        }
+    }
+
     let fn_entry = builder.create_block();
     builder.append_block_params_for_function_params(fn_entry);
     builder.switch_to_block(fn_entry);
@@ -3839,6 +4064,9 @@ fn translate_function(
     let rt_trap_type_mismatch = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_type_mismatch, builder.func);
+    let rt_trap_stack_overflow = engine
+        .module
+        .declare_func_in_func(engine.rt_symbols.rt_trap_stack_overflow, builder.func);
     let rt_box_i64 = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_box_i64, builder.func);
@@ -3849,6 +4077,7 @@ fn translate_function(
         ctx_ptr,
         unwind_blk,
         rt_trap_type_mismatch,
+        rt_trap_stack_overflow,
         rt_box_i64,
     };
     let all_reg_types = [
@@ -3956,10 +4185,12 @@ fn translate_function(
         .module
         .declare_func_in_func(engine.rt_symbols.rt_safepoint_poll, builder.func);
     let safepoint_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, safepoint_ptr) as i32;
-    let safepoint_ptr_val =
-        builder
-            .ins()
-            .load(ptr_ty, MemFlagsData::new(), ctx_ptr, safepoint_ptr_off);
+    let safepoint_ptr_val = builder.ins().load(
+        ptr_ty,
+        MemFlagsData::trusted().with_readonly(true),
+        ctx_ptr,
+        safepoint_ptr_off,
+    );
 
     let active_pc_var = if compiled_fn.exception_handlers.is_empty() {
         None
@@ -3970,36 +4201,69 @@ fn translate_function(
         Some(pc_var)
     };
     let body_entry_block = blocks_by_pc[&osr_pc.unwrap_or(0)];
-    let entry_flags_word =
+    let has_self_tail_call = compiled_fn.instructions.iter().any(|inst| {
+        OpCode::from_raw_u8(inst.raw_opcode()) == Some(OpCode::TailCallDirect)
+            && u32::from(inst.call_target()) == func_id
+    });
+    let has_non_tail_call = compiled_fn.instructions.iter().any(|inst| {
+        matches!(
+            OpCode::from_raw_u8(inst.raw_opcode()),
+            Some(
+                OpCode::CallDirect
+                    | OpCode::CallCallable
+                    | OpCode::CallExtern
+                    | OpCode::CallSymbol
+                    | OpCode::CallVirtual
+                    | OpCode::CallInterface
+                    | OpCode::CallVirtualDirect
+                    | OpCode::CallNativeDirect
+            )
+        )
+    });
+    // Avoid keeping a countdown variable live across non-tail calls (which
+    // forces callee-save spills/reloads on every recursive frame, e.g. `ack`).
+    let tail_poll_countdown_var = if has_self_tail_call && !has_non_tail_call {
+        let var = builder.declare_var(types::I32);
+        let init_val = builder.ins().iconst(types::I32, 63);
+        builder.def_var(var, init_val);
+        Some(var)
+    } else {
+        None
+    };
+    if no_poll_self_clif_id.is_some() {
+        builder.ins().jump(body_entry_block, &[]);
+    } else {
+        let entry_flags_word =
+            builder
+                .ins()
+                .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
+        let entry_has_work = builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, entry_flags_word, 0);
+        let entry_poll_blk = builder.create_block();
         builder
             .ins()
-            .load(types::I32, MemFlagsData::new(), safepoint_ptr_val, 0);
-    let entry_has_work = builder
-        .ins()
-        .icmp_imm_s(IntCC::NotEqual, entry_flags_word, 0);
-    let entry_poll_blk = builder.create_block();
-    builder
-        .ins()
-        .brif(entry_has_work, entry_poll_blk, &[], body_entry_block, &[]);
-    builder.switch_to_block(entry_poll_blk);
-    let is_entry_poll = builder.ins().iconst(types::I8, 1);
-    let entry_poll_call = builder
-        .ins()
-        .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
-    let entry_poll_ret = builder.inst_results(entry_poll_call)[0];
-    let entry_trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, entry_poll_ret, 0);
-    let entry_abort_blk = builder.create_block();
-    builder
-        .ins()
-        .brif(entry_trapped, entry_abort_blk, &[], body_entry_block, &[]);
-    builder.switch_to_block(entry_abort_blk);
-    builder.ins().jump(unwind_blk, &[]);
+            .brif(entry_has_work, entry_poll_blk, &[], body_entry_block, &[]);
+        builder.switch_to_block(entry_poll_blk);
+        let is_entry_poll = builder.ins().iconst(types::I8, 1);
+        let entry_poll_call = builder
+            .ins()
+            .call(rt_safepoint_poll_ref, &[ctx_ptr, is_entry_poll]);
+        let entry_poll_ret = builder.inst_results(entry_poll_call)[0];
+        let entry_trapped = builder.ins().icmp_imm_s(IntCC::NotEqual, entry_poll_ret, 0);
+        let entry_abort_blk = builder.create_block();
+        builder
+            .ins()
+            .brif(entry_trapped, entry_abort_blk, &[], body_entry_block, &[]);
+        builder.switch_to_block(entry_abort_blk);
+        builder.ins().jump(unwind_blk, &[]);
+    }
 
     builder.switch_to_block(blocks_by_pc[&0]);
 
     let self_func_ref = engine
         .module
-        .declare_func_in_func(self_clif_id, builder.func);
+        .declare_func_in_func(no_poll_self_clif_id.unwrap_or(self_clif_id), builder.func);
     let rt_load_const_ref = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_load_const, builder.func);
@@ -4172,6 +4436,26 @@ fn translate_function(
         };
     }
 
+    let hoist_specs_by_hdr: HashMap<usize, LoopArrayHoistSpec> =
+        analyze_hoistable_loop_arrays(compiled_fn, types_info, &vars, osr_pc)
+            .into_iter()
+            .map(|spec| (spec.header_pc, spec))
+            .collect();
+    let mut preheader_by_hdr: HashMap<usize, Block> = HashMap::new();
+    for &header_pc in hoist_specs_by_hdr.keys() {
+        preheader_by_hdr.insert(header_pc, builder.create_block());
+    }
+    let resolve_target_blk = |from_pc: usize, target_pc: usize| -> Block {
+        if target_pc > from_pc
+            && let Some(&preheader_blk) = preheader_by_hdr.get(&target_pc)
+        {
+            preheader_blk
+        } else {
+            blocks_by_pc[&target_pc]
+        }
+    };
+    let mut active_hoisted_loops: Vec<ActiveHoistedLoop> = Vec::new();
+
     let mut block_terminated = false;
     let can_realloc = function_can_reallocate_heap(&compiled_fn.instructions, types_info);
     let hoisted_heap_base = if can_realloc {
@@ -4185,14 +4469,142 @@ fn translate_function(
         if pc > 0
             && let Some(&next_blk) = blocks_by_pc.get(&pc)
         {
+            let entry_blk = preheader_by_hdr.get(&pc).copied().unwrap_or(next_blk);
             if !block_terminated {
+                builder.ins().jump(entry_blk, &[]);
+            }
+            active_hoisted_loops.retain(|entry| pc <= entry.back_pc);
+            if let Some(loop_spec) = hoist_specs_by_hdr.get(&pc) {
+                builder.switch_to_block(entry_blk);
+                let loop_heap_base = active_hoisted_loops
+                    .last()
+                    .map(|entry| entry.loop_heap_base)
+                    .or(hoisted_heap_base)
+                    .unwrap_or_else(|| builder.ins().load(ptr_ty, MemFlagsData::new(), ctx_ptr, 0));
+                let heap_len_off =
+                    std::mem::offset_of!(crate::vm::jit::JitContext, heap_len) as i32;
+                let heap_len =
+                    builder
+                        .ins()
+                        .load(ptr_ty, MemFlagsData::new(), ctx_ptr, heap_len_off);
+                let limit = builder.ins().iadd_imm_s(heap_len, -15);
+                let mut hoisted_arrays = Vec::with_capacity(loop_spec.array_regs.len());
+                for &arr_reg in &loop_spec.array_regs {
+                    let arr = vars.use_val(&mut builder, arr_reg, RegType::Ref);
+                    let non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, arr, 0);
+                    let arr_ext = builder.ins().uextend(ptr_ty, arr);
+                    let shifted = builder.ins().iadd_imm_s(arr_ext, -8);
+                    let in_heap = builder.ins().icmp(IntCC::UnsignedLessThan, shifted, limit);
+                    let can_read = builder.ins().band(non_null, in_heap);
+
+                    let ok_blk = builder.create_block();
+                    let bad_blk = builder.create_block();
+                    let join_blk = builder.create_block();
+                    builder.append_block_param(join_blk, types::I8);
+                    builder.append_block_param(join_blk, ptr_ty);
+                    builder.append_block_param(join_blk, types::I32);
+                    builder.append_block_param(join_blk, types::I8);
+                    builder.append_block_param(join_blk, types::I32);
+                    builder.ins().brif(can_read, ok_blk, &[], bad_blk, &[]);
+
+                    builder.switch_to_block(ok_blk);
+                    let ok_arr_ptr = builder.ins().iadd(loop_heap_base, arr_ext);
+                    let tag_byte =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlagsData::new(), ok_arr_ptr, -1);
+                    let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
+                    let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
+                    let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
+                    let ok_elem_sz =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlagsData::new(), ok_arr_ptr, 4);
+                    let ok_elem_ty_tag =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlagsData::new(), ok_arr_ptr, 7);
+                    let ok_elem_ty_tag_u = builder.ins().uextend(types::I32, ok_elem_ty_tag);
+                    let ok_arr_len =
+                        builder
+                            .ins()
+                            .load(types::I32, MemFlagsData::new(), ok_arr_ptr, 0);
+                    builder.ins().jump(
+                        join_blk,
+                        &[
+                            BlockArg::Value(is_arr),
+                            BlockArg::Value(ok_arr_ptr),
+                            BlockArg::Value(ok_arr_len),
+                            BlockArg::Value(ok_elem_sz),
+                            BlockArg::Value(ok_elem_ty_tag_u),
+                        ],
+                    );
+
+                    builder.switch_to_block(bad_blk);
+                    let zero_i8 = builder.ins().iconst(types::I8, 0);
+                    let zero_ptr = builder.ins().iconst(ptr_ty, 0);
+                    let zero_i32 = builder.ins().iconst(types::I32, 0);
+                    builder.ins().jump(
+                        join_blk,
+                        &[
+                            BlockArg::Value(zero_i8),
+                            BlockArg::Value(zero_ptr),
+                            BlockArg::Value(zero_i32),
+                            BlockArg::Value(zero_i8),
+                            BlockArg::Value(zero_i32),
+                        ],
+                    );
+
+                    builder.switch_to_block(join_blk);
+                    let params = builder.block_params(join_blk);
+                    let is_arr_valid = params[0];
+                    let arr_ptr = params[1];
+                    let arr_len = params[2];
+                    let elem_sz = params[3];
+                    let elem_ty_tag_u = params[4];
+                    let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
+                    let not_f32 = builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
+                    let is_4b_kind = builder.ins().band(is_4b, not_f32);
+                    let is_4b_int = builder.ins().band(is_arr_valid, is_4b_kind);
+                    let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
+                    let is_1b_arr = builder.ins().band(is_arr_valid, is_1b);
+                    let is_bool_tag = builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 11);
+                    let is_1b_bool = builder.ins().band(is_1b_arr, is_bool_tag);
+                    hoisted_arrays.push(HoistedArrayHeader {
+                        arr_reg,
+                        is_arr_valid,
+                        arr_ptr,
+                        arr_len,
+                        elem_sz,
+                        elem_ty_tag_u,
+                        is_4b_int,
+                        is_1b_arr,
+                        is_1b_bool,
+                    });
+                }
+                active_hoisted_loops.push(ActiveHoistedLoop {
+                    back_pc: loop_spec.back_pc,
+                    loop_heap_base,
+                    arrays: hoisted_arrays,
+                });
                 builder.ins().jump(next_blk, &[]);
             }
+            opt_state.hoisted_heap_base = active_hoisted_loops
+                .last()
+                .map(|entry| entry.loop_heap_base)
+                .or(hoisted_heap_base);
             builder.switch_to_block(next_blk);
             block_terminated = false;
             opt_state.reset_block();
         }
         if block_terminated {
+            continue;
+        }
+        if !reachable_pcs[pc] {
+            builder
+                .ins()
+                .trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+            block_terminated = true;
             continue;
         }
         if let Some(pc_var) = active_pc_var {
@@ -4356,25 +4768,32 @@ fn translate_function(
                 let merged = builder.block_params(merge_blk)[0];
                 vars.def(&mut builder, inst.dst(), RegType::I32, merged);
             }
-            OpCode::Band => {
+            OpCode::Band | OpCode::Bor | OpCode::Bxor => {
                 let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
-                let lhs = vars.use_val(&mut builder, inst.src1(), op_ty);
-                let rhs = vars.use_val(&mut builder, inst.src2(), op_ty);
-                let res = builder.ins().band(lhs, rhs);
-                vars.def(&mut builder, inst.dst(), op_ty, res);
-            }
-            OpCode::Bor => {
-                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
-                let lhs = vars.use_val(&mut builder, inst.src1(), op_ty);
-                let rhs = vars.use_val(&mut builder, inst.src2(), op_ty);
-                let res = builder.ins().bor(lhs, rhs);
-                vars.def(&mut builder, inst.dst(), op_ty, res);
-            }
-            OpCode::Bxor => {
-                let op_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
-                let lhs = vars.use_val(&mut builder, inst.src1(), op_ty);
-                let rhs = vars.use_val(&mut builder, inst.src2(), op_ty);
-                let res = builder.ins().bxor(lhs, rhs);
+                let src1_ty = inst_ty.src_ty.unwrap_or(op_ty);
+                let src2_ty = inst_ty.src2_ty.unwrap_or(op_ty);
+                let mut lhs = vars.use_val(&mut builder, inst.src1(), src1_ty);
+                let mut rhs = vars.use_val(&mut builder, inst.src2(), src2_ty);
+                if op_ty == RegType::I64 {
+                    if src1_ty == RegType::I32 {
+                        lhs = builder.ins().sextend(types::I64, lhs);
+                    }
+                    if src2_ty == RegType::I32 {
+                        rhs = builder.ins().sextend(types::I64, rhs);
+                    }
+                } else if op_ty == RegType::I32 {
+                    if src1_ty == RegType::I64 {
+                        lhs = builder.ins().ireduce(types::I32, lhs);
+                    }
+                    if src2_ty == RegType::I64 {
+                        rhs = builder.ins().ireduce(types::I32, rhs);
+                    }
+                }
+                let res = match opcode {
+                    OpCode::Band => builder.ins().band(lhs, rhs),
+                    OpCode::Bor => builder.ins().bor(lhs, rhs),
+                    _ => builder.ins().bxor(lhs, rhs),
+                };
                 vars.def(&mut builder, inst.dst(), op_ty, res);
             }
             OpCode::Shl | OpCode::Shr | OpCode::Lshr => {
@@ -4670,23 +5089,42 @@ fn translate_function(
             | OpCode::GteU32
             | OpCode::EqBool
             | OpCode::NeqBool => {
-                let lhs = vars.use_val(&mut builder, inst.src1(), RegType::I32);
-                let rhs = vars.use_val(&mut builder, inst.src2(), RegType::I32);
-                let cc = match opcode {
-                    OpCode::EqI32 | OpCode::EqBool => IntCC::Equal,
-                    OpCode::NeqI32 | OpCode::NeqBool => IntCC::NotEqual,
-                    OpCode::LtI32 => IntCC::SignedLessThan,
-                    OpCode::LteI32 => IntCC::SignedLessThanOrEqual,
-                    OpCode::GtI32 => IntCC::SignedGreaterThan,
-                    OpCode::GteI32 => IntCC::SignedGreaterThanOrEqual,
-                    OpCode::LtU32 => IntCC::UnsignedLessThan,
-                    OpCode::LteU32 => IntCC::UnsignedLessThanOrEqual,
-                    OpCode::GtU32 => IntCC::UnsignedGreaterThan,
-                    _ => IntCC::UnsignedGreaterThanOrEqual,
-                };
-                let cmp = builder.ins().icmp(cc, lhs, rhs);
-                let res = builder.ins().uextend(types::I32, cmp);
-                vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                if matches!(opcode, OpCode::EqI32 | OpCode::NeqI32)
+                    && (vars.is_boxed(inst.src1()) || vars.is_boxed(inst.src2()))
+                {
+                    let lhs = vars.use_val(&mut builder, inst.src1(), RegType::Boxed);
+                    let rhs = vars.use_val(&mut builder, inst.src2(), RegType::Boxed);
+                    let rt_eq_ref = engine
+                        .module
+                        .declare_func_in_func(engine.rt_symbols.rt_values_equal, builder.func);
+                    let call = builder.ins().call(rt_eq_ref, &[lhs, rhs]);
+                    let eq = builder.inst_results(call)[0];
+                    let res = if opcode == OpCode::NeqI32 {
+                        let one = builder.ins().iconst(types::I32, 1);
+                        builder.ins().bxor(eq, one)
+                    } else {
+                        eq
+                    };
+                    vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                } else {
+                    let lhs = vars.use_val(&mut builder, inst.src1(), RegType::I32);
+                    let rhs = vars.use_val(&mut builder, inst.src2(), RegType::I32);
+                    let cc = match opcode {
+                        OpCode::EqI32 | OpCode::EqBool => IntCC::Equal,
+                        OpCode::NeqI32 | OpCode::NeqBool => IntCC::NotEqual,
+                        OpCode::LtI32 => IntCC::SignedLessThan,
+                        OpCode::LteI32 => IntCC::SignedLessThanOrEqual,
+                        OpCode::GtI32 => IntCC::SignedGreaterThan,
+                        OpCode::GteI32 => IntCC::SignedGreaterThanOrEqual,
+                        OpCode::LtU32 => IntCC::UnsignedLessThan,
+                        OpCode::LteU32 => IntCC::UnsignedLessThanOrEqual,
+                        OpCode::GtU32 => IntCC::UnsignedGreaterThan,
+                        _ => IntCC::UnsignedGreaterThanOrEqual,
+                    };
+                    let cmp = builder.ins().icmp(cc, lhs, rhs);
+                    let res = builder.ins().uextend(types::I32, cmp);
+                    vars.def(&mut builder, inst.dst(), RegType::I32, res);
+                }
             }
             OpCode::EqI64
             | OpCode::NeqI64
@@ -4744,7 +5182,7 @@ fn translate_function(
             }
             OpCode::ConvFToI => {
                 let src = vars.use_val(&mut builder, inst.src1(), RegType::F64);
-                let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I64);
                 let res = builder
                     .ins()
                     .fcvt_to_sint_sat(reg_type_to_clif(dst_ty), src);
@@ -4901,7 +5339,7 @@ fn translate_function(
             }
             OpCode::Jump | OpCode::Switch => {
                 let target_pc = ((pc as i32) + inst.jump_offset()) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
+                let target_blk = resolve_target_blk(pc, target_pc);
                 emit_backedge_jump!(pc, target_pc, target_blk);
                 block_terminated = true;
             }
@@ -4925,8 +5363,8 @@ fn translate_function(
                     builder.ins().icmp_imm_s(cc, cond, 0)
                 };
                 let target_pc = ((pc as i32) + inst.jump_offset()) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
-                let next_blk = blocks_by_pc[&(pc + 1)];
+                let target_blk = resolve_target_blk(pc, target_pc);
+                let next_blk = resolve_target_blk(pc, pc + 1);
                 emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
@@ -4943,8 +5381,8 @@ fn translate_function(
                 };
                 let taken = builder.ins().icmp_imm_s(cc, val, imm);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
-                let next_blk = blocks_by_pc[&(pc + 1)];
+                let target_blk = resolve_target_blk(pc, target_pc);
+                let next_blk = resolve_target_blk(pc, pc + 1);
                 emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
@@ -4966,8 +5404,8 @@ fn translate_function(
                 };
                 let taken = builder.ins().icmp(cc, lhs, rhs);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
-                let next_blk = blocks_by_pc[&(pc + 1)];
+                let target_blk = resolve_target_blk(pc, target_pc);
+                let next_blk = resolve_target_blk(pc, pc + 1);
                 emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
@@ -4981,8 +5419,8 @@ fn translate_function(
                 };
                 let taken = builder.ins().icmp(cc, lhs, rhs);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
-                let next_blk = blocks_by_pc[&(pc + 1)];
+                let target_blk = resolve_target_blk(pc, target_pc);
+                let next_blk = resolve_target_blk(pc, pc + 1);
                 emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
@@ -4996,8 +5434,8 @@ fn translate_function(
                 };
                 let taken = builder.ins().fcmp(cc, lhs, rhs);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
-                let next_blk = blocks_by_pc[&(pc + 1)];
+                let target_blk = resolve_target_blk(pc, target_pc);
+                let next_blk = resolve_target_blk(pc, pc + 1);
                 emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
@@ -5023,8 +5461,8 @@ fn translate_function(
                 };
                 let keep_going = builder.ins().icmp(cc, next_i64, bound_i64);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
-                let next_blk = blocks_by_pc[&(pc + 1)];
+                let target_blk = resolve_target_blk(pc, target_pc);
+                let next_blk = resolve_target_blk(pc, pc + 1);
                 emit_cond_branch!(pc, keep_going, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
@@ -5059,6 +5497,115 @@ fn translate_function(
                 let count_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
                 let bytes_off = std::mem::offset_of!(JitContext, jit_alloc_bytes) as i32;
 
+                let bump_check_blk = builder.create_block();
+                let fast_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I32);
+
+                if required_block <= 256 {
+                    let class_index = (required_block / 8) - 1;
+                    let ql_ptr_off = std::mem::offset_of!(JitContext, quick_lists_ptr) as i32;
+                    let ql_cnt_off = std::mem::offset_of!(JitContext, quick_list_counts_ptr) as i32;
+                    let ql_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_ptr_off);
+                    let ql_slot_off = (class_index * 4) as i32;
+                    let cached_payload = builder.ins().load(
+                        types::I32,
+                        MemFlagsData::trusted(),
+                        ql_ptr,
+                        ql_slot_off,
+                    );
+                    let has_cached = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_payload, 0);
+                    let quick_blk = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(has_cached, quick_blk, &[], bump_check_blk, &[]);
+
+                    builder.switch_to_block(quick_blk);
+                    builder.seal_block(quick_blk);
+                    let heap_base =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, heap_off);
+                    let cached_ext = builder.ins().uextend(types::I64, cached_payload);
+                    let payload_ptr = builder.ins().iadd(heap_base, cached_ext);
+                    let next_cached =
+                        builder
+                            .ins()
+                            .load(types::I32, MemFlagsData::new(), payload_ptr, 0);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::trusted(), next_cached, ql_ptr, ql_slot_off);
+                    let ql_cnt_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_cnt_off);
+                    let ql_cnt_slot_off = (class_index * 2) as i32;
+                    let cur_qcnt = builder.ins().load(
+                        types::I16,
+                        MemFlagsData::trusted(),
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let new_qcnt = builder.ins().iadd_imm_s(cur_qcnt, -1);
+                    builder.ins().store(
+                        MemFlagsData::trusted(),
+                        new_qcnt,
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let cur_cnt =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, count_off);
+                    let new_cnt = builder.ins().iadd_imm_s(cur_cnt, 1);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_cnt, ctx_ptr, count_off);
+                    let cur_bytes =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, bytes_off);
+                    let new_bytes = builder.ins().iadd_imm_s(cur_bytes, required_block as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_bytes, ctx_ptr, bytes_off);
+                    let qblock_ptr = builder.ins().iadd_imm_s(payload_ptr, -8);
+                    let qhdr_const = builder.ins().iconst(types::I64, header_u64 as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qhdr_const, qblock_ptr, 0);
+                    let qvtable_const = builder.ins().iconst(types::I32, i64::from(vtable_id));
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qvtable_const, qblock_ptr, 8);
+                    let qzero_i64 = builder.ins().iconst(types::I64, 0);
+                    let mut qz_off = 12i32;
+                    while qz_off + 8 <= required_block as i32 {
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), qzero_i64, qblock_ptr, qz_off);
+                        qz_off += 8;
+                    }
+                    if qz_off + 4 <= required_block as i32 {
+                        let qzero_i32 = builder.ins().iconst(types::I32, 0);
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), qzero_i32, qblock_ptr, qz_off);
+                    }
+                    emit_clear_freed_bit_always(&mut builder, ctx_ptr, ptr_ty, cached_payload);
+                    builder
+                        .ins()
+                        .jump(merge_blk, &[BlockArg::Value(cached_payload)]);
+                } else {
+                    builder.ins().jump(bump_check_blk, &[]);
+                }
+
+                builder.switch_to_block(bump_check_blk);
+                builder.seal_block(bump_check_blk);
                 let cursor =
                     builder
                         .ins()
@@ -5070,11 +5617,6 @@ fn translate_function(
                 let fits = builder
                     .ins()
                     .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
-
-                let fast_blk = builder.create_block();
-                let slow_blk = builder.create_block();
-                let merge_blk = builder.create_block();
-                builder.append_block_param(merge_blk, types::I32);
                 builder.ins().brif(fits, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
@@ -5792,6 +6334,7 @@ fn translate_function(
             }
             OpCode::GetArray => {
                 let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
+                let hoisted_arr = find_hoisted_array(&active_hoisted_loops, inst.src1());
                 let cached_bounds = if dst_ty == RegType::I32 {
                     opt_state
                         .checked_array_bounds
@@ -5806,18 +6349,33 @@ fn translate_function(
                     None
                 };
                 let arr = vars.use_val(&mut builder, inst.src1(), RegType::Ref);
-                opt_state.ensure_non_null(
-                    &mut builder,
-                    ctx_ptr,
-                    inst.src1(),
-                    arr,
-                    rt_trap_null_ref,
-                );
+                if hoisted_arr.is_none() {
+                    opt_state.ensure_non_null(
+                        &mut builder,
+                        ctx_ptr,
+                        inst.src1(),
+                        arr,
+                        rt_trap_null_ref,
+                    );
+                }
                 let idx_i32 = vars.use_val(&mut builder, inst.src2(), RegType::I32);
 
                 let (arr_ptr, elem_sz, elem_ty_tag_u, is_arr_opt, arr_len_opt, in_bounds_opt) =
                     if let Some((c_ptr, c_sz, c_tag)) = cached_bounds {
                         (c_ptr, c_sz, c_tag, None, None, None)
+                    } else if let Some(hoisted) = hoisted_arr {
+                        let in_bounds =
+                            builder
+                                .ins()
+                                .icmp(IntCC::UnsignedLessThan, idx_i32, hoisted.arr_len);
+                        (
+                            hoisted.arr_ptr,
+                            hoisted.elem_sz,
+                            hoisted.elem_ty_tag_u,
+                            Some(hoisted.is_arr_valid),
+                            Some(hoisted.arr_len),
+                            Some(in_bounds),
+                        )
                     } else {
                         let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
                         emit_heap_addr_guard(
@@ -5875,8 +6433,9 @@ fn translate_function(
 
                 match dst_ty {
                     RegType::I64 | RegType::F64 | RegType::Ref => {
-                        let is_arr = is_arr_opt.expect("uncached array check");
-                        let in_bounds = in_bounds_opt.expect("uncached bounds check");
+                        let (Some(is_arr), Some(in_bounds)) = (is_arr_opt, in_bounds_opt) else {
+                            return Err(());
+                        };
                         let is_8b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 8);
                         let tag_ok = match dst_ty {
                             RegType::F64 => {
@@ -5956,15 +6515,22 @@ fn translate_function(
                         }
 
                         builder.switch_to_block(bounds_ok_blk);
-                        let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
-                        let not_f32 = builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
-                        let is_4b_int = builder.ins().band(is_4b, not_f32);
+                        let (is_4b_int, is_1b) = if let Some(hoisted) = hoisted_arr {
+                            (hoisted.is_4b_int, hoisted.is_1b_arr)
+                        } else {
+                            let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
+                            let not_f32 =
+                                builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
+                            (
+                                builder.ins().band(is_4b, not_f32),
+                                builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1),
+                            )
+                        };
                         let check_1b_blk = builder.create_block();
                         builder
                             .ins()
                             .brif(is_4b_int, fast_load_blk, &[], check_1b_blk, &[]);
                         builder.switch_to_block(check_1b_blk);
-                        let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
                         builder.ins().brif(is_1b, fast_1b_blk, &[], slow_blk, &[]);
 
                         builder.switch_to_block(fast_load_blk);
@@ -5990,8 +6556,9 @@ fn translate_function(
                         builder.ins().jump(merge_blk, &[BlockArg::Value(val1_i32)]);
                     }
                     RegType::Boxed => {
-                        let is_arr = is_arr_opt.expect("uncached array check");
-                        let in_bounds = in_bounds_opt.expect("uncached bounds check");
+                        let (Some(is_arr), Some(in_bounds)) = (is_arr_opt, in_bounds_opt) else {
+                            return Err(());
+                        };
                         builder.ins().brif(is_arr, arr_blk, &[], slow_blk, &[]);
                         builder.switch_to_block(arr_blk);
                         builder.ins().brif(in_bounds, slow_blk, &[], oob_blk, &[]);
@@ -6030,10 +6597,19 @@ fn translate_function(
                 opt_state.clear_non_null(inst.dst());
             }
             OpCode::SetArray => {
+                let hoisted_arr = find_hoisted_array(&active_hoisted_loops, inst.dst());
                 let arr = vars.use_val(&mut builder, inst.dst(), RegType::Ref);
-                opt_state.ensure_non_null(&mut builder, ctx_ptr, inst.dst(), arr, rt_trap_null_ref);
-                let idx_i32 = vars.use_val(&mut builder, inst.src1(), RegType::I32);
                 let val_ty = inst_ty.src_ty.unwrap_or(RegType::Boxed);
+                if hoisted_arr.is_none() || matches!(val_ty, RegType::Ref | RegType::Boxed) {
+                    opt_state.ensure_non_null(
+                        &mut builder,
+                        ctx_ptr,
+                        inst.dst(),
+                        arr,
+                        rt_trap_null_ref,
+                    );
+                }
+                let idx_i32 = vars.use_val(&mut builder, inst.src1(), RegType::I32);
                 let val = vars.use_val(&mut builder, inst.src2(), val_ty);
 
                 if matches!(val_ty, RegType::Ref | RegType::Boxed) {
@@ -6066,15 +6642,41 @@ fn translate_function(
                     emit_trap_return_check(&mut builder, ctx_ptr, unwind_blk);
                     opt_state.invalidate_heap();
                 } else {
-                    let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
-                    let arr_ext = builder.ins().uextend(ptr_ty, arr);
-                    let arr_ptr = builder.ins().iadd(heap_base, arr_ext);
-                    let tag_byte = builder
-                        .ins()
-                        .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
-                    let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
-                    let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
-                    let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
+                    let (arr_ptr, is_arr, elem_sz, arr_len, elem_ty_tag_u) =
+                        if let Some(hoisted) = hoisted_arr {
+                            (
+                                hoisted.arr_ptr,
+                                hoisted.is_arr_valid,
+                                hoisted.elem_sz,
+                                hoisted.arr_len,
+                                hoisted.elem_ty_tag_u,
+                            )
+                        } else {
+                            let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                            let arr_ext = builder.ins().uextend(ptr_ty, arr);
+                            let arr_ptr = builder.ins().iadd(heap_base, arr_ext);
+                            let tag_byte =
+                                builder
+                                    .ins()
+                                    .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
+                            let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
+                            let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
+                            let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
+                            let elem_sz =
+                                builder
+                                    .ins()
+                                    .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
+                            let arr_len =
+                                builder
+                                    .ins()
+                                    .load(types::I32, MemFlagsData::new(), arr_ptr, 0);
+                            let elem_ty_tag =
+                                builder
+                                    .ins()
+                                    .load(types::I8, MemFlagsData::new(), arr_ptr, 7);
+                            let elem_ty_tag_u = builder.ins().uextend(types::I32, elem_ty_tag);
+                            (arr_ptr, is_arr, elem_sz, arr_len, elem_ty_tag_u)
+                        };
 
                     let arr_blk = builder.create_block();
                     let bounds_ok_blk = builder.create_block();
@@ -6084,21 +6686,9 @@ fn translate_function(
                     let slow_blk = builder.create_block();
                     let done_blk = builder.create_block();
 
-                    let elem_sz = builder
-                        .ins()
-                        .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
-                    let arr_len = builder
-                        .ins()
-                        .load(types::I32, MemFlagsData::new(), arr_ptr, 0);
                     let in_bounds = builder
                         .ins()
                         .icmp(IntCC::UnsignedLessThan, idx_i32, arr_len);
-
-                    let elem_ty_tag =
-                        builder
-                            .ins()
-                            .load(types::I8, MemFlagsData::new(), arr_ptr, 7);
-                    let elem_ty_tag_u = builder.ins().uextend(types::I32, elem_ty_tag);
                     match val_ty {
                         RegType::I32 => {
                             builder.ins().brif(is_arr, arr_blk, &[], slow_blk, &[]);
@@ -6110,24 +6700,38 @@ fn translate_function(
 
                             builder.switch_to_block(bounds_ok_blk);
                             if inst_ty.bool_args != 0 {
-                                let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
-                                let is_bool_tag =
-                                    builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 11);
-                                let is_bool_arr = builder.ins().band(is_1b, is_bool_tag);
+                                let is_bool_arr = if let Some(hoisted) = hoisted_arr {
+                                    hoisted.is_1b_bool
+                                } else {
+                                    let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
+                                    let is_bool_tag =
+                                        builder.ins().icmp_imm_s(IntCC::Equal, elem_ty_tag_u, 11);
+                                    builder.ins().band(is_1b, is_bool_tag)
+                                };
                                 builder
                                     .ins()
                                     .brif(is_bool_arr, fast_1b_blk, &[], slow_blk, &[]);
                             } else {
-                                let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
-                                let not_f32 =
-                                    builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
-                                let is_4b_int = builder.ins().band(is_4b, not_f32);
+                                let (is_4b_int, is_1b) = if let Some(hoisted) = hoisted_arr {
+                                    (hoisted.is_4b_int, hoisted.is_1b_arr)
+                                } else {
+                                    let is_4b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 4);
+                                    let not_f32 =
+                                        builder.ins().icmp_imm_s(IntCC::NotEqual, elem_ty_tag_u, 9);
+                                    (
+                                        builder.ins().band(is_4b, not_f32),
+                                        builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1),
+                                    )
+                                };
                                 let check_1b_blk = builder.create_block();
-                                builder
-                                    .ins()
-                                    .brif(is_4b_int, fast_store_blk, &[], check_1b_blk, &[]);
+                                builder.ins().brif(
+                                    is_4b_int,
+                                    fast_store_blk,
+                                    &[],
+                                    check_1b_blk,
+                                    &[],
+                                );
                                 builder.switch_to_block(check_1b_blk);
-                                let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
                                 builder.ins().brif(is_1b, fast_1b_blk, &[], slow_blk, &[]);
                             }
 
@@ -6223,31 +6827,44 @@ fn translate_function(
                 }
             }
             OpCode::GetArrayJumpIfFalse | OpCode::GetArrayJumpIfTrue => {
+                let hoisted_arr = find_hoisted_array(&active_hoisted_loops, inst.dst());
                 let arr = vars.use_val(&mut builder, inst.dst(), RegType::Ref);
-                opt_state.ensure_non_null(&mut builder, ctx_ptr, inst.dst(), arr, rt_trap_null_ref);
+                if hoisted_arr.is_none() {
+                    opt_state.ensure_non_null(
+                        &mut builder,
+                        ctx_ptr,
+                        inst.dst(),
+                        arr,
+                        rt_trap_null_ref,
+                    );
+                }
                 let idx_i32 = vars.use_val(&mut builder, inst.src1(), RegType::I32);
-                let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
-                emit_heap_addr_guard(
-                    &mut builder,
-                    ctx_ptr,
-                    ptr_ty,
-                    arr,
-                    rt_trap_null_ref,
-                    unwind_blk,
-                );
-                let arr_ext = builder.ins().uextend(ptr_ty, arr);
-                let arr_ptr = builder.ins().iadd(heap_base, arr_ext);
-                let tag_byte = builder
-                    .ins()
-                    .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
-                let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
-                let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
-                let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
-                let elem_sz = builder
-                    .ins()
-                    .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
-                let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
-                let is_fast = builder.ins().band(is_arr, is_1b);
+                let (arr_ptr, is_fast, hoisted_len) = if let Some(hoisted) = hoisted_arr {
+                    (hoisted.arr_ptr, hoisted.is_1b_arr, Some(hoisted.arr_len))
+                } else {
+                    let heap_base = opt_state.get_heap_base(&mut builder, ctx_ptr, ptr_ty);
+                    emit_heap_addr_guard(
+                        &mut builder,
+                        ctx_ptr,
+                        ptr_ty,
+                        arr,
+                        rt_trap_null_ref,
+                        unwind_blk,
+                    );
+                    let arr_ext = builder.ins().uextend(ptr_ty, arr);
+                    let arr_ptr = builder.ins().iadd(heap_base, arr_ext);
+                    let tag_byte = builder
+                        .ins()
+                        .load(types::I8, MemFlagsData::new(), arr_ptr, -1);
+                    let tag_shift = builder.ins().ushr_imm_u(tag_byte, 4);
+                    let tag_nibble = builder.ins().band_imm_u(tag_shift, 0x0F);
+                    let is_arr = emit_is_array_header_tag(&mut builder, tag_nibble);
+                    let elem_sz = builder
+                        .ins()
+                        .load(types::I8, MemFlagsData::new(), arr_ptr, 4);
+                    let is_1b = builder.ins().icmp_imm_s(IntCC::Equal, elem_sz, 1);
+                    (arr_ptr, builder.ins().band(is_arr, is_1b), None)
+                };
 
                 let fast_blk = builder.create_block();
                 let slow_blk = builder.create_block();
@@ -6259,9 +6876,11 @@ fn translate_function(
                 builder.ins().brif(is_fast, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
-                let arr_len = builder
-                    .ins()
-                    .load(types::I32, MemFlagsData::new(), arr_ptr, 0);
+                let arr_len = hoisted_len.unwrap_or_else(|| {
+                    builder
+                        .ins()
+                        .load(types::I32, MemFlagsData::new(), arr_ptr, 0)
+                });
                 let in_bounds = builder
                     .ins()
                     .icmp(IntCC::UnsignedLessThan, idx_i32, arr_len);
@@ -6307,8 +6926,8 @@ fn translate_function(
                 };
                 let taken = builder.ins().icmp_imm_s(cc, merged_val, 0);
                 let target_pc = ((pc as i32) + (inst.src2() as i16 as i32)) as usize;
-                let target_blk = blocks_by_pc[&target_pc];
-                let next_blk = blocks_by_pc[&(pc + 1)];
+                let target_blk = resolve_target_blk(pc, target_pc);
+                let next_blk = resolve_target_blk(pc, pc + 1);
                 emit_cond_branch!(pc, taken, target_pc, target_blk, next_blk);
                 block_terminated = true;
             }
@@ -6667,8 +7286,47 @@ fn translate_function(
                                     }
                                 }
                             }
-                            let backedge_pc: usize = 0;
-                            emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            if let Some(countdown_var) = tail_poll_countdown_var {
+                                let cur_cnt = builder.use_var(countdown_var);
+                                let next_cnt = builder.ins().iadd_imm_s(cur_cnt, -1);
+                                let poll_now = builder.ins().icmp_imm_s(IntCC::Equal, cur_cnt, 0);
+                                let poll_blk = builder.create_block();
+                                let skip_blk = builder.create_block();
+                                builder.ins().brif(poll_now, poll_blk, &[], skip_blk, &[]);
+                                builder.switch_to_block(skip_blk);
+                                builder.seal_block(skip_blk);
+                                builder.def_var(countdown_var, next_cnt);
+                                builder.ins().jump(body_entry_block, &[]);
+                                builder.switch_to_block(poll_blk);
+                                builder.seal_block(poll_blk);
+                                let reset_cnt = builder.ins().iconst(types::I32, 63);
+                                builder.def_var(countdown_var, reset_cnt);
+                                let backedge_pc: usize = 0;
+                                emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            } else if pc > 0
+                                && matches!(
+                                    OpCode::from_raw_u8(
+                                        compiled_fn.instructions[pc - 1].raw_opcode()
+                                    ),
+                                    Some(
+                                        OpCode::CallDirect
+                                            | OpCode::CallCallable
+                                            | OpCode::CallExtern
+                                            | OpCode::CallSymbol
+                                            | OpCode::CallVirtual
+                                            | OpCode::CallInterface
+                                            | OpCode::CallVirtualDirect
+                                            | OpCode::CallNativeDirect
+                                    )
+                                )
+                            {
+                                // The immediately preceding call already polled safepoints on
+                                // entry, so jump directly without allocating a live countdown.
+                                builder.ins().jump(body_entry_block, &[]);
+                            } else {
+                                let backedge_pc: usize = 0;
+                                emit_backedge_jump!(pc, backedge_pc, body_entry_block);
+                            }
                             block_terminated = true;
                         } else {
                             emit_slow_call_dispatch(
@@ -7308,6 +7966,110 @@ fn translate_function(
                 let count_off = std::mem::offset_of!(JitContext, jit_alloc_count) as i32;
                 let bytes_off = std::mem::offset_of!(JitContext, jit_alloc_bytes) as i32;
 
+                let bump_check_blk = builder.create_block();
+                let fast_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I32);
+
+                if required_block <= 256 {
+                    let class_index = (required_block / 8) - 1;
+                    let ql_ptr_off = std::mem::offset_of!(JitContext, quick_lists_ptr) as i32;
+                    let ql_cnt_off = std::mem::offset_of!(JitContext, quick_list_counts_ptr) as i32;
+                    let ql_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_ptr_off);
+                    let ql_slot_off = (class_index * 4) as i32;
+                    let cached_payload = builder.ins().load(
+                        types::I32,
+                        MemFlagsData::trusted(),
+                        ql_ptr,
+                        ql_slot_off,
+                    );
+                    let has_cached = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_payload, 0);
+                    let quick_blk = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(has_cached, quick_blk, &[], bump_check_blk, &[]);
+
+                    builder.switch_to_block(quick_blk);
+                    builder.seal_block(quick_blk);
+                    let heap_base =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, heap_off);
+                    let cached_ext = builder.ins().uextend(types::I64, cached_payload);
+                    let payload_ptr = builder.ins().iadd(heap_base, cached_ext);
+                    let next_cached =
+                        builder
+                            .ins()
+                            .load(types::I32, MemFlagsData::new(), payload_ptr, 0);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::trusted(), next_cached, ql_ptr, ql_slot_off);
+                    let ql_cnt_ptr =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, ql_cnt_off);
+                    let ql_cnt_slot_off = (class_index * 2) as i32;
+                    let cur_qcnt = builder.ins().load(
+                        types::I16,
+                        MemFlagsData::trusted(),
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let new_qcnt = builder.ins().iadd_imm_s(cur_qcnt, -1);
+                    builder.ins().store(
+                        MemFlagsData::trusted(),
+                        new_qcnt,
+                        ql_cnt_ptr,
+                        ql_cnt_slot_off,
+                    );
+                    let cur_cnt =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, count_off);
+                    let new_cnt = builder.ins().iadd_imm_s(cur_cnt, 1);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_cnt, ctx_ptr, count_off);
+                    let cur_bytes =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), ctx_ptr, bytes_off);
+                    let new_bytes = builder.ins().iadd_imm_s(cur_bytes, required_block as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), new_bytes, ctx_ptr, bytes_off);
+                    let qblock_ptr = builder.ins().iadd_imm_s(payload_ptr, -8);
+                    let qhdr_const = builder.ins().iconst(types::I64, header_u64 as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qhdr_const, qblock_ptr, 0);
+                    let qmeta_word = (u64::from(tuple_count as u32)) | (16u64 << 32);
+                    let qmeta_const = builder.ins().iconst(types::I64, qmeta_word as i64);
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), qmeta_const, qblock_ptr, 8);
+                    let qzero_val = builder.ins().iconst(types::I64, 0);
+                    let mut qzero_off = 16i32;
+                    while qzero_off < (8 + aligned_payload) as i32 {
+                        builder
+                            .ins()
+                            .store(MemFlagsData::new(), qzero_val, qblock_ptr, qzero_off);
+                        qzero_off += 8;
+                    }
+                    emit_clear_freed_bit_always(&mut builder, ctx_ptr, ptr_ty, cached_payload);
+                    builder
+                        .ins()
+                        .jump(merge_blk, &[BlockArg::Value(cached_payload)]);
+                } else {
+                    builder.ins().jump(bump_check_blk, &[]);
+                }
+
+                builder.switch_to_block(bump_check_blk);
+                builder.seal_block(bump_check_blk);
                 let cursor =
                     builder
                         .ins()
@@ -7319,11 +8081,6 @@ fn translate_function(
                 let fits = builder
                     .ins()
                     .icmp(IntCC::UnsignedLessThanOrEqual, new_cursor, limit);
-
-                let fast_blk = builder.create_block();
-                let slow_blk = builder.create_block();
-                let merge_blk = builder.create_block();
-                builder.append_block_param(merge_blk, types::I32);
                 builder.ins().brif(fits, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
@@ -7376,6 +8133,7 @@ fn translate_function(
                 }
                 let payload_abs = builder.ins().iadd_imm_s(block_abs, 8);
                 let payload_i32 = builder.ins().ireduce(types::I32, payload_abs);
+                emit_clear_freed_bit(&mut builder, ctx_ptr, ptr_ty, payload_i32);
                 builder
                     .ins()
                     .jump(merge_blk, &[BlockArg::Value(payload_i32)]);
@@ -7878,54 +8636,300 @@ impl BlockOptState {
     }
 }
 
+struct LoopArrayHoistSpec {
+    header_pc: usize,
+    back_pc: usize,
+    array_regs: Vec<u16>,
+}
+
+struct HoistedArrayHeader {
+    arr_reg: u16,
+    is_arr_valid: ClifVal,
+    arr_ptr: ClifVal,
+    arr_len: ClifVal,
+    elem_sz: ClifVal,
+    elem_ty_tag_u: ClifVal,
+    is_4b_int: ClifVal,
+    is_1b_arr: ClifVal,
+    is_1b_bool: ClifVal,
+}
+
+struct ActiveHoistedLoop {
+    back_pc: usize,
+    loop_heap_base: ClifVal,
+    arrays: Vec<HoistedArrayHeader>,
+}
+
+#[inline]
+fn find_hoisted_array(
+    active_loops: &[ActiveHoistedLoop],
+    arr_reg: u16,
+) -> Option<&HoistedArrayHeader> {
+    for active_loop in active_loops.iter().rev() {
+        if let Some(header) = active_loop
+            .arrays
+            .iter()
+            .find(|candidate| candidate.arr_reg == arr_reg)
+        {
+            return Some(header);
+        }
+    }
+    None
+}
+
+fn decode_jit_branch_target(
+    inst: solix_common::bytecode::Instruction,
+    pc: usize,
+    inst_count: usize,
+) -> Option<usize> {
+    let opcode = OpCode::from_raw_u8(inst.raw_opcode())?;
+    let target = match opcode {
+        OpCode::Jump | OpCode::Switch | OpCode::JumpIfTrue | OpCode::JumpIfFalse => {
+            (pc as i32) + inst.jump_offset()
+        }
+        OpCode::JumpIfI32Imm
+        | OpCode::JumpIfLtI32
+        | OpCode::JumpIfLteI32
+        | OpCode::JumpIfGtI32
+        | OpCode::JumpIfGteI32
+        | OpCode::JumpIfEqI32
+        | OpCode::JumpIfNeqI32
+        | OpCode::JumpIfLtI64
+        | OpCode::JumpIfLteI64
+        | OpCode::JumpIfLtF64
+        | OpCode::JumpIfLteF64
+        | OpCode::GetArrayJumpIfFalse
+        | OpCode::GetArrayJumpIfTrue
+        | OpCode::ForLoopI32 => (pc as i32) + (inst.src2() as i16 as i32),
+        _ => return None,
+    };
+    if target >= 0 && (target as usize) < inst_count {
+        Some(target as usize)
+    } else {
+        None
+    }
+}
+
+fn instruction_writes_reg_jit(inst: &solix_common::bytecode::Instruction, reg: u16) -> bool {
+    let Some(opcode) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+        return true;
+    };
+    match opcode {
+        OpCode::Nop
+        | OpCode::Jump
+        | OpCode::Switch
+        | OpCode::JumpIfTrue
+        | OpCode::JumpIfFalse
+        | OpCode::JumpIfI32Imm
+        | OpCode::JumpIfLtI32
+        | OpCode::JumpIfLteI32
+        | OpCode::JumpIfGtI32
+        | OpCode::JumpIfGteI32
+        | OpCode::JumpIfEqI32
+        | OpCode::JumpIfNeqI32
+        | OpCode::JumpIfLtI64
+        | OpCode::JumpIfLteI64
+        | OpCode::JumpIfLtF64
+        | OpCode::JumpIfLteF64
+        | OpCode::GetArrayJumpIfTrue
+        | OpCode::GetArrayJumpIfFalse
+        | OpCode::Return
+        | OpCode::ReturnValue
+        | OpCode::Throw
+        | OpCode::Exit
+        | OpCode::IncRef
+        | OpCode::DecRef
+        | OpCode::SetField
+        | OpCode::SetFieldI32
+        | OpCode::SetFieldF64
+        | OpCode::SetArray
+        | OpCode::SetStatic
+        | OpCode::SetStaticDirect
+        | OpCode::SetStaticGlobal => false,
+        OpCode::UnpackCaptures => {
+            let base = inst.arg_base();
+            let count = inst.arg_count() as u16;
+            reg >= base && reg < base.saturating_add(count)
+        }
+        OpCode::CallDirect
+        | OpCode::TailCallDirect
+        | OpCode::CallNativeDirect
+        | OpCode::CallSymbol
+        | OpCode::CallExtern
+        | OpCode::CallVirtual
+        | OpCode::CallVirtualDirect
+        | OpCode::CallInterface
+        | OpCode::CallCallable
+        | OpCode::PackClosure => inst.call_dst() == reg,
+        _ => inst.dst() == reg,
+    }
+}
+
+fn instruction_can_reallocate_heap(
+    inst: &solix_common::bytecode::Instruction,
+    inst_ty: InstTypeInfo,
+) -> bool {
+    let Some(opcode) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+        return true;
+    };
+    match opcode {
+        OpCode::AllocObject
+        | OpCode::AllocObjectExtern
+        | OpCode::AllocArray
+        | OpCode::AllocTuple
+        | OpCode::PackClosure
+        | OpCode::DecRef
+        | OpCode::CallDirect
+        | OpCode::TailCallDirect
+        | OpCode::CallNativeDirect
+        | OpCode::CallSymbol
+        | OpCode::CallVirtual
+        | OpCode::CallVirtualDirect
+        | OpCode::CallInterface
+        | OpCode::CallCallable
+        | OpCode::Throw => true,
+        OpCode::SetField => {
+            let raw_flags = inst.flags();
+            let field_tag = (raw_flags & !solix_common::bytecode::instruction::FLAG_MOVE) >> 1;
+            field_tag == 12
+        }
+        OpCode::SetArray => matches!(inst_ty.src_ty, Some(RegType::Ref | RegType::Boxed)),
+        OpCode::SetStatic | OpCode::SetStaticDirect | OpCode::SetStaticGlobal => true,
+        _ => false,
+    }
+}
+
+/// Identifies single-entry, non-reallocating loops whose invariant array registers
+/// can have their heap address guard and header metadata hoisted into a preheader block.
+fn analyze_hoistable_loop_arrays(
+    compiled_fn: &CompiledFunction,
+    types_info: &InferredFunctionTypes,
+    vars: &VarTable,
+    osr_pc: Option<usize>,
+) -> Vec<LoopArrayHoistSpec> {
+    const MAX_HOISTED_ARRAYS_PER_LOOP: usize = 8;
+
+    let instructions = &compiled_fn.instructions;
+    let inst_count = instructions.len();
+    if inst_count < 2 {
+        return Vec::new();
+    }
+
+    let targets: Vec<Option<usize>> = instructions
+        .iter()
+        .enumerate()
+        .map(|(pc, &inst)| decode_jit_branch_target(inst, pc, inst_count))
+        .collect();
+
+    let mut max_back_by_hdr: HashMap<usize, usize> = HashMap::new();
+    for (pc, target_opt) in targets.iter().enumerate() {
+        if let Some(target_pc) = *target_opt
+            && target_pc <= pc
+        {
+            max_back_by_hdr
+                .entry(target_pc)
+                .and_modify(|existing| *existing = (*existing).max(pc))
+                .or_insert(pc);
+        }
+    }
+
+    let mut candidates: Vec<(usize, usize)> = max_back_by_hdr.into_iter().collect();
+    candidates.sort_by_key(|&(header_pc, back_pc)| (header_pc, std::cmp::Reverse(back_pc)));
+
+    let mut specs: Vec<LoopArrayHoistSpec> = Vec::new();
+    for (header_pc, back_pc) in candidates {
+        if header_pc == 0 {
+            continue;
+        }
+        if osr_pc.is_some_and(|entry_pc| entry_pc >= header_pc && entry_pc <= back_pc) {
+            continue;
+        }
+        let overlaps_handler = compiled_fn.exception_handlers.iter().any(|handler| {
+            let h_pc = handler.handler_pc as usize;
+            let f_in = handler
+                .finally_pc
+                .is_some_and(|f_pc| (f_pc as usize) >= header_pc && (f_pc as usize) <= back_pc);
+            let try_overlaps =
+                (header_pc as u32) < handler.try_end_pc && (back_pc as u32) >= handler.try_start_pc;
+            (h_pc >= header_pc && h_pc <= back_pc) || f_in || try_overlaps
+        });
+        if overlaps_handler {
+            continue;
+        }
+        let can_realloc = (header_pc..=back_pc).any(|pc| {
+            instruction_can_reallocate_heap(&instructions[pc], types_info.inst_types[pc])
+        });
+        if can_realloc {
+            continue;
+        }
+        let has_external_interior_entry = targets.iter().enumerate().any(|(pc, target_opt)| {
+            if pc >= header_pc && pc <= back_pc {
+                return false;
+            }
+            target_opt.is_some_and(|target_pc| target_pc > header_pc && target_pc <= back_pc)
+        });
+        if has_external_interior_entry {
+            continue;
+        }
+
+        let mut array_regs: Vec<u16> = Vec::new();
+        for inst in &instructions[header_pc..=back_pc] {
+            let Some(opcode) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+                continue;
+            };
+            let arr_reg = match opcode {
+                OpCode::GetArray => inst.src1(),
+                OpCode::SetArray | OpCode::GetArrayJumpIfFalse | OpCode::GetArrayJumpIfTrue => {
+                    inst.dst()
+                }
+                _ => continue,
+            };
+            if array_regs.contains(&arr_reg) {
+                continue;
+            }
+            if vars.get_opt(arr_reg, RegType::Ref).is_none() || vars.is_boxed(arr_reg) {
+                continue;
+            }
+            let already_hoisted = specs.iter().any(|parent| {
+                parent.header_pc <= header_pc
+                    && back_pc <= parent.back_pc
+                    && parent.array_regs.contains(&arr_reg)
+            });
+            if already_hoisted {
+                continue;
+            }
+            if instructions[header_pc..=back_pc]
+                .iter()
+                .any(|body_inst| instruction_writes_reg_jit(body_inst, arr_reg))
+            {
+                continue;
+            }
+            array_regs.push(arr_reg);
+            if array_regs.len() >= MAX_HOISTED_ARRAYS_PER_LOOP {
+                break;
+            }
+        }
+
+        if !array_regs.is_empty() {
+            specs.push(LoopArrayHoistSpec {
+                header_pc,
+                back_pc,
+                array_regs,
+            });
+        }
+    }
+
+    specs
+}
+
 fn function_can_reallocate_heap(
     instructions: &[solix_common::bytecode::Instruction],
     types_info: &InferredFunctionTypes,
 ) -> bool {
-    for (pc, inst) in instructions.iter().enumerate() {
-        let Some(opcode) = OpCode::from_raw_u8(inst.raw_opcode()) else {
-            return true;
-        };
-        match opcode {
-            // Every opcode that can allocate, release references, or enter runtime/VM code
-            // may grow or reallocate the heap buffer, invalidating cached heap_base.
-            OpCode::AllocObject
-            | OpCode::AllocObjectExtern
-            | OpCode::AllocArray
-            | OpCode::AllocTuple
-            | OpCode::PackClosure
-            | OpCode::DecRef
-            | OpCode::CallDirect
-            | OpCode::TailCallDirect
-            | OpCode::CallNativeDirect
-            | OpCode::CallSymbol
-            | OpCode::CallVirtual
-            | OpCode::CallVirtualDirect
-            | OpCode::CallInterface
-            | OpCode::CallCallable
-            | OpCode::Throw => return true,
-            OpCode::SetField => {
-                let raw_flags = inst.flags();
-                let field_tag = (raw_flags & !solix_common::bytecode::instruction::FLAG_MOVE) >> 1;
-                if field_tag == 12 {
-                    return true;
-                }
-            }
-            OpCode::SetArray
-                if matches!(
-                    types_info.inst_types[pc].src_ty,
-                    Some(RegType::Ref | RegType::Boxed)
-                ) =>
-            {
-                return true;
-            }
-            OpCode::SetStatic | OpCode::SetStaticDirect | OpCode::SetStaticGlobal => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
+    instructions
+        .iter()
+        .enumerate()
+        .any(|(pc, inst)| instruction_can_reallocate_heap(inst, types_info.inst_types[pc]))
 }
 
 fn emit_heap_addr_guard(
@@ -8281,7 +9285,7 @@ fn emit_auto_upgrading_direct_call(
     inst_ty: InstTypeInfo,
     unwind_blk: cranelift_codegen::ir::Block,
 ) {
-    use crate::vm::jit::JitPicSlot;
+    use crate::vm::jit::{JitPicEntry, JitPicSlot};
 
     let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
     call_args[0] = ctx_ptr;
@@ -8299,10 +9303,12 @@ fn emit_auto_upgrading_direct_call(
     };
 
     let pic_ptr = builder.ins().iconst(ptr_ty, pic_slot_ptr as usize as i64);
-    let fn_ptr_off = std::mem::offset_of!(JitPicSlot, cached_fn_ptr) as i32;
+    let fn_ptr_off = (std::mem::offset_of!(JitPicSlot, entries)
+        + std::mem::offset_of!(JitPicEntry, fn_ptr)) as i64;
+    let fn_slot_addr = builder.ins().iadd_imm_s(pic_ptr, fn_ptr_off);
     let cached_fn = builder
         .ins()
-        .load(ptr_ty, MemFlagsData::new(), pic_ptr, fn_ptr_off);
+        .atomic_load(ptr_ty, MemFlagsData::trusted(), fn_slot_addr);
     let has_cached = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_fn, 0);
 
     let fast_ind_blk = builder.create_block();
@@ -8343,13 +9349,20 @@ fn emit_auto_upgrading_direct_call(
     builder.switch_to_block(cache_and_jump_blk);
     builder
         .ins()
-        .store(MemFlagsData::new(), resolved_fn, pic_ptr, fn_ptr_off);
+        .atomic_store(MemFlagsData::trusted(), resolved_fn, fn_slot_addr);
     builder
         .ins()
         .jump(indirect_blk, &[BlockArg::Value(resolved_fn)]);
 
     builder.switch_to_block(indirect_blk);
     let target_fn = builder.block_params(indirect_blk)[0];
+    emit_jit_depth_enter(
+        builder,
+        ctx_ptr,
+        ptr_ty,
+        vars.rt_trap_stack_overflow,
+        unwind_blk,
+    );
     let ind_call = builder
         .ins()
         .call_indirect(jit_call_sig_ref, target_fn, &call_args);
@@ -8511,6 +9524,13 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
+        emit_jit_depth_enter(
+            builder,
+            ctx_ptr,
+            ptr_ty,
+            vars.rt_trap_stack_overflow,
+            opt_state.unwind_blk,
+        );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
@@ -8545,7 +9565,7 @@ fn emit_virtual_or_interface_call(
         };
         builder.ins().jump(merge_blk, &[BlockArg::Value(slow_ret)]);
     } else if let Some(slot_ptr) = pic_slot_ptr {
-        use crate::vm::jit::JitPicSlot;
+        use crate::vm::jit::{JIT_PIC_ENTRY_COUNT, JitPicEntry, JitPicSlot};
 
         let heap_base = opt_state.get_heap_base(builder, ctx_ptr, ptr_ty);
         emit_heap_addr_guard(
@@ -8563,24 +9583,43 @@ fn emit_virtual_or_interface_call(
             .load(types::I32, MemFlagsData::new(), obj_ptr, 0);
 
         let pic_ptr = builder.ins().iconst(ptr_ty, slot_ptr as usize as i64);
-        let vt_off = std::mem::offset_of!(JitPicSlot, cached_vtable_id) as i32;
-        let fn_off = std::mem::offset_of!(JitPicSlot, cached_fn_ptr) as i32;
-        let cached_vt = builder
-            .ins()
-            .load(types::I32, MemFlagsData::new(), pic_ptr, vt_off);
-        let cached_fn = builder
-            .ins()
-            .load(ptr_ty, MemFlagsData::new(), pic_ptr, fn_off);
-        let vt_match = builder.ins().icmp(IntCC::Equal, actual_vt, cached_vt);
-        let fn_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, cached_fn, 0);
-        let pic_hit = builder.ins().band(vt_match, fn_non_null);
-        builder.ins().brif(
-            pic_hit,
-            indirect_blk,
-            &[BlockArg::Value(cached_fn)],
-            resolve_blk,
-            &[],
-        );
+        let entries_off = std::mem::offset_of!(JitPicSlot, entries);
+        let entry_stride = std::mem::size_of::<JitPicEntry>();
+        let vt_off = std::mem::offset_of!(JitPicEntry, vtable_id);
+        let fn_off = std::mem::offset_of!(JitPicEntry, fn_ptr);
+
+        for entry_index in 0..JIT_PIC_ENTRY_COUNT {
+            let entry_base_off = (entries_off + entry_index * entry_stride) as i64;
+            let vt_addr = builder
+                .ins()
+                .iadd_imm_s(pic_ptr, entry_base_off + vt_off as i64);
+            let cached_vt = builder
+                .ins()
+                .atomic_load(types::I32, MemFlagsData::trusted(), vt_addr);
+            let vt_match = builder.ins().icmp(IntCC::Equal, actual_vt, cached_vt);
+            let hit_blk = builder.create_block();
+            let next_blk = if entry_index + 1 < JIT_PIC_ENTRY_COUNT {
+                builder.create_block()
+            } else {
+                resolve_blk
+            };
+            builder.ins().brif(vt_match, hit_blk, &[], next_blk, &[]);
+            builder.switch_to_block(hit_blk);
+            let fn_addr = builder
+                .ins()
+                .iadd_imm_s(pic_ptr, entry_base_off + fn_off as i64);
+            // Acquire load on `vtable_id` pairs with Release writes in `JitPicSlot::insert`,
+            // guaranteeing `fn_ptr` is initialized and immutable for `actual_vt`.
+            let cached_fn = builder
+                .ins()
+                .atomic_load(ptr_ty, MemFlagsData::trusted(), fn_addr);
+            builder
+                .ins()
+                .jump(indirect_blk, &[BlockArg::Value(cached_fn)]);
+            if entry_index + 1 < JIT_PIC_ENTRY_COUNT {
+                builder.switch_to_block(next_blk);
+            }
+        }
 
         builder.switch_to_block(resolve_blk);
         let target_val = builder.ins().iconst(types::I32, i64::from(target_id));
@@ -8591,27 +9630,30 @@ fn emit_virtual_or_interface_call(
             .iconst(types::I32, i64::from(expected_ret_code));
         let resolve_call = builder.ins().call(
             resolve_jit_ref,
-            &[ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val],
+            &[
+                ctx_ptr, obj, target_val, cnt_val, mask_val, ret_val, pic_ptr,
+            ],
         );
         let fn_ptr = builder.inst_results(resolve_call)[0];
         let is_jit = builder.ins().icmp_imm_s(IntCC::NotEqual, fn_ptr, 0);
-        let update_pic_blk = builder.create_block();
         let slow_blk = builder.create_block();
-        builder
-            .ins()
-            .brif(is_jit, update_pic_blk, &[], slow_blk, &[]);
-
-        builder.switch_to_block(update_pic_blk);
-        builder
-            .ins()
-            .store(MemFlagsData::new(), fn_ptr, pic_ptr, fn_off);
-        builder
-            .ins()
-            .store(MemFlagsData::new(), actual_vt, pic_ptr, vt_off);
-        builder.ins().jump(indirect_blk, &[BlockArg::Value(fn_ptr)]);
+        builder.ins().brif(
+            is_jit,
+            indirect_blk,
+            &[BlockArg::Value(fn_ptr)],
+            slow_blk,
+            &[],
+        );
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
+        emit_jit_depth_enter(
+            builder,
+            ctx_ptr,
+            ptr_ty,
+            vars.rt_trap_stack_overflow,
+            opt_state.unwind_blk,
+        );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
@@ -8671,6 +9713,13 @@ fn emit_virtual_or_interface_call(
 
         builder.switch_to_block(indirect_blk);
         let ind_fn = builder.block_params(indirect_blk)[0];
+        emit_jit_depth_enter(
+            builder,
+            ctx_ptr,
+            ptr_ty,
+            vars.rt_trap_stack_overflow,
+            opt_state.unwind_blk,
+        );
         let ind_call = builder
             .ins()
             .call_indirect(jit_call_sig_ref, ind_fn, &call_args);
@@ -8721,6 +9770,39 @@ fn emit_virtual_or_interface_call(
 /// Emits a direct JIT call using the 4-register ABI for `0..=4` arguments or the
 /// stack-buffer `(ctx_ptr, args_ptr, arg_count)` ABI for `> 4` arguments.
 #[allow(clippy::too_many_arguments)]
+fn emit_jit_depth_enter(
+    builder: &mut FunctionBuilder<'_>,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    rt_trap_stack_overflow: cranelift_codegen::ir::FuncRef,
+    unwind_blk: Block,
+) {
+    use crate::vm::jit::JitContext;
+
+    // Zero-store native stack-pointer guard against read-only `stack_limit`:
+    // avoids the serial `call_depth` store-to-load forwarding chain across
+    // deep recursive calls while preserving `StackOverflow` (R0002) traps.
+    let limit_off = std::mem::offset_of!(JitContext, stack_limit) as i32;
+    let stack_limit = builder.ins().load(
+        ptr_ty,
+        MemFlagsData::trusted().with_readonly(true),
+        ctx_ptr,
+        limit_off,
+    );
+    let cur_sp = builder.ins().get_stack_pointer(ptr_ty);
+    let at_limit = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThanOrEqual, cur_sp, stack_limit);
+    let overflow_blk = builder.create_block();
+    let ok_blk = builder.create_block();
+    builder.ins().brif(at_limit, overflow_blk, &[], ok_blk, &[]);
+    builder.switch_to_block(overflow_blk);
+    builder.ins().call(rt_trap_stack_overflow, &[ctx_ptr]);
+    builder.ins().jump(unwind_blk, &[]);
+    builder.switch_to_block(ok_blk);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_direct_jit_call(
     builder: &mut FunctionBuilder<'_>,
     callee_ref: cranelift_codegen::ir::FuncRef,
@@ -8731,6 +9813,13 @@ fn emit_direct_jit_call(
     vars: &VarTable,
     inst_ty: InstTypeInfo,
 ) -> cranelift_codegen::ir::Inst {
+    emit_jit_depth_enter(
+        builder,
+        ctx_ptr,
+        ptr_ty,
+        vars.rt_trap_stack_overflow,
+        vars.unwind_blk,
+    );
     if arg_count <= 4 {
         let mut call_args = [builder.ins().iconst(types::I64, 0); 5];
         call_args[0] = ctx_ptr;
@@ -9268,10 +10357,9 @@ fn try_emit_jit_intrinsic(
                 vars.def(builder, call_dst as u16, RegType::F64, res_val);
                 return true;
             }
-            if matches!(inst_ty.call_args[0], Some(RegType::I32 | RegType::I64))
-                && inst_ty.dst_ty == inst_ty.call_args[0]
+            if let Some(int_ty @ (RegType::I32 | RegType::I64)) = inst_ty.call_args[0]
+                && inst_ty.dst_ty == Some(int_ty)
             {
-                let int_ty = inst_ty.call_args[0].expect("checked integer type");
                 let arg_val = vars.use_val(builder, arg_base as u16, int_ty);
                 let is_neg = builder.ins().icmp_imm_s(IntCC::SignedLessThan, arg_val, 0);
                 let neg_val = builder.ins().ineg(arg_val);
@@ -9331,10 +10419,9 @@ fn try_emit_jit_intrinsic(
                 vars.def(builder, call_dst as u16, RegType::F64, res_val);
                 return true;
             }
-            if matches!(inst_ty.call_args[0], Some(RegType::I32 | RegType::I64))
-                && inst_ty.dst_ty == inst_ty.call_args[0]
+            if let Some(int_ty @ (RegType::I32 | RegType::I64)) = inst_ty.call_args[0]
+                && inst_ty.dst_ty == Some(int_ty)
             {
-                let int_ty = inst_ty.call_args[0].expect("checked integer type");
                 let lhs_val = vars.use_val(builder, arg_base as u16, int_ty);
                 let rhs_val = vars.use_val(builder, (arg_base + 1) as u16, int_ty);
                 let cond = if intrinsic == JitIntrinsic::Min {
@@ -10269,7 +11356,7 @@ fn merge_blk_add_param(builder: &mut FunctionBuilder<'_>, block: Block, ty: type
     builder.append_block_param(block, ty);
 }
 
-fn emit_clear_freed_bit(
+fn emit_clear_freed_bit_always(
     builder: &mut FunctionBuilder<'_>,
     ctx_ptr: ClifVal,
     ptr_ty: types::Type,
@@ -10287,26 +11374,89 @@ fn emit_clear_freed_bit(
     let bit_pos = builder.ins().band_imm_u(bit_idx, 63);
     let one = builder.ins().iconst(types::I64, 1);
     let bit_mask = builder.ins().ishl(one, bit_pos);
-    let cur_word = builder
+
+    let mt_ptr_off = std::mem::offset_of!(crate::vm::jit::JitContext, is_multithreaded_ptr) as i32;
+    let mt_ptr = builder
         .ins()
-        .atomic_load(types::I64, MemFlagsData::trusted(), word_ptr);
-    let is_set = builder.ins().band(cur_word, bit_mask);
-    let need_clear = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set, 0);
-    let clear_blk = builder.create_block();
+        .load(ptr_ty, MemFlagsData::trusted(), ctx_ptr, mt_ptr_off);
+    let mt_flag = builder
+        .ins()
+        .load(types::I8, MemFlagsData::trusted(), mt_ptr, 0);
+    let is_mt = builder.ins().icmp_imm_s(IntCC::NotEqual, mt_flag, 0);
+
+    let mt_blk = builder.create_block();
+    let st_blk = builder.create_block();
+    let clear_mt_blk = builder.create_block();
+    let clear_st_blk = builder.create_block();
     let done_blk = builder.create_block();
+    builder.ins().brif(is_mt, mt_blk, &[], st_blk, &[]);
+
+    // Single-threaded fast path: plain non-atomic load + store (no SeqCst / `lock and`).
+    builder.switch_to_block(st_blk);
+    builder.seal_block(st_blk);
+    let cur_word_st = builder
+        .ins()
+        .load(types::I64, MemFlagsData::trusted(), word_ptr, 0);
+    let is_set_st = builder.ins().band(cur_word_st, bit_mask);
+    let need_clear_st = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set_st, 0);
     builder
         .ins()
-        .brif(need_clear, clear_blk, &[], done_blk, &[]);
-    builder.switch_to_block(clear_blk);
-    builder.seal_block(clear_blk);
-    let inv_mask = builder.ins().bnot(bit_mask);
+        .brif(need_clear_st, clear_st_blk, &[], done_blk, &[]);
+    builder.switch_to_block(clear_st_blk);
+    builder.seal_block(clear_st_blk);
+    let inv_mask_st = builder.ins().bnot(bit_mask);
+    let cleared_word = builder.ins().band(cur_word_st, inv_mask_st);
+    builder
+        .ins()
+        .store(MemFlagsData::trusted(), cleared_word, word_ptr, 0);
+    builder.ins().jump(done_blk, &[]);
+
+    // Multithreaded path: atomic load + conditional atomic RMW.
+    builder.switch_to_block(mt_blk);
+    builder.seal_block(mt_blk);
+    let cur_word_mt = builder
+        .ins()
+        .atomic_load(types::I64, MemFlagsData::trusted(), word_ptr);
+    let is_set_mt = builder.ins().band(cur_word_mt, bit_mask);
+    let need_clear_mt = builder.ins().icmp_imm_s(IntCC::NotEqual, is_set_mt, 0);
+    builder
+        .ins()
+        .brif(need_clear_mt, clear_mt_blk, &[], done_blk, &[]);
+    builder.switch_to_block(clear_mt_blk);
+    builder.seal_block(clear_mt_blk);
+    let inv_mask_mt = builder.ins().bnot(bit_mask);
     builder.ins().atomic_rmw(
         types::I64,
         MemFlagsData::trusted(),
         AtomicRmwOp::And,
         word_ptr,
-        inv_mask,
+        inv_mask_mt,
     );
+    builder.ins().jump(done_blk, &[]);
+
+    builder.switch_to_block(done_blk);
+    builder.seal_block(done_blk);
+}
+
+fn emit_clear_freed_bit(
+    builder: &mut FunctionBuilder<'_>,
+    ctx_ptr: ClifVal,
+    ptr_ty: types::Type,
+    payload_addr: ClifVal,
+) {
+    let fresh_off = std::mem::offset_of!(crate::vm::jit::JitContext, tlab_is_fresh) as i32;
+    let is_fresh = builder
+        .ins()
+        .load(types::I8, MemFlagsData::trusted(), ctx_ptr, fresh_off);
+    let needs_check = builder.ins().icmp_imm_s(IntCC::Equal, is_fresh, 0);
+    let check_blk = builder.create_block();
+    let done_blk = builder.create_block();
+    builder
+        .ins()
+        .brif(needs_check, check_blk, &[], done_blk, &[]);
+    builder.switch_to_block(check_blk);
+    builder.seal_block(check_blk);
+    emit_clear_freed_bit_always(builder, ctx_ptr, ptr_ty, payload_addr);
     builder.ins().jump(done_blk, &[]);
     builder.switch_to_block(done_blk);
     builder.seal_block(done_blk);

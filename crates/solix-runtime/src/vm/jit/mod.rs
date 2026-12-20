@@ -13,6 +13,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
 use solix_common::bytecode::OpCode;
+use std::sync::atomic::Ordering;
 
 /// Native register type inferred for a Solix virtual register inside JIT code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,9 +305,18 @@ pub struct JitContext {
     pub jit_alloc_bytes: usize,
     pub has_trap: u8,
     pub cycle_collector_enabled: u8,
+    pub tlab_is_fresh: u8,
     pub current_thread_id: u64,
     pub is_multithreaded_ptr: *const u8,
     pub c_vm_context_ptr: *mut std::ffi::c_void,
+    pub call_depth: u32,
+    pub max_call_depth: u32,
+    /// Native stack-pointer floor for zero-store recursion guards (`sp <= stack_limit`).
+    pub stack_limit: usize,
+    /// Thread-local `VirtualHeap::quick_lists` array pointer for inline JIT small-object pops.
+    pub quick_lists_ptr: *mut u32,
+    /// Thread-local `VirtualHeap::quick_list_counts` array pointer paired with `quick_lists_ptr`.
+    pub quick_list_counts_ptr: *mut u16,
     pub(crate) tlab_epoch: u64,
     pub(crate) pending_trap: Option<VmTrap>,
     pub(crate) _c_vm_handle: Option<Box<crate::native::ffi::SolixVmHandle>>,
@@ -318,6 +328,19 @@ impl JitContext {
     fn from_vm(vm: &mut VirtualMachine) -> Self {
         let safepoint_ptr = vm.thread_handle.safepoint_flags.as_ptr();
         let is_multithreaded_ptr = vm.heap.multithreaded_flag_ptr();
+        let max_depth = vm
+            .context
+            .options
+            .max_call_stack_depth
+            .min(u32::MAX as usize) as u32;
+        let current_sp_probe = 0u8;
+        let entry_sp = (&current_sp_probe as *const u8) as usize;
+        // Budget 128 bytes per allowed frame (capped at 512 KB so default 2 MB worker stacks
+        // always trap cleanly with `StackOverflow` before hitting the OS guard page).
+        let stack_budget = (max_depth as usize).clamp(1, 4096).saturating_mul(128);
+        let stack_limit = entry_sp.saturating_sub(stack_budget);
+        let quick_lists_ptr = vm.heap.quick_lists.as_mut_ptr();
+        let quick_list_counts_ptr = vm.heap.quick_list_counts.as_mut_ptr();
         let mut ctx = Self {
             heap_ptr: std::ptr::null_mut(),
             freed_bits_ptr: std::ptr::null_mut(),
@@ -331,9 +354,20 @@ impl JitContext {
             jit_alloc_bytes: 0,
             has_trap: 0,
             cycle_collector_enabled: u8::from(vm.cycle_collector_enabled),
+            tlab_is_fresh: 0,
             current_thread_id: vm.thread_handle.thread_id,
             is_multithreaded_ptr,
             c_vm_context_ptr: std::ptr::null_mut(),
+            call_depth: vm
+                .context
+                .options
+                .max_call_stack_depth
+                .saturating_sub(vm.call_frames.len())
+                .min(u32::MAX as usize) as u32,
+            max_call_depth: max_depth,
+            stack_limit,
+            quick_lists_ptr,
+            quick_list_counts_ptr,
             tlab_epoch: 0,
             pending_trap: None,
             _c_vm_handle: None,
@@ -357,15 +391,21 @@ impl JitContext {
 
     #[inline(always)]
     fn refresh_heap(&mut self, vm: &mut VirtualMachine) {
+        self.refresh_heap_min(vm, 256);
+    }
+
+    #[inline(always)]
+    fn refresh_heap_min(&mut self, vm: &mut VirtualMachine, min_bytes: usize) {
         self.heap_ptr = vm.heap.buffer.as_mut_ptr();
         self.freed_bits_ptr = vm.heap.buffer.freed_bits_ptr();
         self.heap_len = vm.heap.buffer.len();
         let static_size = vm.heap.static_size();
         self.static_size = static_size;
-        let (tlab_cursor, tlab_limit) = vm.heap.ensure_tlab_for_jit();
+        let (tlab_cursor, tlab_limit) = vm.heap.ensure_tlab_for_jit_min(min_bytes);
         self.bump_cursor = tlab_cursor;
         self.bump_limit = tlab_limit;
         self.tlab_epoch = vm.heap.tlab_epoch();
+        self.tlab_is_fresh = u8::from(vm.heap.tlab_is_fresh());
     }
 
     #[inline(never)]
@@ -411,7 +451,9 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_div_zero: FuncId,
     pub rt_trap_oob: FuncId,
     pub rt_trap_neg_shift: FuncId,
+    pub rt_trap_stack_overflow: FuncId,
     pub rt_trap_type_mismatch: FuncId,
+    pub rt_values_equal: FuncId,
     pub rt_box_i64: FuncId,
     pub rt_get_tuple: FuncId,
     pub rt_tuple_instanceof: FuncId,
@@ -427,22 +469,79 @@ pub(crate) struct JitRuntimeSymbols {
 }
 
 /// Self-contained Cranelift JIT module and per-function compilation state.
-/// Inline monomorphic cache slot owned by `JitEngine` for self-populating
+/// Number of inline polymorphic cache entries per virtual/interface call site.
+pub(crate) const JIT_PIC_ENTRY_COUNT: usize = 4;
+/// Sentinel marking an unclaimed `JitPicEntry` slot.
+pub(crate) const JIT_PIC_EMPTY_VTABLE: u32 = u32::MAX;
+/// Sentinel marking a `JitPicEntry` slot currently being published by one thread.
+pub(crate) const JIT_PIC_WRITING_VTABLE: u32 = u32::MAX - 1;
+
+/// Write-once cache entry mapping a receiver `vtable_id` to a finalized JIT target pointer.
+#[repr(C)]
+#[derive(Debug)]
+pub(crate) struct JitPicEntry {
+    pub vtable_id: std::sync::atomic::AtomicU32,
+    pub _pad: u32,
+    pub fn_ptr: std::sync::atomic::AtomicUsize,
+}
+
+impl JitPicEntry {
+    const fn empty() -> Self {
+        Self {
+            vtable_id: std::sync::atomic::AtomicU32::new(JIT_PIC_EMPTY_VTABLE),
+            _pad: 0,
+            fn_ptr: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+/// Inline polymorphic cache slot owned by `JitEngine` for self-populating
 /// `CallVirtual`, `CallInterface`, and auto-upgrading `CallDirect`/`CallExtern` sites.
 #[repr(C)]
 #[derive(Debug)]
 pub(crate) struct JitPicSlot {
-    pub cached_vtable_id: std::sync::atomic::AtomicU32,
-    pub _pad: u32,
-    pub cached_fn_ptr: std::sync::atomic::AtomicUsize,
+    pub entries: [JitPicEntry; JIT_PIC_ENTRY_COUNT],
 }
 
 impl JitPicSlot {
-    pub fn new(initial_vtable_id: u32) -> Self {
+    pub fn new(_initial_vtable_id: u32) -> Self {
         Self {
-            cached_vtable_id: std::sync::atomic::AtomicU32::new(initial_vtable_id),
-            _pad: 0,
-            cached_fn_ptr: std::sync::atomic::AtomicUsize::new(0),
+            entries: [
+                JitPicEntry::empty(),
+                JitPicEntry::empty(),
+                JitPicEntry::empty(),
+                JitPicEntry::empty(),
+            ],
+        }
+    }
+
+    /// Publishes `(vtable_id, fn_ptr)` into the first free entry using write-once Release
+    /// ordering so concurrent readers observing `vtable_id` with Acquire see an immutable
+    /// `fn_ptr` without tearing or wrong-method dispatch.
+    pub fn insert(&self, vtable_id: u32, fn_ptr: usize) {
+        if fn_ptr == 0 || vtable_id >= JIT_PIC_WRITING_VTABLE {
+            return;
+        }
+        for entry in &self.entries {
+            let existing = entry.vtable_id.load(Ordering::Acquire);
+            if existing == vtable_id {
+                return;
+            }
+            if existing == JIT_PIC_EMPTY_VTABLE
+                && entry
+                    .vtable_id
+                    .compare_exchange(
+                        JIT_PIC_EMPTY_VTABLE,
+                        JIT_PIC_WRITING_VTABLE,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+            {
+                entry.fn_ptr.store(fn_ptr, Ordering::Release);
+                entry.vtable_id.store(vtable_id, Ordering::Release);
+                return;
+            }
         }
     }
 }
@@ -561,9 +660,14 @@ impl JitEngine {
         builder.symbol("solix_rt_trap_oob", rt_trap_oob as *const u8);
         builder.symbol("solix_rt_trap_neg_shift", rt_trap_neg_shift as *const u8);
         builder.symbol(
+            "solix_rt_trap_stack_overflow",
+            rt_trap_stack_overflow as *const u8,
+        );
+        builder.symbol(
             "solix_rt_trap_type_mismatch",
             rt_trap_type_mismatch as *const u8,
         );
+        builder.symbol("solix_rt_values_equal", rt_values_equal as *const u8);
         builder.symbol("solix_rt_box_i64", rt_box_i64 as *const u8);
         builder.symbol("solix_rt_get_tuple", rt_get_tuple as *const u8);
         builder.symbol(
@@ -864,6 +968,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 types::I32,
                 types::I32,
                 types::I32,
+                ptr_ty,
             ],
             Some(ptr_ty),
         )?,
@@ -876,6 +981,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
                 types::I32,
                 types::I32,
                 types::I32,
+                ptr_ty,
             ],
             Some(ptr_ty),
         )?,
@@ -916,10 +1022,16 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_div_zero: declare("solix_rt_trap_div_zero", &[ptr_ty], None)?,
         rt_trap_oob: declare("solix_rt_trap_oob", &[ptr_ty, types::I64, types::I64], None)?,
         rt_trap_neg_shift: declare("solix_rt_trap_neg_shift", &[ptr_ty], None)?,
+        rt_trap_stack_overflow: declare("solix_rt_trap_stack_overflow", &[ptr_ty], None)?,
         rt_trap_type_mismatch: declare(
             "solix_rt_trap_type_mismatch",
             &[ptr_ty, types::I64, types::I32],
             None,
+        )?,
+        rt_values_equal: declare(
+            "solix_rt_values_equal",
+            &[types::I64, types::I64],
+            Some(types::I32),
         )?,
         rt_box_i64: declare("solix_rt_box_i64", &[types::I64], Some(types::I64))?,
         rt_get_tuple: declare(
@@ -1238,8 +1350,14 @@ pub(crate) fn try_invoke_jit(
                 if !trigger {
                     return None;
                 }
+                let is_tiny_hot = vm
+                    .context
+                    .all_functions
+                    .get(idx)
+                    .is_some_and(|compiled_fn| compiled_fn.instructions.len() <= 64);
                 if func_jit_mode == JitMode::Tiered
                     && !vm.jit_strict
+                    && !is_tiny_hot
                     && vm.jit_shared.budget_exhausted()
                 {
                     return None;
@@ -1613,7 +1731,9 @@ unsafe extern "C" fn rt_alloc_object(
     };
     match alloc_object_trap(&mut vm.heap, size as usize, tag, vtable_id) {
         Ok(addr) => {
-            ctx.refresh_heap(vm);
+            let aligned_payload = ((size as usize + 7) & !7).max(8);
+            let required_block = 8 + aligned_payload;
+            ctx.refresh_heap_min(vm, required_block);
             addr
         }
         Err(trap) => {
@@ -2255,17 +2375,29 @@ unsafe extern "C" fn rt_resolve_jit_virtual_fn(
     arg_count: u32,
     expected_arg_mask: u32,
     expected_ret_code: u32,
+    pic_slot_ptr: *const JitPicSlot,
 ) -> *const u8 {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     match vm.jit_resolve_virtual(obj_addr, raw_target as u16) {
-        Ok(func_id) => resolve_jit_target_ptr(
-            vm,
-            func_id,
-            arg_count as usize,
-            expected_arg_mask,
-            expected_ret_code,
-        ),
+        Ok(func_id) => {
+            let target_ptr = resolve_jit_target_ptr(
+                vm,
+                func_id,
+                arg_count as usize,
+                expected_arg_mask,
+                expected_ret_code,
+            );
+            if !target_ptr.is_null()
+                && !pic_slot_ptr.is_null()
+                && let Ok(vtable_id) = vm.heap.read_u32(obj_addr)
+            {
+                // SAFETY: `pic_slot_ptr` points to a heap-boxed `JitPicSlot` owned by `JitEngine`
+                // and kept alive for the lifetime of all compiled code referencing it.
+                unsafe { (*pic_slot_ptr).insert(vtable_id, target_ptr as usize) };
+            }
+            target_ptr
+        }
         Err(trap) => {
             ctx.set_trap(trap);
             std::ptr::null()
@@ -2280,17 +2412,29 @@ unsafe extern "C" fn rt_resolve_jit_interface_fn(
     arg_count: u32,
     expected_arg_mask: u32,
     expected_ret_code: u32,
+    pic_slot_ptr: *const JitPicSlot,
 ) -> *const u8 {
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
     match vm.jit_resolve_interface(obj_addr, target as u16) {
-        Ok(func_id) => resolve_jit_target_ptr(
-            vm,
-            func_id,
-            arg_count as usize,
-            expected_arg_mask,
-            expected_ret_code,
-        ),
+        Ok(func_id) => {
+            let target_ptr = resolve_jit_target_ptr(
+                vm,
+                func_id,
+                arg_count as usize,
+                expected_arg_mask,
+                expected_ret_code,
+            );
+            if !target_ptr.is_null()
+                && !pic_slot_ptr.is_null()
+                && let Ok(vtable_id) = vm.heap.read_u32(obj_addr)
+            {
+                // SAFETY: `pic_slot_ptr` points to a heap-boxed `JitPicSlot` owned by `JitEngine`
+                // and kept alive for the lifetime of all compiled code referencing it.
+                unsafe { (*pic_slot_ptr).insert(vtable_id, target_ptr as usize) };
+            }
+            target_ptr
+        }
         Err(trap) => {
             ctx.set_trap(trap);
             std::ptr::null()
@@ -2423,6 +2567,18 @@ unsafe extern "C" fn rt_trap_neg_shift(ctx_ptr: *mut JitContext) {
     ));
 }
 
+unsafe extern "C" fn rt_trap_stack_overflow(ctx_ptr: *mut JitContext) {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    ctx.set_trap(VmTrap::from_error(
+        crate::exceptions::RuntimeError::StackOverflow {
+            current_depth: ctx.max_call_depth as usize,
+            max_depth: ctx.max_call_depth as usize,
+        },
+    ));
+}
+
 unsafe extern "C" fn rt_trap_type_mismatch(
     ctx_ptr: *mut JitContext,
     raw_bits: u64,
@@ -2443,6 +2599,12 @@ unsafe extern "C" fn rt_trap_type_mismatch(
         RegType::Boxed => "any",
     };
     ctx.set_trap(VmTrap::type_mismatch(expected, &val));
+}
+
+unsafe extern "C" fn rt_values_equal(lhs_bits: u64, rhs_bits: u64) -> u32 {
+    let lhs = Value::from_raw_u64(lhs_bits);
+    let rhs = Value::from_raw_u64(rhs_bits);
+    u32::from(lhs.is_equal_to(&rhs))
 }
 
 unsafe extern "C" fn rt_box_i64(val: i64) -> u64 {
@@ -5986,7 +6148,7 @@ mod tests {
             // sum: round + copysign + clamp = -4.0 + -2.0 + 0.0 = -6.0 -> i32(-6)
             Instruction::format_a(OpCode::AddF64, 0, 1, 1, 4),
             Instruction::format_a(OpCode::AddF64, 0, 1, 1, 7),
-            Instruction::format_a(OpCode::ConvFToI, 0, 0, 1, 0),
+            Instruction::format_a(OpCode::CastCheck, 3, 0, 1, 0),
             // sign(-6) == -1
             Instruction::format_call(OpCode::CallDirect, 2, 3, 0, 1),
             Instruction::format_a(OpCode::AddI32, 0, 0, 0, 2), // -7
@@ -6134,5 +6296,665 @@ mod tests {
         assert_eq!(vm.run().expect("run"), Value::I32(160));
         assert_eq!(vm.telemetry().jit_slow_calls, 0);
         vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_alloc_tuple_clears_freed_bit_on_reused_tlab() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 1);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_a(OpCode::AllocTuple, 0, 0, 2, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(main_fn);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager));
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        let (cursor, _limit) = vm.heap.ensure_tlab_for_jit();
+        vm.heap.mark_tlab_reused_for_test();
+        let expected_payload = (vm.heap.static_size() + cursor + 8) as u32;
+        vm.heap.buffer.mark_freed(expected_payload);
+        assert!(vm.heap.buffer.is_freed(expected_payload));
+
+        let res = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 0).expect("must compile");
+        assert!(res.is_ok(), "AllocTuple must succeed on reused TLAB");
+        if let Value::Ref(tuple_addr) = vm.last_return_value {
+            assert_eq!(tuple_addr, expected_payload);
+            assert!(
+                !vm.heap.buffer.is_freed(tuple_addr),
+                "JIT AllocTuple fast path must clear freed_bits for allocated payload"
+            );
+            vm.release_reference(tuple_addr).expect("release tuple");
+        } else {
+            panic!("expected Ref tuple, got {:?}", vm.last_return_value);
+        }
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_set_array_slow_releases_moved_ref_on_errors() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "BaseObj", 0, None, 16,
+            ));
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "OtherObj", 1, None, 16,
+            ));
+        let options = RuntimeOptions::new().with_binary(program);
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+
+        // Allocate typed BaseObj[] array (vtable 0, covariant check flag 0x80).
+        let Ok(arr_addr) = alloc_array_trap(&mut vm.heap, 2, 8, 0x80, 0) else {
+            panic!("base array allocation failed");
+        };
+
+        // Allocate OtherObj[] array (vtable 1, covariant check flag 0x80).
+        let Ok(arr2_addr) = alloc_array_trap(&mut vm.heap, 2, 8, 0x80 | 1, 1) else {
+            panic!("other array allocation failed");
+        };
+
+        let moved_mismatch = vm
+            .heap
+            .allocate(16, BlockTag::Object)
+            .expect("obj mismatch");
+        vm.heap
+            .write_u32(moved_mismatch, 0)
+            .expect("set base vtable");
+        let err_mismatch = vm.jit_set_array_slow(arr2_addr, 0, Value::Ref(moved_mismatch), true);
+        assert!(err_mismatch.is_err(), "expected ArrayStoreMismatch");
+
+        let moved_oob = vm.heap.allocate(16, BlockTag::Object).expect("obj oob");
+        vm.heap.write_u32(moved_oob, 1).expect("set other vtable");
+        let err_oob = vm.jit_set_array_slow(arr2_addr, 5, Value::Ref(moved_oob), true);
+        assert!(err_oob.is_err(), "expected IndexOutOfBounds");
+
+        let moved_prim = vm.heap.allocate(16, BlockTag::Object).expect("obj prim");
+        let Ok(prim_arr) = alloc_array_trap(&mut vm.heap, 2, 4, 5, 0) else {
+            panic!("primitive array allocation failed");
+        };
+        let err_prim = vm.jit_set_array_slow(prim_arr, 0, Value::Ref(moved_prim), true);
+        assert!(err_prim.is_err(), "expected TypeMismatch");
+
+        vm.release_reference(arr_addr).expect("free arr");
+        vm.release_reference(arr2_addr).expect("free arr2");
+        vm.release_reference(prim_arr).expect("free prim_arr");
+        vm.verify_clean_memory()
+            .expect("moved objects must not leak on jit_set_array_slow errors");
+    }
+
+    #[test]
+    fn test_jit_set_array_slow_multithreaded_swap_no_double_free() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        use std::sync::{Arc, Barrier};
+
+        let mut program = BinaryProgram::new();
+        program
+            .classes
+            .push(solix_common::bytecode::CompiledClass::new(
+                "SharedItem",
+                0,
+                None,
+                16,
+            ));
+        let context = RuntimeContext::new(RuntimeOptions::new().with_binary(program)).expect("ctx");
+        let mut main_vm = VirtualMachine::new(context);
+        main_vm.enable_multithreading();
+
+        let Ok(ref_arr) = alloc_array_trap(&mut main_vm.heap, 1, 8, 13, 0) else {
+            panic!("ref array allocation failed");
+        };
+        let Ok(boxed_arr) = alloc_array_trap(&mut main_vm.heap, 1, 8, 0, 0) else {
+            panic!("boxed array allocation failed");
+        };
+
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for worker_index in 0..4 {
+            let worker_handle = main_vm
+                .thread_manager
+                .create_thread(format!("arr-swap-worker-{worker_index}"));
+            let mut worker_vm = main_vm.clone_for_worker(worker_handle);
+            let shared_barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                shared_barrier.wait();
+                for _iter in 0..500 {
+                    let ref_item = worker_vm
+                        .heap
+                        .allocate(16, BlockTag::ObjectPod)
+                        .expect("ref item");
+                    assert!(
+                        worker_vm
+                            .jit_set_array_slow(ref_arr, 0, Value::Ref(ref_item), true)
+                            .is_ok()
+                    );
+
+                    let boxed_item = worker_vm
+                        .heap
+                        .allocate(16, BlockTag::ObjectPod)
+                        .expect("boxed item");
+                    assert!(
+                        worker_vm
+                            .jit_set_array_slow(boxed_arr, 0, Value::Ref(boxed_item), true)
+                            .is_ok()
+                    );
+                }
+                worker_vm.heap.flush_thread_local_state();
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker join");
+        }
+        main_vm.release_reference(ref_arr).expect("release ref_arr");
+        main_vm
+            .release_reference(boxed_arr)
+            .expect("release boxed_arr");
+        main_vm.heap.flush_thread_local_state();
+        main_vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_pic_slot_write_once_four_entries_thread_safe() {
+        use std::sync::{Arc, Barrier};
+
+        let pic_slot = Arc::new(JitPicSlot::new(u32::MAX));
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for worker_index in 0..4u32 {
+            let shared_slot = Arc::clone(&pic_slot);
+            let shared_barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                shared_barrier.wait();
+                for round in 0..200u32 {
+                    let vtable_id = (worker_index + round) % 4;
+                    let expected_fn = 0x1000usize + (vtable_id as usize) * 0x100;
+                    shared_slot.insert(vtable_id, expected_fn);
+                    for entry in &shared_slot.entries {
+                        let observed_vt = entry.vtable_id.load(Ordering::Acquire);
+                        if observed_vt < JIT_PIC_WRITING_VTABLE {
+                            let observed_fn = entry.fn_ptr.load(Ordering::Acquire);
+                            assert_eq!(observed_fn, 0x1000usize + (observed_vt as usize) * 0x100);
+                        }
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker join");
+        }
+        // Megamorphic 5th vtable must not overwrite any published entry.
+        pic_slot.insert(99, 0xDEAD_BEEF);
+        for entry in &pic_slot.entries {
+            let observed_vt = entry.vtable_id.load(Ordering::Acquire);
+            assert!(observed_vt < 4);
+            assert_eq!(
+                entry.fn_ptr.load(Ordering::Acquire),
+                0x1000usize + (observed_vt as usize) * 0x100
+            );
+        }
+    }
+
+    #[test]
+    fn test_jit_direct_recursion_traps_stack_overflow() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut recurse_fn = CompiledFunction::new("Main::recurse".to_string(), 0, 1, 2);
+        recurse_fn.parameter_types = vec![Type::Primitive(PrimitiveKind::Int32)];
+        recurse_fn.return_type = Type::Primitive(PrimitiveKind::Int32);
+        recurse_fn.instructions = vec![
+            Instruction::format_call(OpCode::CallDirect, 0, 0, 0, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 0, 0, 0),
+        ];
+        program.functions.push(recurse_fn);
+        program.entry_point_id = Some(0);
+
+        let options = RuntimeOptions::new()
+            .with_binary(program)
+            .with_jit_override(Some(JitMode::Eager))
+            .with_max_call_stack_depth(16);
+        let context = RuntimeContext::new(options).expect("context");
+        let mut vm = VirtualMachine::new(context);
+        vm.register_stack[0] = Value::I32(0);
+
+        let result = try_invoke_jit(&mut vm, 0, u16::MAX, 0, 1).unwrap_or_else(|| {
+            let reason = vm.jit_engine.lock().ok().and_then(|guard| {
+                guard
+                    .as_ref()
+                    .and_then(|eng| eng.unsupported_reasons.get(&0).cloned())
+            });
+            let state = vm.jit_call_cache.first().map(|entry| entry.state);
+            let eng_some = vm
+                .jit_engine
+                .lock()
+                .ok()
+                .is_some_and(|guard| guard.is_some());
+            panic!("must compile, state={state:?}, eng_some={eng_some}, reason={reason:?}");
+        });
+        let err = result
+            .expect_err("infinite direct JIT recursion must trap")
+            .into_runtime_error();
+        assert!(
+            matches!(err, crate::exceptions::RuntimeError::StackOverflow { .. }),
+            "expected StackOverflow, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_interpreter_tail_call_and_compare_jump_backedges_observe_abort() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        // Test 1: infinite TailCallDirect loop stops promptly on BIT_STOP_ABORT.
+        let mut tail_program = BinaryProgram::new();
+        let mut tail_fn = CompiledFunction::new("Main::tail_loop".to_string(), 0, 0, 1);
+        tail_fn.instructions = vec![Instruction::format_call(OpCode::TailCallDirect, 0, 0, 0, 0)];
+        tail_program.functions.push(tail_fn);
+        tail_program.entry_point_id = Some(0);
+        let tail_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(tail_program)
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("tail ctx");
+        let mut tail_vm = VirtualMachine::new(tail_ctx);
+        tail_vm
+            .thread_handle
+            .safepoint_flags
+            .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+        let tail_err = tail_vm.run().expect_err("tail loop must abort");
+        assert!(
+            matches!(
+                tail_err,
+                crate::exceptions::RuntimeError::ThreadAborted { .. }
+            ),
+            "expected ThreadAborted, got {tail_err:?}"
+        );
+
+        // Test 2: infinite JumpIfLtI32 backward branch stops promptly on BIT_STOP_ABORT.
+        let mut cmp_program = BinaryProgram::new();
+        let mut cmp_fn = CompiledFunction::new("Main::cmp_loop".to_string(), 0, 0, 2);
+        cmp_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 1),
+            Instruction::format_a(OpCode::JumpIfLtI32, 0, 0, 1, 0),
+            Instruction::format_a(OpCode::Return, 0, 0, 0, 0),
+        ];
+        cmp_program.functions.push(cmp_fn);
+        cmp_program.entry_point_id = Some(0);
+        let cmp_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(cmp_program)
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("cmp ctx");
+        let mut cmp_vm = VirtualMachine::new(cmp_ctx);
+        cmp_vm
+            .thread_handle
+            .safepoint_flags
+            .fetch_or(crate::vm::thread::BIT_STOP_ABORT, Ordering::Release);
+        let cmp_err = cmp_vm.run().expect_err("cmp loop must abort");
+        assert!(
+            matches!(
+                cmp_err,
+                crate::exceptions::RuntimeError::ThreadAborted { .. }
+            ),
+            "expected ThreadAborted, got {cmp_err:?}"
+        );
+    }
+
+    #[test]
+    fn test_strided_array_fill_loop_bool_i32_f64() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 6);
+        // r0 = array len 6, r1 = array, r2 = idx, r3 = bound, r4 = step 2, r5 = fill val
+        main_fn.reference_registers = vec![1];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 6),
+            Instruction::format_a(OpCode::AllocArray, 11, 1, 0, 1),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 6),
+            Instruction::format_b(OpCode::LoadI32, 0, 4, 2),
+            Instruction::format_b(OpCode::LoadBool, 0, 5, 1),
+            // pc 6: SetArray r1[r2] = r5; pc 7: ForLoopI32 r2, bound=r3, step=r4 (flags 0x80|0x20|4), offset=-1
+            Instruction::format_a(OpCode::SetArray, 0, 1, 2, 5),
+            Instruction::format_a(OpCode::ForLoopI32, 0xA4, 2, 3, (-1i16) as u16),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+        let ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("ctx");
+        let mut vm = VirtualMachine::new(ctx);
+        let ret = vm.run().expect("run");
+        let Value::Ref(arr_addr) = ret else {
+            panic!("expected bool[] ref, got {ret:?}");
+        };
+        let expected = [1u8, 0, 1, 0, 1, 0];
+        for (index, &want) in expected.iter().enumerate() {
+            let got = vm.heap.read_u8(arr_addr + 8 + index as u32).expect("read");
+            assert_eq!(got, want, "mismatch at index {index}");
+        }
+        vm.release_reference(arr_addr).expect("free array");
+        vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn test_jit_loop_array_header_hoisting_bool_i32_and_traps() {
+        use crate::{RuntimeContext, RuntimeOptions};
+
+        // Function: writes & reads bool[] across a loop using SetArray, GetArrayJumpIfFalse, and GetArray.
+        // r0 = len (8), r1 = arr, r2 = idx, r3 = sum, r4 = val/tmp
+        let mut program = BinaryProgram::new();
+        let mut main_fn = CompiledFunction::new("Main::hoist_bool".to_string(), 0, 0, 5);
+        main_fn.reference_registers = vec![1];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 8),
+            Instruction::format_a(OpCode::AllocArray, 11, 1, 0, 1),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadBool, 0, 4, 1),
+            // pc 4: SetArray r1[r2] = true; pc 5: ForLoopI32 r2 < r0 -> pc 4
+            Instruction::format_a(OpCode::SetArray, 0, 1, 2, 4),
+            Instruction::format_a(OpCode::ForLoopI32, 0, 2, 0, (-1i16) as u16),
+            // Reset r2 = 0, r3 = 0
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 0),
+            // pc 8: GetArrayJumpIfFalse r1[r2] -> pc 10 (+2); pc 9: r3 += 1; pc 10: ForLoopI32 r2 < r0 -> pc 8
+            Instruction::format_a(OpCode::GetArrayJumpIfFalse, 0, 1, 2, 2),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 3, 3, 1),
+            Instruction::format_a(OpCode::ForLoopI32, 0, 2, 0, (-2i16) as u16),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+        let ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("ctx");
+        let mut vm = VirtualMachine::new(ctx);
+        assert_eq!(vm.run().expect("hoisted bool loop"), Value::I32(8));
+        vm.verify_clean_memory().expect("clean memory");
+
+        // Null array passed into a hoisted loop that executes 0 iterations must not trap.
+        let mut null_zero_program = BinaryProgram::new();
+        let mut null_fn = CompiledFunction::new("Main::hoist_null_zero".to_string(), 0, 0, 4);
+        null_fn.reference_registers = vec![0];
+        null_fn.instructions = vec![
+            Instruction::format_a(OpCode::LoadNull, 0, 0, 0, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            // pc 3: JumpIfGteI32 r1 >= r2 -> pc 6; pc 4: GetArray r3 = r0[r1]; pc 5: Jump -> pc 3
+            Instruction::format_a(OpCode::JumpIfGteI32, 0, 1, 2, 3),
+            Instruction::format_a(OpCode::GetArray, 0, 3, 0, 1),
+            Instruction::format_c(OpCode::Jump, 0, 0, -2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 1, 0, 0),
+        ];
+        null_zero_program.functions.push(null_fn);
+        null_zero_program.entry_point_id = Some(0);
+        let null_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(null_zero_program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("null ctx");
+        let mut null_vm = VirtualMachine::new(null_ctx);
+        assert_eq!(null_vm.run().expect("0-iter null loop"), Value::I32(0));
+
+        // OOB access inside a hoisted int32[] loop must still trap IndexOutOfBounds with exact length.
+        let mut oob_program = BinaryProgram::new();
+        let mut oob_fn = CompiledFunction::new("Main::hoist_oob".to_string(), 0, 0, 4);
+        oob_fn.reference_registers = vec![1];
+        oob_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 3),
+            Instruction::format_a(OpCode::AllocArray, 6, 1, 0, 4),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            // pc 3: GetArray r3 = r1[r2]; pc 4: r2 += 1; pc 5: JumpIfLteI32 r2 <= r0 -> pc 3
+            Instruction::format_a(OpCode::GetArray, 0, 3, 1, 2),
+            Instruction::format_a(OpCode::AddI32Imm, 0, 2, 2, 1),
+            Instruction::format_a(OpCode::JumpIfLteI32, 0, 2, 0, (-2i16) as u16),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        oob_program.functions.push(oob_fn);
+        oob_program.entry_point_id = Some(0);
+        let oob_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(oob_program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("oob ctx");
+        let mut oob_vm = VirtualMachine::new(oob_ctx);
+        let oob_err = oob_vm.run().expect_err("expected OOB trap");
+        assert!(
+            matches!(
+                oob_err,
+                crate::exceptions::RuntimeError::IndexOutOfBounds {
+                    index: 3,
+                    length: 3
+                }
+            ),
+            "expected IndexOutOfBounds(3, 3), got {oob_err:?}"
+        );
+    }
+
+    #[test]
+    fn jit_conv_f_to_i_defaults_to_i64_with_i64_shift_and_mask() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        // Mirrors EntityBytes::writeFixed32: ConvFToI -> Shr(i64) -> Band(i64) -> CastCheck(i8).
+        let mut program = BinaryProgram::new();
+        let c_f64 = u32::from(
+            program
+                .constant_pool
+                .add_f64(0x0123_4567_89AB_0000_i64 as f64)
+                .expect("add_f64"),
+        );
+        let c_shift = u32::from(program.constant_pool.add_i64(48).expect("add_i64"));
+        let c_mask = u32::from(program.constant_pool.add_i64(255).expect("add_i64"));
+
+        let mut main_fn = CompiledFunction::new("Main::conv_shift_mask".to_string(), 0, 0, 8);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadF64, 0, 0, c_f64),
+            Instruction::format_a(OpCode::ConvFToI, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadConst, 0, 2, c_shift),
+            Instruction::format_a(OpCode::Shr, 0, 3, 1, 2),
+            Instruction::format_b(OpCode::LoadConst, 0, 2, c_mask),
+            Instruction::format_a(OpCode::Band, 0, 4, 3, 2),
+            Instruction::format_a(OpCode::CastCheck, 1, 5, 4, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let interp_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program.clone())
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("interp ctx");
+        let mut interp_vm = VirtualMachine::new(interp_ctx);
+        let interp_res = interp_vm.run().expect("interp run");
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        let jit_res = jit_vm.run().expect("jit run");
+        assert_eq!(jit_res, interp_res);
+    }
+
+    #[test]
+    fn jit_mixed_i32_i64_bitwise_ops_match_interpreter() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        let mut program = BinaryProgram::new();
+        let c_mask = u32::from(program.constant_pool.add_i64(0xFF).expect("add_i64"));
+        let c_hi = u32::from(program.constant_pool.add_i64(1_i64 << 40).expect("add_i64"));
+
+        let mut main_fn = CompiledFunction::new("Main::mixed_bitwise".to_string(), 0, 0, 8);
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 0, 0x1234),
+            Instruction::format_b(OpCode::LoadConst, 0, 1, c_mask),
+            // (i32 & i64) -> i64
+            Instruction::format_a(OpCode::Band, 0, 2, 0, 1),
+            // (i64 | i32) -> i64
+            Instruction::format_b(OpCode::LoadConst, 0, 3, c_hi),
+            Instruction::format_a(OpCode::Bor, 0, 4, 3, 2),
+            // (i32 ^ i64) -> i64
+            Instruction::format_a(OpCode::Bxor, 0, 5, 0, 4),
+            Instruction::format_a(OpCode::ReturnValue, 0, 5, 0, 0),
+        ];
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(0);
+
+        let interp_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program.clone())
+                .with_jit_override(Some(JitMode::Off)),
+        )
+        .expect("interp ctx");
+        let mut interp_vm = VirtualMachine::new(interp_ctx);
+        let interp_res = interp_vm.run().expect("interp run");
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        let jit_res = jit_vm.run().expect("jit run");
+        assert_eq!(jit_res, interp_res);
+    }
+
+    #[test]
+    fn jit_polymorphic_eq_i32_and_neq_i32_handle_boxed_refs() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        // Mirrors Collections::are_equal<String>: EqI32/NeqI32 followed by EqRef on the same regs.
+        let mut program = BinaryProgram::new();
+        let mut helper_fn = CompiledFunction::new("Main::poly_eq".to_string(), 2, 0, 6);
+        helper_fn.instructions = vec![
+            Instruction::format_a(OpCode::EqI32, 0, 2, 0, 1),
+            Instruction::format_c(OpCode::JumpIfFalse, 0, 2, 3),
+            Instruction::format_b(OpCode::LoadBool, 0, 2, 1),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::NeqI32, 0, 4, 0, 1),
+            Instruction::format_a(OpCode::LoadNull, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::EqRef, 0, 2, 0, 3),
+            Instruction::format_a(OpCode::DecRef, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::LoadNull, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::EqRef, 0, 5, 1, 3),
+            Instruction::format_a(OpCode::DecRef, 0, 3, 0, 0),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 2, 3),
+            Instruction::format_c(OpCode::JumpIfTrue, 0, 5, 2),
+            Instruction::format_a(OpCode::ReturnValue, 0, 4, 0, 0),
+            Instruction::format_b(OpCode::LoadBool, 0, 2, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 8);
+        main_fn.reference_registers = vec![0, 1];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 1),
+            Instruction::format_a(OpCode::AllocArray, 6, 0, 2, 4),
+            Instruction::format_a(OpCode::AllocArray, 6, 1, 2, 4),
+            // Same ref -> helper returns true
+            Instruction::format_a(OpCode::Mov, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::Mov, 0, 4, 0, 0),
+            Instruction::format_call(OpCode::CallDirect, 5, 0, 3, 2),
+            Instruction::format_c(OpCode::JumpIfFalse, 0, 5, 6),
+            // Distinct refs -> helper returns true (NeqI32 == true)
+            Instruction::format_a(OpCode::Mov, 0, 3, 0, 0),
+            Instruction::format_a(OpCode::Mov, 0, 4, 1, 0),
+            Instruction::format_call(OpCode::CallDirect, 6, 0, 3, 2),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 6, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadBool, 0, 6, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 6, 0, 0),
+        ];
+        program.functions.push(helper_fn);
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(1);
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        assert_eq!(jit_vm.run().expect("jit poly eq"), Value::Bool(true));
+        jit_vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn jit_get_array_followed_by_inc_ref_does_not_force_ref_type() {
+        use crate::{RuntimeContext, RuntimeOptions};
+        // Mirrors List::get(int32): GET_ARRAY r3 -> INC_REF r3 -> RETURN_VALUE r3 returning int32.
+        let mut program = BinaryProgram::new();
+        let mut getter_fn = CompiledFunction::new("Main::generic_get".to_string(), 1, 0, 4);
+        getter_fn.reference_registers = vec![0];
+        getter_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 0),
+            Instruction::format_a(OpCode::GetArray, 0, 2, 0, 1),
+            Instruction::format_a(OpCode::IncRef, 0, 2, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 2, 0, 0),
+        ];
+
+        let mut main_fn = CompiledFunction::new("Main::main".to_string(), 0, 0, 4);
+        main_fn.reference_registers = vec![0];
+        main_fn.instructions = vec![
+            Instruction::format_b(OpCode::LoadI32, 0, 1, 1),
+            Instruction::format_a(OpCode::AllocArray, 6, 0, 1, 4),
+            Instruction::format_b(OpCode::LoadI32, 0, 2, 0),
+            Instruction::format_b(OpCode::LoadI32, 0, 3, 42),
+            Instruction::format_a(OpCode::SetArray, 0, 0, 2, 3),
+            Instruction::format_call(OpCode::CallDirect, 3, 0, 0, 1),
+            Instruction::format_a(OpCode::DecRef, 0, 0, 0, 0),
+            Instruction::format_a(OpCode::ReturnValue, 0, 3, 0, 0),
+        ];
+        program.functions.push(getter_fn);
+        program.functions.push(main_fn);
+        program.entry_point_id = Some(1);
+
+        let jit_ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(program)
+                .with_jit_override(Some(JitMode::Eager)),
+        )
+        .expect("jit ctx");
+        let mut jit_vm = VirtualMachine::new(jit_ctx);
+        assert_eq!(jit_vm.run().expect("jit generic get"), Value::I32(42));
+        // `getter_fn` must NOT have inferred `RegType::Ref` from `INC_REF r2`.
+        assert_eq!(
+            jit_vm.jit_call_cache[0].return_type,
+            Some(RegType::Boxed),
+            "generic GET_ARRAY + INC_REF + RETURN_VALUE must infer Boxed return type"
+        );
+        jit_vm.verify_clean_memory().expect("clean memory");
     }
 }

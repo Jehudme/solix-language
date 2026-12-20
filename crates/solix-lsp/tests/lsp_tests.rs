@@ -614,7 +614,7 @@ fn test_feature_21_rich_hover_card() {
 
     if let HoverContents::Markup(content) = hover_card.contents {
         assert!(content.value.contains("class Player"));
-        assert!(content.value.contains("**`sizeof`**: `20B`"));
+        assert!(content.value.contains("**`sizeof`**: `24B`"));
         assert!(content.value.contains("**ARC Status**: `ObjectPod`"));
         assert!(content.value.contains("Represents player state."));
     } else {

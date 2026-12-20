@@ -552,7 +552,25 @@ fn build_class_item(
                     body_ast,
                 });
             }
-            ClassMember::Destructor(_) => {}
+            ClassMember::Destructor(dtor_decl) => {
+                if !is_generic_class {
+                    continue;
+                }
+                let body_ast = serialize_body_ast(&dtor_decl.body, None, source_code);
+                methods.push(PublicMethodDecl {
+                    name: format!("~{class_name}"),
+                    modifiers: vec![],
+                    generic_params: Vec::new(),
+                    params: Vec::new(),
+                    return_type: PublicTypeRef::Void,
+                    is_constructor: false,
+                    is_destructor: true,
+                    is_operator: false,
+                    operator_symbol: None,
+                    is_native: false,
+                    body_ast,
+                });
+            }
             ClassMember::Operator(op_decl) => {
                 methods.push(build_operator_method(op_decl, is_generic_class, export_ctx));
             }

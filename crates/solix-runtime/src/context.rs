@@ -157,8 +157,11 @@ pub struct RuntimeContext {
     pub vtable_lookup: Vec<Option<CompiledClass>>,
     /// Compact `O(1)` virtual method tables indexed by `[vtable_id][slot]`.
     pub flat_vtables: Vec<Box<[u32]>>,
-    /// Compact `O(1)` interface method tables indexed by `[vtable_id][iface_id][slot]`.
+    /// Compact `O(1)` interface method tables indexed by `[vtable_id][dispatch_iface_id][slot]`.
     pub flat_itables: Vec<Box<[Box<[u32]>]>>,
+    /// Maps dense `CallInterface` dispatch IDs (`1..=255`) back to relocated interface `vtable_id`s.
+    /// Index `0` is unused (`0`).
+    pub iface_dispatch_to_vtable_id: Vec<u32>,
     /// Pre-computed static acyclicity flag per `vtable_id` (skips cycle collector purple push when `true`).
     pub class_acyclic: Vec<bool>,
     /// Pre-computed JIT intrinsic classification indexed by `global_func_id` (`O(1)` lookup).
@@ -207,6 +210,7 @@ impl RuntimeContext {
         let mut symbol_to_vtable_id = HashMap::new();
         let mut all_functions = Vec::new();
         let mut all_classes = Vec::new();
+        let mut call_interface_sites: Vec<(usize, usize, u32, u16)> = Vec::new();
         let mut binary_init_ids: Vec<Vec<u32>> = vec![Vec::new(); options.binaries.len()];
 
         let mut defined_functions: HashMap<String, String> = HashMap::new();
@@ -486,6 +490,9 @@ impl RuntimeContext {
                         })?);
                 }
                 for slot_func in &mut relocated_class.vtable {
+                    if *slot_func == u32::MAX {
+                        continue;
+                    }
                     *slot_func = slot_func.checked_add(func_offset).ok_or_else(|| {
                         RuntimeError::BinaryLoadError {
                             reason: "Class vtable slot relocation overflow".to_string(),
@@ -507,6 +514,9 @@ impl RuntimeContext {
                         }
                     })?;
                     for slot_func in iface_methods {
+                        if *slot_func == u32::MAX {
+                            continue;
+                        }
                         *slot_func = slot_func.checked_add(func_offset).ok_or_else(|| {
                             RuntimeError::BinaryLoadError {
                                 reason: "Interface method slot relocation overflow".to_string(),
@@ -732,6 +742,32 @@ impl RuntimeContext {
                     }
                 }
 
+                // Collect CallInterface sites unconditionally so dense dispatch IDs are assigned
+                // consistently across single- and multi-binary loads without hitting the 8-bit
+                // opcode limit from raw class vtable offsets.
+                for (inst_idx, inst) in relocated_function.instructions.iter().enumerate() {
+                    if inst.raw_opcode() == OpCode::CallInterface as u8 {
+                        let target = inst.call_target();
+                        let old_iface_id = target >> 8;
+                        if old_iface_id > 0 {
+                            let slot = target & 0xFF;
+                            let relocated_iface_vtable_id = u32::from(old_iface_id)
+                                .checked_add(vtable_offset)
+                                .ok_or_else(|| RuntimeError::BinaryLoadError {
+                                    reason: format!(
+                                        "Relocated CallInterface interface ID ({old_iface_id} + {vtable_offset}) overflows u32"
+                                    ),
+                                })?;
+                            call_interface_sites.push((
+                                global_function_id as usize,
+                                inst_idx,
+                                relocated_iface_vtable_id,
+                                slot,
+                            ));
+                        }
+                    }
+                }
+
                 // Relocate intra-binary call targets and object vtable IDs if func_offset > 0 or vtable_offset > 0
                 if func_offset > 0 || vtable_offset > 0 {
                     for inst in &mut relocated_function.instructions {
@@ -817,27 +853,7 @@ impl RuntimeContext {
                                     new_target,
                                 );
                             } else if inst.raw_opcode() == OpCode::CallInterface as u8 {
-                                let target = inst.call_target();
-                                let old_iface_id = target >> 8;
-                                if old_iface_id > 0 {
-                                    let slot = target & 0xFF;
-                                    let new_iface_id = u32::from(old_iface_id)
-                                        .checked_add(vtable_offset)
-                                        .filter(|&relocated_id| relocated_id <= u32::from(u8::MAX))
-                                        .ok_or_else(|| RuntimeError::BinaryLoadError {
-                                            reason: format!(
-                                                "Relocated CallInterface interface ID ({old_iface_id} + {vtable_offset}) exceeds 8-bit opcode encoding limit (255)"
-                                            ),
-                                        })?;
-                                    let new_target = ((new_iface_id as u16) << 8) | slot;
-                                    *inst = Instruction::format_call(
-                                        OpCode::CallInterface,
-                                        inst.call_dst(),
-                                        new_target,
-                                        inst.arg_base(),
-                                        inst.arg_count(),
-                                    );
-                                }
+                                // Handled via dense dispatch_iface_id remapping after all binaries load.
                             } else if inst.raw_opcode() == OpCode::TupleInstanceof as u8
                                 && (inst.flags() & 0x80) != 0
                             {
@@ -933,8 +949,52 @@ impl RuntimeContext {
             });
         }
 
+        // Assign dense CallInterface dispatch IDs (`1..=255`) across all distinct relocated
+        // interface vtable IDs referenced in loaded itables or CallInterface instructions.
+        let distinct_iface_vtable_ids: std::collections::BTreeSet<u32> = all_classes
+            .iter()
+            .flat_map(|class_entry| class_entry.itable.iter().map(|(iface_id, _)| *iface_id))
+            .chain(
+                call_interface_sites
+                    .iter()
+                    .map(|(_, _, relocated_iface_vtable_id, _)| *relocated_iface_vtable_id),
+            )
+            .filter(|&iface_vtable_id| iface_vtable_id > 0)
+            .collect();
+
+        let distinct_iface_count = distinct_iface_vtable_ids.len();
+        if distinct_iface_count > usize::from(u8::MAX) {
+            return Err(RuntimeError::BinaryLoadError {
+                reason: format!(
+                    "Distinct interface count ({distinct_iface_count}) exceeds CallInterface 8-bit opcode encoding limit (255)"
+                ),
+            });
+        }
+
+        let mut iface_dispatch_to_vtable_id = Vec::with_capacity(distinct_iface_count + 1);
+        iface_dispatch_to_vtable_id.push(0);
+        let mut vtable_to_dispatch_iface = HashMap::with_capacity(distinct_iface_count);
+        for (idx, iface_vtable_id) in distinct_iface_vtable_ids.into_iter().enumerate() {
+            let dispatch_iface_id = (idx + 1) as u32;
+            iface_dispatch_to_vtable_id.push(iface_vtable_id);
+            vtable_to_dispatch_iface.insert(iface_vtable_id, dispatch_iface_id);
+        }
+
+        for (func_idx, inst_idx, relocated_iface_vtable_id, slot) in call_interface_sites {
+            let dispatch_iface_id = vtable_to_dispatch_iface[&relocated_iface_vtable_id];
+            let inst = &mut all_functions[func_idx].instructions[inst_idx];
+            let new_target = ((dispatch_iface_id as u16) << 8) | slot;
+            *inst = Instruction::format_call(
+                OpCode::CallInterface,
+                inst.call_dst(),
+                new_target,
+                inst.arg_base(),
+                inst.arg_count(),
+            );
+        }
+
         let table_len = (max_relocated_vtable_id as usize) + 1;
-        let iface_table_len = (max_iface_id as usize) + 1;
+        let iface_table_len = iface_dispatch_to_vtable_id.len();
         let mut vtable_lookup = vec![None; table_len];
         let mut flat_vtables: Vec<Box<[u32]>> = vec![Box::default(); table_len];
         let mut flat_itables: Vec<Box<[Box<[u32]>]>> = vec![Box::default(); table_len];
@@ -945,8 +1005,12 @@ impl RuntimeContext {
             flat_vtables[class_idx] = class_entry.vtable.clone().into_boxed_slice();
             if !class_entry.itable.is_empty() {
                 let mut iface_rows = vec![Box::<[u32]>::default(); iface_table_len];
-                for (iface_id, method_slots) in &class_entry.itable {
-                    iface_rows[*iface_id as usize] = method_slots.clone().into_boxed_slice();
+                for (iface_vtable_id, method_slots) in &class_entry.itable {
+                    if let Some(&dispatch_iface_id) = vtable_to_dispatch_iface.get(iface_vtable_id)
+                    {
+                        iface_rows[dispatch_iface_id as usize] =
+                            method_slots.clone().into_boxed_slice();
+                    }
                 }
                 flat_itables[class_idx] = iface_rows.into_boxed_slice();
             }
@@ -1118,10 +1182,11 @@ impl RuntimeContext {
         }
 
         // Tier 1 AOT Bytecode Verifier: verify register windows, branch targets, class tables, and static space
-        crate::verifier::verify_program_with_classes(
+        crate::verifier::verify_program_with_classes_and_iface_map(
             &loaded_binaries,
             &all_functions,
             &all_classes,
+            &iface_dispatch_to_vtable_id,
             current_static_offset,
         )?;
 
@@ -1162,6 +1227,7 @@ impl RuntimeContext {
             vtable_lookup,
             flat_vtables,
             flat_itables,
+            iface_dispatch_to_vtable_id,
             class_acyclic,
             func_intrinsics,
             symbol_intrinsics,
@@ -1599,25 +1665,6 @@ impl RuntimeContext {
             }
             if let Some(&found_id) = self.symbol_to_function_id.get(base_symbol) {
                 return Some(found_id);
-            }
-            // Fallback to arity-aware base match for symbols stored without `(params)` (e.g. `@op_+`)
-            // or generic template methods whose parameter signature uses uninstantiated type params.
-            for (func_idx, func) in self.all_functions.iter().enumerate() {
-                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
-                    continue;
-                }
-                let func_sym = func.symbol.replace('.', "::");
-                let cand_base = func_sym.split('(').next().unwrap_or(&func_sym);
-                let is_ctor = solix_common::is_ctor_symbol(cand_base);
-                let is_op = cand_base.contains("::@op_");
-                let fn_arity = if is_ctor || is_op {
-                    func.param_count.saturating_sub(1) as usize
-                } else {
-                    func.param_count as usize
-                };
-                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
-                    return Some(func_idx as u32);
-                }
             }
             if hashed_scope.is_some() {
                 return None;

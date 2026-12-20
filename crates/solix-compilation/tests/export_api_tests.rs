@@ -796,3 +796,52 @@ public class Main {
         "Consumer app must resolve transitive public dependency math_core::Vec2: {app_res:?}"
     );
 }
+
+#[test]
+fn test_generic_class_destructor_preserved_in_public_api_ast() {
+    let source = r#"
+package sync_lib;
+
+public class Guard<T> {
+    private T value;
+    public int32 released;
+
+    public Guard(T value) {
+        this.value = value;
+        this.released = 0;
+    }
+
+    ~Guard() {
+        this.released = 1;
+    }
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_profile(BuildProfile::Release)
+        .with_source("guard.slx", source);
+    let mut context = CompilationContext::new(options);
+    let mut pipeline = CompilationPipeline::standard();
+    pipeline
+        .execute(&mut context)
+        .expect("compile generic guard");
+
+    let api_bytes = context
+        .emission_artifacts
+        .expect("emission artifacts")
+        .program
+        .exported_ast_bytes;
+    let api_ast = PublicApiAst::decode(&api_bytes).expect("decode PublicApiAst");
+    let guard_dtor = api_ast.items.iter().find_map(|item| match item {
+        solix_common::bytecode::light_ast::PublicApiItem::Class(cls)
+            if cls.simple_name == "Guard" =>
+        {
+            cls.methods.iter().find(|method| method.is_destructor)
+        }
+        _ => None,
+    });
+    let guard_dtor = guard_dtor.expect("generic class destructor must be exported");
+    assert!(
+        guard_dtor.body_ast.is_some(),
+        "generic class destructor body_ast must be serialized"
+    );
+}

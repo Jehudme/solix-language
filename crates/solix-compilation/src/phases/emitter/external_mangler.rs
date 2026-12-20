@@ -177,7 +177,6 @@ impl ExternalSymbolMangler {
             }
             for cls in &dep.export_manifest.exported_classes {
                 insert_target_aliases(&mut mangler.class_targets, &pkg, &sha256_16, &cls.symbol);
-                insert_target_aliases(&mut mangler.class_targets, &pkg, &sha256_16, &cls.name);
             }
             for enum_decl in &dep.export_manifest.exported_enums {
                 insert_target_aliases(&mut mangler.enum_targets, &pkg, &sha256_16, &enum_decl.name);
@@ -477,5 +476,39 @@ impl ExternalSymbolMangler {
             }
         }
         base_symbol.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solix_common::bytecode::manifest::ExportedClass;
+
+    #[test]
+    fn test_exported_class_simple_name_does_not_drop_subpackage() {
+        let mut dep = BinaryProgram::new();
+        dep.package_name = "solix".to_string();
+        dep.export_manifest.package_name = "solix".to_string();
+        dep.export_manifest.exported_classes.push(ExportedClass {
+            symbol: "solix::core::String".to_string(),
+            name: "String".to_string(),
+            modifiers: Vec::new(),
+            is_interface: false,
+            generic_parameters: Vec::new(),
+            base_class: None,
+            interfaces: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+        });
+        let mangler = ExternalSymbolMangler::from_dependencies(&[dep], HashSet::new());
+        let mangled = mangler.mangle_extern_class("String");
+        assert!(
+            mangled.ends_with("::core::String"),
+            "expected ::core::String preserved, got {mangled}"
+        );
+        assert!(
+            !mangled.ends_with("::String") || mangled.ends_with("::core::String"),
+            "bare cls.name must not overwrite qualified symbol: {mangled}"
+        );
     }
 }

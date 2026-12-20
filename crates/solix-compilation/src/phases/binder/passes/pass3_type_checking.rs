@@ -323,7 +323,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 if class_layout.method_slots.contains_key(&symbol_entry.name) {
                     return true;
                 }
-                if class_layout.field_offsets.contains_key(&symbol_entry.name) {
+                if class_layout.field_offsets.contains_key(&symbol_entry.name)
+                    || (symbol_entry.is_static
+                        && !matches!(symbol_entry.symbol_type, Type::FunctionPointer { .. }))
+                {
                     return false;
                 }
             }
@@ -344,7 +347,11 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             return true;
         }
 
-        matches!(symbol_entry.symbol_type, Type::Alias { .. })
+        matches!(
+            symbol_entry.symbol_type,
+            Type::Alias { ref alias_name, .. }
+                if alias_name == &symbol_entry.name || alias_name.ends_with(&format!("::{}", symbol_entry.name))
+        )
     }
 
     pub fn class_implements_equality_operator(&self, symbol_name: &str) -> bool {
@@ -2208,37 +2215,38 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 }
             }
             Expression::ArrayLiteral { elements, .. } => {
-                let mut element_type = if let Some(first_element) = elements.first() {
-                    self.evaluate_expression_type(first_element)
-                } else {
-                    Type::Primitive(PrimitiveKind::Int32)
-                };
+                let element_types: Vec<Type> = elements
+                    .iter()
+                    .map(|element| self.evaluate_expression_type(element))
+                    .collect();
+                let mut element_type = element_types
+                    .first()
+                    .cloned()
+                    .unwrap_or(Type::Primitive(PrimitiveKind::Int32));
 
-                for element in elements {
-                    let current_elem_type = self.evaluate_expression_type(element);
-                    if current_elem_type == Type::Primitive(PrimitiveKind::Float64) {
+                for current_elem_type in &element_types {
+                    if *current_elem_type == Type::Primitive(PrimitiveKind::Float64) {
                         element_type = Type::Primitive(PrimitiveKind::Float64);
-                    } else if current_elem_type == Type::Primitive(PrimitiveKind::Float32)
+                    } else if *current_elem_type == Type::Primitive(PrimitiveKind::Float32)
                         && element_type != Type::Primitive(PrimitiveKind::Float64)
                     {
                         element_type = Type::Primitive(PrimitiveKind::Float32);
-                    } else if current_elem_type == Type::Primitive(PrimitiveKind::Int64)
+                    } else if *current_elem_type == Type::Primitive(PrimitiveKind::Int64)
                         && !element_type.is_floating_point()
                     {
                         element_type = Type::Primitive(PrimitiveKind::Int64);
                     }
                 }
 
-                for element in elements {
-                    let elem_type = self.evaluate_expression_type(element);
+                for (element, elem_type) in elements.iter().zip(element_types.iter()) {
                     let is_compatible = elem_type.is_assignable_to(&element_type, &|src, tgt| {
                         self.check_is_subtype(src, tgt)
                     }) || element_type
-                        .is_assignable_to(&elem_type, &|src, tgt| self.check_is_subtype(src, tgt))
+                        .is_assignable_to(elem_type, &|src, tgt| self.check_is_subtype(src, tgt))
                         || is_literal_compatible_with_type(element, &element_type);
                     if is_compatible {
                         self.coerce_literal_node_type(element, &element_type);
-                    } else if elem_type != Type::Error && element_type != Type::Error {
+                    } else if *elem_type != Type::Error && element_type != Type::Error {
                         self.errors.push(BindingError::TypeMismatch {
                             expected: element_type.to_string(),
                             found: format!(
@@ -2540,8 +2548,20 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                 self.node_types
                                     .insert(*access_span, setter_val_type.clone());
                                 setter_val_type
+                            } else if let Some((getter_type, _)) = self.resolve_class_operator(
+                                symbol_name,
+                                type_arguments,
+                                "[]",
+                                std::slice::from_ref(&index_type),
+                            ) {
+                                self.node_types.insert(*access_span, getter_type.clone());
+                                getter_type
                             } else {
-                                self.evaluate_expression_type(target)
+                                self.errors.push(BindingError::NonIndexableType {
+                                    found: array_type.to_string(),
+                                    span: access_span.to_source_span(),
+                                });
+                                Type::Error
                             }
                         } else {
                             self.errors.push(BindingError::NonIndexableType {
@@ -2844,14 +2864,18 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
         if source_name == target_name {
             return true;
         }
-        let source_norm = source_name.replace('.', "::");
-        let target_norm = target_name.replace('.', "::");
-        if source_norm == target_norm {
+        // Compare dot- and `::`-separated path segments without heap-allocating `replace(...)`.
+        fn split_segments(path: &str) -> impl Iterator<Item = &str> {
+            path.split(['.', ':']).filter(|seg| !seg.is_empty())
+        }
+        if split_segments(source_name).eq(split_segments(target_name)) {
             return true;
         }
         let source_clean = source_name.rsplit(['.', ':']).next().unwrap_or(source_name);
         let target_clean = target_name.rsplit(['.', ':']).next().unwrap_or(target_name);
-        let both_qualified = source_norm.contains("::") && target_norm.contains("::");
+        let source_qualified = source_name.contains('.') || source_name.contains("::");
+        let target_qualified = target_name.contains('.') || target_name.contains("::");
+        let both_qualified = source_qualified && target_qualified;
         if !both_qualified && source_clean == target_clean {
             return true;
         }
@@ -3406,13 +3430,14 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
     ) -> Option<(Type, Vec<Type>)> {
         let operator_member = solix_common::op_member_name(operator_token_str);
         let mut current_class_id = self.resolve_class_symbol_id(class_symbol_name, type_arguments);
-        let mut visited_classes = HashSet::new();
+        let mut visited_classes: smallvec::SmallVec<[SymbolId; 8]> = smallvec::SmallVec::new();
         let mut assignable_fallback: Option<(Type, Vec<Type>)> = None;
 
         while let Some(class_id) = current_class_id {
-            if !visited_classes.insert(class_id) {
+            if visited_classes.contains(&class_id) {
                 break;
             }
+            visited_classes.push(class_id);
             let Some(class_entry) = self.symbol_table.get_symbol(class_id) else {
                 break;
             };

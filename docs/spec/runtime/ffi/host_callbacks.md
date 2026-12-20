@@ -53,6 +53,7 @@ First-class stateless functions and lambdas are represented inside the VM as `Va
 - [FFI Index](README.md) — Parent FFI specification index.
 - [ABI Contract](abi_contract.md) — Defines `SolixCValue` (`TAG_FNPTR = 6`, `TAG_REF = 5`) and `SolixVmContext`.
 - [Native Registry](../execution/native_registry.md) — Stores `NativeCallback::Rust` and `NativeCallback::CAbi` entries.
+- [VM Built-in Intrinsics](../execution/builtins.md) — In-process `NativeCallback::Rust` built-ins including `__builtin_str_concat` and multi-operand `__builtin_str_concat_n`.
 - [Runtime Traps](../errors/runtime_traps.md) — Documents `R0015` (`NativeFunctionError`) raised on panics or `out_error`.
 
 ### Used By / Referenced From

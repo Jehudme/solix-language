@@ -84,13 +84,30 @@ pub fn disassemble_instruction(
             )
         }
 
+        OpCode::ForLoopI32 => {
+            let offset = instruction.src2() as i16 as i32;
+            let target_pc = pc as i32 + offset;
+            let flags = instruction.flags();
+            let cmp_op = if (flags & 0x40) != 0 { "<=" } else { "<" };
+            let step_str = if (flags & 0x80) != 0 {
+                format!("step:r{}", flags & 0x1F)
+            } else {
+                "step:+1".to_string()
+            };
+            format!(
+                "{pc:04}  {:<16} r{} {cmp_op} r{}, {step_str}, @{target_pc:04} ({offset:+})",
+                opcode.mnemonic(),
+                instruction.dst(),
+                instruction.src1()
+            )
+        }
+
         OpCode::JumpIfLtI32
         | OpCode::JumpIfLteI32
         | OpCode::JumpIfGtI32
         | OpCode::JumpIfGteI32
         | OpCode::JumpIfEqI32
         | OpCode::JumpIfNeqI32
-        | OpCode::ForLoopI32
         | OpCode::GetArrayJumpIfFalse
         | OpCode::GetArrayJumpIfTrue
         | OpCode::JumpIfLtF64
@@ -111,8 +128,16 @@ pub fn disassemble_instruction(
             let imm = instruction.src1() as i16;
             let offset = instruction.src2() as i16 as i32;
             let target_pc = pc as i32 + offset;
+            let cmp_op = match instruction.flags() {
+                0 => "==",
+                1 => "!=",
+                2 => "<",
+                3 => "<=",
+                4 => ">",
+                _ => ">=",
+            };
             format!(
-                "{pc:04}  {:<16} r{}, {imm:+}, @{target_pc:04} ({offset:+})",
+                "{pc:04}  {:<16} r{} {cmp_op} {imm:+}, @{target_pc:04} ({offset:+})",
                 opcode.mnemonic(),
                 instruction.dst()
             )
@@ -187,7 +212,6 @@ pub fn disassemble_instruction(
         }
 
         OpCode::GetField
-        | OpCode::SetField
         | OpCode::GetFieldI32
         | OpCode::GetFieldF64
         | OpCode::SetFieldI32
@@ -201,14 +225,100 @@ pub fn disassemble_instruction(
             )
         }
 
-        OpCode::AllocArray => {
+        OpCode::SetField => {
+            let flags = instruction.flags();
+            let mut qualifiers = String::new();
+            if (flags & solix_common::bytecode::instruction::FLAG_MOVE) != 0 {
+                qualifiers.push_str(" [move]");
+            }
+            if (flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0 {
+                qualifiers.push_str(" [weak]");
+            }
             format!(
-                "{pc:04}  {:<16} r{}, len:r{}, elem_size:{}B",
+                "{pc:04}  {:<16} r{}, r{}, offset:{}{qualifiers}",
                 opcode.mnemonic(),
                 instruction.dst(),
                 instruction.src1(),
                 instruction.src2()
             )
+        }
+
+        OpCode::SetArray => {
+            let move_tag =
+                if (instruction.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0 {
+                    " [move]"
+                } else {
+                    ""
+                };
+            format!(
+                "{pc:04}  {:<16} r{}, r{}, r{}{move_tag}",
+                opcode.mnemonic(),
+                instruction.dst(),
+                instruction.src1(),
+                instruction.src2()
+            )
+        }
+
+        OpCode::CastCheck => {
+            let flags = instruction.flags();
+            if flags == 0 {
+                format!(
+                    "{pc:04}  {:<16} r{}, r{}, vtable:{}",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1(),
+                    instruction.src2()
+                )
+            } else {
+                format!(
+                    "{pc:04}  {:<16} r{}, r{}, tag:{flags}, unsigned:{}",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1(),
+                    instruction.src2()
+                )
+            }
+        }
+
+        OpCode::Instanceof => {
+            let flags = instruction.flags();
+            if flags != 0 && instruction.src2() == 0 {
+                format!(
+                    "{pc:04}  {:<16} r{}, r{}, tag:{flags}",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1()
+                )
+            } else {
+                format!(
+                    "{pc:04}  {:<16} r{}, r{}, vtable:{}",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1(),
+                    instruction.src2()
+                )
+            }
+        }
+
+        OpCode::AllocArray => {
+            if instruction.flags() >= 0x80 {
+                format!(
+                    "{pc:04}  {:<16} r{}, len:r{}, tag:{:#04x}, vtable:{}",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1(),
+                    instruction.flags(),
+                    instruction.src2()
+                )
+            } else {
+                format!(
+                    "{pc:04}  {:<16} r{}, len:r{}, elem_size:{}B",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1(),
+                    instruction.src2()
+                )
+            }
         }
 
         OpCode::LoadI32 => {
@@ -395,4 +505,63 @@ pub fn disassemble_program(program: &BinaryProgram) -> String {
     }
 
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solix_common::bytecode::instruction::{FLAG_MOVE, FLAG_WEAK};
+
+    #[test]
+    fn test_disassemble_instruction_flags_and_array_vtable() {
+        let pool = ConstantPool::default();
+
+        let for_loop = Instruction::format_a(OpCode::ForLoopI32, 0xC4, 2, 3, (-1i16) as u16);
+        assert_eq!(
+            disassemble_instruction(&for_loop, 5, &pool),
+            "0005  FOR_LOOP_I32     r2 <= r3, step:r4, @0004 (-1)"
+        );
+
+        let jump_imm = Instruction::format_a(OpCode::JumpIfI32Imm, 2, 1, 10, 4);
+        assert_eq!(
+            disassemble_instruction(&jump_imm, 2, &pool),
+            "0002  JUMP_IF_I32_IMM  r1 < +10, @0006 (+4)"
+        );
+
+        let set_field = Instruction::format_a(OpCode::SetField, FLAG_MOVE | FLAG_WEAK, 1, 2, 8);
+        assert_eq!(
+            disassemble_instruction(&set_field, 0, &pool),
+            "0000  SET_FIELD        r1, r2, offset:8 [move] [weak]"
+        );
+
+        let set_array = Instruction::format_a(OpCode::SetArray, FLAG_MOVE, 1, 2, 3);
+        assert_eq!(
+            disassemble_instruction(&set_array, 0, &pool),
+            "0000  SET_ARRAY        r1, r2, r3 [move]"
+        );
+
+        let cast_check = Instruction::format_a(OpCode::CastCheck, 5, 1, 2, 1);
+        assert_eq!(
+            disassemble_instruction(&cast_check, 0, &pool),
+            "0000  CAST_CHECK       r1, r2, tag:5, unsigned:1"
+        );
+
+        let instanceof_str = Instruction::format_a(OpCode::Instanceof, 13, 1, 2, 0);
+        assert_eq!(
+            disassemble_instruction(&instanceof_str, 0, &pool),
+            "0000  INSTANCEOF       r1, r2, tag:13"
+        );
+
+        let alloc_obj_arr = Instruction::format_a(OpCode::AllocArray, 0x80, 1, 2, 67);
+        assert_eq!(
+            disassemble_instruction(&alloc_obj_arr, 0, &pool),
+            "0000  ALLOC_ARRAY      r1, len:r2, tag:0x80, vtable:67"
+        );
+
+        let alloc_prim_arr = Instruction::format_a(OpCode::AllocArray, 5, 1, 2, 4);
+        assert_eq!(
+            disassemble_instruction(&alloc_prim_arr, 0, &pool),
+            "0000  ALLOC_ARRAY      r1, len:r2, elem_size:4B"
+        );
+    }
 }

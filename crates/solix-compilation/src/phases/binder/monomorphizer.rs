@@ -479,6 +479,9 @@ impl GenericBlueprintRegistry {
                             Type::Enum { .. } => 4,
                             _ => 8,
                         };
+                        let field_align = field_size.clamp(4, 8);
+                        current_field_offset =
+                            (current_field_offset + field_align - 1) & !(field_align - 1);
 
                         class_layout
                             .field_offsets

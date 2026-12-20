@@ -1014,7 +1014,17 @@ impl VirtualMachine {
             }
         }
         if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
-            let _ = self.collect_cycles();
+            // Clear any transient STW backoff and drain with unbounded budget at thread/VM exit
+            // so deferred cycle roots are reclaimed before leak verification runs.
+            self.stw_backoff_until = None;
+            self.stw_backoff_ms = 0;
+            let saved_budget = self.cycle_budget_us.take();
+            for _ in 0..8 {
+                if self.purple_buffer.is_empty() || self.collect_cycles().unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+            self.cycle_budget_us = saved_budget;
         }
         if !self.purple_buffer.is_empty() {
             let mut shared_purple = self
@@ -1223,7 +1233,17 @@ impl VirtualMachine {
             }
         }
         if self.cycle_collector_enabled && !self.purple_buffer.is_empty() {
-            let _ = self.collect_cycles();
+            // Clear any transient STW backoff and drain with unbounded budget at thread/VM exit
+            // so deferred cycle roots are reclaimed before leak verification runs.
+            self.stw_backoff_until = None;
+            self.stw_backoff_ms = 0;
+            let saved_budget = self.cycle_budget_us.take();
+            for _ in 0..8 {
+                if self.purple_buffer.is_empty() || self.collect_cycles().unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+            self.cycle_budget_us = saved_budget;
         }
         self.heap.flush_thread_local_state();
 

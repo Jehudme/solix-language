@@ -369,8 +369,12 @@ impl SymbolTable {
                 let is_same_file = self
                     .get_symbol(symbol_id)
                     .is_some_and(|symbol_entry| symbol_entry.source_id == source_id);
+                let is_builtin_prelude = self.get_symbol(symbol_id).is_some_and(|symbol_entry| {
+                    self.builtin_prelude_source_id == Some(symbol_entry.source_id)
+                });
 
                 if !is_same_file
+                    && !is_builtin_prelude
                     && self.known_packages.contains(leading_segment)
                     && !is_same_package
                 {

@@ -19,6 +19,7 @@ pub fn register_all_builtins(registry: &mut NativeRegistry) {
     register_c_builtin!(registry, "clock", builtin_clock);
     register_c_builtin!(registry, "now", builtin_clock);
     register_c_builtin!(registry, "__builtin_str_concat", builtin_str_concat);
+    register_c_builtin!(registry, "__builtin_str_concat_n", builtin_str_concat_n);
 
     let clock_sig =
         UnboxedNativeSignature::new(Vec::new(), UnboxedAbiType::I64).with_uniform_c_abi(false);
@@ -209,4 +210,64 @@ pub fn builtin_str_concat(vm: &mut VirtualMachine, args: &[Value]) -> Result<Val
         .allocate(string_bytes.len(), crate::memory::BlockTag::String)?;
     vm.heap.write_bytes(allocated_address, string_bytes)?;
     Ok(Value::Ref(allocated_address))
+}
+
+/// Built-in multi-argument string concatenation helper: formats all arguments into a single
+/// heap-allocated string buffer to avoid intermediate allocations on chained `+` expressions.
+pub fn builtin_str_concat_n(
+    vm: &mut VirtualMachine,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let mut concatenated = String::new();
+    for arg in args {
+        concatenated.push_str(&format_vm_value(vm, arg));
+    }
+    let string_bytes = concatenated.as_bytes();
+    let allocated_address = vm
+        .heap
+        .allocate(string_bytes.len(), crate::memory::BlockTag::String)?;
+    vm.heap.write_bytes(allocated_address, string_bytes)?;
+    Ok(Value::Ref(allocated_address))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RuntimeContext, RuntimeOptions};
+
+    #[test]
+    fn test_builtin_str_concat_n_allocates_single_string() {
+        let ctx = RuntimeContext::new(RuntimeOptions::new()).expect("ctx");
+        let mut vm = VirtualMachine::new(ctx);
+        let addr_a = vm
+            .heap
+            .allocate(3, crate::memory::BlockTag::String)
+            .expect("alloc a");
+        vm.heap.write_bytes(addr_a, b"FPS").expect("write a");
+        let addr_b = vm
+            .heap
+            .allocate(2, crate::memory::BlockTag::String)
+            .expect("alloc b");
+        vm.heap.write_bytes(addr_b, b": ").expect("write b");
+
+        let res = builtin_str_concat_n(
+            &mut vm,
+            &[
+                Value::Ref(addr_a),
+                Value::Ref(addr_b),
+                Value::I32(120),
+                Value::Bool(true),
+            ],
+        )
+        .expect("concat_n");
+        let Value::Ref(out_addr) = res else {
+            panic!("expected string ref, got {res:?}");
+        };
+        let bytes = vm.heap.read_bytes(out_addr, 12).expect("read out");
+        assert_eq!(&bytes, b"FPS: 120true");
+        vm.release_reference(addr_a).expect("free a");
+        vm.release_reference(addr_b).expect("free b");
+        vm.release_reference(out_addr).expect("free out");
+        vm.verify_clean_memory().expect("clean memory");
+    }
 }
