@@ -1755,10 +1755,9 @@ impl RuntimeContext {
         if let (Some((arg_ret, arg_rest)), Some((param_ret, param_rest))) = (
             stripped_arg.trim().split_once("(*)("),
             stripped_param.trim().split_once("(*)("),
-        ) && let (Some(arg_inner), Some(param_inner)) = (
-            arg_rest.strip_suffix(')'),
-            param_rest.strip_suffix(')'),
-        ) {
+        ) && let (Some(arg_inner), Some(param_inner)) =
+            (arg_rest.strip_suffix(')'), param_rest.strip_suffix(')'))
+        {
             let arg_params = solix_common::split_signature_parameters(arg_inner.trim());
             let param_params = solix_common::split_signature_parameters(param_inner.trim());
             return arg_params.len() == param_params.len()

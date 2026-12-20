@@ -2939,90 +2939,78 @@ fn infer_signature_and_types_inner(
                             } else {
                                 None
                             };
-                            let (virtual_common_ret_ty, virtual_all_bool) =
-                                if opcode == OpCode::CallVirtual {
-                                    let vtable_slot = (inst.call_target() & 0x7FFF) as usize;
-                                    let mut common_ty: Option<Option<RegType>> = None;
-                                    let mut all_bool: Option<bool> = None;
-                                    for row in &context.flat_vtables {
-                                        if let Some(&gid) = row.get(vtable_slot) {
-                                            let tid = gid as usize;
-                                            let is_b = engine_slots
-                                                .get(tid)
-                                                .and_then(|slot| slot.sig.as_ref())
-                                                .is_some_and(|sig| sig.returns_bool)
-                                                || context.all_functions.get(tid).is_some_and(
-                                                    |func| {
-                                                        declared_type_is_bool(&func.return_type)
-                                                    },
-                                                );
-                                            all_bool = Some(all_bool.unwrap_or(true) && is_b);
-                                            let cand_ty = engine_slots
-                                                .get(tid)
-                                                .and_then(|slot| slot.sig.as_ref())
-                                                .and_then(|sig| sig.return_type)
-                                                .or_else(|| {
-                                                    context.all_functions.get(tid).and_then(
-                                                        |func| {
-                                                            reg_type_from_declared_type(
-                                                                &func.return_type,
-                                                            )
-                                                        },
-                                                    )
-                                                });
-                                            common_ty = Some(match common_ty {
-                                                None => cand_ty,
-                                                Some(prev) if prev == cand_ty => prev,
-                                                Some(_) => None,
+                            let (virtual_common_ret_ty, virtual_all_bool) = if opcode
+                                == OpCode::CallVirtual
+                            {
+                                let vtable_slot = (inst.call_target() & 0x7FFF) as usize;
+                                let mut common_ty: Option<Option<RegType>> = None;
+                                let mut all_bool: Option<bool> = None;
+                                for row in &context.flat_vtables {
+                                    if let Some(&gid) = row.get(vtable_slot) {
+                                        let tid = gid as usize;
+                                        let is_b = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .is_some_and(|sig| sig.returns_bool)
+                                            || context.all_functions.get(tid).is_some_and(|func| {
+                                                declared_type_is_bool(&func.return_type)
                                             });
-                                        }
-                                    }
-                                    (common_ty.flatten(), all_bool.unwrap_or(false))
-                                } else if opcode == OpCode::CallInterface {
-                                    let iface_id = (inst.call_target() >> 8) as usize;
-                                    let iface_slot = (inst.call_target() & 0xFF) as usize;
-                                    let mut common_ty: Option<Option<RegType>> = None;
-                                    let mut all_bool: Option<bool> = None;
-                                    for ifaces in &context.flat_itables {
-                                        if let Some(&gid) = ifaces
-                                            .get(iface_id)
-                                            .and_then(|row| row.get(iface_slot))
-                                        {
-                                            let tid = gid as usize;
-                                            let is_b = engine_slots
-                                                .get(tid)
-                                                .and_then(|slot| slot.sig.as_ref())
-                                                .is_some_and(|sig| sig.returns_bool)
-                                                || context.all_functions.get(tid).is_some_and(
-                                                    |func| {
-                                                        declared_type_is_bool(&func.return_type)
-                                                    },
-                                                );
-                                            all_bool = Some(all_bool.unwrap_or(true) && is_b);
-                                            let cand_ty = engine_slots
-                                                .get(tid)
-                                                .and_then(|slot| slot.sig.as_ref())
-                                                .and_then(|sig| sig.return_type)
-                                                .or_else(|| {
-                                                    context.all_functions.get(tid).and_then(
-                                                        |func| {
-                                                            reg_type_from_declared_type(
-                                                                &func.return_type,
-                                                            )
-                                                        },
-                                                    )
-                                                });
-                                            common_ty = Some(match common_ty {
-                                                None => cand_ty,
-                                                Some(prev) if prev == cand_ty => prev,
-                                                Some(_) => None,
+                                        all_bool = Some(all_bool.unwrap_or(true) && is_b);
+                                        let cand_ty = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .and_then(|sig| sig.return_type)
+                                            .or_else(|| {
+                                                context.all_functions.get(tid).and_then(|func| {
+                                                    reg_type_from_declared_type(&func.return_type)
+                                                })
                                             });
-                                        }
+                                        common_ty = Some(match common_ty {
+                                            None => cand_ty,
+                                            Some(prev) if prev == cand_ty => prev,
+                                            Some(_) => None,
+                                        });
                                     }
-                                    (common_ty.flatten(), all_bool.unwrap_or(false))
-                                } else {
-                                    (None, false)
-                                };
+                                }
+                                (common_ty.flatten(), all_bool.unwrap_or(false))
+                            } else if opcode == OpCode::CallInterface {
+                                let iface_id = (inst.call_target() >> 8) as usize;
+                                let iface_slot = (inst.call_target() & 0xFF) as usize;
+                                let mut common_ty: Option<Option<RegType>> = None;
+                                let mut all_bool: Option<bool> = None;
+                                for ifaces in &context.flat_itables {
+                                    if let Some(&gid) =
+                                        ifaces.get(iface_id).and_then(|row| row.get(iface_slot))
+                                    {
+                                        let tid = gid as usize;
+                                        let is_b = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .is_some_and(|sig| sig.returns_bool)
+                                            || context.all_functions.get(tid).is_some_and(|func| {
+                                                declared_type_is_bool(&func.return_type)
+                                            });
+                                        all_bool = Some(all_bool.unwrap_or(true) && is_b);
+                                        let cand_ty = engine_slots
+                                            .get(tid)
+                                            .and_then(|slot| slot.sig.as_ref())
+                                            .and_then(|sig| sig.return_type)
+                                            .or_else(|| {
+                                                context.all_functions.get(tid).and_then(|func| {
+                                                    reg_type_from_declared_type(&func.return_type)
+                                                })
+                                            });
+                                        common_ty = Some(match common_ty {
+                                            None => cand_ty,
+                                            Some(prev) if prev == cand_ty => prev,
+                                            Some(_) => None,
+                                        });
+                                    }
+                                }
+                                (common_ty.flatten(), all_bool.unwrap_or(false))
+                            } else {
+                                (None, false)
+                            };
                             let target_returns_bool = virtual_all_bool
                                 || direct_target_id.is_some_and(|tid| {
                                     engine_slots
