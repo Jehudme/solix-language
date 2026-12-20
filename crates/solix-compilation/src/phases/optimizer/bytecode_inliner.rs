@@ -32,6 +32,8 @@ struct CalleeSummary {
     has_static_relative_access: bool,
     has_throw: bool,
     can_zero_copy_params: bool,
+    always_derefs_this: bool,
+    this_field_probe: Option<(OpCode, u8, u16)>,
 }
 
 /// Runs post-emission cross-library bytecode inlining across `program.functions`.
@@ -226,12 +228,75 @@ fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
     let can_zero_copy_params =
         !has_calls_or_windows && !param_has_arc_or_move && (param_count as usize) <= 64;
 
+    // Track whether `this` (param 0) is unconditionally dereferenced in the entry block,
+    // or record a valid field load on `this` inside the callee to use as a null-trap probe.
+    let mut always_derefs_this = false;
+    let mut this_field_probe: Option<(OpCode, u8, u16)> = None;
+    if param_count > 0 {
+        let mut straight_line = true;
+        let mut param0_written = false;
+        for inst in &func.instructions {
+            let Some(op) = OpCode::from_raw_u8(inst.raw_opcode()) else {
+                break;
+            };
+            if !param0_written
+                && matches!(
+                    op,
+                    OpCode::GetField | OpCode::GetFieldI32 | OpCode::GetFieldF64
+                )
+                && inst.src1() == 0
+                && inst.src2() >= 8
+            {
+                if this_field_probe.is_none() {
+                    this_field_probe = Some((op, inst.flags(), inst.src2()));
+                }
+                if straight_line {
+                    always_derefs_this = true;
+                }
+            } else if straight_line
+                && !param0_written
+                && matches!(
+                    op,
+                    OpCode::SetField | OpCode::SetFieldI32 | OpCode::SetFieldF64
+                )
+                && inst.src1() == 0
+            {
+                always_derefs_this = true;
+            }
+            if matches!(
+                op,
+                OpCode::Jump
+                    | OpCode::JumpIfTrue
+                    | OpCode::JumpIfFalse
+                    | OpCode::JumpIfLtI32
+                    | OpCode::JumpIfLteI32
+                    | OpCode::JumpIfGtI32
+                    | OpCode::JumpIfGteI32
+                    | OpCode::JumpIfEqI32
+                    | OpCode::JumpIfNeqI32
+                    | OpCode::JumpIfI32Imm
+                    | OpCode::Return
+                    | OpCode::ReturnValue
+                    | OpCode::Throw
+                    | OpCode::CallDirect
+                    | OpCode::CallVirtualDirect
+            ) {
+                straight_line = false;
+            }
+            if instruction_writes_register(inst, 0) {
+                param0_written = true;
+            }
+        }
+    }
+
     Some(CalleeSummary {
         mutated_params_mask,
         has_calls_or_windows,
         has_static_relative_access,
         has_throw,
         can_zero_copy_params,
+        always_derefs_this,
+        this_field_probe,
     })
 }
 
@@ -448,27 +513,39 @@ fn inline_into_caller(
 
         if is_direct || is_virtual_direct {
             let target_id = inst.call_target() as usize;
-            let receiver_non_null = !is_virtual_direct
-                || (inst.arg_count() > 0 && non_null_at_call[old_pc].contains(&inst.arg_base()));
             let callee_ok = target_id != caller_id
                 && target_id < snapshot.len()
-                && receiver_non_null
                 && (!is_virtual_direct
                     || !overridden_virtual_targets.contains(&(target_id as u32)));
             if callee_ok && let Some(summary) = summaries[target_id].as_ref() {
                 let callee = &snapshot[target_id];
                 let callee_len = callee.instructions.len();
+                let arg_count = inst.arg_count() as usize;
+                let arg_base = inst.arg_base();
+                let call_dst = inst.call_dst();
+                let receiver_known_non_null = !is_virtual_direct
+                    || summary.always_derefs_this
+                    || (arg_count > 0 && non_null_at_call[old_pc].contains(&arg_base));
+                let null_probe_opt = if !receiver_known_non_null && arg_count > 0 {
+                    summary.this_field_probe
+                } else {
+                    None
+                };
+                if !receiver_known_non_null && null_probe_opt.is_none() {
+                    // Cannot preserve `NullReferenceAccess` without a valid field probe on `this`.
+                    let caller_target = decode_jump_target(inst, old_pc, orig_len);
+                    rebuilt.push((inst, caller_target));
+                    continue;
+                }
+                let extra_null_regs = usize::from(null_probe_opt.is_some());
                 let cost_ok = callee_len <= ALWAYS_INLINE_MAX_INSTS
                     || (callee_len <= LOOP_HOT_INLINE_MAX_INSTS && in_loop_pcs[old_pc]);
                 let static_ok = !summary.has_static_relative_access
                     || callee.static_base_offset == caller.static_base_offset;
-                let arg_count = inst.arg_count() as usize;
-                let arg_base = inst.arg_base();
-                let call_dst = inst.call_dst();
                 let arity_ok = arg_count == callee.param_count as usize;
-                let frame_ok =
-                    next_free_reg + callee.num_registers as usize <= MAX_CALLER_FRAME_REGS;
-                let growth_ok = rebuilt.len() + callee_len + 4 <= growth_cap;
+                let frame_ok = next_free_reg + callee.num_registers as usize + extra_null_regs
+                    <= MAX_CALLER_FRAME_REGS;
+                let growth_ok = rebuilt.len() + callee_len + 4 + extra_null_regs <= growth_cap;
                 // If the callee can throw and holds its own owned ref registers, skip inlining
                 // inside a caller try block so catch unwinding cannot leak callee-owned locals.
                 let throw_ok = !summary.has_throw
@@ -481,6 +558,20 @@ fn inline_into_caller(
                 if cost_ok && static_ok && arity_ok && frame_ok && growth_ok && throw_ok {
                     // Build register mapping table for this callee instance.
                     let base = next_free_reg as u16;
+                    if let Some((probe_op, probe_flags, probe_offset)) = null_probe_opt {
+                        let null_check_reg = base + callee.num_registers;
+                        // Reuse a verified field load from `this` to trap `NullReferenceAccess`.
+                        rebuilt.push((
+                            Instruction::format_a(
+                                probe_op,
+                                probe_flags,
+                                null_check_reg,
+                                arg_base,
+                                probe_offset,
+                            ),
+                            None,
+                        ));
+                    }
                     let mut reg_map = [0u16; 256];
                     let callee_reg_count = callee.num_registers as usize;
                     for (reg_idx, slot) in reg_map
@@ -611,7 +702,7 @@ fn inline_into_caller(
                         rebuilt.push((final_inst, None));
                     }
 
-                    next_free_reg += callee_reg_count;
+                    next_free_reg += callee_reg_count + extra_null_regs;
                     inlined_count += 1;
                     continue;
                 }
