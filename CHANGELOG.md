@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.11.0] - 2026-12-24
+
+### Bug Fixes
+
+- *(runtime,compiler)* Recognize attribute prelude symbols during deduplication and mangling
+- *(toolchain)* Omit fake package-line snippets on dependency errors and wire miette warnings in run
+
+### Continuous Integration
+
+- *(deps)* Bump the codeql-action group with 2 updates (#556)
+
+### Documentation
+
+- *(attributes)* Reorganize attribute specs and add user guide
+
+### Features
+
+- *(compiler)* Allow implicit narrowing with W0503 and automatic string/char[] conversion
+- *(attributes)* Implement @Deprecated, @Suppress, @MustUse, @Experimental, and @Generated diagnostics
+- *(attributes)* Implement @EntryPoint(priority) with compile-time signature validation and tie-leaves-blank
+- *(attributes)* Implement @Keep, @Inline(InlineMode), and @Jit(JitMode) across inliners, DCE, and emitter
+- *(attributes)* Add compilation flags and pre-binding @Conditional stripping
+- *(attributes)* Add @Requires<T>, @ConflictsWith<T>, bounded @Repeatable, and remove @Inherited
+- *(attributes)* Support generic template attributes with type deduction, prelude bounds, and .slxb v1.4
+- *(toolchain)* Unify build/run output, enforce universal deps, and add text/json log export
+- Add structured tracing logging, manifest/CLI log config, and W01xx-W04xx warnings
+- Implement core Attribute annotation system and .slxb v1.3 metadata
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump cranelift-frontend (#555)
+
+### Style
+
+- *(compiler)* Satisfy clippy lints in attribute and inliner modules
+- *(toolchain)* Move Report below diagnostics with compact timings and cleaner CLI output
+- *(toolchain)* Place Debug before merged Info+summary with ruled headers
+- *(toolchain)* Group Info/Debug/Summary sections without repeated level prefixes
+- *(toolchain)* Render pretty miette warnings and human-readable console logs
+
+### Testing
+
+- *(compiler,toolchain)* Align legacy tests with @ token, W0503 narrowing, and universal deps
+
 ## [3.10.1] - 2026-12-20
 
 ### Bug Fixes
