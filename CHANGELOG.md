@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.12.0] - 2026-12-24
+
+### Bug Fixes
+
+- *(parser)* Box LambdaBody::Block to prevent stack overflow on deeply nested expressions
+
+### Features
+
+- *(attributes)* Add block-level attributes with exact post-opt PC ranges and .slxb v1.5
+
 ## [3.11.0] - 2026-12-24
 
 ### Bug Fixes
