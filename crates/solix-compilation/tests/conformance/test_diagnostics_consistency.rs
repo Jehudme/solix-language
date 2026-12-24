@@ -33,7 +33,7 @@ fn test_case_51_1_syntax_error_reports_source_name_row_column() {
 fn test_case_51_2_lexical_error_reports_source_name_row_and_column() {
     let source = r#"class Main {
     public static int32 main() {
-        @
+        #
         return 0;
     }
 }

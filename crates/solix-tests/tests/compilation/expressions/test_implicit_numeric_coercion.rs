@@ -2,8 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+use solix_compilation::BuildProfile;
+use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+use solix_compilation::pipeline::CompilationPipeline;
 use solix_runtime::value::model::Value;
-use solix_tests::common::{assert_compile_error, compile_and_run};
+use solix_tests::common::compile_and_run;
 
 #[test]
 fn test_case_ms037_local_variable_declaration_coercion() {
@@ -147,37 +150,55 @@ fn test_case_ms037_binary_arithmetic_literal_coercion() {
     assert_eq!(execution_result, Value::I32(0));
 }
 
+fn assert_compiles_with_w0503(source: &str) {
+    let options = CompilationOptions::new()
+        .with_source("narrow.slx", source)
+        .with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut context)
+        .expect("implicit narrowing should compile with W0503");
+    assert!(
+        context
+            .warnings
+            .iter()
+            .any(|loc| loc.warning.error_code() == "W0503"),
+        "expected W0503 warning, got {:?}",
+        context.warnings
+    );
+}
+
 #[test]
-fn test_case_ms037_out_of_bounds_integer_literal_rejection() {
+fn test_case_ms037_out_of_bounds_integer_literal_warns_w0503() {
     let code_unsigned_overflow = r#"
         void test_method() {
             uint8 invalid_byte = 256;
         }
     "#;
-    assert_compile_error(code_unsigned_overflow, "E0203");
+    assert_compiles_with_w0503(code_unsigned_overflow);
 
     let code_signed_overflow = r#"
         void test_method() {
             int8 invalid_byte = 128;
         }
     "#;
-    assert_compile_error(code_signed_overflow, "E0203");
+    assert_compiles_with_w0503(code_signed_overflow);
 
     let code_negative_unsigned = r#"
         void test_method() {
             uint8 invalid_byte = -1;
         }
     "#;
-    assert_compile_error(code_negative_unsigned, "E0203");
+    assert_compiles_with_w0503(code_negative_unsigned);
 }
 
 #[test]
-fn test_case_ms037_narrowing_variable_rejection_without_explicit_cast() {
+fn test_case_ms037_narrowing_variable_warns_w0503() {
     let code_narrowing = r#"
         void test_method() {
             int32 source_int = 42;
             uint8 destination_byte = source_int;
         }
     "#;
-    assert_compile_error(code_narrowing, "E0203");
+    assert_compiles_with_w0503(code_narrowing);
 }
