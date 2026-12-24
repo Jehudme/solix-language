@@ -250,6 +250,18 @@ pub struct BuildArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler and runtime log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Write compiler and runtime logs to a file instead of console (`stderr`)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
 }
 
 impl BuildArgs {
@@ -407,6 +419,18 @@ pub struct CompileSourceArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Write compiler logs to a file instead of console (`stderr`)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
 }
 
 impl CompileSourceArgs {
@@ -483,6 +507,18 @@ pub struct CompilePackageArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Write compiler logs to a file instead of console (`stderr`)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
 }
 
 /// Arguments for `solix compile`.
@@ -616,6 +652,18 @@ pub struct CompileArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Write compiler logs to a file instead of console (`stderr`)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
 }
 
 impl CompileArgs {
@@ -1003,6 +1051,18 @@ pub struct RunArgs {
     /// Disable CLI OS termination signal handlers (SIGINT/SIGTERM/Ctrl+C)
     #[arg(long)]
     pub no_signal_handlers: bool,
+
+    /// Compiler and runtime log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Write compiler and runtime logs to a file instead of console (`stderr`)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
 }
 
 impl RunArgs {
@@ -1570,6 +1630,18 @@ pub struct CheckArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Write compiler logs to a file instead of console (`stderr`)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
 }
 
 /// Arguments for `solix test`.

@@ -158,6 +158,9 @@ fn test_solix_new_default_application() {
             profile: "debug".to_string(),
             pkg_dir: None,
             no_verify: true,
+            log_level: None,
+            log_file: None,
+            deny_warnings: false,
         })
         .expect("execute_check on freestanding project"),
         0
@@ -202,6 +205,9 @@ fn test_solix_new_default_application() {
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: None,
+        log_file: None,
+        deny_warnings: false,
     };
     let build_result = execute_build(build_arguments);
     assert!(

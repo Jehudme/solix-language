@@ -149,6 +149,9 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 strip_dead_code: false,
                 no_strip_dead_code: false,
                 disasm: false,
+                log_level: None,
+                log_file: None,
+                deny_warnings: false,
             })?;
             if slxp_candidate.exists() {
                 slxp_candidate
@@ -202,6 +205,9 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         thread_stop_timeout_ms: args.thread_stop_timeout_ms,
         thread_stop_budget: args.thread_stop_budget,
         no_signal_handlers: args.no_signal_handlers,
+        log_level: None,
+        log_file: None,
+        deny_warnings: false,
     })
 }
 
@@ -239,6 +245,9 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         thread_stop_timeout_ms: args.thread_stop_timeout_ms,
         thread_stop_budget: args.thread_stop_budget,
         no_signal_handlers: args.no_signal_handlers,
+        log_level: None,
+        log_file: None,
+        deny_warnings: false,
     })
 }
 
@@ -713,6 +722,22 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
                     .with_jit_mode(resolved_profile.jit_mode);
             }
+            let (resolved_log_level, resolved_log_output) = crate::logging::resolve_log_config(
+                args.log_level.as_deref(),
+                args.log_file.as_deref(),
+                resolved_profile_config.as_ref().map(|cfg| cfg.log_level),
+                resolved_profile_config.as_ref().map(|cfg| &cfg.log_output),
+            )?;
+            crate::logging::install_global_logger(resolved_log_level, &resolved_log_output)?;
+            compilation_options = compilation_options
+                .with_log_level(resolved_log_level)
+                .with_log_output(resolved_log_output)
+                .with_deny_warnings(
+                    args.deny_warnings
+                        || resolved_profile_config
+                            .as_ref()
+                            .is_some_and(|cfg| cfg.deny_warnings),
+                );
             let deps = resolved_profile_config
                 .as_ref()
                 .map(|profile_cfg| profile_cfg.resolved_dependencies())

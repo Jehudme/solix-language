@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-toolchain/src/commands/build.rs`](../../../../crates/solix-toolchain/src/commands/build.rs), [`crates/solix-toolchain/src/cli.rs`](../../../../crates/solix-toolchain/src/cli.rs) |
-| **Last Verified** | `2026-12-04` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -43,6 +43,9 @@ Positional arguments:
 | `--embed-ast` / `--no-embed-ast` | mutually exclusive flags | Profile / kind default | Force embedding or omitting `SLXAST01` export AST metadata in the compiled binary. |
 | `--strip-dead-code` / `--no-strip-dead-code` | mutually exclusive flags | Profile / kind default | Force enabling or disabling pre-emission AST dead-code pruning (requires a valid entrypoint). |
 | `--disasm` | flag | `false` | Emit human-readable bytecode disassembly (`build/<profile>/<name>.slxasm`) alongside the packaged archive. |
+| `--log-level` | `<off\|error\|warn\|info\|debug\|trace>` | Profile default (`warn`) | Override compiler and runtime `tracing` log verbosity (`SOLIX_LOG` env fallback). |
+| `--log-file` | `<PATH>` | Console (`stderr`) | Write structured compiler and runtime logs to a file instead of `stderr`. |
+| `--deny-warnings` | flag | `false` | Treat emitted `W01xx`–`W04xx` warning diagnostics as fatal build errors. |
 
 ## Behavioral Workflow
 

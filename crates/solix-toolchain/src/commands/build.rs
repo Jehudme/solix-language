@@ -148,6 +148,14 @@ pub fn execute_build(args: BuildArgs) -> Result<()> {
         .resolve_profile(effective_profile)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
 
+    let (resolved_log_level, resolved_log_output) = crate::logging::resolve_log_config(
+        args.log_level.as_deref(),
+        args.log_file.as_deref(),
+        Some(resolved_profile.log_level),
+        Some(&resolved_profile.log_output),
+    )?;
+    crate::logging::install_global_logger(resolved_log_level, &resolved_log_output)?;
+
     let solix_bin = resolve_solix_binary();
 
     // Transitional compatibility for unmigrated legacy manifest.toml + scripts/build.py templates.
@@ -2157,6 +2165,9 @@ fn resolve_and_lock_project_dependencies(
                 strip_dead_code: false,
                 no_strip_dead_code: false,
                 disasm: false,
+                log_level: None,
+                log_file: None,
+                deny_warnings: false,
             })?;
 
             let built_slxp = dep_root
@@ -2627,6 +2638,9 @@ fn compile_solix_project_sources(
             strip_dead_code: false,
             no_strip_dead_code: false,
             disasm: resolved_profile.emit_disassembly,
+            log_level: None,
+            log_file: None,
+            deny_warnings: resolved_profile.deny_warnings,
         },
         Some(resolved_profile),
     )

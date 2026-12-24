@@ -357,6 +357,15 @@ pub struct ProfileConfig {
     /// Verify cryptographic checksums of dynamic dependencies (also embeds hashes when enabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_checksum: Option<bool>,
+    /// Compiler and runtime log verbosity (`off`, `error`, `warn`, `info`, `debug`, `trace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_level: Option<crate::logging::LogLevel>,
+    /// Compiler and runtime log destination (`"console"` or a file path).
+    #[serde(default, alias = "log_file", skip_serializing_if = "Option::is_none")]
+    pub log_output: Option<String>,
+    /// Fail the build if any warning diagnostic is emitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_warnings: Option<bool>,
     /// List of directory paths (recursive) relative to project root containing `.slx` sources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<String>>,
@@ -423,6 +432,12 @@ pub struct ResolvedProfile {
     pub bytecode_optimization: bool,
     /// Verify cryptographic checksums (and embed dependency hashes when `!is_static`).
     pub verify_checksum: bool,
+    /// Compiler and runtime log verbosity (`off`, `error`, `warn`, `info`, `debug`, `trace`).
+    pub log_level: crate::logging::LogLevel,
+    /// Compiler and runtime log destination (`Console` by default, or `File(path)`).
+    pub log_output: crate::logging::LogOutput,
+    /// Whether warnings fail the build.
+    pub deny_warnings: bool,
     /// Recursive source directories to compile.
     pub sources: Vec<String>,
     /// Resolved target platform specifiers for this profile.
@@ -496,6 +511,9 @@ impl ResolvedProfile {
             jit_mode: crate::bytecode::JitMode::Tiered,
             bytecode_optimization: true,
             verify_checksum: false,
+            log_level: crate::logging::LogLevel::Warn,
+            log_output: crate::logging::LogOutput::Console,
+            deny_warnings: false,
             sources: vec!["src".to_string()],
             platforms: vec!["universal".to_string()],
             dynamic_libraries: Vec::new(),
@@ -527,6 +545,9 @@ impl ResolvedProfile {
             jit_mode: crate::bytecode::JitMode::Off,
             bytecode_optimization: false,
             verify_checksum: false,
+            log_level: crate::logging::LogLevel::Warn,
+            log_output: crate::logging::LogOutput::Console,
+            deny_warnings: false,
             sources: vec!["src".to_string()],
             platforms: vec!["host".to_string()],
             dynamic_libraries: Vec::new(),
@@ -1287,6 +1308,15 @@ impl ProjectManifest {
             resolved.verify_checksum = user_config
                 .verify_checksum
                 .unwrap_or(resolved.opt_level >= 2 && !resolved.is_static);
+            if let Some(log_level) = user_config.log_level {
+                resolved.log_level = log_level;
+            }
+            if let Some(ref log_output) = user_config.log_output {
+                resolved.log_output = crate::logging::LogOutput::parse_setting(log_output);
+            }
+            if let Some(deny_warnings) = user_config.deny_warnings {
+                resolved.deny_warnings = deny_warnings;
+            }
             if let Some(ref step_sources) = user_config.sources {
                 resolved.sources = step_sources.clone();
             }

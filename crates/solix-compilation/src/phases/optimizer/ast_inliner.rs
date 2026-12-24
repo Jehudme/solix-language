@@ -409,8 +409,24 @@ fn try_register_inlinable_method(
 
     let is_explicit = method.modifiers.contains(&Modifier::Inline);
     if !is_explicit && (inline_threshold == 0 || statement_count > inline_threshold) {
+        let log_callee = sources
+            .get(method.name_span.id as usize)
+            .and_then(|src| src.get(method.name_span.start as usize..method.name_span.end as usize))
+            .unwrap_or("<method>");
+        tracing::debug!(
+            callee = %log_callee,
+            stmt_count = statement_count,
+            threshold = inline_threshold,
+            reason = if inline_threshold == 0 { "threshold_zero" } else { "over_threshold" },
+            "AST inline skipped"
+        );
         return;
     }
+    tracing::trace!(
+        stmt_count = statement_count,
+        explicit = is_explicit,
+        "AST inline candidate accepted"
+    );
 
     // Check if return type is void
     let is_void = match &method.return_type {

@@ -3295,6 +3295,9 @@ profiles:
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: None,
+        log_file: None,
+        deny_warnings: false,
     });
     assert!(
         build_result.is_ok(),

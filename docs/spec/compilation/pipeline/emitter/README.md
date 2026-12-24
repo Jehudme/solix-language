@@ -33,7 +33,7 @@ Cross-cutting runtime guarantees are woven directly into the emission pass rathe
 | [ARC Insertion](arc_insertion.md) | Deterministic `IncRef` / `DecRef` placement across assignments, overwrites, block-expression ownership transfers, and scope exits |
 | [Exception Tables](exception_tables.md) | Sorted `[try_start, try_end) -> handler_pc` `ExceptionHandlerEntry` emission |
 | [External Mangler](external_mangler.md) | `<pkg>#<sha256_16>` content-addressed symbol mangling for dynamic dependencies |
-| [Static Linker](static_linker.md) | Reachability pruning, standalone static dependency merging, and `AttributeMetadataTable` target relocation into unified `.slxb` v1.3 modules |
+| [Static Linker](static_linker.md) | Reachability pruning, standalone static dependency merging, `tracing::debug!` pruning metrics, and `AttributeMetadataTable` target relocation into unified `.slxb` v1.3 modules |
 | [API Export](api_export.md) | Section 6 `ExportManifest` (including `attributes`), Section 7 compressed `ProgramAst` (`SLXAST01`), and Section 8 `AttributeMetadataTable` serialization |
 
 ---

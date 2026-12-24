@@ -459,6 +459,12 @@ fn prune_dead_functions_post_opt(
     }
 
     let removed_count = total_funcs - new_functions.len();
+    tracing::debug!(
+        functions_before = total_funcs,
+        functions_after = new_functions.len(),
+        removed_count = removed_count,
+        "post-optimization dead function pruning"
+    );
     for func in &mut new_functions {
         for inst in &mut func.instructions {
             let raw_op = inst.raw_opcode();

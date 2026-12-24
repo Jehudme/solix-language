@@ -37,6 +37,9 @@ pub fn execute_check(args: CheckArgs) -> Result<i32> {
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: args.log_level,
+        log_file: args.log_file,
+        deny_warnings: args.deny_warnings,
     };
     execute_compile_package(compile_args)?;
     Ok(0)
@@ -97,6 +100,9 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: None,
+        log_file: None,
+        deny_warnings: false,
     })?;
 
     let package_name = &manifest.configuration.name;

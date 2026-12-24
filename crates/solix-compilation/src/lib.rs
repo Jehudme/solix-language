@@ -9,8 +9,8 @@ pub mod telemetry;
 
 pub use CompilationContext::{BuildProfile, CompilationOptions, LinkMode};
 pub use diagnostics::{
-    BindingError, CompilationDiagnostic, EmissionError, LexingError, LocatedDiagnostic,
-    ParsingError,
+    BindingError, CompilationDiagnostic, CompilationWarning, EmissionError, LexingError,
+    LocatedDiagnostic, LocatedWarning, ParsingError,
 };
 pub use manifest::manifest_to_source;
 pub use package_resolver::PackageResolver;

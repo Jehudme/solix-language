@@ -1587,6 +1587,17 @@ impl<'program> StaticLinker<'program> {
                 })
                 .collect();
 
+        let pruned_count = self
+            .program
+            .functions
+            .len()
+            .saturating_sub(pruned_functions.len());
+        tracing::debug!(
+            functions_before = self.program.functions.len(),
+            functions_after = pruned_functions.len(),
+            pruned_functions = pruned_count,
+            "static linker reachability pruning"
+        );
         self.program.functions = pruned_functions;
     }
 }

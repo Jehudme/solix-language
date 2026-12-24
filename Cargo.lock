@@ -1548,6 +1548,7 @@ dependencies = [
  "solix-runtime",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -1609,6 +1610,7 @@ dependencies = [
  "solix-common",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -1643,6 +1645,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "tracing",
  "zip",
 ]
 

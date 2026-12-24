@@ -157,6 +157,9 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         strip_dead_code: args.strip_dead_code,
         no_strip_dead_code: args.no_strip_dead_code,
         disasm: args.disasm,
+        log_level: args.log_level,
+        log_file: args.log_file,
+        deny_warnings: args.deny_warnings,
     };
 
     execute_compile_source(source_args)
@@ -305,6 +308,20 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_bytecode_optimization(resolved_prof.bytecode_optimization)
             .with_jit_mode(resolved_prof.jit_mode);
     }
+
+    let (resolved_log_level, resolved_log_output) = crate::logging::resolve_log_config(
+        args.log_level.as_deref(),
+        args.log_file.as_deref(),
+        effective_resolved_profile.map(|resolved| resolved.log_level),
+        effective_resolved_profile.map(|resolved| &resolved.log_output),
+    )?;
+    crate::logging::install_global_logger(resolved_log_level, &resolved_log_output)?;
+    let effective_deny_warnings = args.deny_warnings
+        || effective_resolved_profile.is_some_and(|resolved| resolved.deny_warnings);
+    options = options
+        .with_log_level(resolved_log_level)
+        .with_log_output(resolved_log_output)
+        .with_deny_warnings(effective_deny_warnings);
 
     let effective_target_kind_hint =
         explicit_cli_kind.or_else(|| effective_resolved_profile.map(|resolved| resolved.kind));
@@ -790,6 +807,14 @@ pub fn execute_compile_package(args: CompilePackageArgs) -> Result<()> {
         None => project_root.join("binaries.slxb"),
     };
 
+    let (resolved_log_level, resolved_log_output) = crate::logging::resolve_log_config(
+        args.log_level.as_deref(),
+        args.log_file.as_deref(),
+        None,
+        None,
+    )?;
+    crate::logging::install_global_logger(resolved_log_level, &resolved_log_output)?;
+
     execute_compile_package_to_output_with_overrides(
         &project_root,
         &manifest,
@@ -993,6 +1018,9 @@ fn execute_compile_package_to_output_with_overrides(
             strip_dead_code: strip_dead_code_flag,
             no_strip_dead_code: no_strip_dead_code_flag,
             disasm: disasm_override,
+            log_level: None,
+            log_file: None,
+            deny_warnings: resolved_profile.deny_warnings,
         },
         Some(&resolved_profile),
     )
@@ -1044,6 +1072,9 @@ mod tests {
             strip_dead_code: false,
             no_strip_dead_code: false,
             disasm: false,
+            log_level: None,
+            log_file: None,
+            deny_warnings: false,
         }
     }
 

@@ -17,6 +17,7 @@ smallvec.workspace = true
 bincode.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

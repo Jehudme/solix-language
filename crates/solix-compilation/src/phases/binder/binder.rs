@@ -459,6 +459,17 @@ pub fn bind_context(
 
     validate_static_field_dependencies(&context.ast, &context.sources, &mut accumulated_errors);
     validate_library_public_api_visibility(context, &symbol_table, &mut accumulated_errors);
+    let computed_warnings = crate::phases::binder::warnings::analyze_warnings(
+        &context.ast,
+        &context.sources,
+        &context.external_source_ids,
+        &symbol_table,
+        &layouts,
+        &node_types,
+    );
+    for loc_warn in computed_warnings {
+        context.push_warning(loc_warn.source_id, loc_warn.warning);
+    }
     let resolved_attributes = crate::phases::binder::attributes::resolve_and_validate_attributes(
         &context.ast,
         &context.sources,

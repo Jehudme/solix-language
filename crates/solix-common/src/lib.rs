@@ -6,6 +6,7 @@ pub mod bytecode;
 pub mod cache;
 pub mod diagnostics;
 pub mod hash;
+pub mod logging;
 pub mod project;
 pub mod solver;
 pub mod span;
@@ -33,6 +34,7 @@ pub use cache::{
 };
 pub use diagnostics::EmissionError;
 pub use hash::{Sha256Hasher, format_hex_digest, sha256_bytes, sha256_file, sha256_hex};
+pub use logging::{LogLevel, LogOutput};
 pub use project::{
     DependencySpec, LoadedSlxarc, LockedPackageEntry, ProfileConfig, ProjectConfiguration,
     ProjectInfo, ProjectManifest, ResolvedDependency, ResolvedProfile, SlxarcArchive,

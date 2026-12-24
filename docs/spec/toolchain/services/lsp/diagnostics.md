@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-lsp/src/diagnostics.rs`](../../../../../crates/solix-lsp/src/diagnostics.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -60,6 +60,7 @@ After parsing and binding complete in `WorkspaceManager::analyze_document`, two 
 - [Lexer Errors](../../../compilation/diagnostics/lexer_errors.md) — Anchor target for `E00xx` lexical diagnostics.
 - [Parser Errors](../../../compilation/diagnostics/parser_errors.md) — Anchor target for `E01xx` syntax diagnostics.
 - [Binder Errors](../../../compilation/diagnostics/binder_errors.md) — Anchor target for `E02xx` and `E0315`–`E0328` semantic diagnostics.
+- [Warning Codes](../../../compilation/diagnostics/warning_codes.md) — Maps non-fatal `W01xx`–`W04xx` warnings via `compilation_warning_to_lsp` (`DiagnosticSeverity::WARNING`).
 - [Emission Errors](../../../compilation/diagnostics/emission_errors.md) — Anchor target for `E0301`–`E0314` and `E9001` codegen diagnostics.
 - [Manifest Errors](../../../compilation/project_config/manifest_errors.md) — Anchor target for `E04xx` manifest diagnostics.
 - [Cycle Config](../../../runtime/errors/cycle_config.md) — Anchor target for `E0341` cycle-collector configuration diagnostics.

@@ -59,6 +59,9 @@ fn execute_export_package(args: ExportPackageArgs) -> Result<()> {
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: None,
+        log_file: None,
+        deny_warnings: false,
     })?;
 
     let candidate_slxp = project_root
