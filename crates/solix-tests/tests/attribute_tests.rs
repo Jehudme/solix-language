@@ -891,3 +891,165 @@ public int32 main() { return 0; }
         "E0201",
     );
 }
+
+#[test]
+fn test_positive_conditional_flags_and_profile_injection() {
+    let source = r#"
+package demo;
+
+@Conditional("__DEBUG_PROFILE")
+public class DebugOnlyHelper {
+    public static int32 value() {
+        return 7;
+    }
+}
+
+@Conditional("FEATURE_A")
+@Conditional("FEATURE_B")
+public class BothRequired {
+    public static int32 value() { return 99; }
+}
+
+@Conditional("DISABLED_FLAG", enabled = false)
+public class EnabledWhenFlagAbsent {
+    public static int32 value() { return 11; }
+}
+
+@Conditional("NONEXISTENT_A")
+public class DeadRefA {}
+
+@Conditional("NONEXISTENT_A")
+public class DeadRefB {
+    public DeadRefA other;
+    public int32 unused_method() {
+        int32 never_used = 123;
+        return never_used;
+    }
+}
+
+public int32 main() {
+    return 0;
+}
+"#;
+
+    // Debug profile auto-injects __DEBUG_PROFILE; FEATURE_A+FEATURE_B absent.
+    let debug_prog = compile_source(source, BuildProfile::Debug).expect("compile debug");
+    assert!(
+        debug_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("DebugOnlyHelper"))
+    );
+    assert!(
+        debug_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("EnabledWhenFlagAbsent"))
+    );
+    assert!(
+        !debug_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("BothRequired"))
+    );
+    assert!(
+        !debug_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("DeadRefA") || cls.symbol.ends_with("DeadRefB"))
+    );
+
+    // Release profile omits __DEBUG_PROFILE.
+    let release_prog = compile_source(source, BuildProfile::Release).expect("compile release");
+    assert!(
+        !release_prog
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("DebugOnlyHelper"))
+    );
+
+    // AND semantics: only ONE flag does NOT enable BothRequired; BOTH flags DO.
+    let mut ctx_one = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("main.slx", source)
+            .with_profile(BuildProfile::Debug)
+            .with_cfg_flag("FEATURE_A")
+            .with_cfg_flag("DISABLED_FLAG"),
+    );
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut ctx_one)
+        .expect("compile one flag");
+    let prog_one = ctx_one.emission_artifacts.expect("artifacts").program;
+    assert!(
+        !prog_one
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("BothRequired"))
+    );
+    assert!(
+        !prog_one
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("EnabledWhenFlagAbsent"))
+    );
+
+    let mut ctx_both = CompilationContext::new(
+        CompilationOptions::new()
+            .with_source("main.slx", source)
+            .with_profile(BuildProfile::Debug)
+            .with_cfg_flags(vec!["FEATURE_A".to_string(), "FEATURE_B".to_string()]),
+    );
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut ctx_both)
+        .expect("compile both flags");
+    let prog_both = ctx_both.emission_artifacts.expect("artifacts").program;
+    assert!(
+        prog_both
+            .classes
+            .iter()
+            .any(|cls| cls.symbol.ends_with("BothRequired"))
+    );
+
+    // Manifest `flags` + auto `__CUSTOM_PROFILE`.
+    let yaml = r#"
+manifest_version: 1
+configuration:
+  name: flagged_app
+  version: 0.1.0
+profiles:
+  release:
+    entrypoint: Main::main
+  custom:
+    entrypoint: Main::main
+    flags:
+      - TRACE_NET
+"#;
+    let manifest = solix_common::project::ProjectManifest::from_yaml_str(yaml).expect("manifest");
+    let resolved = manifest.resolve_profile("custom").expect("custom profile");
+    assert!(resolved.flags.contains("__CUSTOM_PROFILE"));
+    assert!(resolved.flags.contains("TRACE_NET"));
+}
+
+#[test]
+fn test_negative_conditional_disabled_symbol_and_non_constant_flag() {
+    // Active code referencing disabled function fails to bind (E0201).
+    assert_compile_error(
+        r#"
+@Conditional("ONLY_ON")
+public int32 helper() { return 1; }
+public int32 main() { return helper(); }
+"#,
+        "E0201",
+    );
+
+    // Non-constant flag argument fails with E0346.
+    assert_compile_error(
+        r#"
+public class Holder { public static string F = "X"; }
+@Conditional(Holder::F)
+public class Bad {}
+public int32 main() { return 0; }
+"#,
+        "E0346",
+    );
+}

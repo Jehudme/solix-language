@@ -162,6 +162,7 @@ fn test_solix_new_default_application() {
             log_file: None,
             log_format: None,
             deny_warnings: false,
+            flags: Vec::new(),
         })
         .expect("execute_check on freestanding project"),
         0
@@ -210,6 +211,7 @@ fn test_solix_new_default_application() {
         log_file: None,
         log_format: None,
         deny_warnings: false,
+        flags: Vec::new(),
     };
     let build_result = execute_build(build_arguments);
     assert!(

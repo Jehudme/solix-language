@@ -363,6 +363,12 @@ fn execute_declarative_build(
     copy_project_tree_filtered(&project_root.join("resources"), &stage_resources_dir, false)?;
 
     let mut resolved_profile = resolved_profile.clone();
+    for flag in &args.flags {
+        let trimmed = flag.trim();
+        if !trimmed.is_empty() {
+            resolved_profile.flags.insert(trimmed.to_string());
+        }
+    }
     let path_package_archives = resolve_and_lock_project_dependencies(
         project_root,
         &resolved_profile,
@@ -2220,6 +2226,7 @@ fn resolve_and_lock_project_dependencies(
                 log_file: None,
                 log_format: None,
                 deny_warnings: false,
+                flags: Vec::new(),
             })?;
 
             let built_slxp = dep_root
@@ -2670,6 +2677,7 @@ fn compile_solix_project_sources(
             log_file: None,
             log_format: None,
             deny_warnings: resolved_profile.deny_warnings,
+            flags: resolved_profile.flags.iter().cloned().collect(),
         },
         Some(resolved_profile),
         true,

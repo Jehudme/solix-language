@@ -898,6 +898,19 @@ public abstract class Requires<T : Attribute> extends Attribute {
 public abstract class ConflictsWith<T : Attribute> extends Attribute {
 }
 
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::SOURCE)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Conditional extends Attribute {
+    public string flag;
+    public bool enabled = true;
+}
+
 // Marker bounds for generic templates (enforced by the compiler binder).
 public abstract class PrimitiveNumber {
 }

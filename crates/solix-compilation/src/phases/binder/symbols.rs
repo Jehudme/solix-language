@@ -471,6 +471,7 @@ impl SymbolTable {
                 | "Repeatable"
                 | "Requires"
                 | "ConflictsWith"
+                | "Conditional"
                 | "PrimitiveNumber"
                 | "PrimitiveArray"
                 | "PrimitiveNumberArray"

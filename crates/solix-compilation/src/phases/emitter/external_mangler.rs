@@ -92,6 +92,7 @@ fn is_builtin_prelude_symbol(normalized: &str) -> bool {
         "Repeatable",
         "Requires",
         "ConflictsWith",
+        "Conditional",
         "PrimitiveNumber",
         "PrimitiveArray",
         "PrimitiveNumberArray",

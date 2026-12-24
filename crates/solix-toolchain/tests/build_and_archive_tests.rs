@@ -3395,6 +3395,7 @@ profiles:
         log_file: None,
         log_format: None,
         deny_warnings: false,
+        flags: Vec::new(),
     });
     assert!(
         build_result.is_ok(),

@@ -128,6 +128,8 @@ pub struct CompilationOptions {
     pub log_format: solix_common::LogFormat,
     /// Treat emitted warning diagnostics as fatal build errors.
     pub deny_warnings: bool,
+    /// Compilation flags evaluated by `@Conditional` (`__<PROFILE>_PROFILE` is auto-injected).
+    pub cfg_flags: std::collections::BTreeSet<String>,
 }
 
 impl Default for CompilationOptions {
@@ -167,6 +169,7 @@ impl CompilationOptions {
             log_output: solix_common::LogOutput::Console,
             log_format: solix_common::LogFormat::Text,
             deny_warnings: false,
+            cfg_flags: std::collections::BTreeSet::new(),
         }
     }
 
@@ -195,6 +198,29 @@ impl CompilationOptions {
     #[must_use]
     pub fn with_deny_warnings(mut self, deny_warnings: bool) -> Self {
         self.deny_warnings = deny_warnings;
+        self
+    }
+
+    /// Adds a single compilation flag for `@Conditional`.
+    #[must_use]
+    pub fn with_cfg_flag(mut self, flag: impl Into<String>) -> Self {
+        let value = flag.into();
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            self.cfg_flags.insert(trimmed.to_string());
+        }
+        self
+    }
+
+    /// Adds multiple compilation flags for `@Conditional`.
+    #[must_use]
+    pub fn with_cfg_flags(mut self, flags: impl IntoIterator<Item = String>) -> Self {
+        for flag in flags {
+            let trimmed = flag.trim();
+            if !trimmed.is_empty() {
+                self.cfg_flags.insert(trimmed.to_string());
+            }
+        }
         self
     }
 

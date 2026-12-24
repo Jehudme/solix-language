@@ -83,6 +83,7 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
             | "solix::core::Repeatable"
             | "solix::core::Requires"
             | "solix::core::ConflictsWith"
+            | "solix::core::Conditional"
             | "solix::core::PrimitiveNumber"
             | "solix::core::PrimitiveArray"
             | "solix::core::PrimitiveNumberArray"
@@ -236,6 +237,29 @@ pub fn bind_context(
     context: &mut CompilationContext,
 ) -> Result<BindingMetaData, Vec<BindingError>> {
     let start_time = Instant::now();
+    // Inject automatic __<PROFILE>_PROFILE flag and strip @Conditional declarations before binding.
+    let mut effective_cfg_flags = context.options.cfg_flags.clone();
+    effective_cfg_flags.insert(solix_common::project::profile_cfg_flag(
+        &context.options.profile.to_string(),
+    ));
+    let mut cond_errors = Vec::new();
+    let external_set: std::collections::HashSet<u16> = (0..context.ast.len())
+        .filter_map(|idx| {
+            let sid = u16::try_from(idx).ok()?;
+            context.is_external_source(sid).then_some(sid)
+        })
+        .collect();
+    crate::phases::binder::conditional::strip_conditional_declarations(
+        &mut context.ast,
+        &external_set,
+        &effective_cfg_flags,
+        &mut cond_errors,
+    );
+    if !cond_errors.is_empty() {
+        let bare: Vec<BindingError> = cond_errors.iter().map(|(_, err)| err.clone()).collect();
+        context.binding_errors.extend(cond_errors);
+        return Err(bare);
+    }
     let has_user_source_exception =
         context
             .sources

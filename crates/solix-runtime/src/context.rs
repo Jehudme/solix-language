@@ -315,6 +315,7 @@ impl RuntimeContext {
                     "solix::core::Repeatable",
                     "solix::core::Requires",
                     "solix::core::ConflictsWith",
+                    "solix::core::Conditional",
                     "solix::core::PrimitiveNumber",
                     "solix::core::PrimitiveArray",
                     "solix::core::PrimitiveNumberArray",

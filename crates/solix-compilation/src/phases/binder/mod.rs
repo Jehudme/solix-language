@@ -6,6 +6,7 @@ pub mod attributes;
 #[allow(clippy::module_inception)]
 pub mod binder;
 pub mod call_normalizer;
+pub mod conditional;
 pub mod layout;
 pub mod monomorphizer;
 pub mod passes;

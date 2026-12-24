@@ -153,6 +153,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 log_file: None,
                 log_format: None,
                 deny_warnings: false,
+                flags: Vec::new(),
             })?;
             if slxp_candidate.exists() {
                 slxp_candidate
@@ -210,6 +211,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         log_file: None,
         log_format: None,
         deny_warnings: false,
+        flags: Vec::new(),
     })
 }
 
@@ -251,6 +253,7 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         log_file: None,
         log_format: None,
         deny_warnings: false,
+        flags: Vec::new(),
     })
 }
 
@@ -748,7 +751,14 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                         || resolved_profile_config
                             .as_ref()
                             .is_some_and(|cfg| cfg.deny_warnings),
-                );
+                )
+                .with_cfg_flags(
+                    resolved_profile_config
+                        .as_ref()
+                        .map(|cfg| cfg.flags.clone())
+                        .unwrap_or_default(),
+                )
+                .with_cfg_flags(args.flags.clone());
             let deps = resolved_profile_config
                 .as_ref()
                 .map(|profile_cfg| profile_cfg.resolved_dependencies())
@@ -797,6 +807,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 .with_log_output(resolved_log_output)
                 .with_log_format(resolved_log_format)
                 .with_deny_warnings(args.deny_warnings)
+                .with_cfg_flags(args.flags.clone())
                 .with_debug_symbols(!matches!(
                     selected_build_profile,
                     solix_compilation::CompilationContext::BuildProfile::Release

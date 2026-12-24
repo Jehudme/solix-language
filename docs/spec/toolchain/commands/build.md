@@ -44,6 +44,10 @@ Positional arguments:
 | `--strip-dead-code` / `--no-strip-dead-code` | mutually exclusive flags | Profile / kind default | Force enabling or disabling pre-emission AST dead-code pruning (requires a valid entrypoint). |
 | `--disasm` | flag | `false` | Emit human-readable bytecode disassembly (`build/<profile>/<name>.slxasm`) alongside the packaged archive. |
 | `--log-level` | `<off\|error\|warn\|info\|debug\|trace>` | Profile default (`warn`) | Override compiler and runtime `tracing` log verbosity (`SOLIX_LOG` env fallback). |
+| `--log-file` | `<PATH>` | None | Mirror logs to a file in addition to console (`stderr`). |
+| `--log-format` | `<text\|txt\|json>` | `text` *(inferred from `.json`)* | Format for exported log files. |
+| `--deny-warnings` | flag | `false` | Treat emitted warnings as fatal build errors. |
+| `-D`, `--flag` | `<NAME>` *(repeatable)* | None | Define a compilation flag for `@Conditional` (`__<PROFILE>_PROFILE` is auto-injected). |
 | `--log-file` | `<PATH>` | Console (`stderr`) | Write structured compiler and runtime logs to a file instead of `stderr`. |
 | `--deny-warnings` | flag | `false` | Treat emitted `W01xx`–`W04xx` warning diagnostics as fatal build errors. |
 

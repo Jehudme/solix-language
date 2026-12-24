@@ -393,6 +393,7 @@ pub fn install_from_github(
         log_file: None,
         log_format: None,
         deny_warnings: false,
+        flags: Vec::new(),
     })?;
 
     let built_name = &manifest.configuration.name;

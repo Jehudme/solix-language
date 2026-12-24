@@ -220,7 +220,23 @@ pub fn expand_platforms_to_triples(platforms: &[String]) -> Vec<String> {
     triples
 }
 
-/// Validates that an archive manifest's `supported_platforms` permits execution on the current host.
+/// Returns the auto-injected compilation flag name for a profile (e.g. `"debug"` → `"__DEBUG_PROFILE"`).
+#[must_use]
+pub fn profile_cfg_flag(profile_name: &str) -> String {
+    let normalized: String = profile_name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("__{normalized}_PROFILE")
+}
+
+/// Checks whether a manifest archive's `supported_platforms` permits execution on the current host.
 ///
 /// Archives without explicit `supported_platforms` or marked `"universal"` / `"all"` are permitted.
 pub fn validate_archive_host_compatibility(
@@ -369,6 +385,9 @@ pub struct ProfileConfig {
     /// Fail the build if any warning diagnostic is emitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deny_warnings: Option<bool>,
+    /// User-defined compilation flags for `@Conditional` (e.g. `["DEBUG", "TRACE_NET"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
     /// List of directory paths (recursive) relative to project root containing `.slx` sources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<String>>,
@@ -443,6 +462,8 @@ pub struct ResolvedProfile {
     pub log_format: crate::logging::LogFormat,
     /// Whether warnings fail the build.
     pub deny_warnings: bool,
+    /// Active compilation flags for `@Conditional` (always includes `__<PROFILE>_PROFILE`).
+    pub flags: std::collections::BTreeSet<String>,
     /// Recursive source directories to compile.
     pub sources: Vec<String>,
     /// Resolved target platform specifiers for this profile.
@@ -520,6 +541,7 @@ impl ResolvedProfile {
             log_output: crate::logging::LogOutput::Console,
             log_format: crate::logging::LogFormat::Text,
             deny_warnings: false,
+            flags: std::collections::BTreeSet::new(),
             sources: vec!["src".to_string()],
             platforms: vec!["universal".to_string()],
             dynamic_libraries: Vec::new(),
@@ -555,6 +577,7 @@ impl ResolvedProfile {
             log_output: crate::logging::LogOutput::Console,
             log_format: crate::logging::LogFormat::Text,
             deny_warnings: false,
+            flags: std::collections::BTreeSet::new(),
             sources: vec!["src".to_string()],
             platforms: vec!["host".to_string()],
             dynamic_libraries: Vec::new(),
@@ -1328,6 +1351,13 @@ impl ProjectManifest {
             }
             if let Some(deny_warnings) = user_config.deny_warnings {
                 resolved.deny_warnings = deny_warnings;
+            }
+            resolved.flags.insert(profile_cfg_flag(&resolved.name));
+            for flag in &user_config.flags {
+                let trimmed = flag.trim();
+                if !trimmed.is_empty() {
+                    resolved.flags.insert(trimmed.to_string());
+                }
             }
             if let Some(ref step_sources) = user_config.sources {
                 resolved.sources = step_sources.clone();

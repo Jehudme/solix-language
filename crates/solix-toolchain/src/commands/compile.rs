@@ -161,6 +161,7 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         log_file: args.log_file,
         log_format: args.log_format,
         deny_warnings: args.deny_warnings,
+        flags: args.flags,
     };
 
     execute_compile_source(source_args)
@@ -327,11 +328,18 @@ pub(crate) fn execute_compile_source_with_resolved(
     )?;
     let effective_deny_warnings = args.deny_warnings
         || effective_resolved_profile.is_some_and(|resolved| resolved.deny_warnings);
+    let mut cfg_flags = effective_resolved_profile
+        .map(|resolved| resolved.flags.clone())
+        .unwrap_or_default();
+    for flag in &args.flags {
+        cfg_flags.insert(flag.clone());
+    }
     options = options
         .with_log_level(resolved_log_level)
         .with_log_output(resolved_log_output)
         .with_log_format(resolved_log_format)
-        .with_deny_warnings(effective_deny_warnings);
+        .with_deny_warnings(effective_deny_warnings)
+        .with_cfg_flags(cfg_flags);
 
     let effective_target_kind_hint =
         explicit_cli_kind.or_else(|| effective_resolved_profile.map(|resolved| resolved.kind));
@@ -1065,6 +1073,7 @@ fn execute_compile_package_to_output_with_overrides(
             log_file: None,
             log_format: None,
             deny_warnings: resolved_profile.deny_warnings,
+            flags: resolved_profile.flags.iter().cloned().collect(),
         },
         Some(&resolved_profile),
         false,
@@ -1121,6 +1130,7 @@ mod tests {
             log_file: None,
             log_format: None,
             deny_warnings: false,
+            flags: Vec::new(),
         }
     }
 

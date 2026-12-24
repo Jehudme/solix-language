@@ -266,6 +266,10 @@ pub struct BuildArgs {
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl BuildArgs {
@@ -439,6 +443,10 @@ pub struct CompileSourceArgs {
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl CompileSourceArgs {
@@ -531,6 +539,10 @@ pub struct CompilePackageArgs {
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 /// Arguments for `solix compile`.
@@ -680,6 +692,10 @@ pub struct CompileArgs {
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl CompileArgs {
@@ -1083,6 +1099,10 @@ pub struct RunArgs {
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl RunArgs {
@@ -1666,6 +1686,10 @@ pub struct CheckArgs {
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 /// Arguments for `solix test`.
