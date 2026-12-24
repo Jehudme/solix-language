@@ -846,8 +846,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 &compilation_context.sources,
                 &diagnostics,
             );
+            crate::logging::flush_console_report();
             bail!("Compilation aborted due to previous error(s)");
         }
+
+        crate::logging::flush_console_report();
 
         for dynamic_lib in compilation_context.options.dynamic_libraries {
             runtime_options = runtime_options.with_native_library(dynamic_lib);

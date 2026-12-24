@@ -189,7 +189,7 @@ fn execute_declarative_build(
     solix_bin: &Path,
 ) -> Result<()> {
     println!(
-        "Building Solix project '{}' (profile: {})...",
+        "  build     {} ({})",
         project_root.display(),
         resolved_profile.name
     );
@@ -1132,13 +1132,10 @@ fn verify_build_environment(
     native_entries: &[ResolvedNativeEntry],
     resolved_profile: &ResolvedProfile,
 ) -> Result<()> {
-    println!(
-        "=== [Phase 0] Pre-Flight Environment Verification [{}] ===",
-        resolved_profile.name
-    );
+    println!("  verify    environment [{}]", resolved_profile.name);
 
     if native_entries.is_empty() {
-        println!("  [platforms] Pure Solix archive (platforms: universal)");
+        println!("  platform  pure solix (universal)");
         return Ok(());
     }
 

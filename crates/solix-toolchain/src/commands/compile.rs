@@ -624,8 +624,11 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     if let Err(diagnostics) = compile_result {
         render_diagnostics(&context.source_names, &context.sources, &diagnostics);
+        crate::logging::flush_console_report();
         bail!("Compilation aborted due to previous error(s)");
     }
+
+    crate::logging::flush_console_report();
 
     let elapsed = start_total.elapsed();
 
@@ -781,7 +784,14 @@ pub(crate) fn execute_compile_source_with_resolved(
             elapsed.as_secs_f64() * 1000.0
         );
     } else {
-        println!("Compiled '{}' -> {}", package_name, output_path.display());
+        if resolved_log_level == solix_common::LogLevel::Off
+            || resolved_log_level == solix_common::LogLevel::Error
+            || resolved_log_level == solix_common::LogLevel::Warn
+        {
+            println!("compiled  {} → {}", package_name, output_path.display());
+        } else {
+            println!("  out       {}", output_path.display());
+        }
     }
 
     if args.install {

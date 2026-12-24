@@ -9,24 +9,29 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
 static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_REPORT: OnceLock<Arc<Mutex<ConsoleReport>>> = OnceLock::new();
 
 #[derive(Default)]
-struct ConsoleSections {
-    info_lines: Vec<String>,
+struct ConsoleReport {
+    color: bool,
     debug_lines: Vec<String>,
+    build_line: Option<String>,
+    phase_timings: Vec<(String, String)>,
+    extra_info: Vec<String>,
+    summary_line: Option<String>,
 }
 
 enum LogSink {
     Console {
         color: bool,
         grouped: bool,
-        sections: Mutex<ConsoleSections>,
+        report: Arc<Mutex<ConsoleReport>>,
     },
     File(Mutex<BufWriter<File>>),
 }
@@ -34,12 +39,21 @@ enum LogSink {
 impl LogSink {
     fn open(level: LogLevel, output: &LogOutput) -> io::Result<Self> {
         match output {
-            LogOutput::Console => Ok(Self::Console {
-                color: io::stderr().is_terminal(),
-                // Group Info/Debug/Summary sections on console; keep Trace streaming live.
-                grouped: level != LogLevel::Trace,
-                sections: Mutex::new(ConsoleSections::default()),
-            }),
+            LogOutput::Console => {
+                let color = io::stderr().is_terminal();
+                let report = ACTIVE_REPORT
+                    .get_or_init(|| Arc::new(Mutex::new(ConsoleReport::default())))
+                    .clone();
+                if let Ok(mut state) = report.lock() {
+                    state.color = color;
+                }
+                Ok(Self::Console {
+                    color,
+                    // Buffer Debug + Info into a clean trailing Report section; keep Trace live.
+                    grouped: level != LogLevel::Trace,
+                    report,
+                })
+            }
             LogOutput::File(path) => {
                 if let Some(parent) = path.parent()
                     && !parent.as_os_str().is_empty()
@@ -177,9 +191,22 @@ fn short_target(target: &str) -> &str {
     }
 }
 
+fn short_phase(name: &str) -> &str {
+    match name {
+        "Dependency Resolution" => "deps",
+        "Lexical Analysis" => "lex",
+        "Syntax Parsing" => "parse",
+        "Semantic Analysis & Type Binding" => "bind",
+        "AST Function & Method Inliner" => "inline",
+        "Bytecode Emission" => "emit",
+        "Bytecode Peephole & Superinstruction Optimizer" => "opt",
+        other => other,
+    }
+}
+
 fn format_duration_us(raw: &str) -> String {
     match raw.parse::<u64>() {
-        Ok(micros) if micros >= 1000 => format!("{:.2} ms", micros as f64 / 1000.0),
+        Ok(micros) if micros >= 1000 => format!("{:.1} ms", micros as f64 / 1000.0),
         Ok(micros) => format!("{micros} µs"),
         Err(_) => raw.to_string(),
     }
@@ -194,24 +221,15 @@ fn format_bytes(raw: &str) -> String {
     }
 }
 
-fn section_title(title: &str, ansi: &str, color: bool) -> String {
+fn report_header(color: bool) -> String {
     const TOTAL_WIDTH: usize = 64;
-    let prefix = format!("── {title} ");
+    let prefix = "── Report ";
     let fill_len = TOTAL_WIDTH.saturating_sub(prefix.chars().count());
     let rule: String = std::iter::repeat_n('─', fill_len).collect();
     if color {
-        format!("\x1b[{ansi}m{prefix}\x1b[2m{rule}\x1b[0m")
+        format!("\x1b[1;36m{prefix}\x1b[2m{rule}\x1b[0m")
     } else {
         format!("{prefix}{rule}")
-    }
-}
-
-fn thin_divider(color: bool) -> String {
-    let line: String = std::iter::repeat_n('─', 60).collect();
-    if color {
-        format!("\x1b[2m{line}\x1b[0m")
-    } else {
-        line
     }
 }
 
@@ -236,22 +254,50 @@ fn paint_trace_tag(level: &Level, color: bool) -> String {
     format!("\x1b[{code}m{label}\x1b[0m")
 }
 
-fn format_body_line(target: &str, visitor: &LineFieldVisitor, color: bool) -> String {
+fn format_summary_line(map: &HashMap<&str, &str>, color: bool) -> String {
+    let status = map.get("status").copied().unwrap_or("ok");
+    let total_ms = map.get("total_ms").copied().unwrap_or("0");
+    let warnings = map.get("warnings").copied().unwrap_or("0");
+    let errors = map.get("errors").copied().unwrap_or("0");
+    if status == "ok" {
+        let classes = map.get("classes").copied().unwrap_or("0");
+        let functions = map.get("functions").copied().unwrap_or("0");
+        let size = map
+            .get("binary_bytes")
+            .map_or_else(|| "0 B".to_string(), |raw| format_bytes(raw));
+        let mark = if color {
+            "\x1b[1;32m✓ ok\x1b[0m"
+        } else {
+            "✓ ok"
+        };
+        return format!(
+            "{mark}     {total_ms} ms · {classes} classes · {functions} funcs · {size} · {errors} errors · {warnings} warnings"
+        );
+    }
+    let mark = if color {
+        "\x1b[1;31m✗ fail\x1b[0m"
+    } else {
+        "✗ fail"
+    };
+    format!("{mark}   {total_ms} ms · {errors} errors · {warnings} warnings")
+}
+
+fn format_compact_line(target: &str, visitor: &LineFieldVisitor, color: bool) -> String {
     let dim_open = if color { "\x1b[2m" } else { "" };
     let dim_close = if color { "\x1b[0m" } else { "" };
     let map = visitor.as_map();
 
     match visitor.message.as_str() {
-        "phase completed" => {
-            let phase = map.get("phase").copied().unwrap_or("phase");
-            let dur = map
-                .get("duration_us")
-                .map_or_else(String::new, |raw| format_duration_us(raw));
-            return format!("{phase:<46} {dim_open}{dur:>10}{dim_close}");
-        }
         "phase entered" => {
             let phase = map.get("phase").copied().unwrap_or("phase");
             return format!("{dim_open}→ {phase}{dim_close}");
+        }
+        "phase completed" => {
+            let phase = short_phase(map.get("phase").copied().unwrap_or("phase"));
+            let dur = map
+                .get("duration_us")
+                .map_or_else(String::new, |raw| format_duration_us(raw));
+            return format!("time      {phase} {dur}");
         }
         "compilation started" => {
             let pkg = map.get("package").copied().unwrap_or("app");
@@ -259,41 +305,17 @@ fn format_body_line(target: &str, visitor: &LineFieldVisitor, color: bool) -> St
             let profile = map.get("profile").copied().unwrap_or("release");
             let kind = map.get("target_kind").copied().unwrap_or("executable");
             let jit = map.get("jit_mode").copied().unwrap_or("Tiered");
-            return format!("building {pkg} v{ver} ({profile}, {kind}, jit={jit})");
+            return format!("build     {pkg} v{ver} ({profile}, {kind}, jit={jit})");
         }
-        "compilation summary" => {
-            let status = map.get("status").copied().unwrap_or("ok");
-            let total_ms = map.get("total_ms").copied().unwrap_or("0");
-            let warnings = map.get("warnings").copied().unwrap_or("0");
-            let errors = map.get("errors").copied().unwrap_or("0");
-            if status == "ok" {
-                let classes = map.get("classes").copied().unwrap_or("0");
-                let functions = map.get("functions").copied().unwrap_or("0");
-                let size = map
-                    .get("binary_bytes")
-                    .map_or_else(|| "0 B".to_string(), |raw| format_bytes(raw));
-                let ok_mark = if color { "\x1b[1;32m✓\x1b[0m" } else { "✓" };
-                return format!(
-                    "{ok_mark} ok in {total_ms} ms  |  {classes} classes, {functions} funcs, {size}  |  {errors} errors, {warnings} warnings"
-                );
-            }
-            let fail_mark = if color { "\x1b[1;31m✗\x1b[0m" } else { "✗" };
-            return format!(
-                "{fail_mark} failed in {total_ms} ms  |  {errors} errors, {warnings} warnings"
-            );
-        }
+        "compilation summary" => return format_summary_line(&map, color),
         "class layout" => {
             let cls = map.get("class").copied().unwrap_or("?");
             let size = map
                 .get("instance_size_bytes")
                 .map_or_else(|| "?".to_string(), |raw| format_bytes(raw));
             let refs = map.get("ref_field_count").copied().unwrap_or("0");
-            let weak = map.get("weak_field_count").copied().unwrap_or("0");
-            let vslots = map.get("vtable_slots").copied().unwrap_or("0");
             let pod = map.get("is_pod").copied().unwrap_or("false");
-            return format!(
-                "class      {cls:<24} {size:>6}  refs={refs} weak={weak} vslots={vslots} pod={pod}"
-            );
+            return format!("class     {cls:<20} {size:>6}  refs={refs}  pod={pod}");
         }
         "binary size breakdown" => {
             let size = map
@@ -304,28 +326,25 @@ fn format_body_line(target: &str, visitor: &LineFieldVisitor, color: bool) -> St
             let constants = map.get("constants").copied().unwrap_or("0");
             let statics = map.get("static_slots").copied().unwrap_or("0");
             return format!(
-                "binary     {size} ({classes} classes, {functions} funcs, {constants} consts, {statics} statics)"
+                "binary    {size} ({classes} classes, {functions} funcs, {constants} consts, {statics} statics)"
             );
         }
         "post-optimization dead function pruning" => {
             let before = map.get("functions_before").copied().unwrap_or("0");
             let after = map.get("functions_after").copied().unwrap_or("0");
             let removed = map.get("removed_count").copied().unwrap_or("0");
-            return format!("optimizer  pruned {removed} dead funcs ({before} → {after})");
+            return format!("optimize  pruned {removed} dead funcs ({before} → {after})");
         }
         "AST inline skipped" => {
             let callee = map.get("callee").copied().unwrap_or("?");
             let stmts = map.get("stmt_count").copied().unwrap_or("?");
             let limit = map.get("threshold").copied().unwrap_or("?");
-            let reason = map.get("reason").copied().unwrap_or("?");
-            return format!(
-                "inliner    skipped {callee} ({stmts} stmts, threshold {limit}, {reason})"
-            );
+            return format!("inliner   skipped {callee} ({stmts} stmts, threshold {limit})");
         }
         "AST inline candidate accepted" => {
             let callee = map.get("callee").copied().unwrap_or("?");
             let stmts = map.get("stmt_count").copied().unwrap_or("?");
-            return format!("inliner    accepted {callee} ({stmts} stmts)");
+            return format!("inliner   accepted {callee} ({stmts} stmts)");
         }
         _ => {}
     }
@@ -339,9 +358,67 @@ fn format_body_line(target: &str, visitor: &LineFieldVisitor, color: bool) -> St
         format!("{}{dim_open}{extras}{dim_close}", visitor.message)
     } else {
         format!(
-            "{label:<10} {}{dim_open}{extras}{dim_close}",
+            "{label:<9} {}{dim_open}{extras}{dim_close}",
             visitor.message
         )
+    }
+}
+
+/// Flushes any buffered console `Debug` / `Info` / summary entries under a single `── Report ──` header.
+/// Call this after rendering `miette` warnings and errors so diagnostics appear first and the report sits at the bottom.
+pub fn flush_console_report() {
+    let Some(report_arc) = ACTIVE_REPORT.get() else {
+        return;
+    };
+    let mut out = String::new();
+    if let Ok(mut state) = report_arc.lock() {
+        let has_anything = !state.debug_lines.is_empty()
+            || state.build_line.is_some()
+            || !state.phase_timings.is_empty()
+            || !state.extra_info.is_empty()
+            || state.summary_line.is_some();
+        if !has_anything {
+            return;
+        }
+        let color = state.color;
+        let _ = writeln!(&mut out, "{}", report_header(color));
+        let had_debug = !state.debug_lines.is_empty();
+        for debug_line in state.debug_lines.drain(..) {
+            let _ = writeln!(&mut out, "  {debug_line}");
+        }
+        if !state.extra_info.is_empty()
+            || state.build_line.is_some()
+            || !state.phase_timings.is_empty()
+        {
+            if had_debug {
+                out.push('\n');
+            }
+            if let Some(build_line) = state.build_line.take() {
+                let _ = writeln!(&mut out, "  {build_line}");
+            }
+            if !state.phase_timings.is_empty() {
+                let joined = state
+                    .phase_timings
+                    .drain(..)
+                    .map(|(phase, dur)| format!("{phase} {dur}"))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let _ = writeln!(&mut out, "  time      {joined}");
+            }
+            for line in state.extra_info.drain(..) {
+                let _ = writeln!(&mut out, "  {line}");
+            }
+        }
+        if let Some(summary) = state.summary_line.take() {
+            out.push('\n');
+            let _ = writeln!(&mut out, "  {summary}");
+        }
+    }
+    if !out.is_empty() {
+        let stderr = io::stderr();
+        let mut handle = stderr.lock();
+        let _ = handle.write_all(out.as_bytes());
+        let _ = handle.flush();
     }
 }
 
@@ -380,53 +457,57 @@ impl Subscriber for SolixLogSubscriber {
             LogSink::Console {
                 color,
                 grouped,
-                sections,
+                report,
             } => {
                 if !grouped {
                     let tag = paint_trace_tag(metadata.level(), *color);
-                    let body = format_body_line(metadata.target(), &visitor, *color);
+                    let body = format_compact_line(metadata.target(), &visitor, *color);
                     self.sink.write_line(&format!("  {tag}  {body}"));
                     return;
                 }
 
-                let body = format_body_line(metadata.target(), &visitor, *color);
+                let map = visitor.as_map();
                 if *metadata.level() == Level::DEBUG {
-                    if let Ok(mut state) = sections.lock() {
+                    let body = format_compact_line(metadata.target(), &visitor, *color);
+                    if let Ok(mut state) = report.lock() {
                         state.debug_lines.push(body);
                     }
                     return;
                 }
 
-                if visitor.message == "compilation summary" {
-                    let mut out = String::new();
-                    if let Ok(mut state) = sections.lock() {
-                        if !state.debug_lines.is_empty() {
-                            let _ =
-                                writeln!(&mut out, "{}", section_title("Debug", "1;34", *color));
-                            for debug_line in state.debug_lines.drain(..) {
-                                let _ = writeln!(&mut out, "  {debug_line}");
-                            }
-                            out.push('\n');
-                        }
-                        let _ = writeln!(&mut out, "{}", section_title("Info", "1;36", *color));
-                        for info_line in state.info_lines.drain(..) {
-                            let _ = writeln!(&mut out, "  {info_line}");
-                        }
-                        let _ = writeln!(&mut out, "  {}", thin_divider(*color));
-                        let _ = writeln!(&mut out, "  {body}\n");
-                    }
-                    self.sink.write_raw(&out);
-                    return;
-                }
-
                 if *metadata.level() == Level::INFO {
-                    if let Ok(mut state) = sections.lock() {
-                        state.info_lines.push(body);
+                    if let Ok(mut state) = report.lock() {
+                        match visitor.message.as_str() {
+                            "compilation started" => {
+                                state.build_line =
+                                    Some(format_compact_line(metadata.target(), &visitor, *color));
+                            }
+                            "phase completed" => {
+                                let phase =
+                                    short_phase(map.get("phase").copied().unwrap_or("phase"))
+                                        .to_string();
+                                let dur = map
+                                    .get("duration_us")
+                                    .map_or_else(String::new, |raw| format_duration_us(raw));
+                                state.phase_timings.push((phase, dur));
+                            }
+                            "compilation summary" => {
+                                state.summary_line = Some(format_summary_line(&map, *color));
+                            }
+                            _ => {
+                                state.extra_info.push(format_compact_line(
+                                    metadata.target(),
+                                    &visitor,
+                                    *color,
+                                ));
+                            }
+                        }
                     }
                     return;
                 }
 
                 let tag = paint_trace_tag(metadata.level(), *color);
+                let body = format_compact_line(metadata.target(), &visitor, *color);
                 self.sink.write_line(&format!("  {tag}  {body}"));
             }
             LogSink::File(_) => {
