@@ -1,4 +1,4 @@
-# Semantic Binder Diagnostics (`E0201`–`E0299`, `E0315`–`E0328`)
+# Semantic Binder Diagnostics (`E0201`–`E0299`, `E0315`–`E0329`, `E0340`–`E0348`)
 
 | Field | Value |
 | :--- | :--- |
@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/diagnostics/binding.rs`](../../../../crates/solix-compilation/src/diagnostics/binding.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -297,6 +297,10 @@ try {
 ```
 
 **Fix:** Catch `solix.core.ThreadInterruptedException` for cooperative Stage 1 cleanup instead of `ThreadAbortError`.
+
+### `E0340`–`E0348` — Attribute Annotation Validation
+
+Attribute resolution in `crates/solix-compilation/src/phases/binder/attributes.rs` emits `E0340` (`NotAnAttribute`), `E0341` (`AttributeMustBeAbstract`), `E0342` (`InvalidAttributeTarget`), `E0343` (`DuplicateAttribute`), `E0344` (`UnknownAttributeArgument`), `E0345` (`MissingAttributeArgument`), `E0346` (`NonConstantAttributeArg`), `E0347` (`InvalidAttributeFieldType`), and `E0348` (`CyclicMetaAttribute`). See [Attribute Annotations](../../language/attributes.md) for full rules and examples.
 
 ---
 

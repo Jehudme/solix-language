@@ -624,6 +624,9 @@ pub fn tokenize_source(source_id: u16, source: &str) -> (Vec<Token>, Vec<LexingE
                     state.add_token(TokenKind::OperatorModulo);
                 }
             }
+            b'@' => {
+                state.add_token(TokenKind::PunctuationAt);
+            }
 
             // Division and Comments
             b'/' => {

@@ -513,6 +513,39 @@ fn prune_dead_functions_post_opt(
         }
     }
 
+    program.attributes.entries = std::mem::take(&mut program.attributes.entries)
+        .into_iter()
+        .filter_map(|mut entry| {
+            if matches!(
+                entry.target_kind,
+                solix_common::bytecode::AttributeTargetKind::Function
+                    | solix_common::bytecode::AttributeTargetKind::Parameter
+            ) {
+                let new_id = old_to_new
+                    .get(entry.target_id as usize)
+                    .and_then(|opt| *opt)?;
+                entry.target_id = new_id as u32;
+            }
+            Some(entry)
+        })
+        .collect();
+    program.attributes.init_hooks = std::mem::take(&mut program.attributes.init_hooks)
+        .into_iter()
+        .filter_map(|mut hook| {
+            let new_id = old_to_new.get(hook.func_id as usize).and_then(|opt| *opt)?;
+            hook.func_id = new_id as u32;
+            Some(hook)
+        })
+        .collect();
+    program.attributes.deinit_hooks = std::mem::take(&mut program.attributes.deinit_hooks)
+        .into_iter()
+        .filter_map(|mut hook| {
+            let new_id = old_to_new.get(hook.func_id as usize).and_then(|opt| *opt)?;
+            hook.func_id = new_id as u32;
+            Some(hook)
+        })
+        .collect();
+
     program.functions = new_functions;
     for source_funcs in functions_by_source {
         source_funcs.retain(|func| surviving_symbols.contains(&func.symbol));

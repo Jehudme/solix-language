@@ -463,6 +463,13 @@ impl SymbolTable {
                 | "ReadLock"
                 | "WriteLock"
                 | "ConditionVariable"
+                | "Attribute"
+                | "RetentionPolicy"
+                | "AttributeTarget"
+                | "Retention"
+                | "Target"
+                | "Repeatable"
+                | "Inherited"
         ) && let Some(symbol_id) = self.lookup_global(&format!("solix::core::{identifier}"))
         {
             return Some(symbol_id);

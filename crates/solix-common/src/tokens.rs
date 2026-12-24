@@ -249,6 +249,8 @@ pub enum TokenKind {
     PunctuationAmpersand,
     /// Variadic parameter ellipsis `...`.
     PunctuationEllipsis,
+    /// Attribute annotation prefix `@`.
+    PunctuationAt,
 
     // ------------------------------------------------------------------------
     // Comments
@@ -391,6 +393,7 @@ impl TokenKind {
                 | Self::PunctuationArrayBrackets
                 | Self::PunctuationAmpersand
                 | Self::PunctuationEllipsis
+                | Self::PunctuationAt
         )
     }
 
@@ -515,6 +518,7 @@ impl TokenKind {
             Self::PunctuationArrayBrackets => "[]",
             Self::PunctuationAmpersand => "&",
             Self::PunctuationEllipsis => "...",
+            Self::PunctuationAt => "@",
 
             Self::CommentSingleLine => "//",
             Self::CommentMultiLine => "/* */",

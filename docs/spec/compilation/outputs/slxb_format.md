@@ -1,4 +1,4 @@
-# `.slxb` Bytecode Container Format (`SLXB` v1.2)
+# `.slxb` Bytecode Container Format (`SLXB` v1.3)
 
 | Field | Value |
 | :--- | :--- |
@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-common/src/bytecode/binary.rs`](../../../../crates/solix-common/src/bytecode/binary.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -19,9 +19,9 @@ Solix enforces strict structural invariants on `.slxb` containers so that both t
 
 ## Container Header & Version Flags
 
-Every `.slxb` stream opens with Section 1 (the Header), beginning with the 4-byte ASCII magic identifier `b"SLXB"` (`MAGIC`), followed by `version_major` (`u16` LE, `VERSION_MAJOR = 1`), `version_minor` (`u16` LE, `VERSION_MINOR = 2`), a 32-bit `flags` bitmask (`u32` LE), and—for `version_minor >= 2`—the 6-byte `compiler_version` (`(u16, u16, u16)` LE `(major, minor, patch)`). When deserializing, `BinaryProgram` rejects any container whose `version_major != 1` or `version_minor > 2` with `EmissionError::UnsupportedVersion` (`E0306`), while preserving backwards compatibility with v1.0 and v1.1 binaries (`compiler_version` defaults to `(0, 0, 0)`). Binaries with `compiler_version` exceeding `BinaryProgram::current_compiler_version()` fail `check_compiler_compatibility()` with `EmissionError::IncompatibleCompilerVersion` (`E0335`).
+Every `.slxb` stream opens with Section 1 (the Header), beginning with the 4-byte ASCII magic identifier `b"SLXB"` (`MAGIC`), followed by `version_major` (`u16` LE, `VERSION_MAJOR = 1`), `version_minor` (`u16` LE, `VERSION_MINOR = 3`), a 32-bit `flags` bitmask (`u32` LE), and—for `version_minor >= 2`—the 6-byte `compiler_version` (`(u16, u16, u16)` LE `(major, minor, patch)`). When deserializing, `BinaryProgram` rejects any container whose `version_major != 1` or `version_minor > 3` with `EmissionError::UnsupportedVersion` (`E0306`), while preserving backwards compatibility with v1.0, v1.1, and v1.2 binaries (`compiler_version` defaults to `(0, 0, 0)` for `< 1.2`; `attr_flags` defaults to `0` and Section 8 is omitted for `< 1.3`). Binaries with `compiler_version` exceeding `BinaryProgram::current_compiler_version()` fail `check_compiler_compatibility()` with `EmissionError::IncompatibleCompilerVersion` (`E0335`).
 
-Two normative flag bits are defined in the `flags` bitmask: `FLAG_KIND_LIBRARY` (`1 << 0`) marks the binary as a `TargetKind::Library` module rather than a `TargetKind::Executable`, and `FLAG_HAS_EXPORT_AST` (`1 << 1`) indicates that Section 7 carries embedded `SLXAST01` or serialized `ProgramAst` bytes for downstream package imports. Calling `BinaryProgram::set_target_kind` synchronizes `FLAG_KIND_LIBRARY` in `flags` with `export_manifest.target_kind`.
+Three normative flag bits are defined in the `flags` bitmask: `FLAG_KIND_LIBRARY` (`1 << 0`) marks the binary as a `TargetKind::Library` module rather than a `TargetKind::Executable`, `FLAG_HAS_EXPORT_AST` (`1 << 1`) indicates that Section 7 carries embedded `SLXAST01` or serialized `ProgramAst` bytes for downstream package imports, and `FLAG_HAS_ATTRIBUTES` (`1 << 2`) indicates that Section 8 carries an `AttributeMetadataTable` JSON blob. Calling `BinaryProgram::set_target_kind` synchronizes `FLAG_KIND_LIBRARY` in `flags` with `export_manifest.target_kind`.
 
 Following `flags`, the header encodes two optional entry-point descriptors and the static memory reservation:
 
@@ -29,14 +29,14 @@ Following `flags`, the header encodes two optional entry-point descriptors and t
 | :--- | :--- | :--- | :--- |
 | `0..4` | `[u8; 4]` | `magic` | ASCII magic bytes `b"SLXB"` (`MAGIC`); mismatch emits `E0305`. |
 | `4..6` | `u16` LE | `version_major` | Major container version (`VERSION_MAJOR = 1`); `!= 1` emits `E0306`. |
-| `6..8` | `u16` LE | `version_minor` | Minor container version (`VERSION_MINOR = 2`; `0`/`1` accepted for v1.0/v1.1 compat); `> 2` emits `E0306`. |
-| `8..12` | `u32` LE | `flags` | Bitmask: `1 << 0` (`FLAG_KIND_LIBRARY`), `1 << 1` (`FLAG_HAS_EXPORT_AST`). |
+| `6..8` | `u16` LE | `version_minor` | Minor container version (`VERSION_MINOR = 3`; `0`–`2` accepted for v1.0–v1.2 compat); `> 3` emits `E0306`. |
+| `8..12` | `u32` LE | `flags` | Bitmask: `1 << 0` (`FLAG_KIND_LIBRARY`), `1 << 1` (`FLAG_HAS_EXPORT_AST`), `1 << 2` (`FLAG_HAS_ATTRIBUTES`). |
 | `12..18` (`v1.2+`) | `3 x u16` LE | `compiler_version` | Producing compiler `(major, minor, patch)`; `> current` fails `check_compiler_compatibility()` (`E0335`). |
 | `12..` (1 or 5B) | `u8` + optional `u32` LE | `entry_point_id` | Presence tag (`0` = `None`, `1` = `Some`) followed by function table index when `1`. |
 | Variable (1B or 5+len) | `u8` + optional `string` | `entry_point_symbol` | Presence tag (`0`/`1`) followed by `u32` LE byte length + UTF-8 symbol bytes when `1`. |
 | Trailing 4B | `u32` LE | `static_space_size` | Total number of static variable slots reserved by this compilation unit. |
 
-## Binary Sections Wire Layout (Sections 2–7)
+## Binary Sections Wire Layout (Sections 2–8)
 
 All multi-byte integers in `.slxb` are encoded in little-endian byte order, and all strings use `write_checked_string` (`u32` LE byte length followed by raw UTF-8 bytes). Section counts and byte lengths are checked via `checked_u32_len` so that any count exceeding `u32::MAX` fails serialization with `EmissionError::CorruptBinaryContainer` (`E0309`).
 
@@ -49,6 +49,7 @@ All multi-byte integers in `.slxb` are encoded in little-endian byte order, and 
 | **5** | Functions | `count` (`u32`), followed by `CompiledFunction` records containing instructions, reference registers, exception handlers, source maps, local variable debug info, JSON type descriptors, and v1.1 `jit_mode`. |
 | **6** | Metadata & Export Manifest | `package_name` (string), `package_version` (string), `package_description` (string), `manifest_len` (`u32`), and UTF-8 JSON bytes of `ExportManifest`. |
 | **7** | Exported AST | `ast_len` (`u32`), followed by raw `exported_ast_bytes` (`SLXAST01` or bincode `ProgramAst`). |
+| **8** | Attribute Metadata *(v1.3+)* | Present when `flags & FLAG_HAS_ATTRIBUTES != 0`: `attr_len` (`u32`), followed by UTF-8 JSON bytes of `AttributeMetadataTable`. |
 
 In Section 3, `ConstantPool` deduplicates `Int64(i64)`, `Float64(u64)`, and `String(String)` entries on insertion and enforces a strict `u16::MAX` (`65,535`) entry ceiling so every constant index fits in 16-bit instruction operands; exceeding this ceiling returns `EmissionError::ConstantPoolOverflow` (`E0301`). Floating-point constants are stored as raw `u64` IEEE-754 bit patterns (`f64::to_bits`) to guarantee bit-exact reproducibility across platforms.
 
@@ -81,11 +82,12 @@ In Section 5, a leading `func_len` (`u32` LE) precedes `func_len` sequential `Co
 | 7 | `reference_registers` | `u32` LE count + `[u16 LE]` | Register indices holding ARC-tracked references. |
 | 8 | `exception_handlers` | `u32` LE count + `[Handler]` | Per entry: `try_start_pc` (`u32`), `try_end_pc` (`u32`), `catch_type_symbol` (`u8` + opt `string`), `catch_reg` (`u16`), `handler_pc` (`u32`), `finally_pc` (`u8` + opt `u32`), `try_ref_regs` (`u32` count + `[u16]`). |
 | 9 | `source_map` | `u32` LE count + `[SourceMapEntry]` | Per entry: `instruction_pc` (`u32`), `span.id` (`u16`), `span.start` (`u32`), `span.end` (`u32`), `line` (`u32`), `column` (`u32`). |
-| 10 | `local_variables` | `u32` LE count + `[LocalVar]` | Per entry: `register` (`u16`), `name` (`string`), `type_name` (`string`), `start_pc` (`u32`), `end_pc` (`u32`), `is_parameter` (`u8`). |
+| 10 | `local_variables` | `u32` LE count + `[LocalVar]` | Per entry: `register` (`u16`), `name` (`string`), `type_name` (`string`), `var_type` (`string`, UTF-8 JSON), `start_pc` (`u32`), `end_pc` (`u32`), `is_parameter` (`u8`). |
 | 11 | `is_public` | `u8` (`0`/`1`) | Exported symbol visibility flag. |
 | 12 | `return_type` | `string` (UTF-8 JSON) | `serde_json`-serialized `solix_common::Type` descriptor. |
 | 13 | `parameter_types` | `u32` LE count + `[string (UTF-8 JSON)]` | Ordered list of `serde_json`-serialized parameter `Type` descriptors. |
 | 14 | `jit_mode` *(v1.1+)* | `u8` (`0` = `Off`, `1` = `Tiered`, `2` = `Eager`) | Emitted only when `version_minor >= 1`; v1.0 containers default to `JitMode::Tiered`. |
+| 15 | `attr_flags` *(v1.3+)* | `u32` LE | Emitted only when `version_minor >= 3`; bitmask of `ATTR_FLAG_*` bits (`0` for `< 1.3`). |
 
 Section 6 serializes `package_name`, `package_version`, and `package_description`, then fills any unset `ExportManifest` fields (`entry_point`, `build_profile`, `native_library_checksums`, `dynamic_libraries`) from the `BinaryProgram` before writing the `ExportManifest` as a `u32`-length-prefixed JSON blob. Section 7 writes `u32`-length-prefixed `exported_ast_bytes` from `BinaryProgram::exported_ast_bytes` (falling back to `export_manifest.exported_ast_bytes` if empty).
 
@@ -110,7 +112,7 @@ Both `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` c
 | :--- | :--- | :--- |
 | `E0301` | `ConstantPoolOverflow` | `ConstantPool` reaches `u16::MAX` (`65,535`) entries during emission. |
 | `E0305` | `InvalidMagic` | Leading 4 bytes of the input stream do not match `b"SLXB"`. |
-| `E0306` | `UnsupportedVersion` | `version_major != 1` or `version_minor > 1` in the container header. |
+| `E0306` | `UnsupportedVersion` | `version_major != 1` or `version_minor > 3` in the container header. |
 | `E0307` | `UnexpectedEof` | Input stream ends prematurely or `checked_capacity` exceeds remaining bytes. |
 | `E0308` | `InvalidOpcode` | An instruction word carries an unrecognized opcode byte. |
 | `E0309` | `CorruptBinaryContainer` | Unknown constant tag, invalid boolean byte, invalid `jit_mode`, `u32` overflow, size > 64 MiB, or invalid UTF-8. |
@@ -129,4 +131,5 @@ Both `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` c
 ### Used By / Referenced From
 - [Outputs Index](README.md) — Indexes this container specification as the primary binary output format.
 - [Runtime Binary Loader](../../runtime/loader/binary_loader.md) — Deserializes `.slxb` containers and enforces `SLXB` v1.0/v1.1 structural invariants before execution.
+- [Attribute Annotations](../../language/attributes.md) — Defines the declarative attribute syntax, retention semantics, and metadata serialized in Section 8.
 - [Toolchain Info Command](../../toolchain/commands/info.md) — Inspects `.slxb` headers, flags, checksums, and embedded manifests.

@@ -437,6 +437,7 @@ impl LightAstBuilder {
                     param_type,
                     default_value,
                     is_variadic: param.is_variadic,
+                    attributes: Vec::new(),
                 }
             })
             .collect()
@@ -526,6 +527,7 @@ impl LightAstBuilder {
                 field_type,
                 initializer,
                 resolved_symbol_id: None,
+                attributes: Vec::new(),
             }));
         }
 
@@ -543,6 +545,7 @@ impl LightAstBuilder {
             interfaces,
             members,
             resolved_symbol_id: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -571,6 +574,7 @@ impl LightAstBuilder {
                 super_call_args,
                 is_this_delegation: false,
                 body,
+                attributes: Vec::new(),
             });
         }
         if method.is_destructor {
@@ -588,6 +592,7 @@ impl LightAstBuilder {
                 span: dtor_name_span,
                 name_span: dtor_name_span,
                 body,
+                attributes: Vec::new(),
             });
         }
         if method.is_operator {
@@ -633,6 +638,7 @@ impl LightAstBuilder {
                 parameters,
                 return_type,
                 body,
+                attributes: Vec::new(),
             });
         }
 
@@ -655,6 +661,7 @@ impl LightAstBuilder {
             body,
             resolved_symbol_id: None,
             has_syntax_errors: false,
+            attributes: Vec::new(),
         })
     }
 
@@ -686,6 +693,7 @@ impl LightAstBuilder {
                     body: None,
                     resolved_symbol_id: None,
                     has_syntax_errors: false,
+                    attributes: Vec::new(),
                 }
             })
             .collect();
@@ -699,6 +707,7 @@ impl LightAstBuilder {
             super_interfaces,
             methods,
             resolved_symbol_id: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -721,6 +730,7 @@ impl LightAstBuilder {
                     span: v_span,
                     name_span: v_span,
                     explicit_value,
+                    attributes: Vec::new(),
                 }
             })
             .collect();
@@ -731,6 +741,7 @@ impl LightAstBuilder {
             modifiers: Self::convert_modifiers(&enum_decl.modifiers, false),
             variants,
             resolved_symbol_id: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -759,6 +770,7 @@ impl LightAstBuilder {
             body,
             resolved_symbol_id: None,
             has_syntax_errors: false,
+            attributes: Vec::new(),
         }
     }
 
@@ -782,6 +794,7 @@ impl LightAstBuilder {
             field_type,
             initializer,
             resolved_symbol_id: None,
+            attributes: Vec::new(),
         }
     }
 }

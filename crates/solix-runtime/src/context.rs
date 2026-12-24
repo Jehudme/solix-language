@@ -73,6 +73,8 @@ pub struct FunctionRuntimeMeta {
     pub has_debug_symbols: bool,
     /// Per-function JIT execution policy compiled into this function.
     pub jit_mode: crate::options::JitMode,
+    /// Pre-computed bitmask of built-in `ATTR_FLAG_*` bits.
+    pub attr_flags: u32,
 }
 
 /// JIT-inlined intrinsic operations registered by native libraries (e.g., `solix-standart`).
@@ -174,6 +176,8 @@ pub struct RuntimeContext {
     pub entry_point_function_id: Option<u32>,
     /// List of static module `@init` function IDs to execute prior to the entry point.
     pub init_function_ids: Vec<u32>,
+    /// Merged and relocated attribute metadata table from all loaded binaries.
+    pub runtime_attributes: solix_common::bytecode::AttributeMetadataTable,
 }
 
 impl RuntimeContext {
@@ -232,6 +236,7 @@ impl RuntimeContext {
         let mut current_static_offset: u32 = 0;
         let mut current_function_offset: u32 = 0;
         let mut current_vtable_offset: u32 = 0;
+        let mut runtime_attributes = solix_common::bytecode::AttributeMetadataTable::default();
 
         for (binary_idx, binary) in options.binaries.iter().enumerate() {
             let binary_label = if binary.package_name.is_empty() {
@@ -934,6 +939,37 @@ impl RuntimeContext {
                 all_functions.push(relocated_function);
             }
 
+            // Relocate and merge attribute metadata entries from this binary.
+            if !binary.attributes.is_empty() {
+                for entry in &binary.attributes.entries {
+                    let mut relocated = entry.clone();
+                    match relocated.target_kind {
+                        solix_common::bytecode::AttributeTargetKind::Class
+                        | solix_common::bytecode::AttributeTargetKind::Field => {
+                            relocated.target_id = relocated.target_id.saturating_add(vtable_offset);
+                        }
+                        solix_common::bytecode::AttributeTargetKind::Function
+                        | solix_common::bytecode::AttributeTargetKind::Parameter => {
+                            relocated.target_id = relocated.target_id.saturating_add(func_offset);
+                        }
+                        solix_common::bytecode::AttributeTargetKind::Interface
+                        | solix_common::bytecode::AttributeTargetKind::Enum
+                        | solix_common::bytecode::AttributeTargetKind::EnumVariant => {}
+                    }
+                    runtime_attributes.entries.push(relocated);
+                }
+                for hook in &binary.attributes.init_hooks {
+                    let mut relocated = *hook;
+                    relocated.func_id = relocated.func_id.saturating_add(func_offset);
+                    runtime_attributes.init_hooks.push(relocated);
+                }
+                for hook in &binary.attributes.deinit_hooks {
+                    let mut relocated = *hook;
+                    relocated.func_id = relocated.func_id.saturating_add(func_offset);
+                    runtime_attributes.deinit_hooks.push(relocated);
+                }
+            }
+
             current_static_offset += binary.static_space_size;
             current_function_offset += func_count as u32;
             current_vtable_offset += max_vtable_id.max(binary.classes.len() as u32);
@@ -1181,6 +1217,7 @@ impl RuntimeContext {
                 has_references,
                 has_debug_symbols,
                 jit_mode: func.jit_mode,
+                attr_flags: func.attr_flags,
             });
         }
 
@@ -1253,7 +1290,102 @@ impl RuntimeContext {
             total_static_space: current_static_offset,
             entry_point_function_id,
             init_function_ids,
+            runtime_attributes,
         })
+    }
+
+    /// Returns whether an attribute record matches a query name (exact FQN, suffix `::Name`, or short name).
+    #[must_use]
+    pub fn attr_record_matches(
+        record: &solix_common::bytecode::AttributeRecord,
+        attr_name: &str,
+    ) -> bool {
+        record.attr_symbol == attr_name
+            || record.attr_short_name == attr_name
+            || record.attr_symbol.ends_with(&format!("::{attr_name}"))
+    }
+
+    /// Returns `RUNTIME`-retained attribute records attached directly to `(target_kind, target_id)`.
+    /// For [`AttributeTargetKind::Class`], also walks `base_vtable_id` for `@Inherited` attributes.
+    #[must_use]
+    pub fn runtime_attrs_for_target(
+        &self,
+        target_kind: solix_common::bytecode::AttributeTargetKind,
+        target_id: u32,
+        attr_name: &str,
+    ) -> Vec<&solix_common::bytecode::AttributeRecord> {
+        use solix_common::bytecode::{AttributeRetention, AttributeTargetKind};
+        let mut results = Vec::new();
+        for entry in &self.runtime_attributes.entries {
+            if entry.target_kind == target_kind
+                && entry.target_id == target_id
+                && entry.attribute.retention == AttributeRetention::Runtime
+                && (attr_name.is_empty() || Self::attr_record_matches(&entry.attribute, attr_name))
+            {
+                results.push(&entry.attribute);
+            }
+        }
+        if target_kind == AttributeTargetKind::Class {
+            let mut visited = std::collections::HashSet::new();
+            visited.insert(target_id);
+            let mut next_base = self
+                .get_class_by_vtable_id(target_id)
+                .and_then(|cls| cls.base_vtable_id);
+            while let Some(base_vt) = next_base {
+                if !visited.insert(base_vt) {
+                    break;
+                }
+                for entry in &self.runtime_attributes.entries {
+                    if entry.target_kind == AttributeTargetKind::Class
+                        && entry.target_id == base_vt
+                        && entry.attribute.retention == AttributeRetention::Runtime
+                        && entry.attribute.inherited
+                        && (attr_name.is_empty()
+                            || Self::attr_record_matches(&entry.attribute, attr_name))
+                    {
+                        results.push(&entry.attribute);
+                    }
+                }
+                next_base = self
+                    .get_class_by_vtable_id(base_vt)
+                    .and_then(|cls| cls.base_vtable_id);
+            }
+        }
+        results
+    }
+
+    /// Returns all `vtable_id`s carrying a `RUNTIME` attribute matching `attr_name` (respects `@Inherited`).
+    #[must_use]
+    pub fn find_classes_with_attr(&self, attr_name: &str) -> Vec<u32> {
+        use solix_common::bytecode::AttributeTargetKind;
+        let mut ids = Vec::new();
+        for cls in &self.all_classes {
+            if !self
+                .runtime_attrs_for_target(AttributeTargetKind::Class, cls.vtable_id, attr_name)
+                .is_empty()
+                && !ids.contains(&cls.vtable_id)
+            {
+                ids.push(cls.vtable_id);
+            }
+        }
+        ids
+    }
+
+    /// Returns all `func_id`s carrying a `RUNTIME` attribute matching `attr_name`.
+    #[must_use]
+    pub fn find_methods_with_attr(&self, attr_name: &str) -> Vec<u32> {
+        use solix_common::bytecode::{AttributeRetention, AttributeTargetKind};
+        let mut ids = Vec::new();
+        for entry in &self.runtime_attributes.entries {
+            if entry.target_kind == AttributeTargetKind::Function
+                && entry.attribute.retention == AttributeRetention::Runtime
+                && Self::attr_record_matches(&entry.attribute, attr_name)
+                && !ids.contains(&entry.target_id)
+            {
+                ids.push(entry.target_id);
+            }
+        }
+        ids
     }
 
     /// Returns the registered `JitIntrinsic` for `global_func_id` in `O(1)` time.

@@ -92,6 +92,9 @@ pub struct ExportedParameter {
     pub param_type: Type,
     /// Optional default-argument expression text preserved from the declaration.
     pub default_value: Option<String>,
+    /// Serialized attribute annotations attached to this parameter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<crate::bytecode::attributes::AttributeRecord>,
 }
 
 /// Metadata describing an exported function, method, constructor, or destructor.
@@ -114,6 +117,9 @@ pub struct ExportedFunction {
     /// Whether this function is an operator overload.
     #[serde(default)]
     pub is_operator: bool,
+    /// Serialized attribute annotations attached to this function or method.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<crate::bytecode::attributes::AttributeRecord>,
 }
 
 /// Metadata describing an exported static global variable.
@@ -142,6 +148,9 @@ pub struct ExportedField {
     pub modifiers: Vec<DeclarationModifier>,
     /// Byte offset within the class heap object layout.
     pub offset: usize,
+    /// Serialized attribute annotations attached to this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<crate::bytecode::attributes::AttributeRecord>,
 }
 
 /// Metadata describing an exported enumeration.
@@ -153,6 +162,9 @@ pub struct ExportedEnum {
     pub modifiers: Vec<DeclarationModifier>,
     /// Enumeration variants with optional explicit integer discriminator values.
     pub variants: Vec<(String, Option<i64>)>,
+    /// Serialized attribute annotations attached to this enum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<crate::bytecode::attributes::AttributeRecord>,
 }
 
 /// Metadata describing an exported nominal class or interface.
@@ -176,6 +188,9 @@ pub struct ExportedClass {
     pub fields: Vec<ExportedField>,
     /// Exported member methods, constructors, and destructors.
     pub methods: Vec<ExportedFunction>,
+    /// Serialized attribute annotations attached to this class or interface.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<crate::bytecode::attributes::AttributeRecord>,
 }
 
 /// Metadata containing uninstantiated generic template class or function source code.

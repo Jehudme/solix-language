@@ -849,3 +849,41 @@ public class ConditionVariable {
     private static native void native_notify_one(int64 queue_id);
     private static native void native_notify_all(int64 queue_id);
 }
+
+// Core Attribute marker base class and meta-attributes.
+public enum RetentionPolicy {
+    SOURCE = 0,
+    CLASS = 1,
+    RUNTIME = 2
+}
+
+public enum AttributeTarget {
+    ANY = 0,
+    CLASS = 1,
+    INTERFACE = 2,
+    ENUM = 3,
+    ENUM_VARIANT = 4,
+    FIELD = 5,
+    METHOD = 6,
+    CONSTRUCTOR = 7,
+    DESTRUCTOR = 8,
+    OPERATOR = 9,
+    PARAMETER = 10
+}
+
+public abstract class Attribute {
+}
+
+public abstract class Retention extends Attribute {
+    public RetentionPolicy policy = RetentionPolicy::RUNTIME;
+}
+
+public abstract class Target extends Attribute {
+    public AttributeTarget target = AttributeTarget::ANY;
+}
+
+public abstract class Repeatable extends Attribute {
+}
+
+public abstract class Inherited extends Attribute {
+}

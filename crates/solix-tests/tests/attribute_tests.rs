@@ -1,0 +1,553 @@
+//! Integration tests for the core `Attribute` system:
+//! lexing, parsing, semantic validation (`E0340`–`E0348`), retention policies,
+//! `@Target`, `@Repeatable`, `@Inherited`, meta-attribute flattening, `.slxb` v1.3
+//! round-trip (including `from_bytes_manifest_only`), and runtime `Reflect` builtins.
+
+use solix_common::bytecode::{
+    ATTR_FLAG_KEEP, AttributeRetention, AttributeTargetKind, AttributeValue, BinaryProgram,
+    FLAG_HAS_ATTRIBUTES, LocalVariableDebugInfo, VERSION_MAJOR, VERSION_MINOR,
+};
+use solix_common::types::{PrimitiveKind, Type};
+use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+use solix_compilation::pipeline::CompilationPipeline;
+use solix_compilation::{BuildProfile, CompilationDiagnostic};
+use solix_runtime::{JitMode, RuntimeContext, RuntimeOptions, VirtualMachine};
+
+fn compile_source(
+    source: &str,
+    profile: BuildProfile,
+) -> Result<BinaryProgram, Vec<CompilationDiagnostic>> {
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(profile);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(profile).execute(&mut context)?;
+    let artifacts = context
+        .emission_artifacts
+        .take()
+        .expect("emission artifacts");
+    Ok(artifacts.program)
+}
+
+fn assert_compile_error(source: &str, expected_code: &str) {
+    let result = compile_source(source, BuildProfile::Debug);
+    match result {
+        Ok(_) => panic!("expected compile error {expected_code}, but compilation succeeded"),
+        Err(diagnostics) => {
+            let codes: Vec<&str> = diagnostics
+                .iter()
+                .map(CompilationDiagnostic::error_code)
+                .collect();
+            assert!(
+                codes.contains(&expected_code),
+                "expected error code {expected_code}, got {codes:?}\nfull diagnostics: {diagnostics:#?}"
+            );
+        }
+    }
+}
+
+fn run_source(source: &str, jit_mode: JitMode) -> (i32, Vec<String>) {
+    let program = compile_source(source, BuildProfile::Debug).expect("program should compile");
+    let options = RuntimeOptions::new()
+        .with_binary(program)
+        .with_jit_override(Some(jit_mode));
+    let context = RuntimeContext::new(options).expect("runtime context");
+    let mut vm = VirtualMachine::new(context);
+    let exit = match vm.run() {
+        Ok(solix_runtime::Value::I32(code)) => code,
+        Ok(solix_runtime::Value::I64(code)) => code as i32,
+        Ok(_) => vm.exit_code.unwrap_or(0),
+        Err(err) => panic!(
+            "runtime error under {jit_mode:?}: {}\nstdout={:?}",
+            vm.format_runtime_error(&err),
+            vm.stdout
+        ),
+    };
+    let stdout = vm.stdout.clone();
+    vm.verify_clean_memory()
+        .unwrap_or_else(|leak| panic!("ARC leak under {jit_mode:?}: {leak:?}"));
+    (exit, stdout)
+}
+
+#[test]
+fn test_positive_parse_and_emit_all_target_kinds() {
+    let source = r#"
+package demo;
+
+@Repeatable
+public abstract class Tag extends Attribute {
+    public string label = "default";
+}
+
+public enum Severity {
+    LOW = 0,
+    HIGH = 5
+}
+
+public abstract class Meta extends Attribute {
+    public string name;
+    public int32 count = 1;
+    public bool enabled = true;
+    public Severity level = Severity::HIGH;
+    public string[] tags = ["a", "b"];
+}
+
+@Tag("iface")
+public interface IService {
+    @Tag("iface_method")
+    void ping(@Tag("iface_param") int32 code);
+}
+
+@Tag("enum_decl")
+public enum Mode {
+    @Tag("variant_a")
+    FAST = 1,
+    SLOW = 2
+}
+
+@Tag("first")
+@Tag("second")
+@Meta(name = "worker", count = 2 + 3, enabled = false, level = Severity::LOW, tags = ["x", "y"])
+public class Worker implements IService {
+    @Tag("field_attr")
+    public int32 value = 0;
+
+    @Tag("ctor_attr")
+    public Worker(@Tag("ctor_param") int32 initial) {
+        this.value = initial;
+    }
+
+    @Tag("dtor_attr")
+    ~Worker() {}
+
+    @Tag("op_attr")
+    public Worker operator +(Worker other) {
+        return new Worker(this.value + other.value);
+    }
+
+    @Tag("method_attr")
+    public void ping(@Tag("method_param") int32 code) {
+        this.value = code;
+    }
+}
+
+public int32 main() {
+    Worker worker = new Worker(10);
+    worker.ping(20);
+    return worker.value;
+}
+"#;
+
+    let program = compile_source(source, BuildProfile::Debug).expect("should compile");
+    assert_eq!(program.version_major, VERSION_MAJOR);
+    assert_eq!(program.version_minor, VERSION_MINOR);
+    assert_ne!(program.flags & FLAG_HAS_ATTRIBUTES, 0);
+    assert!(!program.attributes.entries.is_empty());
+
+    // Confirm class has 2 stacked @Tag entries and 1 @Meta entry with folded constant fields.
+    let worker_tags: Vec<_> = program
+        .attributes
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.target_kind == AttributeTargetKind::Class
+                && entry.target_symbol.ends_with("Worker")
+                && entry.attribute.attr_short_name == "Tag"
+        })
+        .collect();
+    assert_eq!(worker_tags.len(), 2, "expected 2 stacked @Tag attributes");
+
+    let worker_meta = program
+        .attributes
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.target_kind == AttributeTargetKind::Class
+                && entry.target_symbol.ends_with("Worker")
+                && entry.attribute.attr_short_name == "Meta"
+        })
+        .expect("expected @Meta on Worker");
+    assert_eq!(
+        worker_meta.attribute.field("name"),
+        Some(&AttributeValue::String("worker".to_string()))
+    );
+    assert_eq!(
+        worker_meta.attribute.field("count"),
+        Some(&AttributeValue::Int(5))
+    );
+    assert_eq!(
+        worker_meta.attribute.field("enabled"),
+        Some(&AttributeValue::Bool(false))
+    );
+    assert_eq!(
+        worker_meta.attribute.field("level"),
+        Some(&AttributeValue::Enum {
+            type_symbol: "demo::Severity".to_string(),
+            variant_name: "LOW".to_string(),
+            value: 0,
+        })
+    );
+    assert_eq!(
+        worker_meta.attribute.field("tags"),
+        Some(&AttributeValue::Array(vec![
+            AttributeValue::String("x".to_string()),
+            AttributeValue::String("y".to_string()),
+        ]))
+    );
+
+    // Confirm field, interface, enum, enum variant, and parameter entries were emitted.
+    assert!(
+        program
+            .attributes
+            .entries
+            .iter()
+            .any(|entry| entry.target_kind == AttributeTargetKind::Field
+                && entry.member_name == "value")
+    );
+    assert!(
+        program
+            .attributes
+            .entries
+            .iter()
+            .any(|entry| entry.target_kind == AttributeTargetKind::Interface)
+    );
+    assert!(
+        program
+            .attributes
+            .entries
+            .iter()
+            .any(|entry| entry.target_kind == AttributeTargetKind::Enum)
+    );
+    assert!(
+        program
+            .attributes
+            .entries
+            .iter()
+            .any(
+                |entry| entry.target_kind == AttributeTargetKind::EnumVariant
+                    && entry.member_name == "FAST"
+            )
+    );
+    assert!(
+        program
+            .attributes
+            .entries
+            .iter()
+            .any(|entry| entry.target_kind == AttributeTargetKind::Parameter)
+    );
+
+    // Verify full .slxb v1.3 round-trip and manifest-only skip path.
+    let bytes = program.try_to_bytes().expect("serialize v1.3");
+    let decoded = BinaryProgram::from_bytes(&bytes).expect("decode full v1.3");
+    assert_eq!(decoded.version_minor, 3);
+    assert_eq!(decoded.attributes, program.attributes);
+
+    let manifest_only =
+        BinaryProgram::from_bytes_manifest_only(&bytes).expect("decode manifest-only v1.3");
+    assert_eq!(manifest_only.attributes, program.attributes);
+}
+
+#[test]
+fn test_positive_slxb_manifest_only_skips_local_variables_with_type_json() {
+    let source = r#"
+package demo;
+public abstract class Marker extends Attribute {
+    public string label = "ok";
+}
+@Marker("present")
+public class Item {}
+public int32 main() {
+    int32 local_val = 42;
+    return local_val;
+}
+"#;
+    let mut program = compile_source(source, BuildProfile::Debug).expect("compile");
+    // Ensure at least one LocalVarDebugEntry is present so the 3-string skip path is exercised.
+    program.functions[0]
+        .local_variables
+        .push(LocalVariableDebugInfo {
+            register: 0,
+            name: "local_val".to_string(),
+            type_name: "int32".to_string(),
+            var_type: Type::Primitive(PrimitiveKind::Int32),
+            start_pc: 0,
+            end_pc: 1,
+            is_parameter: false,
+        });
+    program.functions[0].attr_flags = ATTR_FLAG_KEEP;
+
+    let bytes = program.try_to_bytes().expect("serialize");
+    let full = BinaryProgram::from_bytes(&bytes).expect("full decode");
+    assert_eq!(full.functions[0].attr_flags, ATTR_FLAG_KEEP);
+
+    let manifest_only =
+        BinaryProgram::from_bytes_manifest_only(&bytes).expect("manifest-only decode");
+    assert_eq!(manifest_only.attributes, program.attributes);
+}
+
+#[test]
+fn test_positive_retention_source_class_runtime_and_inherited_and_meta_flatten() {
+    let source = r#"
+package demo;
+
+@Retention(RetentionPolicy::SOURCE)
+public abstract class SourceOnly extends Attribute {
+    public string note = "drop";
+}
+
+@Retention(RetentionPolicy::CLASS)
+public abstract class ClassOnly extends Attribute {
+    public string note = "hidden_at_runtime";
+}
+
+@Retention(RetentionPolicy::RUNTIME)
+@Inherited
+public abstract class ServiceTag extends Attribute {
+    public string role = "base";
+}
+
+public abstract class TestAttr extends Attribute {
+    public string label = "case";
+}
+
+@ServiceTag("composed")
+public abstract class ComposedService extends Attribute {
+}
+
+@SourceOnly("gone")
+@ClassOnly("in_slxb_only")
+@ServiceTag("root")
+public class BaseSvc {
+}
+
+public class DerivedSvc extends BaseSvc {
+}
+
+@ComposedService
+public class FlatSvc {
+}
+
+public class Runner {
+    private static int32 executed = 0;
+
+    @TestAttr("adds_one")
+    public static void run_test() {
+        Runner::executed = Runner::executed + 7;
+    }
+
+    public static int32 get_executed() {
+        return Runner::executed;
+    }
+}
+
+native bool __solix_reflect_has_class_attr(string cls_name, string attr_name);
+native bool __solix_reflect_has_method_attr(string fn_name, string attr_name);
+native int64[] __solix_reflect_find_classes_with_attr(string attr_name);
+native int64[] __solix_reflect_find_methods_with_attr(string attr_name);
+native int64 __solix_reflect_get_attr_count(int64 target_kind, int64 target_id, string attr_name);
+native string __solix_reflect_get_attr_field_string(int64 target_kind, int64 target_id, string attr_name, string field_name);
+native void __solix_reflect_invoke_static(int64 func_id);
+
+public int32 main() {
+    if (__solix_reflect_has_class_attr("demo::BaseSvc", "SourceOnly")) {
+        return 1;
+    }
+    if (__solix_reflect_has_class_attr("demo::BaseSvc", "ClassOnly")) {
+        return 2;
+    }
+    if (!__solix_reflect_has_class_attr("demo::BaseSvc", "ServiceTag")) {
+        return 3;
+    }
+    if (!__solix_reflect_has_class_attr("demo::DerivedSvc", "ServiceTag")) {
+        return 4;
+    }
+    if (!__solix_reflect_has_class_attr("demo::FlatSvc", "ServiceTag")) {
+        return 5;
+    }
+    if (!__solix_reflect_has_method_attr("demo::Runner::run_test", "TestAttr")) {
+        return 6;
+    }
+
+    // BaseSvc, DerivedSvc (@Inherited), FlatSvc (flattened meta-attr), and ComposedService itself.
+    int64[] service_classes = __solix_reflect_find_classes_with_attr("ServiceTag");
+    if (service_classes.length != 4) {
+        return 7;
+    }
+
+    int64[] tests = __solix_reflect_find_methods_with_attr("TestAttr");
+    if (tests.length != 1) {
+        return 8;
+    }
+    int64 test_id = tests[0];
+    if (__solix_reflect_get_attr_count(1L, test_id, "TestAttr") != 1L) {
+        return 9;
+    }
+    string label = __solix_reflect_get_attr_field_string(1L, test_id, "TestAttr", "label");
+    if (label != "adds_one") {
+        return 10;
+    }
+
+    __solix_reflect_invoke_static(test_id);
+    if (Runner::get_executed() != 7) {
+        return 11;
+    }
+
+    BaseSvc b = new BaseSvc();
+    DerivedSvc d = new DerivedSvc();
+    FlatSvc f = new FlatSvc();
+    return 42;
+}
+"#;
+
+    // Check binary retention rules first.
+    let program = compile_source(source, BuildProfile::Debug).expect("compile");
+    assert!(
+        !program
+            .attributes
+            .entries
+            .iter()
+            .any(|entry| entry.attribute.attr_short_name == "SourceOnly"),
+        "SOURCE retention must be omitted from .slxb"
+    );
+    let class_only = program
+        .attributes
+        .entries
+        .iter()
+        .find(|entry| entry.attribute.attr_short_name == "ClassOnly")
+        .expect("CLASS retention must remain in .slxb");
+    assert_eq!(class_only.attribute.retention, AttributeRetention::Class);
+
+    // Run under both interpreter and eager JIT.
+    for jit_mode in [JitMode::Off, JitMode::Eager] {
+        let (exit, stdout) = run_source(source, jit_mode);
+        assert_eq!(
+            exit, 42,
+            "unexpected exit code under {jit_mode:?}; stdout={stdout:?}"
+        );
+    }
+}
+
+#[test]
+fn test_negative_binder_attribute_error_codes() {
+    // E0340: NotAnAttribute
+    assert_compile_error(
+        r#"
+public class Plain {}
+@Plain
+public class Target {}
+public int32 main() { return 0; }
+"#,
+        "E0340",
+    );
+
+    // E0341: AttributeMustBeAbstract
+    assert_compile_error(
+        r#"
+public class ConcreteAttr extends Attribute {}
+public int32 main() { return 0; }
+"#,
+        "E0341",
+    );
+
+    // E0342: InvalidAttributeTarget
+    assert_compile_error(
+        r#"
+@Target(AttributeTarget::CLASS)
+public abstract class OnlyClass extends Attribute {}
+public class Holder {
+    @OnlyClass
+    public void run() {}
+}
+public int32 main() { return 0; }
+"#,
+        "E0342",
+    );
+
+    // E0343: DuplicateAttribute (non-Repeatable)
+    assert_compile_error(
+        r#"
+public abstract class Once extends Attribute {}
+@Once
+@Once
+public class Holder {}
+public int32 main() { return 0; }
+"#,
+        "E0343",
+    );
+
+    // E0344: UnknownAttributeArgument
+    assert_compile_error(
+        r#"
+public abstract class Info extends Attribute {
+    public string name = "";
+}
+@Info(bogus = "x")
+public class Holder {}
+public int32 main() { return 0; }
+"#,
+        "E0344",
+    );
+
+    // E0345: MissingAttributeArgument
+    assert_compile_error(
+        r#"
+public abstract class Info extends Attribute {
+    public string name;
+}
+@Info
+public class Holder {}
+public int32 main() { return 0; }
+"#,
+        "E0345",
+    );
+
+    // E0346: NonConstantAttributeArg
+    assert_compile_error(
+        r#"
+public abstract class Info extends Attribute {
+    public int32 num = 0;
+}
+public int32 compute() { return 5; }
+@Info(compute())
+public class Holder {}
+public int32 main() { return 0; }
+"#,
+        "E0346",
+    );
+
+    // E0347: InvalidAttributeFieldType
+    assert_compile_error(
+        r#"
+public class Payload {}
+public abstract class BadAttr extends Attribute {
+    public Payload data;
+}
+public int32 main() { return 0; }
+"#,
+        "E0347",
+    );
+
+    // E0348: CyclicMetaAttribute
+    assert_compile_error(
+        r#"
+@MetaB
+public abstract class MetaA extends Attribute {}
+@MetaA
+public abstract class MetaB extends Attribute {}
+public int32 main() { return 0; }
+"#,
+        "E0348",
+    );
+
+    // E0217: Cannot instantiate Attribute subclass with `new`
+    assert_compile_error(
+        r#"
+public abstract class MyAttr extends Attribute {}
+public int32 main() {
+    MyAttr inst = new MyAttr();
+    return 0;
+}
+"#,
+        "E0217",
+    );
+}

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attributes;
 #[allow(clippy::module_inception)]
 pub mod binder;
 pub mod call_normalizer;
@@ -11,6 +12,7 @@ pub mod passes;
 pub mod symbols;
 pub mod type_resolver;
 
+pub use attributes::ResolvedAttributeMap;
 pub use binder::{BindingArtifacts, BindingMetaData, bind, bind_context, bind_incremental};
 pub use call_normalizer::normalize_call_sites;
 pub use layout::ClassLayout;

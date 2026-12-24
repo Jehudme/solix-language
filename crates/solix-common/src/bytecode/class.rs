@@ -30,6 +30,9 @@ pub struct CompiledClass {
     /// Explicit mapping of field byte offsets to their source name and type name `(byte_offset, field_name, field_type_name)`.
     #[serde(default)]
     pub field_names: Vec<(usize, String, String)>,
+    /// Bitmask of compiler/runtime attribute flags (`ATTR_FLAG_*`).
+    #[serde(default)]
+    pub attr_flags: u32,
 }
 
 impl CompiledClass {
@@ -53,6 +56,7 @@ impl CompiledClass {
             destructor_id: None,
             field_types: Vec::new(),
             field_names: Vec::new(),
+            attr_flags: 0,
         }
     }
 

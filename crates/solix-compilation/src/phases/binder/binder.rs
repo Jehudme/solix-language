@@ -45,6 +45,8 @@ pub struct BindingArtifacts {
     pub resolved_symbols: HashMap<Span, SymbolId>,
     /// ASTs of generic classes monomorphized on the fly at compile time.
     pub monomorphized_classes: Vec<ClassDeclaration>,
+    /// Validated and resolved `Attribute` annotations across declarations, members, variants, and parameters.
+    pub resolved_attributes: crate::phases::binder::attributes::ResolvedAttributeMap,
 }
 
 fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
@@ -73,6 +75,13 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
             | "solix::core::ReadLock"
             | "solix::core::WriteLock"
             | "solix::core::ConditionVariable"
+            | "solix::core::Attribute"
+            | "solix::core::RetentionPolicy"
+            | "solix::core::AttributeTarget"
+            | "solix::core::Retention"
+            | "solix::core::Target"
+            | "solix::core::Repeatable"
+            | "solix::core::Inherited"
     )
 }
 
@@ -450,6 +459,14 @@ pub fn bind_context(
 
     validate_static_field_dependencies(&context.ast, &context.sources, &mut accumulated_errors);
     validate_library_public_api_visibility(context, &symbol_table, &mut accumulated_errors);
+    let resolved_attributes = crate::phases::binder::attributes::resolve_and_validate_attributes(
+        &context.ast,
+        &context.sources,
+        &context.external_source_ids,
+        &symbol_table,
+        &layouts,
+        &mut accumulated_errors,
+    );
 
     let symbols_count = symbol_table.symbols.len();
     let classes_count = layouts.len();
@@ -641,6 +658,7 @@ pub fn bind_context(
         monomorphized_node_types,
         resolved_symbols,
         monomorphized_classes: blueprint_registry.monomorphized_asts,
+        resolved_attributes,
     };
 
     context.binding_artifacts = Some(artifacts);

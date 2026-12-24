@@ -65,6 +65,7 @@ Numeric, string, and character literals perform structural validation during sca
 - [Pipeline Index](README.md) — Lists `LexerPhase` ordering across all compilation profiles.
 - [Spans & Tokens](../inputs/spans_and_tokens.md) — Defines `Token`, `TokenKind`, and `Span` bit-packed coordinate structures.
 - [Language Lexical Spec](../../language/lexical.md) — Specifies the normative lexical grammar for Solix identifiers, keywords, and literals.
+- [Attribute Annotations](../../language/attributes.md) — Consumes `TokenKind::PunctuationAt` (`"@"`) for declarative `@Attr(...)` annotations.
 - [Lexer Errors](../diagnostics/lexer_errors.md) — Documents diagnostic messages and resolution guidance for `E0000`–`E0018`.
 
 ### Used By / Referenced From

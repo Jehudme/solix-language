@@ -2073,6 +2073,7 @@ fn test_escape_analysis_sra_conditional_alias_overwrite_before_field_read() {
         destructor_id: None,
         field_types: Vec::new(),
         field_names: Vec::new(),
+        attr_flags: 0,
     };
     let cfg_summaries =
         escape_analysis::EscapeFunctionSummaries::from_functions(&[cfg_func.clone()]);

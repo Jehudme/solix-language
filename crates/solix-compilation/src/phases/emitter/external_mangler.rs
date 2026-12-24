@@ -499,6 +499,7 @@ mod tests {
             interfaces: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
+            attributes: Vec::new(),
         });
         let mangler = ExternalSymbolMangler::from_dependencies(&[dep], HashSet::new());
         let mangled = mangler.mangle_extern_class("String");

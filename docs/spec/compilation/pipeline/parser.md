@@ -66,6 +66,7 @@ Inside `ParserState`, three mechanisms prevent cascading false-positive diagnost
 - [AST Visitor](ast_visitor.md) — Provides immutable traversal over the `ProgramAst` produced by `ParserPhase`.
 - [Statements Index](../../language/statements/README.md) — Specifies declaration and statement AST structures.
 - [Expressions Index](../../language/expressions/README.md) — Specifies expression AST structures and operator precedence.
+- [Attribute Annotations](../../language/attributes.md) — Documents `parse_attributes` and `AttributeAnnotation` / `AttributeArg` attachment across declarations, members, variants, and parameters.
 - [Parser Errors](../diagnostics/parser_errors.md) — Documents `E0101`–`E0200` syntax error diagnostics.
 
 ### Used By / Referenced From

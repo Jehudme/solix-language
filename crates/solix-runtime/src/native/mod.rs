@@ -4,6 +4,7 @@
 
 pub mod builtins;
 pub mod ffi;
+pub mod reflect_builtins;
 pub mod registry;
 pub mod sync_builtins;
 pub mod thread_builtins;

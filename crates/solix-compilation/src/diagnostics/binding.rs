@@ -1195,6 +1195,120 @@ pub enum BindingError {
         #[label("exposes private dependency type in public library API")]
         span: SourceSpan,
     },
+
+    // ------------------------------------------------------------------------
+    // Attribute System Errors (E0340 - E0348)
+    // ------------------------------------------------------------------------
+    #[error("'{attr_name}' is not an Attribute class (must extend 'solix.core.Attribute')")]
+    #[diagnostic(
+        code(solix::binder::not_an_attribute),
+        help("Declare '{attr_name}' as 'abstract class {attr_name} extends Attribute {{ ... }}'.")
+    )]
+    NotAnAttribute {
+        attr_name: String,
+        #[label("not an Attribute subclass")]
+        span: SourceSpan,
+    },
+
+    #[error("Attribute class '{class_name}' must be declared 'abstract'")]
+    #[diagnostic(
+        code(solix::binder::attribute_must_be_abstract),
+        help(
+            "Add the 'abstract' modifier to '{class_name}' so it cannot be instantiated directly."
+        )
+    )]
+    AttributeMustBeAbstract {
+        class_name: String,
+        #[label("attribute class must be abstract")]
+        span: SourceSpan,
+    },
+
+    #[error("Attribute '@{attr_name}' cannot be applied to {actual_target} (allowed: {allowed})")]
+    #[diagnostic(
+        code(solix::binder::invalid_attribute_target),
+        help(
+            "Move '@{attr_name}' to a valid declaration target or update its @Target meta-attribute."
+        )
+    )]
+    InvalidAttributeTarget {
+        attr_name: String,
+        actual_target: String,
+        allowed: String,
+        #[label("invalid attribute target")]
+        span: SourceSpan,
+    },
+
+    #[error("Attribute '@{attr_name}' cannot be applied more than once to the same declaration")]
+    #[diagnostic(
+        code(solix::binder::duplicate_attribute),
+        help("Remove the duplicate '@{attr_name}' or annotate '{attr_name}' with '@Repeatable'.")
+    )]
+    DuplicateAttribute {
+        attr_name: String,
+        #[label("duplicate attribute")]
+        span: SourceSpan,
+    },
+
+    #[error("Unknown argument '{arg_name}' for attribute '@{attr_name}'")]
+    #[diagnostic(
+        code(solix::binder::unknown_attribute_argument),
+        help("Check the fields declared on attribute class '{attr_name}'.")
+    )]
+    UnknownAttributeArgument {
+        attr_name: String,
+        arg_name: String,
+        #[label("unknown attribute field")]
+        span: SourceSpan,
+    },
+
+    #[error("Missing required argument '{field_name}' for attribute '@{attr_name}'")]
+    #[diagnostic(
+        code(solix::binder::missing_attribute_argument),
+        help("Provide a constant value for '{field_name}' or give the field a default value.")
+    )]
+    MissingAttributeArgument {
+        attr_name: String,
+        field_name: String,
+        #[label("missing required attribute argument")]
+        span: SourceSpan,
+    },
+
+    #[error("Attribute argument for '@{attr_name}' must be a compile-time constant expression")]
+    #[diagnostic(
+        code(solix::binder::non_constant_attribute_arg),
+        help("Use literals, enum variants, constant arrays, or simple constant arithmetic.")
+    )]
+    NonConstantAttributeArg {
+        attr_name: String,
+        #[label("non-constant attribute argument")]
+        span: SourceSpan,
+    },
+
+    #[error("Attribute field '{field_name}' in '{class_name}' has unsupported type '{found}'")]
+    #[diagnostic(
+        code(solix::binder::invalid_attribute_field_type),
+        help(
+            "Attribute fields must be bool, integer, float, char, string, enum, or a 1D array of those types."
+        )
+    )]
+    InvalidAttributeFieldType {
+        class_name: String,
+        field_name: String,
+        found: String,
+        #[label("invalid attribute field type")]
+        span: SourceSpan,
+    },
+
+    #[error("Cyclic meta-attribute dependency detected involving '{attr_name}'")]
+    #[diagnostic(
+        code(solix::binder::cyclic_meta_attribute),
+        help("Break the cycle of meta-attributes applied to attribute classes.")
+    )]
+    CyclicMetaAttribute {
+        attr_name: String,
+        #[label("cyclic meta-attribute")]
+        span: SourceSpan,
+    },
 }
 
 impl BindingError {
@@ -1297,6 +1411,15 @@ impl BindingError {
             Self::CatchTypeNotException { .. } => "E0315",
             Self::ThrowTypeNotException { .. } => "E0316",
             Self::UncatchableExceptionType { .. } => "E0329",
+            Self::NotAnAttribute { .. } => "E0340",
+            Self::AttributeMustBeAbstract { .. } => "E0341",
+            Self::InvalidAttributeTarget { .. } => "E0342",
+            Self::DuplicateAttribute { .. } => "E0343",
+            Self::UnknownAttributeArgument { .. } => "E0344",
+            Self::MissingAttributeArgument { .. } => "E0345",
+            Self::NonConstantAttributeArg { .. } => "E0346",
+            Self::InvalidAttributeFieldType { .. } => "E0347",
+            Self::CyclicMetaAttribute { .. } => "E0348",
         }
     }
 
@@ -1397,7 +1520,16 @@ impl BindingError {
             | Self::SymbolCollidesWithPackageName { span, .. }
             | Self::InexhaustiveEnumSwitch { span, .. }
             | Self::InvalidExpressionStatement { span, .. }
-            | Self::DependencyMissingExportedAst { span, .. } => *span,
+            | Self::DependencyMissingExportedAst { span, .. }
+            | Self::NotAnAttribute { span, .. }
+            | Self::AttributeMustBeAbstract { span, .. }
+            | Self::InvalidAttributeTarget { span, .. }
+            | Self::DuplicateAttribute { span, .. }
+            | Self::UnknownAttributeArgument { span, .. }
+            | Self::MissingAttributeArgument { span, .. }
+            | Self::NonConstantAttributeArg { span, .. }
+            | Self::InvalidAttributeFieldType { span, .. }
+            | Self::CyclicMetaAttribute { span, .. } => *span,
         }
     }
 

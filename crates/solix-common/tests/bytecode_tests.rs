@@ -336,17 +336,20 @@ fn test_export_manifest_json_extraction() {
                 name: "a".to_string(),
                 param_type: Type::Primitive(PrimitiveKind::Int32),
                 default_value: None,
+                attributes: Vec::new(),
             },
             ExportedParameter {
                 name: "b".to_string(),
                 param_type: Type::Primitive(PrimitiveKind::Int32),
                 default_value: None,
+                attributes: Vec::new(),
             },
         ],
         return_type: Type::Primitive(PrimitiveKind::Int32),
         is_constructor: false,
         is_destructor: false,
         is_operator: false,
+        attributes: Vec::new(),
     };
 
     let exported_static = ExportedStatic {
@@ -375,12 +378,14 @@ fn test_export_manifest_json_extraction() {
                 field_type: Type::Primitive(PrimitiveKind::Float64),
                 modifiers: vec![DeclarationModifier::Public],
                 offset: 8,
+                attributes: Vec::new(),
             },
             ExportedField {
                 name: "y".to_string(),
                 field_type: Type::Primitive(PrimitiveKind::Float64),
                 modifiers: vec![DeclarationModifier::Public],
                 offset: 16,
+                attributes: Vec::new(),
             },
         ],
         methods: vec![ExportedFunction {
@@ -392,7 +397,9 @@ fn test_export_manifest_json_extraction() {
             is_constructor: false,
             is_destructor: false,
             is_operator: false,
+            attributes: Vec::new(),
         }],
+        attributes: Vec::new(),
     };
 
     let generic_template = ExportedGenericTemplate {
@@ -457,11 +464,13 @@ fn test_binary_program_manifest_round_trip() {
                 name: "url".to_string(),
                 param_type: Type::Primitive(PrimitiveKind::Int32),
                 default_value: None,
+                attributes: Vec::new(),
             }],
             return_type: Type::Primitive(PrimitiveKind::Bool),
             is_constructor: false,
             is_destructor: false,
             is_operator: false,
+            attributes: Vec::new(),
         }],
         exported_statics: Vec::new(),
         generic_templates: Vec::new(),
@@ -595,7 +604,7 @@ fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation
 
     let mut program = BinaryProgram::new();
     assert_eq!(program.version_minor, VERSION_MINOR);
-    assert_eq!(program.version_minor, 2);
+    assert_eq!(program.version_minor, 3);
 
     let mut off_fn = CompiledFunction::new("pkg::cold_fn", 0, 0, 1);
     off_fn.jit_mode = JitMode::Off;
@@ -647,8 +656,9 @@ fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation
         .expect("locate sentinel before jit_mode byte");
 
     // Negative: invalid jit_mode byte (>= 3) must fail with CorruptBinaryContainer
+    // (1-byte jit_mode precedes 4-byte v1.3 attr_flags before Section 6 Metadata)
     let mut corrupt_bytes = single_bytes.clone();
-    corrupt_bytes[sentinel_pos - 1] = 99;
+    corrupt_bytes[sentinel_pos - 5] = 99;
     let corrupt_err =
         BinaryProgram::from_bytes(&corrupt_bytes).expect_err("reject invalid jit_mode");
     match corrupt_err {

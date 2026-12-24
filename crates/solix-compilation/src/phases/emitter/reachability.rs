@@ -706,6 +706,24 @@ impl<'program> StaticLinker<'program> {
 
         self.program.classes.push(cloned_class);
 
+        // Preserve dep Class/Field attribute metadata entries relocated to `new_vtable_id`.
+        if !dep_program.attributes.entries.is_empty() {
+            for entry in &dep_program.attributes.entries {
+                if matches!(
+                    entry.target_kind,
+                    solix_common::bytecode::AttributeTargetKind::Class
+                        | solix_common::bytecode::AttributeTargetKind::Field
+                ) && entry.target_id == dep_vtable_id
+                {
+                    let mut relocated = entry.clone();
+                    relocated.target_id = new_vtable_id;
+                    if !self.program.attributes.entries.contains(&relocated) {
+                        self.program.attributes.entries.push(relocated);
+                    }
+                }
+            }
+        }
+
         if let Some((base_class, interfaces, field_types)) = manifest_meta {
             if let Some(base_name) = base_class {
                 self.import_dep_class_by_name(&base_name, Some(dep_idx));
@@ -755,6 +773,30 @@ impl<'program> StaticLinker<'program> {
         // Push placeholder before relocating instructions so mutually recursive dependency calls resolve.
         self.program.functions.push(cloned_function.clone());
         self.enqueue_function_index(new_index);
+
+        // Preserve dep Function/Parameter attribute metadata entries relocated to `new_index`.
+        if !dep_program.attributes.entries.is_empty() {
+            let Ok(dep_func_u32) = u32::try_from(dep_func_idx) else {
+                return Some(new_index);
+            };
+            let Ok(new_func_u32) = u32::try_from(new_index) else {
+                return Some(new_index);
+            };
+            for entry in &dep_program.attributes.entries {
+                if matches!(
+                    entry.target_kind,
+                    solix_common::bytecode::AttributeTargetKind::Function
+                        | solix_common::bytecode::AttributeTargetKind::Parameter
+                ) && entry.target_id == dep_func_u32
+                {
+                    let mut relocated = entry.clone();
+                    relocated.target_id = new_func_u32;
+                    if !self.program.attributes.entries.contains(&relocated) {
+                        self.program.attributes.entries.push(relocated);
+                    }
+                }
+            }
+        }
 
         let has_dep_statics = dep_program.static_space_size > 0;
         let dep_static_base = if has_dep_statics {
@@ -1512,6 +1554,39 @@ impl<'program> StaticLinker<'program> {
             })
             .collect();
 
+        self.program.attributes.entries = std::mem::take(&mut self.program.attributes.entries)
+            .into_iter()
+            .filter_map(|mut entry| {
+                if matches!(
+                    entry.target_kind,
+                    solix_common::bytecode::AttributeTargetKind::Function
+                        | solix_common::bytecode::AttributeTargetKind::Parameter
+                ) {
+                    let new_id = old_to_new_index.get(&(entry.target_id as usize))?;
+                    entry.target_id = *new_id as u32;
+                }
+                Some(entry)
+            })
+            .collect();
+        self.program.attributes.init_hooks =
+            std::mem::take(&mut self.program.attributes.init_hooks)
+                .into_iter()
+                .filter_map(|mut hook| {
+                    let new_id = old_to_new_index.get(&(hook.func_id as usize))?;
+                    hook.func_id = *new_id as u32;
+                    Some(hook)
+                })
+                .collect();
+        self.program.attributes.deinit_hooks =
+            std::mem::take(&mut self.program.attributes.deinit_hooks)
+                .into_iter()
+                .filter_map(|mut hook| {
+                    let new_id = old_to_new_index.get(&(hook.func_id as usize))?;
+                    hook.func_id = *new_id as u32;
+                    Some(hook)
+                })
+                .collect();
+
         self.program.functions = pruned_functions;
     }
 }
@@ -1760,6 +1835,18 @@ fn compact_program_vtables(
                     );
                 }
             }
+        }
+    }
+
+    for entry in &mut program.attributes.entries {
+        if matches!(
+            entry.target_kind,
+            solix_common::bytecode::AttributeTargetKind::Class
+                | solix_common::bytecode::AttributeTargetKind::Field
+        ) && entry.target_id > 0
+            && let Some(&mapped_id) = id_remap.get(&entry.target_id)
+        {
+            entry.target_id = mapped_id;
         }
     }
 

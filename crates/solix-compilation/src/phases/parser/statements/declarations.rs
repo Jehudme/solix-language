@@ -79,6 +79,34 @@ pub struct GenericParameter {
     pub is_variadic: bool,
 }
 
+/// Argument passed inside an attribute annotation (`@Attr(value)` or `@Attr(key = value)`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttributeArg {
+    /// Source span covering the argument (optional `name =` plus expression).
+    pub span: Span,
+    /// Optional named field identifier (`name = expr`); `None` for positional/shorthand args.
+    pub name: Option<String>,
+    /// Span of the optional named field identifier for diagnostics and LSP navigation.
+    pub name_span: Option<Span>,
+    /// Compile-time constant argument expression.
+    pub value: Expression,
+}
+
+/// Attribute annotation attached to a declaration, member, variant, or parameter.
+///
+/// Syntax: `@AttrName` or `@pkg.AttrName(arg1, field = arg2)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttributeAnnotation {
+    /// Overall source coordinate span from `@` through closing `)` (or path end).
+    pub span: Span,
+    /// Qualified attribute class path segments (`["Test"]` or `["solix", "core", "Keep"]`).
+    pub path: Vec<String>,
+    /// Combined span of the attribute path segments.
+    pub path_span: Span,
+    /// Arguments passed to the attribute.
+    pub args: Vec<AttributeArg>,
+}
+
 /// Formal parameter declaration within a function, method, or constructor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Parameter {
@@ -92,6 +120,9 @@ pub struct Parameter {
     pub default_value: Option<Expression>,
     /// Whether this is a variadic pack parameter (`...`).
     pub is_variadic: bool,
+    /// Attribute annotations attached to this parameter.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Enumeration variant member (`Variant` or `Variant = 42`).
@@ -103,6 +134,9 @@ pub struct EnumVariant {
     pub name_span: Span,
     /// Optional explicit integer constant expression.
     pub explicit_value: Option<Expression>,
+    /// Attribute annotations attached to this enum variant.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Field member declared inside a class or struct.
@@ -122,6 +156,9 @@ pub struct FieldDeclaration {
     pub initializer: Option<Expression>,
     /// Optional resolved symbol identifier populated by the semantic binder.
     pub resolved_symbol_id: Option<u32>,
+    /// Attribute annotations attached to this field.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Method or function declaration.
@@ -148,6 +185,9 @@ pub struct MethodDeclaration {
     /// Whether syntax or parsing errors were encountered while parsing this method body.
     #[serde(default)]
     pub has_syntax_errors: bool,
+    /// Attribute annotations attached to this method or free function.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Class constructor declaration.
@@ -168,6 +208,9 @@ pub struct ConstructorDeclaration {
     pub is_this_delegation: bool,
     /// Constructor body block.
     pub body: BlockStatement,
+    /// Attribute annotations attached to this constructor.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Class destructor / cleanup declaration (`~ClassName() { ... }`).
@@ -179,6 +222,9 @@ pub struct DestructorDeclaration {
     pub name_span: Span,
     /// Destructor body block.
     pub body: BlockStatement,
+    /// Attribute annotations attached to this destructor.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Operator overload method declaration (`operator +(...) -> RetType { ... }`).
@@ -198,6 +244,9 @@ pub struct OperatorDeclaration {
     pub return_type: TypeAnnotation,
     /// Operator body block.
     pub body: BlockStatement,
+    /// Attribute annotations attached to this operator overload.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Discrete member declared within a class body.
@@ -242,6 +291,9 @@ pub struct ClassDeclaration {
     pub members: Vec<ClassMember>,
     /// Optional resolved symbol identifier populated by the semantic binder.
     pub resolved_symbol_id: Option<u32>,
+    /// Attribute annotations attached to this class.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Interface type declaration.
@@ -263,6 +315,9 @@ pub struct InterfaceDeclaration {
     pub methods: Vec<MethodDeclaration>,
     /// Optional resolved symbol identifier populated by the semantic binder.
     pub resolved_symbol_id: Option<u32>,
+    /// Attribute annotations attached to this interface.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Enumeration type declaration.
@@ -280,6 +335,9 @@ pub struct EnumDeclaration {
     pub variants: Vec<EnumVariant>,
     /// Optional resolved symbol identifier populated by the semantic binder.
     pub resolved_symbol_id: Option<u32>,
+    /// Attribute annotations attached to this enum.
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// High-level declaration variants permitted in Solix programs.

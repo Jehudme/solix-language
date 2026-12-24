@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/phases/binder/binder.rs`](../../../../../crates/solix-compilation/src/phases/binder/binder.rs) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -46,7 +46,8 @@ flowchart TD
 | [Class Layout](layout.md) | `layout.rs` | `ClassLayout` field byte offsets (`>= 8`), ARC reference tracking, `vtable`, and `itable` slots |
 | [Call Normalization](call_normalization.md) | `call_normalizer.rs` | Pre-Pass-3 AST rewriting for default arguments and variadic `...` tuple bundling |
 | [Type Checking](type_checking.md) | `passes/pass3_type_checking.rs` | Pass 3 body traversal, expression typing, `::` vs `.` enforcement, and LSP span maps |
-| [Visibility Audit](visibility_audit.md) | `binder.rs` / `pass3_type_checking.rs` | Member access control (`E0208`, `E0209`), prelude auto-imports (`solix.core` exceptions, `Thread`, `Atomic`, `Mutex`, `ReadLock`, `WriteLock`, `ConditionVariable`), and `TargetKind::Library` private dependency leak checks (`E0328`) |
+| [Visibility Audit](visibility_audit.md) | `binder.rs` / `pass3_type_checking.rs` | Member access control (`E0208`, `E0209`), prelude auto-imports (`solix.core` exceptions, `Thread`, `Atomic`, `Mutex`, `ReadLock`, `WriteLock`, `ConditionVariable`, `Attribute`, `RetentionPolicy`, `AttributeTarget`, `Retention`, `Target`, `Repeatable`, `Inherited`), and `TargetKind::Library` private dependency leak checks (`E0328`) |
+| [Attribute Annotations](../../../language/attributes.md) | `attributes.rs` | Validates `Attribute` subclasses, evaluates compile-time constant arguments, enforces `@Target`/`@Repeatable`/`@Retention`/`@Inherited`, flattens meta-attributes, and populates `BindingArtifacts::resolved_attributes` (`E0340`–`E0348`) |
 
 ---
 
