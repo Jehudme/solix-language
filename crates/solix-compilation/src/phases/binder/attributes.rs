@@ -1114,6 +1114,7 @@ fn infer_type_from_value(value: &AttributeValue) -> Option<Type> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_attr_type_param_bound(
     concrete_ty: &Type,
     concrete_fqn: &str,

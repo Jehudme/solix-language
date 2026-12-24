@@ -29,7 +29,7 @@ pub const EXPERIMENTAL_ATTR_FQN: &str = "solix::core::Experimental";
 /// Fully qualified symbol name of `@Generated`.
 pub const GENERATED_ATTR_FQN: &str = "solix::core::Generated";
 
-fn span_text<'src>(source: &'src str, span: Span) -> &'src str {
+fn span_text(source: &str, span: Span) -> &str {
     let start = span.start as usize;
     let end = span.end as usize;
     if start <= end && end <= source.len() {

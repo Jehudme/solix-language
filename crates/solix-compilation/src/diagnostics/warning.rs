@@ -1,4 +1,4 @@
-//! Non-fatal compiler warning diagnostics (`W01xx`–`W04xx`).
+//! Non-fatal compiler warning diagnostics (`W01xx`–`W05xx`).
 
 #![forbid(unsafe_code)]
 

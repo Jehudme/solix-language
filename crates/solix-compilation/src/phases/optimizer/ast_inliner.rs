@@ -402,6 +402,7 @@ fn try_flatten_guard_returns(statements: &[Statement]) -> Option<Expression> {
 }
 
 /// Evaluates whether a method is eligible for automatic inlining and registers its metadata.
+#[allow(clippy::too_many_arguments)]
 fn try_register_inlinable_method(
     method: &MethodDeclaration,
     enclosing_class: Option<EnclosingClassContext<'_>>,
