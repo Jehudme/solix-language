@@ -1334,3 +1334,101 @@ public class App {
         "E0353",
     );
 }
+
+#[test]
+fn test_positive_diagnostic_attributes_and_suppressions() {
+    let source = r#"
+package demo;
+
+@Deprecated(message = "use new_fn", since = "2.0")
+public int32 old_fn() {
+    return 1;
+}
+
+@Experimental(message = "API may change", since = "3.11")
+public int32 beta_fn() {
+    return 2;
+}
+
+@MustUse("do not ignore result")
+public int32 important_val() {
+    return 3;
+}
+
+public class Holder {
+    @Keep
+    private static int32 kept_unused() {
+        return 4;
+    }
+}
+
+@Generated("codegen")
+public int32 generated_fn() {
+    int32 never_read = 5;
+    return old_fn();
+}
+
+@Suppress(["W0500"])
+public int32 suppressed_deprecated() {
+    return old_fn();
+}
+
+@Suppress(["unused_variable"])
+public int32 suppressed_by_alias() {
+    int32 unused_alias_var = 9;
+    return 0;
+}
+
+public int32 main() {
+    int32 first = old_fn();
+    int32 second = beta_fn();
+    important_val();
+    int32 third = important_val();
+    return first + second + third + generated_fn() + suppressed_deprecated() + suppressed_by_alias();
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Debug);
+    let mut ctx = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut ctx)
+        .expect("diagnostic attrs compile");
+
+    let codes: Vec<String> = ctx
+        .warnings
+        .iter()
+        .map(|loc| loc.warning.error_code().to_string())
+        .collect();
+    assert!(
+        codes.contains(&"W0500".to_string()),
+        "expected W0500 (DeprecatedUsage) in {codes:?}"
+    );
+    assert!(
+        codes.contains(&"W0501".to_string()),
+        "expected W0501 (UnusedMustUseResult) in {codes:?}"
+    );
+    assert!(
+        codes.contains(&"W0502".to_string()),
+        "expected W0502 (ExperimentalUsage) in {codes:?}"
+    );
+    // Count W0500: only main() should emit it (generated_fn and suppressed_deprecated suppress it).
+    let w0500_count = codes.iter().filter(|code| code.as_str() == "W0500").count();
+    assert_eq!(
+        w0500_count, 1,
+        "expected exactly 1 unsuppressed W0500, got {codes:?}"
+    );
+    // Count W0501: only the discarded call should emit it.
+    let w0501_count = codes.iter().filter(|code| code.as_str() == "W0501").count();
+    assert_eq!(w0501_count, 1, "expected exactly 1 W0501, got {codes:?}");
+    // @Generated and @Suppress(["unused_variable"]) suppressed W0100.
+    assert!(
+        !codes.contains(&"W0100".to_string()),
+        "did not expect W0100 in {codes:?}"
+    );
+    // @Keep suppressed W0104 (unused_private_method).
+    assert!(
+        !codes.contains(&"W0104".to_string()),
+        "did not expect W0104 in {codes:?}"
+    );
+}

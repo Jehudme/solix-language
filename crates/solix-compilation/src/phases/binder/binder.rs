@@ -90,6 +90,11 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
             | "solix::core::Inline"
             | "solix::core::Jit"
             | "solix::core::EntryPoint"
+            | "solix::core::Deprecated"
+            | "solix::core::Suppress"
+            | "solix::core::MustUse"
+            | "solix::core::Experimental"
+            | "solix::core::Generated"
             | "solix::core::PrimitiveNumber"
             | "solix::core::PrimitiveArray"
             | "solix::core::PrimitiveNumberArray"
@@ -493,17 +498,6 @@ pub fn bind_context(
 
     validate_static_field_dependencies(&context.ast, &context.sources, &mut accumulated_errors);
     validate_library_public_api_visibility(context, &symbol_table, &mut accumulated_errors);
-    let computed_warnings = crate::phases::binder::warnings::analyze_warnings(
-        &context.ast,
-        &context.sources,
-        &context.external_source_ids,
-        &symbol_table,
-        &layouts,
-        &node_types,
-    );
-    for loc_warn in computed_warnings {
-        context.push_warning(loc_warn.source_id, loc_warn.warning);
-    }
     let resolved_attributes = crate::phases::binder::attributes::resolve_and_validate_attributes(
         &context.ast,
         &context.sources,
@@ -512,6 +506,24 @@ pub fn bind_context(
         &layouts,
         &mut accumulated_errors,
     );
+    let mut computed_warnings = crate::phases::binder::warnings::analyze_warnings(
+        &context.ast,
+        &context.sources,
+        &context.external_source_ids,
+        &symbol_table,
+        &layouts,
+        &node_types,
+    );
+    crate::phases::binder::attr_diagnostics::apply_attribute_diagnostics_and_filters(
+        &context.ast,
+        &context.sources,
+        &context.external_source_ids,
+        &resolved_attributes,
+        &mut computed_warnings,
+    );
+    for loc_warn in computed_warnings {
+        context.push_warning(loc_warn.source_id, loc_warn.warning);
+    }
 
     let symbols_count = symbol_table.symbols.len();
     let classes_count = layouts.len();

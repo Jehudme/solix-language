@@ -506,6 +506,63 @@ pub enum CompilationWarning {
         #[label("cross-class static initializer dependency")]
         span: SourceSpan,
     },
+
+    // ------------------------------------------------------------------------
+    // W05xx: Attribute Diagnostics & Implicit Narrowing
+    // ------------------------------------------------------------------------
+    #[error("Use of deprecated symbol '{symbol}'{detail}")]
+    #[diagnostic(
+        code(solix::warning::deprecated_usage),
+        severity(Warning),
+        help("Migrate away from '{symbol}' or suppress this warning with @Suppress([\"W0500\"]).")
+    )]
+    DeprecatedUsage {
+        symbol: String,
+        detail: String,
+        #[label("deprecated symbol")]
+        span: SourceSpan,
+    },
+
+    #[error("Unused return value of @MustUse function '{symbol}'{detail}")]
+    #[diagnostic(
+        code(solix::warning::unused_must_use_result),
+        severity(Warning),
+        help("Use the returned value from '{symbol}' or explicitly ignore it.")
+    )]
+    UnusedMustUseResult {
+        symbol: String,
+        detail: String,
+        #[label("return value discarded")]
+        span: SourceSpan,
+    },
+
+    #[error("Use of experimental symbol '{symbol}'{detail}")]
+    #[diagnostic(
+        code(solix::warning::experimental_usage),
+        severity(Warning),
+        help("This API may change; acknowledge with @Suppress([\"W0502\"]) if intentional.")
+    )]
+    ExperimentalUsage {
+        symbol: String,
+        detail: String,
+        #[label("experimental symbol")]
+        span: SourceSpan,
+    },
+
+    #[error("Implicit narrowing conversion from '{source_type}' to '{target_type}' may lose data")]
+    #[diagnostic(
+        code(solix::warning::implicit_narrowing_conversion),
+        severity(Warning),
+        help(
+            "Add an explicit cast '({target_type})' if truncation or precision loss is intentional."
+        )
+    )]
+    ImplicitNarrowingConversion {
+        source_type: String,
+        target_type: String,
+        #[label("implicit narrowing conversion")]
+        span: SourceSpan,
+    },
 }
 
 impl CompilationWarning {
@@ -551,6 +608,10 @@ impl CompilationWarning {
             Self::ThrowingInDestructor { .. } => "W0405",
             Self::HeavyModuleInit { .. } => "W0406",
             Self::CyclicStaticOrderRisk { .. } => "W0409",
+            Self::DeprecatedUsage { .. } => "W0500",
+            Self::UnusedMustUseResult { .. } => "W0501",
+            Self::ExperimentalUsage { .. } => "W0502",
+            Self::ImplicitNarrowingConversion { .. } => "W0503",
         }
     }
 
@@ -596,6 +657,10 @@ impl CompilationWarning {
             Self::ThrowingInDestructor { .. } => "throwing_in_destructor",
             Self::HeavyModuleInit { .. } => "heavy_module_init",
             Self::CyclicStaticOrderRisk { .. } => "cyclic_static_order_risk",
+            Self::DeprecatedUsage { .. } => "deprecated_usage",
+            Self::UnusedMustUseResult { .. } => "unused_must_use_result",
+            Self::ExperimentalUsage { .. } => "experimental_usage",
+            Self::ImplicitNarrowingConversion { .. } => "implicit_narrowing_conversion",
         }
     }
 
@@ -640,7 +705,11 @@ impl CompilationWarning {
             | Self::StaticRefLifetime { span, .. }
             | Self::ThrowingInDestructor { span, .. }
             | Self::HeavyModuleInit { span, .. }
-            | Self::CyclicStaticOrderRisk { span, .. } => *span,
+            | Self::CyclicStaticOrderRisk { span, .. }
+            | Self::DeprecatedUsage { span, .. }
+            | Self::UnusedMustUseResult { span, .. }
+            | Self::ExperimentalUsage { span, .. }
+            | Self::ImplicitNarrowingConversion { span, .. } => *span,
         }
     }
 

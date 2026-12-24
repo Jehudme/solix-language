@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attr_diagnostics;
 pub mod attributes;
 #[allow(clippy::module_inception)]
 pub mod binder;

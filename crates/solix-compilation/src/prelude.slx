@@ -954,6 +954,52 @@ public abstract class EntryPoint extends Attribute {
     public int32 priority = 0;
 }
 
+// Built-in diagnostic attributes.
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::ENUM_VARIANT)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Deprecated extends Attribute {
+    public string message = "";
+    public string since = "";
+}
+
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::SOURCE)
+@Target(AttributeTarget::ANY)
+public abstract class Suppress extends Attribute {
+    public string[] codes;
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::METHOD)
+public abstract class MustUse extends Attribute {
+    public string reason = "";
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::ENUM_VARIANT)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Experimental extends Attribute {
+    public string message = "";
+    public string since = "";
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::ANY)
+public abstract class Generated extends Attribute {
+    public string generator = "";
+}
+
 // Marker bounds for generic templates (enforced by the compiler binder).
 public abstract class PrimitiveNumber {
 }
