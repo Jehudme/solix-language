@@ -911,6 +911,43 @@ public abstract class Conditional extends Attribute {
     public bool enabled = true;
 }
 
+// Built-in compiler and runtime hint enums & attributes.
+public enum InlineMode {
+    ON = 1,
+    OFF = 2
+}
+
+public enum JitMode {
+    OFF = 0,
+    TIERED = 1,
+    EAGER = 2
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Keep extends Attribute {
+    public string reason = "";
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::METHOD)
+public abstract class Inline extends Attribute {
+    public InlineMode mode = InlineMode::ON;
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::METHOD)
+public abstract class Jit extends Attribute {
+    public JitMode mode = JitMode::TIERED;
+}
+
 // Marker bounds for generic templates (enforced by the compiler binder).
 public abstract class PrimitiveNumber {
 }

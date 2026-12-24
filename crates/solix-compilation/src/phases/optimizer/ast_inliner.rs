@@ -96,6 +96,10 @@ impl CompilationPhase for AstInlinerPhase {
             .binding_artifacts
             .as_ref()
             .map(|artifacts| &artifacts.symbol_table);
+        let resolved_attrs = context
+            .binding_artifacts
+            .as_ref()
+            .map(|artifacts| &artifacts.resolved_attributes);
 
         for (source_index, ast_option) in context.ast.iter().enumerate() {
             let Ok(source_id) = u16::try_from(source_index) else {
@@ -121,10 +125,16 @@ impl CompilationPhase for AstInlinerPhase {
                         if free_func_counts.get(method_name).copied().unwrap_or(0) > 1 {
                             continue;
                         }
+                        let inline_hint = resolved_attrs
+                            .and_then(|map| map.by_decl_span.get(&(source_id, method.span)))
+                            .and_then(|recs| {
+                                crate::phases::binder::attributes::extract_inline_hint(recs)
+                            });
                         try_register_inlinable_method(
                             method,
                             None,
                             inline_threshold,
+                            inline_hint,
                             source_id,
                             &context.sources,
                             symbol_table,
@@ -234,10 +244,24 @@ impl CompilationPhase for AstInlinerPhase {
                                 if is_generic_class {
                                     continue;
                                 }
+                                let class_inline_hint = resolved_attrs
+                                    .and_then(|map| {
+                                        map.by_decl_span.get(&(source_id, class_decl.span))
+                                    })
+                                    .and_then(|recs| {
+                                        crate::phases::binder::attributes::extract_inline_hint(recs)
+                                    });
+                                let method_inline_hint = resolved_attrs
+                                    .and_then(|map| map.by_decl_span.get(&(source_id, method.span)))
+                                    .and_then(|recs| {
+                                        crate::phases::binder::attributes::extract_inline_hint(recs)
+                                    })
+                                    .or(class_inline_hint);
                                 try_register_inlinable_method(
                                     method,
                                     Some(class_ctx),
                                     inline_threshold,
+                                    method_inline_hint,
                                     source_id,
                                     &context.sources,
                                     symbol_table,
@@ -382,6 +406,7 @@ fn try_register_inlinable_method(
     method: &MethodDeclaration,
     enclosing_class: Option<EnclosingClassContext<'_>>,
     inline_threshold: usize,
+    inline_attr_hint: Option<bool>,
     source_id: u16,
     sources: &[String],
     symbol_table: Option<&crate::phases::binder::symbols::SymbolTable>,
@@ -411,7 +436,13 @@ fn try_register_inlinable_method(
         .get(method.name_span.id as usize)
         .and_then(|src| src.get(method.name_span.start as usize..method.name_span.end as usize))
         .unwrap_or("<method>");
-    let is_explicit = method.modifiers.contains(&Modifier::Inline);
+    // @Inline(InlineMode::OFF) unconditionally forbids inlining.
+    if inline_attr_hint == Some(false) {
+        return;
+    }
+
+    let is_explicit =
+        method.modifiers.contains(&Modifier::Inline) || inline_attr_hint == Some(true);
     if !is_explicit && (inline_threshold == 0 || statement_count > inline_threshold) {
         tracing::debug!(
             callee = %log_callee,

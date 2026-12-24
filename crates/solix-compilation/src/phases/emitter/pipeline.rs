@@ -1501,7 +1501,27 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .collect();
 
     for compiled_function in &mut program.functions {
-        compiled_function.jit_mode = context.options.jit_mode;
+        // Apply method-level then class-level attribute flags and JIT recommendation.
+        let mut combined_records = Vec::new();
+        if let Some((class_prefix, _)) = compiled_function.symbol.rsplit_once("::")
+            && let Some(class_recs) = resolved_attrs.by_class_fqn.get(class_prefix)
+        {
+            combined_records.extend(class_recs.iter().cloned());
+        }
+        if let Some(method_recs) = resolved_attrs.by_method_fqn.get(&compiled_function.symbol) {
+            combined_records.extend(method_recs.iter().cloned());
+        } else if let Some(bare_sym) = compiled_function.symbol.split('(').next()
+            && let Some(method_recs) = resolved_attrs.by_method_fqn.get(bare_sym)
+        {
+            combined_records.extend(method_recs.iter().cloned());
+        }
+        if !combined_records.is_empty() {
+            compiled_function.attr_flags |=
+                crate::phases::binder::attributes::compute_attr_flags(&combined_records);
+        }
+        compiled_function.jit_mode =
+            crate::phases::binder::attributes::extract_jit_mode_hint(&combined_records)
+                .unwrap_or(context.options.jit_mode);
         if context.options.debug_symbols {
             let source_index = compiled_function.source_id as usize;
             if let Some(line_starting_offsets) = line_offsets_by_source.get(source_index) {

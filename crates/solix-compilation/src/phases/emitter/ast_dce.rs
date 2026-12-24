@@ -739,6 +739,22 @@ pub fn enforce_and_prune_ast(context: &mut CompilationContext) -> Result<(), Emi
     let polymorphic_names = collect_polymorphic_method_names(&context.ast, &sources_snapshot);
     let configured_entrypoint = context.options.entry_point.as_deref();
 
+    let resolved_attrs = context
+        .binding_artifacts
+        .as_ref()
+        .map(|ba| &ba.resolved_attributes);
+    let has_keep_attr = |src_idx: usize, span: crate::phases::lexing::Span| -> bool {
+        let Ok(src_id) = u16::try_from(src_idx) else {
+            return false;
+        };
+        resolved_attrs
+            .and_then(|map| map.by_decl_span.get(&(src_id, span)))
+            .is_some_and(|recs| {
+                recs.iter()
+                    .any(|rec| rec.attr_symbol == crate::phases::binder::attributes::KEEP_ATTR_FQN)
+            })
+    };
+
     let mut visited_nodes: HashSet<ReachableAstNode> = HashSet::new();
     let mut work_queue: VecDeque<ReachableAstNode> = VecDeque::new();
     let mut referenced_identifiers: HashSet<String> = HashSet::new();
@@ -772,6 +788,7 @@ pub fn enforce_and_prune_ast(context: &mut CompilationContext) -> Result<(), Emi
                         &sources_snapshot,
                     );
                     if method_decl.modifiers.contains(&Modifier::Extern)
+                        || has_keep_attr(source_index, method_decl.span)
                         || symbol_matches_entrypoint(
                             &full_sym,
                             method_name,
@@ -801,7 +818,10 @@ pub fn enforce_and_prune_ast(context: &mut CompilationContext) -> Result<(), Emi
                                     || field_decl.modifiers.contains(&Modifier::Const)
                         )
                     });
-                    if class_decl.modifiers.contains(&Modifier::Extern) || has_static_field {
+                    if class_decl.modifiers.contains(&Modifier::Extern)
+                        || has_static_field
+                        || has_keep_attr(source_index, class_decl.span)
+                    {
                         let node = ReachableAstNode::TopDecl(source_index, decl_index);
                         if visited_nodes.insert(node) {
                             work_queue.push_back(node);
@@ -819,12 +839,14 @@ pub fn enforce_and_prune_ast(context: &mut CompilationContext) -> Result<(), Emi
                                 method_name,
                                 &sources_snapshot,
                             );
-                            if symbol_matches_entrypoint(
-                                &full_sym,
-                                &short_sym,
-                                method_name,
-                                configured_entrypoint,
-                            ) {
+                            if has_keep_attr(source_index, method_decl.span)
+                                || symbol_matches_entrypoint(
+                                    &full_sym,
+                                    &short_sym,
+                                    method_name,
+                                    configured_entrypoint,
+                                )
+                            {
                                 let class_node =
                                     ReachableAstNode::TopDecl(source_index, decl_index);
                                 if visited_nodes.insert(class_node) {

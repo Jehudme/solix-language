@@ -145,8 +145,16 @@ fn collect_overridden_vtable_targets(
 /// Analyzes a function with a strict allowlist of remappable opcodes.
 /// Returns `None` if the function is ineligible for bytecode inlining.
 fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
+    if (func.attr_flags & solix_common::bytecode::ATTR_FLAG_NO_INLINE) != 0 {
+        return None;
+    }
+    let max_insts = if (func.attr_flags & solix_common::bytecode::ATTR_FLAG_INLINE) != 0 {
+        128
+    } else {
+        LOOP_HOT_INLINE_MAX_INSTS
+    };
     if func.instructions.is_empty()
-        || func.instructions.len() > LOOP_HOT_INLINE_MAX_INSTS
+        || func.instructions.len() > max_insts
         || !func.exception_handlers.is_empty()
         || is_forbidden_callee_symbol(&func.symbol)
         || func.num_registers as usize > 128

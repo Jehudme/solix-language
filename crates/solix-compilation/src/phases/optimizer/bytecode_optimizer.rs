@@ -313,6 +313,7 @@ fn prune_dead_functions_post_opt(
             || leaf == "main"
             || leaf.starts_with("main(")
             || leaf.starts_with("main/")
+            || (func.attr_flags & solix_common::bytecode::ATTR_FLAG_KEEP) != 0
         {
             enqueue_func(func_idx, &mut live_funcs, &mut work_queue);
         }
@@ -4143,10 +4144,18 @@ fn build_leaf_inline_candidates(
 ) -> Vec<Option<LeafInlineCandidate>> {
     const PARALLEL_OPTIMIZE_THRESHOLD: usize = 16;
     let build_one = |candidate: &CompiledFunction| {
+        if (candidate.attr_flags & solix_common::bytecode::ATTR_FLAG_NO_INLINE) != 0 {
+            return None;
+        }
+        let max_len = if (candidate.attr_flags & solix_common::bytecode::ATTR_FLAG_INLINE) != 0 {
+            32
+        } else {
+            8
+        };
         if !candidate.exception_handlers.is_empty()
             || candidate.param_count == 0
             || candidate.instructions.is_empty()
-            || candidate.instructions.len() > 8
+            || candidate.instructions.len() > max_len
         {
             return None;
         }

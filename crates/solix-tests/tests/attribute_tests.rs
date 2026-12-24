@@ -1053,3 +1053,152 @@ public int32 main() { return 0; }
         "E0346",
     );
 }
+
+#[test]
+fn test_positive_keep_inline_and_jit_attributes() {
+    use solix_common::JitMode;
+    use solix_common::bytecode::{
+        ATTR_FLAG_FORCE_JIT, ATTR_FLAG_INLINE, ATTR_FLAG_NO_INLINE, ATTR_FLAG_NO_JIT, TargetKind,
+    };
+
+    let source = r#"
+package demo;
+
+@Keep("reflection target")
+public int32 kept_helper() {
+    return 99;
+}
+
+public int32 dead_helper() {
+    return 123;
+}
+
+@Inline(InlineMode::ON)
+public int32 big_inlined(int32 val) {
+    int32 acc = val;
+    acc = acc + 1;
+    acc = acc + 2;
+    acc = acc + 3;
+    acc = acc + 4;
+    acc = acc + 5;
+    acc = acc + 6;
+    acc = acc + 7;
+    acc = acc + 8;
+    return acc;
+}
+
+@Inline(InlineMode::OFF)
+public int32 tiny_no_inline(int32 val) {
+    return val + 1;
+}
+
+@Jit(JitMode::EAGER)
+@Inline(InlineMode::OFF)
+public int32 eager_fn(int32 val) {
+    return val * 2;
+}
+
+@Jit(JitMode::OFF)
+@Inline(InlineMode::OFF)
+public int32 interp_fn(int32 val) {
+    return val * 3;
+}
+
+@Keep
+@Inline(InlineMode::ON)
+@Jit(JitMode::EAGER)
+public class FastOps {
+    @Keep
+    public static int32 inherited_fast(int32 val) {
+        return val + 10;
+    }
+
+    @Inline(InlineMode::OFF)
+    @Jit(JitMode::OFF)
+    public static int32 overridden_slow(int32 val) {
+        return val + 20;
+    }
+}
+
+public int32 main() {
+    return big_inlined(1)
+        + tiny_no_inline(2)
+        + eager_fn(3)
+        + interp_fn(4)
+        + FastOps::inherited_fast(5)
+        + FastOps::overridden_slow(6);
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Release)
+        .with_target_kind(TargetKind::Executable)
+        .with_strip_dead_code(true)
+        .with_inline_threshold(2)
+        .with_jit_mode(JitMode::Tiered);
+    let mut ctx = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut ctx)
+        .expect("compile hints");
+    let method_attrs: Vec<_> = ctx
+        .binding_artifacts
+        .as_ref()
+        .expect("binding artifacts")
+        .resolved_attributes
+        .by_method_fqn
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                v.iter()
+                    .map(|r| r.attr_short_name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let program = ctx.emission_artifacts.expect("artifacts").program;
+
+    let all_syms: Vec<&str> = program
+        .functions
+        .iter()
+        .map(|func| func.symbol.as_str())
+        .collect();
+    let find_fn = |suffix: &str| {
+        program.functions.iter().find(|func| {
+            let base = func.symbol.split('(').next().unwrap_or(&func.symbol);
+            base.ends_with(suffix)
+        })
+    };
+
+    let kept =
+        find_fn("kept_helper").unwrap_or_else(|| panic!("kept_helper missing in {all_syms:?}"));
+    assert_ne!(kept.attr_flags & ATTR_FLAG_KEEP, 0);
+    assert!(
+        find_fn("dead_helper").is_none(),
+        "dead_helper should be pruned"
+    );
+
+    let no_inline = find_fn("tiny_no_inline").unwrap_or_else(|| {
+        panic!("tiny_no_inline missing in {all_syms:?}; method_attrs={method_attrs:?}");
+    });
+    assert_ne!(no_inline.attr_flags & ATTR_FLAG_NO_INLINE, 0);
+
+    let eager = find_fn("eager_fn").unwrap_or_else(|| panic!("eager_fn missing in {all_syms:?}"));
+    assert_eq!(eager.jit_mode, JitMode::Eager);
+    assert_ne!(eager.attr_flags & ATTR_FLAG_FORCE_JIT, 0);
+
+    let interp =
+        find_fn("interp_fn").unwrap_or_else(|| panic!("interp_fn missing in {all_syms:?}"));
+    assert_eq!(interp.jit_mode, JitMode::Off);
+    assert_ne!(interp.attr_flags & ATTR_FLAG_NO_JIT, 0);
+
+    let inherited_fast = find_fn("FastOps::inherited_fast")
+        .unwrap_or_else(|| panic!("FastOps::inherited_fast missing in {all_syms:?}"));
+    assert_eq!(inherited_fast.jit_mode, JitMode::Eager);
+    assert_ne!(inherited_fast.attr_flags & ATTR_FLAG_INLINE, 0);
+
+    let overridden_slow = find_fn("FastOps::overridden_slow")
+        .unwrap_or_else(|| panic!("FastOps::overridden_slow missing in {all_syms:?}"));
+    assert_eq!(overridden_slow.jit_mode, JitMode::Off);
+    assert_ne!(overridden_slow.attr_flags & ATTR_FLAG_NO_INLINE, 0);
+}

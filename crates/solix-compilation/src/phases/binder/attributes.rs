@@ -31,6 +31,77 @@ pub const REPEATABLE_ATTR_FQN: &str = "solix::core::Repeatable";
 pub const REQUIRES_ATTR_FQN: &str = "solix::core::Requires";
 /// Fully qualified symbol name of the `@ConflictsWith` meta-attribute.
 pub const CONFLICTS_WITH_ATTR_FQN: &str = "solix::core::ConflictsWith";
+/// Fully qualified symbol name of the `@Keep` attribute.
+pub const KEEP_ATTR_FQN: &str = "solix::core::Keep";
+/// Fully qualified symbol name of the `@Inline` attribute.
+pub const INLINE_ATTR_FQN: &str = "solix::core::Inline";
+/// Fully qualified symbol name of the `@Jit` attribute.
+pub const JIT_ATTR_FQN: &str = "solix::core::Jit";
+
+/// Computes `.slxb` `ATTR_FLAG_*` bits from resolved attribute records (method/decl overrides class).
+#[must_use]
+pub fn compute_attr_flags(records: &[AttributeRecord]) -> u32 {
+    use solix_common::bytecode::{
+        ATTR_FLAG_FORCE_JIT, ATTR_FLAG_INLINE, ATTR_FLAG_KEEP, ATTR_FLAG_NO_INLINE,
+        ATTR_FLAG_NO_JIT,
+    };
+    let mut flags = 0u32;
+    for rec in records {
+        match rec.attr_symbol.as_str() {
+            KEEP_ATTR_FQN => flags |= ATTR_FLAG_KEEP,
+            INLINE_ATTR_FQN => {
+                flags &= !(ATTR_FLAG_INLINE | ATTR_FLAG_NO_INLINE);
+                if let Some(AttributeValue::Enum { value: 2, .. }) = rec.field("mode") {
+                    flags |= ATTR_FLAG_NO_INLINE;
+                } else {
+                    flags |= ATTR_FLAG_INLINE;
+                }
+            }
+            JIT_ATTR_FQN => {
+                flags &= !(ATTR_FLAG_FORCE_JIT | ATTR_FLAG_NO_JIT);
+                match rec.field("mode") {
+                    Some(AttributeValue::Enum { value: 0, .. }) => flags |= ATTR_FLAG_NO_JIT,
+                    Some(AttributeValue::Enum { value: 2, .. }) => flags |= ATTR_FLAG_FORCE_JIT,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    flags
+}
+
+/// Extracts an optional compile-time `JitMode` recommendation from resolved attribute records.
+#[must_use]
+pub fn extract_jit_mode_hint(records: &[AttributeRecord]) -> Option<solix_common::JitMode> {
+    let mut hint = None;
+    for rec in records {
+        if rec.attr_symbol == JIT_ATTR_FQN {
+            hint = match rec.field("mode") {
+                Some(AttributeValue::Enum { value: 0, .. }) => Some(solix_common::JitMode::Off),
+                Some(AttributeValue::Enum { value: 2, .. }) => Some(solix_common::JitMode::Eager),
+                Some(AttributeValue::Enum { value: 1, .. }) => Some(solix_common::JitMode::Tiered),
+                _ => None,
+            };
+        }
+    }
+    hint
+}
+
+/// Extracts an optional `@Inline` override (`Some(true)` = force on, `Some(false)` = force off).
+#[must_use]
+pub fn extract_inline_hint(records: &[AttributeRecord]) -> Option<bool> {
+    let mut hint = None;
+    for rec in records {
+        if rec.attr_symbol == INLINE_ATTR_FQN {
+            hint = match rec.field("mode") {
+                Some(AttributeValue::Enum { value: 2, .. }) => Some(false),
+                _ => Some(true),
+            };
+        }
+    }
+    hint
+}
 
 /// Target declaration kind matching `solix.core.AttributeTarget`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
