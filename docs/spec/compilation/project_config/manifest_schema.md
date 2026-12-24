@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-common/src/project.rs`](../../../../crates/solix-common/src/project.rs) |
-| **Last Verified** | `2026-12-23` |
+| **Last Verified** | `2026-12-24` |
 
 ## Summary
 
@@ -39,7 +39,9 @@ The `supported_platforms:` root key stores a list of verified platform identifie
 
 ## Profile-Scoped Hooks, Dependencies, and Natives
 
-Each entry under `profiles.<name>` deserializes into `ProfileConfig` (`#[serde(deny_unknown_fields)]`). Alongside compilation flags (`entrypoint`, `kind`, `embed_ast`, `strip_dead_code`, `optimization_level` aliased as `opt_level`, `inline_threshold`, `debug_symbols`, `static`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `log_level`, `log_output` aliased as `log_file`, `deny_warnings`, `sources`, and `platforms`), a profile declares lifecycle hooks, Solix package dependencies, and native subprojects.
+Each entry under `profiles.<name>` deserializes into `ProfileConfig` (`#[serde(deny_unknown_fields)]`). Alongside compilation flags (`entrypoint`, `kind`, `embed_ast`, `strip_dead_code`, `optimization_level` aliased as `opt_level`, `inline_threshold`, `debug_symbols`, `static`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `flags`, `log_level`, `log_output` aliased as `log_file`, `log_format`, `deny_warnings`, `sources`, and `platforms`), a profile declares lifecycle hooks, Solix package dependencies, and native subprojects.
+
+Compilation flags listed in `profiles.<name>.flags:` (`Vec<String>`) activate [`@Conditional`](../../language/attributes/builtins.md) declarations and can be extended via repeatable `-D` / `--flag <NAME>` CLI options; Solix also automatically injects `__<PROFILE>_PROFILE` (for example `__DEBUG_PROFILE` or `__RELEASE_PROFILE`). Setting `log_format` to `text` or `json` writes the structured compilation log alongside console output when `log_output` / `log_file` is configured.
 
 Lifecycle hooks are declared via `pre_compile:` and `post_compile:`, both typed as `Vec<String>`. Commands listed in `pre_compile:` execute sequentially before native subproject builds and Solix compilation begin, while commands listed in `post_compile:` execute sequentially after `.slxp` archive packaging completes.
 

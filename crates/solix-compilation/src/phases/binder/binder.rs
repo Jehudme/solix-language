@@ -518,6 +518,8 @@ pub fn bind_context(
         &context.ast,
         &context.sources,
         &context.external_source_ids,
+        &symbol_table,
+        &node_types,
         &resolved_attributes,
         &mut computed_warnings,
     );

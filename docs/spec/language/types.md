@@ -6,11 +6,11 @@
 | **Architecture** | `language` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-common/src/types.rs`](../../../crates/solix-common/src/types.rs), [`crates/solix-compilation/src/phases/parser/statements/types.rs`](../../../crates/solix-compilation/src/phases/parser/statements/types.rs), [`crates/solix-compilation/src/phases/parser/parser.rs`](../../../crates/solix-compilation/src/phases/parser/parser.rs), [`crates/solix-compilation/src/phases/binder/type_resolver.rs`](../../../crates/solix-compilation/src/phases/binder/type_resolver.rs) |
-| **Last Verified** | `2026-12-12` |
+| **Last Verified** | `2026-12-24` |
 
 ## Summary
 
-Solix is a statically and strongly typed language uniting nominal object-oriented types (`class`, `interface`, `enum`) with structural aggregate and callable types (`tuple`, `array`, and C-style function pointers) and unboxed machine-width scalar primitives. Every expression, variable, field, parameter, and return value carries a verified compile-time type, enforcing strict path hygiene (`::` in type paths) and lossless numeric conversions before any bytecode executes.
+Solix is a statically and strongly typed language uniting nominal object-oriented types (`class`, `interface`, `enum`) with structural aggregate and callable types (`tuple`, `array`, and C-style function pointers) and unboxed machine-width scalar primitives. Every expression, variable, field, parameter, and return value carries a verified compile-time type, enforcing strict path hygiene (`::` in type paths) and explicit diagnostics for narrowing numeric conversions before any bytecode executes.
 
 Solix partitions every type cleanly across a value-versus-reference boundary. Numeric, boolean, and character scalars are non-nullable value types copied by value with zero heap allocation or reference-counting overhead. Conversely, classes, interfaces, arrays, tuples, strings, and captured closures are ARC-managed reference types that accept `null` and reclaim deterministically when their strong reference count drops to zero.
 
@@ -53,7 +53,9 @@ Type validity depends on declaration and expression context:
 
 ## Numeric Widening & Binary Promotion Matrices
 
-Implicit numeric widening in Solix is strictly **lossless**: a source scalar widens implicitly to a target scalar only when every representable value of the source fits in the target with zero precision or sign loss. Because IEEE-754 `float32` carries only `24` significand bits and `float64` carries `53` significand bits, `int32`/`uint32` do **not** widen implicitly to `float32`, and `int64`/`uint64` **never** widen implicitly to `float64`. Every narrowing or precision-losing conversion requires an explicit [`cast(expr, TargetType)`](expressions/cast.md).
+Implicit numeric widening in Solix is strictly **lossless**: a source scalar widens implicitly to a target scalar only when every representable value of the source fits in the target with zero precision or sign loss. Because IEEE-754 `float32` carries only `24` significand bits and `float64` carries `53` significand bits, `int32`/`uint32` do **not** widen implicitly to `float32`, and `int64`/`uint64` **never** widen implicitly to `float64`.
+
+Implicit **narrowing** numeric conversions (between distinct numeric primitives where range, sign, or precision may be lost) are permitted without failing compilation, emit warning **`W0503`** (`implicit_narrowing_conversion`), and lower to the corresponding numeric conversion opcode at emit time. Using an explicit [`cast(expr, TargetType)`](expressions/cast.md) silences `W0503` (and `@Suppress(["W0503"])` suppresses it on an enclosing declaration). In addition, `string` and `char[]` are mutually assignable at compile time (`Type::is_string_char_array_pair`).
 
 ### Implicit Lossless Numeric Widening Matrix
 
@@ -89,7 +91,7 @@ When both operands of `+`, `-`, `*`, `/`, or `%` are numeric (after sibling lite
 
 | Type Category | Nullability | Subtyping / Assignability Rule | Variance / Compatibility | Key Diagnostics / Traps |
 | :--- | :--- | :--- | :--- | :--- |
-| **Scalar Primitives** (`int*`, `uint*`, `float*`, `bool`, `char`) | Non-nullable | Exact match or lossless numeric widening | Invariant (no subtyping) | `E0203` (`null` or narrowing without `cast`), `E0229` (`weak`), `E0270` (`instanceof`) |
+| **Scalar Primitives** (`int*`, `uint*`, `float*`, `bool`, `char`) | Non-nullable | Exact match, lossless widening, or implicit narrowing (emits `W0503`) | Invariant (no subtyping) | `E0203` (`null` or non-numeric mismatch), `W0503` (implicit narrowing), `E0229` (`weak`), `E0270` (`instanceof`) |
 | **`enum`** | Non-nullable | Exact enum match; implicitly assigns to any signed or unsigned integer (`int8`..`uint64`) | Nominal | `E0203` (mismatched enum comparison), `E0322` (non-exhaustive `switch`) |
 | **`class` / `interface`** | Nullable (`null` valid) | Single-inheritance `extends` and multi-interface `implements` graph | **Invariant** generic arguments (`List<Derived>` is **not** a `List<Base>`) | `E0203`, `E0216` (generic arity), `E0297` (interface bound), `E0318` (depth > 64), `R0006` (bad downcast) |
 | **Arrays (`T[]`)** | Nullable (`null` valid) | Same dimension `depth` and assignable element type | **Covariant** in element type at matching depth | `R0027` (`ArrayStoreMismatch` on invalid covariant write) |
@@ -179,9 +181,9 @@ public class Main {
         // E0157 (DotNotAllowedInTypePath): qualified types must use '::', not '.'
         // solix.core.String bad_path = "error";
 
-        // E0203 (TypeMismatch): int64 does not implicitly widen to float64, and null cannot assign to int32
+        // E0203 (TypeMismatch): null cannot assign to int32; implicit int64 -> float64 warns W0503
         // int64 large_counter = 100;
-        // float64 lossy_float = large_counter;
+        // float64 lossy_float = large_counter; // W0503 (implicit_narrowing_conversion)
         // int32 non_nullable = null;
 
         // E0269 (InvalidCastType): unrelated nominal classes cannot be cast to one another

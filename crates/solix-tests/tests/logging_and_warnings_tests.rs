@@ -512,3 +512,68 @@ profiles:
     .expect("resolve inferred format");
     assert_eq!(inferred_fmt, LogFormat::Json);
 }
+
+#[test]
+fn test_positive_implicit_narrowing_warns_w0503_and_string_char_array_converts() {
+    let source = r#"
+package demo;
+
+@Suppress(["W0503"])
+public int32 suppressed_narrow(int64 big) {
+    int32 val = big;
+    return val;
+}
+
+public int32 main() {
+    int64 wide = 42L;
+    int32 narrow = wide;
+    float64 dbl = 3.5;
+    int32 trunc = dbl;
+    int32 explicit_cast = (int32)dbl;
+    string text = "hi";
+    char[] chars = text;
+    string back = chars;
+    if (back != "") {
+        return narrow + trunc + explicit_cast + suppressed_narrow(1L);
+    }
+    return 0;
+}
+"#;
+    let options = CompilationOptions::new()
+        .with_source("main.slx", source)
+        .with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut context)
+        .expect("implicit narrowing and string<->char[] should compile");
+
+    let w0503_count = context
+        .warnings
+        .iter()
+        .filter(|loc| loc.warning.error_code() == "W0503")
+        .count();
+    assert_eq!(
+        w0503_count, 2,
+        "expected exactly 2 unsuppressed W0503 warnings (narrow + trunc), got {:?}",
+        context.warnings
+    );
+
+    // Non-numeric mismatch must still fail compilation.
+    let bad_src = r#"
+package demo;
+public int32 main() {
+    int32 nope = "hello";
+    return nope;
+}
+"#;
+    let bad_opts = CompilationOptions::new()
+        .with_source("bad.slx", bad_src)
+        .with_profile(BuildProfile::Debug);
+    let mut bad_ctx = CompilationContext::new(bad_opts);
+    assert!(
+        CompilationPipeline::for_profile(BuildProfile::Debug)
+            .execute(&mut bad_ctx)
+            .is_err(),
+        "string -> int32 must still fail"
+    );
+}

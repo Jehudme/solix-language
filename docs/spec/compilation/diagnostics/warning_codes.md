@@ -1,12 +1,12 @@
-# Compiler Warning Diagnostics (`W01xx`–`W04xx`)
+# Compiler Warning Diagnostics (`W01xx`–`W05xx`)
 
 | Field | Value |
 | :--- | :--- |
 | **Tier** | Leaf Specification |
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-compilation/src/diagnostics/warning.rs`](../../../../crates/solix-compilation/src/diagnostics/warning.rs), [`crates/solix-compilation/src/phases/binder/warnings.rs`](../../../../crates/solix-compilation/src/phases/binder/warnings.rs), [`crates/solix-common/src/logging.rs`](../../../../crates/solix-common/src/logging.rs) |
-| **Last Verified** | `2026-12-23` |
+| **Source Scope** | [`crates/solix-compilation/src/diagnostics/warning.rs`](../../../../crates/solix-compilation/src/diagnostics/warning.rs), [`crates/solix-compilation/src/phases/binder/warnings.rs`](../../../../crates/solix-compilation/src/phases/binder/warnings.rs), [`crates/solix-compilation/src/phases/binder/attr_diagnostics.rs`](../../../../crates/solix-compilation/src/phases/binder/attr_diagnostics.rs), [`crates/solix-common/src/logging.rs`](../../../../crates/solix-common/src/logging.rs) |
+| **Last Verified** | `2026-12-24` |
 
 ## Summary
 
@@ -74,6 +74,19 @@ Structured compiler and runtime telemetry uses the `tracing` crate filtered by `
 | `W0406` | `heavy_module_init` | Complex static initializer executing during module `@init`. |
 | `W0409` | `cyclic_static_order_risk` | Static field initializer referencing another class's static field. |
 
+### `W05xx` — Attribute Diagnostics & Implicit Narrowing
+
+| Code | Alias | Trigger |
+| :--- | :--- | :--- |
+| `W0500` | `deprecated_usage` | Reference to a declaration annotated with `@Deprecated`. |
+| `W0501` | `unused_must_use_result` | Return value of a callable or type annotated with `@MustUse` is discarded. |
+| `W0502` | `experimental_usage` | Reference to a declaration annotated with `@Experimental`. |
+| `W0503` | `implicit_narrowing_conversion` | Implicit conversion between distinct numeric types that may lose range, sign, or precision without an explicit `cast`. |
+
+### Suppression via `@Suppress` and `@Generated`
+
+Declarations annotated with `@Suppress(["Wxxxx"])` (or `@Suppress(["all"])`) suppress matching warnings on themselves and their enclosed items. Declarations annotated with `@Generated` suppress `W01xx`–`W05xx` style/unused/diagnostic warnings emitted inside generated code.
+
 ## Structured `tracing` Log Configuration
 
 | Setting | `manifest.yaml` Key | CLI Flag | Default |
@@ -93,4 +106,4 @@ Environment fallback: `SOLIX_LOG` overrides the manifest profile default when no
 - [Diagnostic Format](diagnostic_format.md) — Defines `CompilationDiagnostic` and `miette` span mapping.
 
 ### Used By / Referenced From
-- [Diagnostics Index](README.md) — Links `W01xx`–`W04xx` warnings alongside `E0xxx` errors.
+- [Diagnostics Index](README.md) — Links `W01xx`–`W05xx` warnings alongside `E0xxx` errors.

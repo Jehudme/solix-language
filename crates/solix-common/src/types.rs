@@ -421,6 +421,64 @@ impl Type {
         }
     }
 
+    /// Returns `true` if `self` and `target` are distinct numeric primitive types where
+    /// converting `self` to `target` may lose range, sign, or precision (not a widening conversion).
+    #[must_use]
+    pub fn is_narrowing_numeric_convertible_to(&self, target: &Self) -> bool {
+        let unwrapped_source = self.unwrap_alias();
+        let unwrapped_target = target.unwrap_alias();
+        if unwrapped_source == unwrapped_target {
+            return false;
+        }
+        let is_num = |ty: &Self| {
+            matches!(
+                ty,
+                Self::Primitive(
+                    PrimitiveKind::Int8
+                        | PrimitiveKind::Int16
+                        | PrimitiveKind::Int32
+                        | PrimitiveKind::Int64
+                        | PrimitiveKind::UInt8
+                        | PrimitiveKind::UInt16
+                        | PrimitiveKind::UInt32
+                        | PrimitiveKind::UInt64
+                        | PrimitiveKind::Float32
+                        | PrimitiveKind::Float64
+                )
+            )
+        };
+        is_num(unwrapped_source)
+            && is_num(unwrapped_target)
+            && !unwrapped_source.is_widening_convertible_to(unwrapped_target)
+    }
+
+    /// Returns `true` when `source` and `target` are a `string` ↔ `char[]` pair.
+    #[must_use]
+    pub fn is_string_char_array_pair(source: &Self, target: &Self) -> bool {
+        let is_string = |ty: &Self| {
+            matches!(
+                ty,
+                Self::Class { symbol_name, .. }
+                    if symbol_name == "string"
+                        || symbol_name == "std.string"
+                        || symbol_name == "std::string"
+            )
+        };
+        let is_char_array = |ty: &Self| {
+            matches!(
+                ty,
+                Self::Array {
+                    element_type,
+                    depth: 1,
+                } if matches!(element_type.unwrap_alias(), Self::Primitive(PrimitiveKind::Char))
+            )
+        };
+        let unwrapped_source = source.unwrap_alias();
+        let unwrapped_target = target.unwrap_alias();
+        (is_string(unwrapped_source) && is_char_array(unwrapped_target))
+            || (is_char_array(unwrapped_source) && is_string(unwrapped_target))
+    }
+
     /// Determines whether an expression of type `self` can be assigned or passed to a location expecting `target`.
     ///
     /// Accepts a predicate closure `is_subtype(source_symbol, target_symbol)` to resolve nominal class/interface subtyping.
@@ -475,8 +533,11 @@ impl Type {
             return true;
         }
 
-        // Numeric widening
-        if unwrapped_source.is_widening_convertible_to(unwrapped_target) {
+        // Numeric widening, implicit narrowing (emits W0503 in binder), and string <-> char[].
+        if unwrapped_source.is_widening_convertible_to(unwrapped_target)
+            || unwrapped_source.is_narrowing_numeric_convertible_to(unwrapped_target)
+            || Self::is_string_char_array_pair(unwrapped_source, unwrapped_target)
+        {
             return true;
         }
 
