@@ -24,6 +24,7 @@ To keep each lesson concise and approachable, these guides intentionally avoid d
 | 11 | [Native Extensions in Rust](11_native_rust.md) | Authoring a native library with `solix-ffi` | [Rust FFI SDK](../spec/runtime/ffi/rust_sdk.md) |
 | 12 | [Native Extensions in C](12_native_c.md) | Authoring a native library with `solix_ffi.h` | [C FFI SDK](../spec/runtime/ffi/c_sdk.md) |
 | 13 | [Multithreading & Cancellation](13_multithreading.md) | `solix.core.Thread`, `start()` vs `run()`, RAII cleanup, and two-stage cancellation | [Runtime Traps](../spec/runtime/errors/runtime_traps.md) |
+| 14 | [Attributes](attributes.md) | Built-in annotations, custom & generic attributes, `@Conditional`, and `@EntryPoint` reflection | [Attributes Spec](../spec/language/attributes/README.md) |
 
 ## Next & Further Reading
 - [Master Documentation Hub](../README.md)

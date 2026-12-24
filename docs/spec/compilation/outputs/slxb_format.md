@@ -131,5 +131,5 @@ Both `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` c
 ### Used By / Referenced From
 - [Outputs Index](README.md) — Indexes this container specification as the primary binary output format.
 - [Runtime Binary Loader](../../runtime/loader/binary_loader.md) — Deserializes `.slxb` containers and enforces `SLXB` v1.0/v1.1 structural invariants before execution.
-- [Attribute Annotations](../../language/attributes.md) — Defines the declarative attribute syntax, retention semantics, and metadata serialized in Section 8.
+- [Attribute Annotations](../../language/attributes/README.md) — Defines the declarative attribute syntax, retention semantics, and metadata serialized in Section 8.
 - [Toolchain Info Command](../../toolchain/commands/info.md) — Inspects `.slxb` headers, flags, checksums, and embedded manifests.

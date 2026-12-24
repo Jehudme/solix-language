@@ -6,7 +6,7 @@
 | **Architecture** | `language` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-common/src/tokens.rs`](../../../crates/solix-common/src/tokens.rs), [`crates/solix-common/src/types.rs`](../../../crates/solix-common/src/types.rs), [`crates/solix-compilation/src/phases/lexing/lexer.rs`](../../../crates/solix-compilation/src/phases/lexing/lexer.rs), [`crates/solix-compilation/src/phases/parser/parser.rs`](../../../crates/solix-compilation/src/phases/parser/parser.rs), [`crates/solix-compilation/src/phases/binder/type_resolver.rs`](../../../crates/solix-compilation/src/phases/binder/type_resolver.rs) |
-| **Last Verified** | `2026-12-23` |
+| **Last Verified** | `2026-12-24` |
 
 ## Summary
 
@@ -30,7 +30,7 @@ Solix designs its surface grammar around explicit compilation-unit boundaries, u
 | **Modifiers** | All `14` orthogonal visibility, storage, ARC ownership, polymorphic dispatch, inlining, and FFI qualifiers plus pairwise compatibility matrix | [modifiers/README.md](modifiers/README.md) |
 | **Statements** | Expression statements, `14` top-level/member/local declaration forms, and `16` structured control-flow statements | [statements/README.md](statements/README.md) |
 | **Expressions** | `15`-tier operator precedence table, primary expressions, casts, `instanceof`, `sizeof`, `default`, member/static calls, arrays, function pointers, and lambdas | [expressions/README.md](expressions/README.md) |
-| **Attributes** | Declarative `@Attr(...)` metadata annotations, `solix.core.Attribute`, meta-attributes (`@Retention`, `@Target`, `@Repeatable`, `@Inherited`), constant validation (`E0340`–`E0348`), and runtime reflection queries | [attributes.md](attributes.md) |
+| **Attributes** | Declarative `@Attr(...)` metadata annotations, generic templates & marker bounds, meta-attributes (`@Retention`, `@Target`, `@Repeatable`, `@Requires<T>`, `@ConflictsWith<T>`), built-in hints/diagnostics, constant validation (`E0340`–`E0353`), and runtime reflection queries | [attributes/README.md](attributes/README.md) |
 
 ---
 
@@ -43,7 +43,7 @@ Solix designs its surface grammar around explicit compilation-unit boundaries, u
 - [Modifiers Index](modifiers/README.md) — Indexes all 14 orthogonal visibility, storage, ownership, dispatch, inlining, and FFI modifiers.
 - [Statements Index](statements/README.md) — Indexes expression statements, declaration forms, and structured control-flow statements.
 - [Expressions Index](expressions/README.md) — Indexes all 21 value-producing expression forms and the 15-tier operator precedence ladder.
-- [Attributes](attributes.md) — Specifies declarative `@Attr(...)` annotations, `solix.core.Attribute`, meta-attributes, validation errors, and retention semantics.
+- [Attributes](attributes/README.md) — Specifies declarative `@Attr(...)` annotations, `solix.core.Attribute`, generics, meta-attributes, built-ins, validation errors, and retention semantics.
 - [Language Architecture](../../architecture/language.md) — Provides the end-to-end architectural treatise connecting the language surface to compiler phases and VM execution.
 - [Compilation Pipeline Index](../compilation/pipeline/README.md) — Documents lexing, parsing, semantic binding, optimization, and bytecode emission internals.
 - [Runtime Specification Index](../runtime/README.md) — Documents VM execution, ISA opcodes, ARC heap management, unwinding, and runtime traps.
@@ -57,4 +57,4 @@ Solix designs its surface grammar around explicit compilation-unit boundaries, u
 - [Modifiers Index](modifiers/README.md) — Serves as a child category under this language specification index.
 - [Statements Index](statements/README.md) — Serves as a child category under this language specification index.
 - [Expressions Index](expressions/README.md) — Serves as a child category under this language specification index.
-- [Attributes](attributes.md) — Belongs to this category as the normative attribute annotation specification.
+- [Attributes](attributes/README.md) — Belongs to this category as the normative attribute annotation specification.
