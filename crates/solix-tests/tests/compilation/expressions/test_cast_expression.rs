@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+use solix_compilation::BuildProfile;
+use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
+use solix_compilation::pipeline::CompilationPipeline;
 use solix_runtime::exceptions::RuntimeErrorCode;
 use solix_runtime::value::model::Value;
 use solix_tests::common::{assert_compile_error, assert_runtime_error, compile_and_run};
@@ -197,13 +200,27 @@ fn test_issue_464_full_10x10_numeric_cast_and_widening_matrix() {
 }
 
 #[test]
-fn test_issue_464_lossy_narrowing_without_cast_rejected() {
+fn test_issue_464_lossy_narrowing_without_cast_warns_w0503() {
     let code = r#"
         void test(float64 big_val) {
             int32 narrowed = big_val;
         }
     "#;
-    assert_compile_error(code, "E0203");
+    let options = CompilationOptions::new()
+        .with_source("narrow.slx", code)
+        .with_profile(BuildProfile::Debug);
+    let mut context = CompilationContext::new(options);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut context)
+        .expect("implicit narrowing should compile with W0503");
+    assert!(
+        context
+            .warnings
+            .iter()
+            .any(|loc| loc.warning.error_code() == "W0503"),
+        "expected W0503 warning, got {:?}",
+        context.warnings
+    );
 }
 
 #[test]

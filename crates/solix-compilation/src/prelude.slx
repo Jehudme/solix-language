@@ -849,3 +849,163 @@ public class ConditionVariable {
     private static native void native_notify_one(int64 queue_id);
     private static native void native_notify_all(int64 queue_id);
 }
+
+// Core Attribute marker base class and meta-attributes.
+public enum RetentionPolicy {
+    SOURCE = 0,
+    CLASS = 1,
+    RUNTIME = 2
+}
+
+public enum AttributeTarget {
+    ANY = 0,
+    CLASS = 1,
+    INTERFACE = 2,
+    ENUM = 3,
+    ENUM_VARIANT = 4,
+    FIELD = 5,
+    METHOD = 6,
+    CONSTRUCTOR = 7,
+    DESTRUCTOR = 8,
+    OPERATOR = 9,
+    PARAMETER = 10
+}
+
+public abstract class Attribute {
+}
+
+public abstract class Retention extends Attribute {
+    public RetentionPolicy policy = RetentionPolicy::RUNTIME;
+}
+
+@Repeatable(max = -1)
+public abstract class Target extends Attribute {
+    public AttributeTarget target = AttributeTarget::ANY;
+}
+
+public abstract class Repeatable extends Attribute {
+    public int32 min = 0;
+    public int32 max = 1;
+}
+
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::RUNTIME)
+public abstract class Requires<T : Attribute> extends Attribute {
+}
+
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::RUNTIME)
+public abstract class ConflictsWith<T : Attribute> extends Attribute {
+}
+
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::SOURCE)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Conditional extends Attribute {
+    public string flag;
+    public bool enabled = true;
+}
+
+// Built-in compiler and runtime hint enums & attributes.
+public enum InlineMode {
+    ON = 1,
+    OFF = 2
+}
+
+public enum JitMode {
+    OFF = 0,
+    TIERED = 1,
+    EAGER = 2
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Keep extends Attribute {
+    public string reason = "";
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::METHOD)
+public abstract class Inline extends Attribute {
+    public InlineMode mode = InlineMode::ON;
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::METHOD)
+public abstract class Jit extends Attribute {
+    public JitMode mode = JitMode::TIERED;
+}
+
+@Retention(RetentionPolicy::RUNTIME)
+@Target(AttributeTarget::METHOD)
+public abstract class EntryPoint extends Attribute {
+    public int32 priority = 0;
+}
+
+// Built-in diagnostic attributes.
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::ENUM_VARIANT)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Deprecated extends Attribute {
+    public string message = "";
+    public string since = "";
+}
+
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::SOURCE)
+@Target(AttributeTarget::ANY)
+public abstract class Suppress extends Attribute {
+    public string[] codes;
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::METHOD)
+public abstract class MustUse extends Attribute {
+    public string reason = "";
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::CLASS)
+@Target(AttributeTarget::INTERFACE)
+@Target(AttributeTarget::ENUM)
+@Target(AttributeTarget::ENUM_VARIANT)
+@Target(AttributeTarget::FIELD)
+@Target(AttributeTarget::METHOD)
+@Target(AttributeTarget::CONSTRUCTOR)
+public abstract class Experimental extends Attribute {
+    public string message = "";
+    public string since = "";
+}
+
+@Retention(RetentionPolicy::CLASS)
+@Target(AttributeTarget::ANY)
+public abstract class Generated extends Attribute {
+    public string generator = "";
+}
+
+// Marker bounds for generic templates (enforced by the compiler binder).
+public abstract class PrimitiveNumber {
+}
+
+public abstract class PrimitiveArray {
+}
+
+public abstract class PrimitiveNumberArray {
+}

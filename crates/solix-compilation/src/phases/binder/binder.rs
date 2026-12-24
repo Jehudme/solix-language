@@ -45,6 +45,8 @@ pub struct BindingArtifacts {
     pub resolved_symbols: HashMap<Span, SymbolId>,
     /// ASTs of generic classes monomorphized on the fly at compile time.
     pub monomorphized_classes: Vec<ClassDeclaration>,
+    /// Validated and resolved `Attribute` annotations across declarations, members, variants, and parameters.
+    pub resolved_attributes: crate::phases::binder::attributes::ResolvedAttributeMap,
 }
 
 fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
@@ -73,6 +75,29 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
             | "solix::core::ReadLock"
             | "solix::core::WriteLock"
             | "solix::core::ConditionVariable"
+            | "solix::core::Attribute"
+            | "solix::core::RetentionPolicy"
+            | "solix::core::AttributeTarget"
+            | "solix::core::Retention"
+            | "solix::core::Target"
+            | "solix::core::Repeatable"
+            | "solix::core::Requires"
+            | "solix::core::ConflictsWith"
+            | "solix::core::Conditional"
+            | "solix::core::InlineMode"
+            | "solix::core::JitMode"
+            | "solix::core::Keep"
+            | "solix::core::Inline"
+            | "solix::core::Jit"
+            | "solix::core::EntryPoint"
+            | "solix::core::Deprecated"
+            | "solix::core::Suppress"
+            | "solix::core::MustUse"
+            | "solix::core::Experimental"
+            | "solix::core::Generated"
+            | "solix::core::PrimitiveNumber"
+            | "solix::core::PrimitiveArray"
+            | "solix::core::PrimitiveNumberArray"
     )
 }
 
@@ -223,6 +248,29 @@ pub fn bind_context(
     context: &mut CompilationContext,
 ) -> Result<BindingMetaData, Vec<BindingError>> {
     let start_time = Instant::now();
+    // Inject automatic __<PROFILE>_PROFILE flag and strip @Conditional declarations before binding.
+    let mut effective_cfg_flags = context.options.cfg_flags.clone();
+    effective_cfg_flags.insert(solix_common::project::profile_cfg_flag(
+        &context.options.profile.to_string(),
+    ));
+    let mut cond_errors = Vec::new();
+    let external_set: std::collections::HashSet<u16> = (0..context.ast.len())
+        .filter_map(|idx| {
+            let sid = u16::try_from(idx).ok()?;
+            context.is_external_source(sid).then_some(sid)
+        })
+        .collect();
+    crate::phases::binder::conditional::strip_conditional_declarations(
+        &mut context.ast,
+        &external_set,
+        &effective_cfg_flags,
+        &mut cond_errors,
+    );
+    if !cond_errors.is_empty() {
+        let bare: Vec<BindingError> = cond_errors.iter().map(|(_, err)| err.clone()).collect();
+        context.binding_errors.extend(cond_errors);
+        return Err(bare);
+    }
     let has_user_source_exception =
         context
             .sources
@@ -450,6 +498,34 @@ pub fn bind_context(
 
     validate_static_field_dependencies(&context.ast, &context.sources, &mut accumulated_errors);
     validate_library_public_api_visibility(context, &symbol_table, &mut accumulated_errors);
+    let resolved_attributes = crate::phases::binder::attributes::resolve_and_validate_attributes(
+        &context.ast,
+        &context.sources,
+        &context.external_source_ids,
+        &symbol_table,
+        &layouts,
+        &mut accumulated_errors,
+    );
+    let mut computed_warnings = crate::phases::binder::warnings::analyze_warnings(
+        &context.ast,
+        &context.sources,
+        &context.external_source_ids,
+        &symbol_table,
+        &layouts,
+        &node_types,
+    );
+    crate::phases::binder::attr_diagnostics::apply_attribute_diagnostics_and_filters(
+        &context.ast,
+        &context.sources,
+        &context.external_source_ids,
+        &symbol_table,
+        &node_types,
+        &resolved_attributes,
+        &mut computed_warnings,
+    );
+    for loc_warn in computed_warnings {
+        context.push_warning(loc_warn.source_id, loc_warn.warning);
+    }
 
     let symbols_count = symbol_table.symbols.len();
     let classes_count = layouts.len();
@@ -641,6 +717,7 @@ pub fn bind_context(
         monomorphized_node_types,
         resolved_symbols,
         monomorphized_classes: blueprint_registry.monomorphized_asts,
+        resolved_attributes,
     };
 
     context.binding_artifacts = Some(artifacts);

@@ -633,7 +633,17 @@ impl VirtualMachine {
         }
 
         let init_ids = self.context.init_function_ids.clone();
+        tracing::info!(
+            loaded_binaries = self.context.loaded_binaries.len(),
+            functions = self.context.all_functions.len(),
+            classes = self.context.all_classes.len(),
+            static_slots = self.context.total_static_space,
+            init_count = init_ids.len(),
+            jit_mode = ?self.jit_mode,
+            "VM startup"
+        );
         for init_id in init_ids {
+            tracing::trace!(func_id = init_id, "running module @init");
             self.push_frame(init_id, 0, &[])?;
             let target_depth = self.call_frames.len().saturating_sub(1);
             self.run_loop(target_depth)?;
@@ -1197,6 +1207,12 @@ impl VirtualMachine {
         }
         self.await_and_finalize_threads(force_stop_all)?;
         self.is_shut_down = true;
+        tracing::info!(
+            exit_code = ?self.exit_code,
+            force_stop_all = force_stop_all,
+            static_slots = self.static_slots.len(),
+            "VM shutdown"
+        );
 
         if self.heap.is_multithreaded() {
             let shared_len = self.thread_manager.shared_static_slots.len();

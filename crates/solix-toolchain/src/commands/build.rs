@@ -148,6 +148,21 @@ pub fn execute_build(args: BuildArgs) -> Result<()> {
         .resolve_profile(effective_profile)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
 
+    let (resolved_log_level, resolved_log_output, resolved_log_format) =
+        crate::logging::resolve_log_config(
+            args.log_level.as_deref(),
+            args.log_file.as_deref(),
+            args.log_format.as_deref(),
+            Some(resolved_profile.log_level),
+            Some(&resolved_profile.log_output),
+            Some(resolved_profile.log_format),
+        )?;
+    crate::logging::install_global_logger(
+        resolved_log_level,
+        &resolved_log_output,
+        resolved_log_format,
+    )?;
+
     let solix_bin = resolve_solix_binary();
 
     // Transitional compatibility for unmigrated legacy manifest.toml + scripts/build.py templates.
@@ -181,10 +196,17 @@ fn execute_declarative_build(
     solix_bin: &Path,
 ) -> Result<()> {
     println!(
-        "Building Solix project '{}' (profile: {})...",
-        project_root.display(),
-        resolved_profile.name
+        "{}",
+        crate::logging::stdout_section_header(&format!(
+            "Build {} [{}]",
+            manifest_data.configuration.name, resolved_profile.name
+        ))
     );
+    println!(
+        "  project   {} v{}",
+        manifest_data.configuration.name, manifest_data.configuration.version
+    );
+    println!("  path      {}", project_root.display());
 
     let native_entries = discover_native_entries(
         project_root,
@@ -201,7 +223,7 @@ fn execute_declarative_build(
 
     verify_build_environment(&native_entries, resolved_profile)?;
     if args.check_env {
-        println!("  [check] Pre-flight environment verification passed.");
+        println!("  check     environment passed");
         return Ok(());
     }
 
@@ -266,8 +288,11 @@ fn execute_declarative_build(
     );
     if !resolved_profile.pre_compile.is_empty() {
         println!(
-            "=== [Phase 1] Pre-Compile Hooks ({}) ===",
-            resolved_profile.pre_compile.len()
+            "\n{}",
+            crate::logging::stdout_section_header(&format!(
+                "Pre-Compile Hooks ({})",
+                resolved_profile.pre_compile.len()
+            ))
         );
         run_hook_commands(
             &resolved_profile.pre_compile,
@@ -299,10 +324,7 @@ fn execute_declarative_build(
         }
     }
 
-    println!(
-        "=== Building Solix Project: {} [{}] ===",
-        manifest_data.configuration.name, resolved_profile.name
-    );
+    println!("\n{}", crate::logging::stdout_section_header("Compilation"));
 
     for entry in &native_entries {
         let native_fp_path = entry.directory.join(".native_fingerprint.json");
@@ -319,7 +341,7 @@ fn execute_declarative_build(
 
         if cache_hit {
             println!(
-                "  [native] Up to date: '{}' ({})",
+                "  native    up to date: '{}' ({})",
                 entry.name, entry.native_profile
             );
             continue;
@@ -341,6 +363,12 @@ fn execute_declarative_build(
     copy_project_tree_filtered(&project_root.join("resources"), &stage_resources_dir, false)?;
 
     let mut resolved_profile = resolved_profile.clone();
+    for flag in &args.flags {
+        let trimmed = flag.trim();
+        if !trimmed.is_empty() {
+            resolved_profile.flags.insert(trimmed.to_string());
+        }
+    }
     let path_package_archives = resolve_and_lock_project_dependencies(
         project_root,
         &resolved_profile,
@@ -351,14 +379,12 @@ fn execute_declarative_build(
         args.target.as_deref(),
         args.platform.as_deref(),
     );
-    let has_explicit_cli_target = args.target.is_some() || args.platform.is_some();
     stage_dependency_native_libraries(
         &mut resolved_profile,
         args.pkg_dir.as_deref(),
         &path_package_archives,
         &stage_bin_dir,
         &required_platforms,
-        has_explicit_cli_target,
     )?;
 
     if let Some(ref kind_arg) = args.kind {
@@ -478,12 +504,13 @@ fn execute_declarative_build(
         let _ = save_json_fingerprint(&profile_dir.join(".build_fingerprint.json"), &final_fp);
     }
 
-    println!("  [package] Emitted package: {}", output_slxp.display());
-
     if !resolved_profile.post_compile.is_empty() {
         println!(
-            "=== [Phase 4] Post-Compile Hooks ({}) ===",
-            resolved_profile.post_compile.len()
+            "\n{}",
+            crate::logging::stdout_section_header(&format!(
+                "Post-Compile Hooks ({})",
+                resolved_profile.post_compile.len()
+            ))
         );
         let post_env = build_hook_environment(
             project_root,
@@ -500,6 +527,24 @@ fn execute_declarative_build(
             &post_env,
         )?;
     }
+
+    println!();
+    crate::logging::flush_console_report();
+
+    let display_package_path = output_slxp
+        .strip_prefix(project_root)
+        .unwrap_or(&output_slxp);
+    let package_bytes = fs::metadata(&output_slxp).map_or(0, |meta| meta.len());
+    let package_size = if package_bytes >= 1024 * 1024 {
+        format!("{:.2} MB", package_bytes as f64 / (1024.0 * 1024.0))
+    } else if package_bytes >= 1024 {
+        format!("{:.2} KB", package_bytes as f64 / 1024.0)
+    } else {
+        format!("{package_bytes} B")
+    };
+    println!("\n{}", crate::logging::stdout_section_header("Output"));
+    println!("  package   {}", display_package_path.display());
+    println!("  size      {package_size}");
 
     if args.install {
         crate::commands::pkg::install_package_artifact(
@@ -572,20 +617,46 @@ fn run_hook_commands(
     project_root: &Path,
     env_pairs: &[(String, String)],
 ) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
     for raw_command in commands {
         let trimmed = raw_command.trim();
         if trimmed.is_empty() {
             continue;
         }
-        println!("  [{hook_name}] {trimmed}");
+        println!("  $ {trimmed}");
         let mut command = build_shell_hook_command(trimmed);
-        command.current_dir(project_root);
+        command
+            .current_dir(project_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         for (key, value) in env_pairs {
             command.env(key, value);
         }
-        let status = command
-            .status()
+        let mut child = command
+            .spawn()
             .with_context(|| format!("failed to spawn {hook_name} command '{trimmed}'"))?;
+
+        let stderr_pipe = child.stderr.take();
+        let stderr_handle = std::thread::spawn(move || {
+            if let Some(stderr) = stderr_pipe {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    eprintln!("    {line}");
+                }
+            }
+        });
+
+        if let Some(stdout) = child.stdout.take() {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                println!("    {line}");
+            }
+        }
+
+        let _ = stderr_handle.join();
+        let status = child
+            .wait()
+            .with_context(|| format!("failed waiting for {hook_name} command '{trimmed}'"))?;
         if !status.success() {
             let code = status.code().unwrap_or(1);
             bail!("{hook_name} command '{trimmed}' exited with status {code}");
@@ -1124,22 +1195,18 @@ fn verify_build_environment(
     native_entries: &[ResolvedNativeEntry],
     resolved_profile: &ResolvedProfile,
 ) -> Result<()> {
-    println!(
-        "=== [Phase 0] Pre-Flight Environment Verification [{}] ===",
-        resolved_profile.name
-    );
-
     if native_entries.is_empty() {
-        println!("  [platforms] Pure Solix archive (platforms: universal)");
+        println!("  verify    environment ok (pure solix, universal)");
         return Ok(());
     }
 
+    println!("  verify    environment [{}]", resolved_profile.name);
     let docker_version = verify_docker_daemon_active()?;
-    println!("  [check] {docker_version} (Docker daemon active)");
+    println!("  docker    {docker_version} (daemon active)");
 
     for entry in native_entries {
         println!(
-            "  [native] {} ({}) targets: {}",
+            "  native    {} ({}) targets: {}",
             entry.name,
             entry.backend.label(),
             entry.target_triples.join(", ")
@@ -1166,13 +1233,11 @@ fn verify_build_environment(
                     )
                 })?;
                 println!(
-                    "  [check] cross ({}) (for {triple} via container '{target_container_label}')",
+                    "  cross     {} ({triple} via '{target_container_label}')",
                     cross_exe.display()
                 );
             } else {
-                println!(
-                    "  [check] {docker_version} (for {triple} via container '{target_container_label}')"
-                );
+                println!("  docker    {docker_version} ({triple} via '{target_container_label}')");
             }
         }
     }
@@ -2157,6 +2222,11 @@ fn resolve_and_lock_project_dependencies(
                 strip_dead_code: false,
                 no_strip_dead_code: false,
                 disasm: false,
+                log_level: None,
+                log_file: None,
+                log_format: None,
+                deny_warnings: false,
+                flags: Vec::new(),
             })?;
 
             let built_slxp = dep_root
@@ -2284,7 +2354,6 @@ fn stage_dependency_native_libraries(
     extra_archives: &[(String, String, PathBuf)],
     stage_bin_dir: &Path,
     required_platforms: &[String],
-    has_explicit_cli_target: bool,
 ) -> Result<()> {
     if resolved_profile.dependencies.is_empty() && extra_archives.is_empty() {
         return Ok(());
@@ -2358,7 +2427,6 @@ fn stage_dependency_native_libraries(
         let mut qualified_basenames: HashSet<String> = HashSet::new();
         let mut packaged_platforms: BTreeSet<String> = BTreeSet::new();
         let mut has_any_native_libs = false;
-        let mut has_unqualified_libs = false;
         for zip_idx in 0..zip_reader.len() {
             let entry = zip_reader.by_index(zip_idx)?;
             if entry.is_dir() {
@@ -2382,8 +2450,6 @@ fn stage_dependency_native_libraries(
                     {
                         qualified_basenames.insert(file_name.to_string());
                     }
-                } else {
-                    has_unqualified_libs = true;
                 }
             }
         }
@@ -2391,8 +2457,7 @@ fn stage_dependency_native_libraries(
         let inspection = solix_common::project::SlxpPackage::inspect(&archive_path).ok();
         let dep_manifest = inspection.and_then(|insp| insp.manifest);
 
-        if has_unqualified_libs
-            && packaged_platforms.is_empty()
+        if packaged_platforms.is_empty()
             && let Some(ref manifest) = dep_manifest
         {
             for plat in expand_platform_list(&manifest.supported_platforms) {
@@ -2402,55 +2467,34 @@ fn stage_dependency_native_libraries(
             }
         }
 
-        if has_any_native_libs
+        if (has_any_native_libs || !packaged_platforms.is_empty())
             && !packaged_platforms.contains("universal")
             && !packaged_platforms.contains("all")
         {
-            let is_universal_all_requested = resolved_profile.platforms.iter().any(|plat| {
-                plat.eq_ignore_ascii_case("all") || plat.eq_ignore_ascii_case("universal")
-            }) && !has_explicit_cli_target;
-
             let missing_platforms: Vec<String> = required_platforms
                 .iter()
                 .filter(|req_plat| !packaged_platforms.contains(*req_plat))
                 .cloned()
                 .collect();
 
-            let host_platform = host_platform_id();
-            let host_covered = packaged_platforms.contains(host_platform);
-
             if !missing_platforms.is_empty() {
-                if is_universal_all_requested && host_covered {
-                    println!(
-                        "  [platforms] Note: Dependency '{}@{}' covers [{}] (omitting unavailable targets: [{}])",
-                        req_name,
-                        req_version_display,
-                        packaged_platforms
-                            .iter()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        missing_platforms.join(", ")
-                    );
+                let packaged_display = if packaged_platforms.is_empty() {
+                    "none".to_string()
                 } else {
-                    let packaged_display = if packaged_platforms.is_empty() {
-                        "none".to_string()
-                    } else {
-                        packaged_platforms
-                            .iter()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    bail!(
-                        "Dependency '{}@{}' (profile '{}') does not support requested target platform(s) [{}]: missing native shared library (.so/.dll/.dylib) (packaged platforms: [{}]). Rebuild the dependency with matching 'platforms'.",
-                        req_name,
-                        req_version_display,
-                        req_profile,
-                        missing_platforms.join(", "),
-                        packaged_display
-                    );
-                }
+                    packaged_platforms
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                bail!(
+                    "Dependency '{}@{}' (profile '{}') does not support requested target platform(s) [{}]: missing native shared library (.so/.dll/.dylib) (packaged platforms: [{}]). Rebuild the dependency with matching 'platforms'.",
+                    req_name,
+                    req_version_display,
+                    req_profile,
+                    missing_platforms.join(", "),
+                    packaged_display
+                );
             }
         }
 
@@ -2585,10 +2629,12 @@ fn compile_solix_project_sources(
         "debug".to_string()
     };
 
-    println!(
-        "  [solix] Compiling Solix sources for '{}' ({})...",
-        manifest_data.configuration.name, resolved_profile.name
-    );
+    let source_label = if discovered_files.len() == 1 {
+        "file"
+    } else {
+        "files"
+    };
+    println!("  sources   {} {source_label}", discovered_files.len());
 
     crate::commands::compile::execute_compile_source_with_resolved(
         CompileSourceArgs {
@@ -2627,8 +2673,14 @@ fn compile_solix_project_sources(
             strip_dead_code: false,
             no_strip_dead_code: false,
             disasm: resolved_profile.emit_disassembly,
+            log_level: None,
+            log_file: None,
+            log_format: None,
+            deny_warnings: resolved_profile.deny_warnings,
+            flags: resolved_profile.flags.iter().cloned().collect(),
         },
         Some(resolved_profile),
+        true,
     )
 }
 

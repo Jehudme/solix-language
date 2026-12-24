@@ -250,6 +250,26 @@ pub struct BuildArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler and runtime log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Also write compiler and runtime logs to a file (console logging remains active)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl BuildArgs {
@@ -407,6 +427,26 @@ pub struct CompileSourceArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Also write compiler logs to a file (console logging remains active)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl CompileSourceArgs {
@@ -483,6 +523,26 @@ pub struct CompilePackageArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Also write compiler logs to a file (console logging remains active)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 /// Arguments for `solix compile`.
@@ -616,6 +676,26 @@ pub struct CompileArgs {
     /// Emit human-readable bytecode disassembly (.slxasm) alongside the compiled binary
     #[arg(long)]
     pub disasm: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Also write compiler logs to a file (console logging remains active)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl CompileArgs {
@@ -1003,6 +1083,26 @@ pub struct RunArgs {
     /// Disable CLI OS termination signal handlers (SIGINT/SIGTERM/Ctrl+C)
     #[arg(long)]
     pub no_signal_handlers: bool,
+
+    /// Compiler and runtime log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Also write compiler and runtime logs to a file (console logging remains active)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 impl RunArgs {
@@ -1570,6 +1670,26 @@ pub struct CheckArgs {
     /// Bypass dependency cryptographic SHA-256 checksum verification
     #[arg(long, visible_alias = "ignore-checksum", alias = "yolo")]
     pub no_verify: bool,
+
+    /// Compiler log level (`off`, `error`, `warn`, `info`, `debug`, `trace`)
+    #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
+    pub log_level: Option<String>,
+
+    /// Also write compiler logs to a file (console logging remains active)
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
+
+    /// Treat emitted warning diagnostics as fatal build errors
+    #[arg(long)]
+    pub deny_warnings: bool,
+
+    /// Define a compilation flag for `@Conditional` (repeatable; e.g. `--flag DEBUG` or `-D TRACE_NET`)
+    #[arg(short = 'D', long = "flag", value_name = "NAME")]
+    pub flags: Vec<String>,
 }
 
 /// Arguments for `solix test`.

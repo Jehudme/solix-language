@@ -220,7 +220,23 @@ pub fn expand_platforms_to_triples(platforms: &[String]) -> Vec<String> {
     triples
 }
 
-/// Validates that an archive manifest's `supported_platforms` permits execution on the current host.
+/// Returns the auto-injected compilation flag name for a profile (e.g. `"debug"` → `"__DEBUG_PROFILE"`).
+#[must_use]
+pub fn profile_cfg_flag(profile_name: &str) -> String {
+    let normalized: String = profile_name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("__{normalized}_PROFILE")
+}
+
+/// Checks whether a manifest archive's `supported_platforms` permits execution on the current host.
 ///
 /// Archives without explicit `supported_platforms` or marked `"universal"` / `"all"` are permitted.
 pub fn validate_archive_host_compatibility(
@@ -357,6 +373,21 @@ pub struct ProfileConfig {
     /// Verify cryptographic checksums of dynamic dependencies (also embeds hashes when enabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_checksum: Option<bool>,
+    /// Compiler and runtime log verbosity (`off`, `error`, `warn`, `info`, `debug`, `trace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_level: Option<crate::logging::LogLevel>,
+    /// Optional compiler and runtime log file path (console logging remains active).
+    #[serde(default, alias = "log_file", skip_serializing_if = "Option::is_none")]
+    pub log_output: Option<String>,
+    /// Format for exported log files (`text` or `json`). Defaults to `text`, or inferred from `.json` extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_format: Option<crate::logging::LogFormat>,
+    /// Fail the build if any warning diagnostic is emitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_warnings: Option<bool>,
+    /// User-defined compilation flags for `@Conditional` (e.g. `["DEBUG", "TRACE_NET"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
     /// List of directory paths (recursive) relative to project root containing `.slx` sources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<String>>,
@@ -423,6 +454,16 @@ pub struct ResolvedProfile {
     pub bytecode_optimization: bool,
     /// Verify cryptographic checksums (and embed dependency hashes when `!is_static`).
     pub verify_checksum: bool,
+    /// Compiler and runtime log verbosity (`off`, `error`, `warn`, `info`, `debug`, `trace`).
+    pub log_level: crate::logging::LogLevel,
+    /// Optional compiler and runtime log file path (`Console` means console-only; `File(path)` also writes to `path`).
+    pub log_output: crate::logging::LogOutput,
+    /// Format for exported log files (`Text` or `Json`).
+    pub log_format: crate::logging::LogFormat,
+    /// Whether warnings fail the build.
+    pub deny_warnings: bool,
+    /// Active compilation flags for `@Conditional` (always includes `__<PROFILE>_PROFILE`).
+    pub flags: std::collections::BTreeSet<String>,
     /// Recursive source directories to compile.
     pub sources: Vec<String>,
     /// Resolved target platform specifiers for this profile.
@@ -496,6 +537,11 @@ impl ResolvedProfile {
             jit_mode: crate::bytecode::JitMode::Tiered,
             bytecode_optimization: true,
             verify_checksum: false,
+            log_level: crate::logging::LogLevel::Warn,
+            log_output: crate::logging::LogOutput::Console,
+            log_format: crate::logging::LogFormat::Text,
+            deny_warnings: false,
+            flags: std::collections::BTreeSet::new(),
             sources: vec!["src".to_string()],
             platforms: vec!["universal".to_string()],
             dynamic_libraries: Vec::new(),
@@ -527,6 +573,11 @@ impl ResolvedProfile {
             jit_mode: crate::bytecode::JitMode::Off,
             bytecode_optimization: false,
             verify_checksum: false,
+            log_level: crate::logging::LogLevel::Warn,
+            log_output: crate::logging::LogOutput::Console,
+            log_format: crate::logging::LogFormat::Text,
+            deny_warnings: false,
+            flags: std::collections::BTreeSet::new(),
             sources: vec!["src".to_string()],
             platforms: vec!["host".to_string()],
             dynamic_libraries: Vec::new(),
@@ -1287,6 +1338,27 @@ impl ProjectManifest {
             resolved.verify_checksum = user_config
                 .verify_checksum
                 .unwrap_or(resolved.opt_level >= 2 && !resolved.is_static);
+            if let Some(log_level) = user_config.log_level {
+                resolved.log_level = log_level;
+            }
+            if let Some(ref log_output) = user_config.log_output {
+                resolved.log_output = crate::logging::LogOutput::parse_setting(log_output);
+            }
+            if let Some(log_format) = user_config.log_format {
+                resolved.log_format = log_format;
+            } else if let Some(path) = resolved.log_output.file_path() {
+                resolved.log_format = crate::logging::LogFormat::infer_from_path(path);
+            }
+            if let Some(deny_warnings) = user_config.deny_warnings {
+                resolved.deny_warnings = deny_warnings;
+            }
+            resolved.flags.insert(profile_cfg_flag(&resolved.name));
+            for flag in &user_config.flags {
+                let trimmed = flag.trim();
+                if !trimmed.is_empty() {
+                    resolved.flags.insert(trimmed.to_string());
+                }
+            }
             if let Some(ref step_sources) = user_config.sources {
                 resolved.sources = step_sources.clone();
             }

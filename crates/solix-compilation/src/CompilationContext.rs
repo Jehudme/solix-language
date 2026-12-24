@@ -120,6 +120,16 @@ pub struct CompilationOptions {
     /// Whether `dependency_binaries` are treated as implicitly linked CLI packages (default true).
     /// Language servers set this to false so cached manifest dependencies still require explicit `import`.
     pub implicit_link_dependency_binaries: bool,
+    /// Verbosity level for compiler logging (`off`, `error`, `warn`, `info`, `debug`, `trace`).
+    pub log_level: solix_common::LogLevel,
+    /// Optional file path for exporting compiler logs (console logging remains active).
+    pub log_output: solix_common::LogOutput,
+    /// Format used when exporting compiler logs to a file (`text` or `json`).
+    pub log_format: solix_common::LogFormat,
+    /// Treat emitted warning diagnostics as fatal build errors.
+    pub deny_warnings: bool,
+    /// Compilation flags evaluated by `@Conditional` (`__<PROFILE>_PROFILE` is auto-injected).
+    pub cfg_flags: std::collections::BTreeSet<String>,
 }
 
 impl Default for CompilationOptions {
@@ -155,7 +165,63 @@ impl CompilationOptions {
             strip_dead_code: false,
             dynamic_libraries: Vec::new(),
             implicit_link_dependency_binaries: true,
+            log_level: solix_common::LogLevel::Warn,
+            log_output: solix_common::LogOutput::Console,
+            log_format: solix_common::LogFormat::Text,
+            deny_warnings: false,
+            cfg_flags: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// Sets the compiler logging verbosity level.
+    #[must_use]
+    pub fn with_log_level(mut self, log_level: solix_common::LogLevel) -> Self {
+        self.log_level = log_level;
+        self
+    }
+
+    /// Sets the compiler log output destination (`Console` or `File(path)`).
+    #[must_use]
+    pub fn with_log_output(mut self, log_output: solix_common::LogOutput) -> Self {
+        self.log_output = log_output;
+        self
+    }
+
+    /// Sets the format used when exporting compiler logs to a file (`Text` or `Json`).
+    #[must_use]
+    pub fn with_log_format(mut self, log_format: solix_common::LogFormat) -> Self {
+        self.log_format = log_format;
+        self
+    }
+
+    /// Sets whether warning diagnostics fail compilation.
+    #[must_use]
+    pub fn with_deny_warnings(mut self, deny_warnings: bool) -> Self {
+        self.deny_warnings = deny_warnings;
+        self
+    }
+
+    /// Adds a single compilation flag for `@Conditional`.
+    #[must_use]
+    pub fn with_cfg_flag(mut self, flag: impl Into<String>) -> Self {
+        let value = flag.into();
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            self.cfg_flags.insert(trimmed.to_string());
+        }
+        self
+    }
+
+    /// Adds multiple compilation flags for `@Conditional`.
+    #[must_use]
+    pub fn with_cfg_flags(mut self, flags: impl IntoIterator<Item = String>) -> Self {
+        for flag in flags {
+            let trimmed = flag.trim();
+            if !trimmed.is_empty() {
+                self.cfg_flags.insert(trimmed.to_string());
+            }
+        }
+        self
     }
 
     /// Sets whether preloaded `dependency_binaries` bypass explicit `import` checks.
@@ -390,6 +456,8 @@ pub struct CompilationContext {
     pub external_source_ids: HashSet<u16>,
     /// Accumulated binding diagnostics annotated with their originating `source_id`.
     pub binding_errors: Vec<(u16, crate::diagnostics::BindingError)>,
+    /// Accumulated non-fatal compiler warnings (`W01xx`–`W04xx`).
+    pub warnings: Vec<crate::diagnostics::LocatedWarning>,
     /// Pluggable module solver reference for resolving external modules.
     pub solver: Option<Arc<dyn ModuleSolver>>,
     /// Pluggable external package resolver reference.
@@ -459,9 +527,28 @@ impl CompilationContext {
             cli_linked_packages,
             external_source_ids: HashSet::new(),
             binding_errors: Vec::new(),
+            warnings: Vec::new(),
             solver,
             package_resolver,
         }
+    }
+
+    /// Records a non-fatal compiler warning and logs it via `tracing::warn!` when enabled.
+    pub fn push_warning(
+        &mut self,
+        source_id: u16,
+        warning: crate::diagnostics::CompilationWarning,
+    ) {
+        if self.options.log_level.allows(solix_common::LogLevel::Warn) {
+            tracing::warn!(
+                code = warning.error_code(),
+                alias = warning.alias(),
+                source_id = source_id,
+                "{warning}"
+            );
+        }
+        self.warnings
+            .push(crate::diagnostics::LocatedWarning::new(source_id, warning));
     }
 
     /// Returns whether a given `source_id` originated from an external dependency.

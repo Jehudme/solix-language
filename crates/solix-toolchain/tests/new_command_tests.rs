@@ -158,6 +158,11 @@ fn test_solix_new_default_application() {
             profile: "debug".to_string(),
             pkg_dir: None,
             no_verify: true,
+            log_level: None,
+            log_file: None,
+            log_format: None,
+            deny_warnings: false,
+            flags: Vec::new(),
         })
         .expect("execute_check on freestanding project"),
         0
@@ -202,6 +207,11 @@ fn test_solix_new_default_application() {
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: None,
+        log_file: None,
+        log_format: None,
+        deny_warnings: false,
+        flags: Vec::new(),
     };
     let build_result = execute_build(build_arguments);
     assert!(

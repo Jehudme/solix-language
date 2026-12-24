@@ -8,6 +8,7 @@ pub mod cli;
 pub mod commands;
 pub mod diagnostics;
 pub mod github;
+pub mod logging;
 pub mod process;
 pub mod registry;
 pub mod solver;
@@ -35,7 +36,11 @@ pub use commands::{
     resolve_cmake_target_cache_dir, resolve_native_triples_for_test, select_cargo_strategy,
     verify_docker_daemon_active, write_zig_toolchain_file_for_test,
 };
-pub use diagnostics::render_diagnostics;
+pub use diagnostics::{render_diagnostics, render_warnings};
+pub use logging::{
+    SolixLogSubscriber, flush_console_report, install_global_logger, resolve_log_config,
+    section_header, stdout_section_header, with_log_sink,
+};
 pub use process::{
     create_process_command, find_executable_in_path, find_executable_in_search_paths,
 };

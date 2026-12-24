@@ -6,7 +6,7 @@
 | **Architecture** | `toolchain` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-lsp/src/server.rs`](../../../../../crates/solix-lsp/src/server.rs), [`crates/solix-lsp/src/lib.rs`](../../../../../crates/solix-lsp/src/lib.rs) |
-| **Last Verified** | `2026-12-05` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -57,7 +57,7 @@ Three handlers perform additional protocol adaptation in `server.rs` before retu
 ### Uses / Redirects To
 - [LSP Index](README.md) — Parent category index listing all `solix-lsp` capability specifications.
 - [Workspace & Manifest Resolution](workspace.md) — Defines `WorkspaceManager`, `get_live_snapshot`, `get_snapshot`, and the compilation pipeline invoked during document lifecycle events.
-- [Diagnostic Mapping & Doc Anchors](diagnostics.md) — Defines the `Diagnostic` structures published by `did_open`, `did_change`, `did_save`, and `did_change_watched_files`.
+- [Diagnostic Mapping & Doc Anchors](diagnostics.md) — Defines the `Diagnostic` structures (including `compilation_warning_to_lsp` for `W01xx`–`W04xx`) published by `did_open`, `did_change`, `did_save`, and `did_change_watched_files`.
 - [Semantic Syntax Highlighting](semantic_tokens.md) — Provides `semantic_tokens_legend()` registered during `initialize` and handles `semanticTokens/full` and `semanticTokens/range`.
 
 ### Used By / Referenced From

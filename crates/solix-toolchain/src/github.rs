@@ -389,6 +389,11 @@ pub fn install_from_github(
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: None,
+        log_file: None,
+        log_format: None,
+        deny_warnings: false,
+        flags: Vec::new(),
     })?;
 
     let built_name = &manifest.configuration.name;

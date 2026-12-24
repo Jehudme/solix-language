@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/diagnostics/`](../../../../crates/solix-compilation/src/diagnostics/), [`crates/solix-common/src/diagnostics/`](../../../../crates/solix-common/src/diagnostics/) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -27,7 +27,7 @@ Because the compilation pipeline is modular and supports both standard builds an
 | **`E0201`–`E0300`, `E0315`–`E0328`** | Semantic Binder (`BindingError`) | [Binder Errors](binder_errors.md) |
 | **`E0301`–`E0314`, `E9001`** | Bytecode Emission & Custom Phases (`EmissionError`) | [Emission Errors](emission_errors.md) |
 | **`E0401`–`E0405`** | Manifest YAML Schema (`ManifestError`) | [Manifest Errors](../project_config/manifest_errors.md) |
-| **`E0341`, `R0000`–`R0027`** | Runtime VM Traps & Cycle Collector | [Runtime Errors Index](../../runtime/errors/README.md) |
+| **`W01xx`–`W04xx`** | Non-Fatal Compiler Warnings (`CompilationWarning`) & `LogLevel`/`LogOutput` | [Warning Codes](warning_codes.md) |
 
 ---
 

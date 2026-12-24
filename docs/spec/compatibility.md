@@ -6,7 +6,7 @@
 | **Architecture** | `common` / `compilation` / `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-common/src/bytecode/binary.rs`](../../crates/solix-common/src/bytecode/binary.rs), [`crates/solix-common/src/project.rs`](../../crates/solix-common/src/project.rs), [`crates/solix-compilation/src/phases/dependency.rs`](../../crates/solix-compilation/src/phases/dependency.rs), [`crates/solix-runtime/src/context.rs`](../../crates/solix-runtime/src/context.rs) |
-| **Last Verified** | `2026-12-14` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -16,7 +16,7 @@ Starting with **Solix `v4.0.0`**, the toolchain permanently guarantees **backwar
 
 | Surface | Version Identifier | Backward Acceptance | Forward Rejection |
 | :--- | :--- | :--- | :--- |
-| **`.slxb` Container** | `version_major.version_minor` (`1.2`) | Accepts `1.0`, `1.1`, and `1.2` containers (`1.0`/`1.1` default `compiler_version` to `(0, 0, 0)`). | Rejects `version_major != 1` or `version_minor > 2` with `EmissionError::UnsupportedVersion` (`E0306`). |
+| **`.slxb` Container** | `version_major.version_minor` (`1.4`) | Accepts `1.0`, `1.1`, `1.2`, `1.3`, and `1.4` containers (`1.0`/`1.1` default `compiler_version` to `(0, 0, 0)`; `< 1.3` default `attr_flags` to `0` and omit Section 8; `< 1.4` default `AttributeRecord::type_args` to `[]`). | Rejects `version_major != 1` or `version_minor > 4` with `EmissionError::UnsupportedVersion` (`E0306`). |
 | **Compiler Provenance** | `compiler_version` `(major, minor, patch)` in `.slxb` `1.2+` | Compiler and VM execute and link dependencies from any `compiler_version <= current`. | Compiler (`dependency.rs`) emits `E0289`; Runtime (`RuntimeContext::new`, `RuntimeOptions::with_binary_bytes`) emits `RuntimeError::BinaryLoadError` (`E0335` message). |
 | **Project Manifest** | `manifest_version` (default `1`, `SUPPORTED_MANIFEST_VERSION = 1`) | Accepts omitted `manifest_version` or `manifest_version == 1` (`manifest.yaml`, `manifest.yml`, legacy `manifest.toml`). | Rejects `manifest_version == 0` or `manifest_version > 1` with `ManifestError::UnsupportedManifestVersion` (`E0406`). |
 | **Native & Embed C ABI** | `SOLIX_FFI_ABI_VERSION` (`1`), `SOLIX_EMBED_ABI_VERSION` (`1`) | Frozen layout verified by `abi_parity_tests.rs` and `compat_tests.rs`. | Rejects mismatched `abi_version` or undersized `struct_size` at context initialization. |
@@ -24,6 +24,7 @@ Starting with **Solix `v4.0.0`**, the toolchain permanently guarantees **backwar
 ## Verification Gates
 
 1. **Golden `.slxb` & Negative Suite (`crates/solix-tests/tests/compat_tests.rs`):** Exercises committed `v1.0`, `v1.1`, and `v1.2` `.slxb` fixtures under both interpreter (`JitMode::Off`) and JIT (`JitMode::Eager`), plus negative assertions for future `bytecode_version`, `compiler_version`, `manifest_version`, and frozen C ABI versions.
+2. **Attribute Container Round-Trip (`crates/solix-tests/tests/attribute_tests.rs`):** Verifies `.slxb` `v1.4` `attr_flags`, Section 8 `type_args` serialization, `from_bytes_manifest_only` skipping, and runtime `Reflect` queries.
 2. **Multi-Version `solixlib:test` CI Gate (`.github/workflows/ci.yml` `solixlib-compat`):** Downloads published `solix-*-test.slxp` releases from `Jehudme/solix-standart` and executes them on the PR's newly built VM under both `--jit off` and `--jit tiered`.
 
 ---

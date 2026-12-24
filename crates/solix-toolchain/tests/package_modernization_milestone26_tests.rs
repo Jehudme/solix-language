@@ -773,8 +773,12 @@ profiles:
         package_store_str,
     ])
     .expect("parse consumer build cli");
-    assert_eq!(
-        run(build_cli).expect("consumer with platforms: [all] must build successfully"),
-        0
+    let build_err = run(build_cli).expect_err(
+        "consumer with platforms: [all] must reject partial native dependency missing target platforms",
+    );
+    let err_msg = build_err.to_string();
+    assert!(
+        err_msg.contains("does not support requested target platform"),
+        "expected missing target platform error, got: {err_msg}"
     );
 }

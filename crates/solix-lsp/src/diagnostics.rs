@@ -253,6 +253,32 @@ pub fn compilation_diagnostic_to_lsp(
     }
 }
 
+/// Converts a [`CompilationWarning`](solix_compilation::CompilationWarning) into an LSP [`Diagnostic`] with `WARNING` severity.
+#[must_use]
+pub fn compilation_warning_to_lsp(
+    source_text: &str,
+    warning: &solix_compilation::CompilationWarning,
+) -> Diagnostic {
+    let source_span = warning.source_span();
+    let start_offset = source_span.offset();
+    let end_offset = start_offset + source_span.len();
+    let code = warning.error_code();
+    Diagnostic {
+        range: Range {
+            start: byte_offset_to_position(source_text, start_offset),
+            end: byte_offset_to_position(source_text, end_offset),
+        },
+        severity: Some(DiagnosticSeverity::WARNING),
+        code: Some(NumberOrString::String(code.to_string())),
+        code_description: make_code_description(code),
+        source: Some("solix".to_string()),
+        message: warning.to_string(),
+        related_information: None,
+        tags: None,
+        data: None,
+    }
+}
+
 /// Scans the given program AST for unreachable / dead statements following terminal control flow (`return`, `break`, `continue`, `throw`, `exit`).
 #[must_use]
 pub fn collect_dead_code_diagnostics(source_text: &str, ast: &ProgramAst) -> Vec<Diagnostic> {

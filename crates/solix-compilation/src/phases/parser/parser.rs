@@ -716,7 +716,107 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         })
     }
 
+    fn parse_attributes(&mut self) -> Result<Vec<AttributeAnnotation>, ParsingError> {
+        let mut attributes = Vec::new();
+        while self.cursor.check(TokenKind::PunctuationAt) {
+            let at_span = self
+                .cursor
+                .advance()
+                .map(|token| token.span)
+                .unwrap_or_default();
+            let first_seg = self.consume_identifier()?;
+            let mut path = vec![self.get_lexeme(first_seg).to_string()];
+            let mut path_span = first_seg;
+            while self.cursor.match_token(TokenKind::PunctuationDot).is_some() {
+                let seg = self.consume_identifier()?;
+                path.push(self.get_lexeme(seg).to_string());
+                path_span = path_span.combine(seg);
+            }
+            let mut end_span = path_span;
+            let mut type_args = Vec::new();
+            if self
+                .cursor
+                .match_token(TokenKind::OperatorLessThan)
+                .is_some()
+            {
+                if !self.cursor.check(TokenKind::OperatorGreaterThan) {
+                    loop {
+                        type_args.push(self.parse_type_annotation()?);
+                        if self
+                            .cursor
+                            .match_token(TokenKind::PunctuationComma)
+                            .is_none()
+                        {
+                            break;
+                        }
+                    }
+                }
+                if self
+                    .cursor
+                    .match_token(TokenKind::OperatorGreaterThan)
+                    .is_none()
+                {
+                    return Err(ParsingError::ExpectedCloseAngle {
+                        span: self.cursor.current_span().to_source_span(),
+                    });
+                }
+                end_span = self.cursor.previous_span();
+            }
+            let mut args = Vec::new();
+            if self
+                .cursor
+                .match_token(TokenKind::PunctuationOpenParen)
+                .is_some()
+            {
+                if !self.cursor.check(TokenKind::PunctuationCloseParen) {
+                    loop {
+                        let arg_start = self.cursor.current_span();
+                        let (name, name_span) = if self.cursor.check(TokenKind::Identifier)
+                            && self.cursor.check_next(TokenKind::OperatorAssign)
+                        {
+                            let id_span = self.consume_identifier()?;
+                            self.cursor.advance(); // consume '='
+                            (Some(self.get_lexeme(id_span).to_string()), Some(id_span))
+                        } else {
+                            (None, None)
+                        };
+                        let value = self.parse_expression()?;
+                        let arg_span = arg_start.combine(value.span());
+                        args.push(AttributeArg {
+                            span: arg_span,
+                            name,
+                            name_span,
+                            value,
+                        });
+                        if self
+                            .cursor
+                            .match_token(TokenKind::PunctuationComma)
+                            .is_none()
+                        {
+                            break;
+                        }
+                        // Allow trailing comma before ')'
+                        if self.cursor.check(TokenKind::PunctuationCloseParen) {
+                            break;
+                        }
+                    }
+                }
+                let close_paren = self.consume_close_paren()?;
+                end_span = close_paren.span;
+            }
+            attributes.push(AttributeAnnotation {
+                span: at_span.combine(end_span),
+                path,
+                path_span,
+                type_args,
+                args,
+            });
+        }
+        Ok(attributes)
+    }
+
     fn parse_top_level_element(&mut self) -> Result<TopLevelElement, ParsingError> {
+        let attributes = self.parse_attributes()?;
         let modifiers = self.parse_modifiers();
 
         if !modifiers.is_empty()
@@ -763,7 +863,8 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 .advance()
                 .map(|token| token.span)
                 .unwrap_or_default();
-            let ctor = self.parse_constructor_declaration(modifiers, name_span)?;
+            let mut ctor = self.parse_constructor_declaration(modifiers, name_span)?;
+            ctor.attributes = attributes;
             self.record_error(ParsingError::ConstructorOutsideClass {
                 span: ctor.span.to_source_span(),
             });
@@ -772,21 +873,25 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
 
         match self.cursor.peek_kind() {
             TokenKind::KeywordClass => {
-                let class_decl = self.parse_class_declaration(modifiers)?;
+                let mut class_decl = self.parse_class_declaration(modifiers)?;
+                class_decl.attributes = attributes;
                 Ok(TopLevelElement::Declaration(Declaration::Class(class_decl)))
             }
             TokenKind::KeywordInterface => {
-                let iface_decl = self.parse_interface_declaration(modifiers)?;
+                let mut iface_decl = self.parse_interface_declaration(modifiers)?;
+                iface_decl.attributes = attributes;
                 Ok(TopLevelElement::Declaration(Declaration::Interface(
                     iface_decl,
                 )))
             }
             TokenKind::KeywordEnum => {
-                let enum_decl = self.parse_enum_declaration(modifiers)?;
+                let mut enum_decl = self.parse_enum_declaration(modifiers)?;
+                enum_decl.attributes = attributes;
                 Ok(TopLevelElement::Declaration(Declaration::Enum(enum_decl)))
             }
             TokenKind::OperatorBitwiseNot => {
-                let dtor = self.parse_destructor_declaration()?;
+                let mut dtor = self.parse_destructor_declaration()?;
+                dtor.attributes = attributes;
                 if !self.inside_class {
                     self.record_error(ParsingError::ConstructorOutsideClass {
                         span: dtor.span.to_source_span(),
@@ -818,6 +923,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                             kind: TokenKind::PrimitiveVoid,
                         },
                         body,
+                        attributes,
                     },
                 )))
             }
@@ -850,12 +956,13 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                             "free_function",
                             name_span,
                         );
-                        let method_decl = self.parse_method_declaration(
+                        let mut method_decl = self.parse_method_declaration(
                             modifiers,
                             type_annot,
                             namespace_path,
                             name_span,
                         )?;
+                        method_decl.attributes = attributes;
                         return Ok(TopLevelElement::Declaration(Declaration::Method(
                             method_decl,
                         )));
@@ -928,6 +1035,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                             field_type: type_annot,
                             initializer,
                             resolved_symbol_id: None,
+                            attributes,
                         },
                     )));
                 }
@@ -1180,6 +1288,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             interfaces,
             members,
             resolved_symbol_id: None,
+            attributes: Vec::new(),
         })
     }
 
@@ -1207,11 +1316,13 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             });
         }
 
+        let member_attributes = self.parse_attributes()?;
         let member_modifiers = self.parse_modifiers();
 
         // Destructor: ~ClassName()
         if self.cursor.check(TokenKind::OperatorBitwiseNot) {
-            let dtor = self.parse_destructor_declaration()?;
+            let mut dtor = self.parse_destructor_declaration()?;
+            dtor.attributes = member_attributes;
             if !member_modifiers.is_empty() {
                 self.validate_modifiers(&member_modifiers, &[], "destructor", dtor.span);
             }
@@ -1234,25 +1345,29 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
 
         // Nested enum declaration inside class
         if self.cursor.check(TokenKind::KeywordEnum) {
-            let enum_decl = self.parse_enum_declaration(member_modifiers)?;
+            let mut enum_decl = self.parse_enum_declaration(member_modifiers)?;
+            enum_decl.attributes = member_attributes;
             return Ok(ClassMember::Enum(enum_decl));
         }
 
         // Nested class declaration inside class
         if self.cursor.check(TokenKind::KeywordClass) {
-            let class_decl = self.parse_class_declaration(member_modifiers)?;
+            let mut class_decl = self.parse_class_declaration(member_modifiers)?;
+            class_decl.attributes = member_attributes;
             return Ok(ClassMember::Class(class_decl));
         }
 
         // Nested interface declaration inside class
         if self.cursor.check(TokenKind::KeywordInterface) {
-            let interface_decl = self.parse_interface_declaration(member_modifiers)?;
+            let mut interface_decl = self.parse_interface_declaration(member_modifiers)?;
+            interface_decl.attributes = member_attributes;
             return Ok(ClassMember::Interface(interface_decl));
         }
 
         // Operator overload: operator +(...)
         if self.cursor.check(TokenKind::KeywordOperator) {
-            let op_decl = self.parse_operator_declaration(member_modifiers, None)?;
+            let mut op_decl = self.parse_operator_declaration(member_modifiers, None)?;
+            op_decl.attributes = member_attributes;
             return Ok(ClassMember::Operator(op_decl));
         }
 
@@ -1266,7 +1381,8 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
 
             if self.enclosing_class_name.as_deref() == Some(ident_name) {
                 self.cursor.advance();
-                let ctor = self.parse_constructor_declaration(member_modifiers, ident_span)?;
+                let mut ctor = self.parse_constructor_declaration(member_modifiers, ident_span)?;
+                ctor.attributes = member_attributes;
                 return Ok(ClassMember::Constructor(ctor));
             } else {
                 return Err(ParsingError::ConstructorNameMismatch {
@@ -1280,7 +1396,9 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
 
         // Operator overload with return type: Type operator +(...)
         if self.cursor.check(TokenKind::KeywordOperator) {
-            let op_decl = self.parse_operator_declaration(member_modifiers, Some(type_annot))?;
+            let mut op_decl =
+                self.parse_operator_declaration(member_modifiers, Some(type_annot))?;
+            op_decl.attributes = member_attributes;
             return Ok(ClassMember::Operator(op_decl));
         }
 
@@ -1299,8 +1417,9 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             || self.cursor.check(TokenKind::OperatorLessThan)
             || self.cursor.check(TokenKind::PunctuationOpenBrace)
         {
-            let method =
+            let mut method =
                 self.parse_method_declaration(member_modifiers, type_annot, Vec::new(), name_span)?;
+            method.attributes = member_attributes;
             return Ok(ClassMember::Method(method));
         }
 
@@ -1344,6 +1463,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             field_type: type_annot,
             initializer,
             resolved_symbol_id: None,
+            attributes: member_attributes,
         }))
     }
 
@@ -1407,6 +1527,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 continue;
             }
 
+            let member_attrs = self.parse_attributes()?;
             let member_mods = self.parse_modifiers();
             let return_type = self.parse_type_annotation()?;
             let method_name = self.consume_identifier()?;
@@ -1424,8 +1545,9 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 continue;
             }
 
-            let method =
+            let mut method =
                 self.parse_method_declaration(member_mods, return_type, Vec::new(), method_name)?;
+            method.attributes = member_attrs;
             if method.body.is_some() {
                 self.record_error(ParsingError::InterfaceMethodWithBody {
                     span: method.span.to_source_span(),
@@ -1447,6 +1569,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             super_interfaces,
             methods,
             resolved_symbol_id: None,
+            attributes: Vec::new(),
         })
     }
 
@@ -1484,6 +1607,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
 
         let mut variants = Vec::new();
         while !self.cursor.check(TokenKind::PunctuationCloseBrace) && !self.cursor.is_at_end() {
+            let var_attrs = self.parse_attributes()?;
             let variant_name = self.consume_identifier()?;
             let explicit_value = if self.cursor.match_token(TokenKind::OperatorAssign).is_some() {
                 Some(self.parse_expression()?)
@@ -1500,6 +1624,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 span: var_span,
                 name_span: variant_name,
                 explicit_value,
+                attributes: var_attrs,
             });
 
             if self
@@ -1526,6 +1651,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             modifiers,
             variants,
             resolved_symbol_id: None,
+            attributes: Vec::new(),
         })
     }
 
@@ -1634,6 +1760,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             body,
             resolved_symbol_id: None,
             has_syntax_errors,
+            attributes: Vec::new(),
         })
     }
 
@@ -1716,6 +1843,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             super_call_args,
             is_this_delegation,
             body,
+            attributes: Vec::new(),
         })
     }
 
@@ -1760,6 +1888,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             span,
             name_span,
             body,
+            attributes: Vec::new(),
         })
     }
 
@@ -1858,6 +1987,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             parameters,
             return_type: ret_type,
             body,
+            attributes: Vec::new(),
         })
     }
 
@@ -4039,6 +4169,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                             },
                             default_value: None,
                             is_variadic: false,
+                            attributes: Vec::new(),
                         }],
                         body,
                     });
@@ -4215,6 +4346,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                     param_type,
                     default_value: None,
                     is_variadic: false,
+                    attributes: Vec::new(),
                 });
 
                 if self
@@ -4588,6 +4720,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         if !self.cursor.check(TokenKind::PunctuationCloseParen) {
             loop {
                 let start_span = self.cursor.current_span();
+                let param_attributes = self.parse_attributes()?;
                 let mut param_type = self.parse_type_annotation()?;
 
                 let is_variadic = self
@@ -4646,6 +4779,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                     param_type,
                     default_value,
                     is_variadic,
+                    attributes: param_attributes,
                 });
 
                 if self

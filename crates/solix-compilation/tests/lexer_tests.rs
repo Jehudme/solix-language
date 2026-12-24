@@ -84,7 +84,7 @@ fn test_positive_compilation_context_pipeline() {
 fn test_negative_inlined_unknown_tokens() {
     // Concise 1-2 line negative snippets are inlined directly in the test file per GL-0009
     let test_cases = [
-        ("int32 x = @;", "Unrecognized symbol @", "E0000"),
+        ("int32 x = #;", "Unrecognized symbol #", "E0000"),
         ("int32 y = \\;", "Unrecognized symbol \\", "E0000"),
         (
             "\"unterminated string",
@@ -144,17 +144,17 @@ fn test_negative_invalid_tokens_fixture_detects_all_errors() {
 
     let errors = result.expect_err("Expected errors from invalid fixture");
 
-    // invalid_tokens.slx defines exactly 8 distinct lexical errors
+    // invalid_tokens.slx defines exactly 7 distinct lexical errors ('@' is now PunctuationAt)
     assert_eq!(
         errors.len(),
-        8,
-        "Expected exactly 8 lexical errors in invalid_tokens.slx, found {}: {:#?}",
+        7,
+        "Expected exactly 7 lexical errors in invalid_tokens.slx, found {}: {:#?}",
         errors.len(),
         errors
     );
 
     let expected_codes = [
-        "E0000", "E0000", "E0000", "E0000", "E0000", "E0014", "E0015", "E0011",
+        "E0000", "E0000", "E0000", "E0000", "E0014", "E0015", "E0011",
     ];
     for (index, error) in errors.iter().enumerate() {
         assert_eq!(

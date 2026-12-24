@@ -304,6 +304,18 @@ fn prune_dead_functions_post_opt(
     };
 
     enqueue_func(entry_id, &mut live_funcs, &mut work_queue);
+    for attr_entry in &program.attributes.entries {
+        if attr_entry.target_kind == solix_common::bytecode::AttributeTargetKind::Function
+            && attr_entry.attribute.attr_symbol
+                == crate::phases::binder::attributes::ENTRY_POINT_ATTR_FQN
+        {
+            enqueue_func(
+                attr_entry.target_id as usize,
+                &mut live_funcs,
+                &mut work_queue,
+            );
+        }
+    }
     for (func_idx, func) in program.functions.iter().enumerate() {
         let leaf = func.symbol.rsplit("::").next().unwrap_or(&func.symbol);
         if leaf == solix_common::INIT_SYMBOL
@@ -313,6 +325,7 @@ fn prune_dead_functions_post_opt(
             || leaf == "main"
             || leaf.starts_with("main(")
             || leaf.starts_with("main/")
+            || (func.attr_flags & solix_common::bytecode::ATTR_FLAG_KEEP) != 0
         {
             enqueue_func(func_idx, &mut live_funcs, &mut work_queue);
         }
@@ -459,6 +472,12 @@ fn prune_dead_functions_post_opt(
     }
 
     let removed_count = total_funcs - new_functions.len();
+    tracing::debug!(
+        functions_before = total_funcs,
+        functions_after = new_functions.len(),
+        removed_count = removed_count,
+        "post-optimization dead function pruning"
+    );
     for func in &mut new_functions {
         for inst in &mut func.instructions {
             let raw_op = inst.raw_opcode();
@@ -512,6 +531,39 @@ fn prune_dead_functions_post_opt(
                 .map(|new_id| new_id as u32);
         }
     }
+
+    program.attributes.entries = std::mem::take(&mut program.attributes.entries)
+        .into_iter()
+        .filter_map(|mut entry| {
+            if matches!(
+                entry.target_kind,
+                solix_common::bytecode::AttributeTargetKind::Function
+                    | solix_common::bytecode::AttributeTargetKind::Parameter
+            ) {
+                let new_id = old_to_new
+                    .get(entry.target_id as usize)
+                    .and_then(|opt| *opt)?;
+                entry.target_id = new_id as u32;
+            }
+            Some(entry)
+        })
+        .collect();
+    program.attributes.init_hooks = std::mem::take(&mut program.attributes.init_hooks)
+        .into_iter()
+        .filter_map(|mut hook| {
+            let new_id = old_to_new.get(hook.func_id as usize).and_then(|opt| *opt)?;
+            hook.func_id = new_id as u32;
+            Some(hook)
+        })
+        .collect();
+    program.attributes.deinit_hooks = std::mem::take(&mut program.attributes.deinit_hooks)
+        .into_iter()
+        .filter_map(|mut hook| {
+            let new_id = old_to_new.get(hook.func_id as usize).and_then(|opt| *opt)?;
+            hook.func_id = new_id as u32;
+            Some(hook)
+        })
+        .collect();
 
     program.functions = new_functions;
     for source_funcs in functions_by_source {
@@ -4104,10 +4156,18 @@ fn build_leaf_inline_candidates(
 ) -> Vec<Option<LeafInlineCandidate>> {
     const PARALLEL_OPTIMIZE_THRESHOLD: usize = 16;
     let build_one = |candidate: &CompiledFunction| {
+        if (candidate.attr_flags & solix_common::bytecode::ATTR_FLAG_NO_INLINE) != 0 {
+            return None;
+        }
+        let max_len = if (candidate.attr_flags & solix_common::bytecode::ATTR_FLAG_INLINE) != 0 {
+            32
+        } else {
+            8
+        };
         if !candidate.exception_handlers.is_empty()
             || candidate.param_count == 0
             || candidate.instructions.is_empty()
-            || candidate.instructions.len() > 8
+            || candidate.instructions.len() > max_len
         {
             return None;
         }

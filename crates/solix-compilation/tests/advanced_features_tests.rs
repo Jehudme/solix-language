@@ -1050,7 +1050,7 @@ void main() {}
 }
 
 #[test]
-fn test_negative_constructor_narrowing_numeric_rejected() {
+fn test_positive_constructor_narrowing_numeric_allowed() {
     let source = r#"
 class Bucket {
     public int32 capacity;
@@ -1064,11 +1064,11 @@ void main() {
 }
 "#;
     let mut ctx =
-        CompilationContext::new(CompilationOptions::new().with_source("bad_ctor.slx", source));
+        CompilationContext::new(CompilationOptions::new().with_source("narrow_ctor.slx", source));
     ctx.lex_source(0).expect("lex");
     ctx.parse_source(0).expect("parse");
     assert!(
-        solix_compilation::phases::binder::bind(&mut ctx).is_err(),
-        "Passing float32 to int32 constructor without explicit cast must be rejected at compile time"
+        solix_compilation::phases::binder::bind(&mut ctx).is_ok(),
+        "Passing float32 to int32 constructor without explicit cast is now allowed as implicit narrowing (W0503)"
     );
 }

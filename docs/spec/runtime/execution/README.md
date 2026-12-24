@@ -6,7 +6,7 @@
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-runtime/src/vm/`](../../../../crates/solix-runtime/src/vm/), [`crates/solix-common/src/bytecode/`](../../../../crates/solix-common/src/bytecode/) |
-| **Last Verified** | `2026-12-03` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -27,9 +27,9 @@ When host or standard-library functions are invoked via `CallSymbol` or `CallNat
 | [Value Model](value_model.md) | Dual typed `Value` enum, 64-bit NaN-boxing, and 16-byte FFI tagged parts |
 | [Call Frames](call_frames.md) | 32-byte `CallFrame`, sliding register windows, tail calls, and cached `inst_ptr` |
 | [Objects & VTables](objects_and_vtables.md) | `ObjectInstance`, `ArrayInstance`, `TupleInstance`, `Closure`, `vtable`, and `itable` dispatch |
-| [Interpreter Dispatch](interpreter.md) | `run_fast_trap`, `run_fast_step`, `VmTrap` ABI, leaf inlining, and `MOD_MAGIC_TABLE` |
+| [Interpreter Dispatch](interpreter.md) | `run_fast_trap`, `run_fast_step`, `VmTrap` ABI, leaf inlining, `MOD_MAGIC_TABLE`, and `tracing` startup/shutdown logs |
 | [Inline Quickening](quickening.md) | In-place `CallSymbol`/`CallExtern`/`AllocObjectExtern` quickening and `MonomorphicCallSite` caches |
-| [Built-in Intrinsics](builtins.md) | Built-in VM helpers and runtime intrinsics |
+| [Built-in Intrinsics](builtins.md) | Built-in VM helpers, runtime intrinsics, and `RUNTIME` attribute reflection queries (`reflect_builtins.rs`) |
 | [Native Registry](native_registry.md) | Qualified, hashed, and unhashed native symbol resolution |
 | [Cranelift JIT](jit/README.md) | Tiered and eager native machine-code JIT engine |
 

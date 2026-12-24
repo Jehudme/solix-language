@@ -811,6 +811,26 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .as_ref()
         .map(|ba| &ba.symbol_table)
         .unwrap_or(&dummy_sym_table);
+    let dummy_attrs = crate::phases::binder::attributes::ResolvedAttributeMap::default();
+    let resolved_attrs = context
+        .binding_artifacts
+        .as_ref()
+        .map(|ba| &ba.resolved_attributes)
+        .unwrap_or(&dummy_attrs);
+    let retained_attrs_for = |src_id: u16, span: solix_common::span::Span| {
+        resolved_attrs
+            .by_decl_span
+            .get(&(src_id, span))
+            .map(|recs| {
+                recs.iter()
+                    .filter(|rec| {
+                        rec.retention != solix_common::bytecode::AttributeRetention::Source
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
 
     for (source_index, ast_opt) in context.ast.iter().enumerate() {
         let source_id = source_index as u16;
@@ -893,6 +913,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                             field_type: f_type,
                                             modifiers: mods,
                                             offset,
+                                            attributes: retained_attrs_for(
+                                                ast.source_id,
+                                                field_decl.span,
+                                            ),
                                         });
                                     }
                                     ClassMember::Method(method_declaration) => {
@@ -958,6 +982,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                             get_span_text(expr.span(), code)
                                                                 .to_string()
                                                         }),
+                                                    attributes: retained_attrs_for(
+                                                        ast.source_id,
+                                                        param.span,
+                                                    ),
                                                 }
                                             })
                                             .collect();
@@ -975,6 +1003,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                             is_constructor: false,
                                             is_destructor: false,
                                             is_operator: false,
+                                            attributes: retained_attrs_for(
+                                                ast.source_id,
+                                                method_declaration.span,
+                                            ),
                                         });
                                     }
                                     ClassMember::Constructor(ctor) => {
@@ -1004,6 +1036,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                             get_span_text(expr.span(), code)
                                                                 .to_string()
                                                         }),
+                                                    attributes: retained_attrs_for(
+                                                        ast.source_id,
+                                                        param.span,
+                                                    ),
                                                 }
                                             })
                                             .collect();
@@ -1021,6 +1057,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                             is_constructor: true,
                                             is_destructor: false,
                                             is_operator: false,
+                                            attributes: retained_attrs_for(
+                                                ast.source_id,
+                                                ctor.span,
+                                            ),
                                         });
                                     }
                                     ClassMember::Destructor(_) => {
@@ -1066,6 +1106,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                                             get_span_text(expr.span(), code)
                                                                 .to_string()
                                                         }),
+                                                    attributes: retained_attrs_for(
+                                                        ast.source_id,
+                                                        param.span,
+                                                    ),
                                                 }
                                             })
                                             .collect();
@@ -1083,6 +1127,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                             is_constructor: false,
                                             is_destructor: false,
                                             is_operator: true,
+                                            attributes: retained_attrs_for(
+                                                ast.source_id,
+                                                operator_declaration.span,
+                                            ),
                                         });
                                     }
                                     _ => {}
@@ -1114,6 +1162,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                 generic_parameters: Vec::new(),
                                 fields,
                                 methods,
+                                attributes: retained_attrs_for(ast.source_id, cls.span),
                             });
                         }
                     }
@@ -1158,6 +1207,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                         .default_value
                                         .as_ref()
                                         .map(|expr| get_span_text(expr.span(), code).to_string()),
+                                    attributes: retained_attrs_for(ast.source_id, param_node.span),
                                 }
                             })
                             .collect();
@@ -1175,6 +1225,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                             is_constructor: false,
                             is_destructor: false,
                             is_operator: false,
+                            attributes: retained_attrs_for(ast.source_id, method_declaration.span),
                         });
                     }
                     Declaration::Field(field_declaration) => {
@@ -1273,6 +1324,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                         default_value: param.default_value.as_ref().map(|expr| {
                                             get_span_text(expr.span(), code).to_string()
                                         }),
+                                        attributes: retained_attrs_for(ast.source_id, param.span),
                                     }
                                 })
                                 .collect();
@@ -1290,6 +1342,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                                 is_constructor: false,
                                 is_destructor: false,
                                 is_operator: false,
+                                attributes: retained_attrs_for(
+                                    ast.source_id,
+                                    method_declaration.span,
+                                ),
                             });
                         }
                         let mods = interface_declaration
@@ -1312,6 +1368,10 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                             generic_parameters: Vec::new(),
                             fields: Vec::new(),
                             methods,
+                            attributes: retained_attrs_for(
+                                ast.source_id,
+                                interface_declaration.span,
+                            ),
                         });
                     }
                     Declaration::Enum(enum_declaration) => {
@@ -1346,6 +1406,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                             name: qualified_enum_name,
                             modifiers: mods,
                             variants,
+                            attributes: retained_attrs_for(ast.source_id, enum_declaration.span),
                         });
                     }
                     _ => {}
@@ -1358,12 +1419,39 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     let mut program = BinaryProgram::new();
     program.functions = all_functions;
     program.classes = compiled_classes;
+    program.attributes = build_attribute_metadata_table(
+        &program.classes,
+        &program.functions,
+        sym_table,
+        resolved_attrs,
+    );
+    if !program.attributes.is_empty() {
+        program.flags |= solix_common::bytecode::FLAG_HAS_ATTRIBUTES;
+    }
     program.source_files = context.source_names.clone();
     program.static_space_size = static_layout.static_space_size;
     program.static_symbols_map = static_layout.static_symbols_map;
     program.constant_pool = constant_pool;
     program.dynamic_libraries = context.options.dynamic_libraries.clone();
-    program.entry_point = context.options.entry_point.clone();
+    // Resolve @EntryPoint candidates (+ manifest/CLI entrypoint treated as virtual @EntryPoint(0)).
+    let mut entry_candidates: Vec<(u32, String, i32)> = Vec::new();
+    let mut seen_entry_indices: HashSet<usize> = HashSet::new();
+    for (function_index, function) in program.functions.iter().enumerate() {
+        let func_base = function
+            .symbol
+            .split('(')
+            .next()
+            .unwrap_or(&function.symbol);
+        let attr_priority = resolved_attrs
+            .by_method_fqn
+            .get(&function.symbol)
+            .or_else(|| resolved_attrs.by_method_fqn.get(func_base))
+            .and_then(|recs| crate::phases::binder::attributes::extract_entry_point_priority(recs));
+        if let Some(priority) = attr_priority {
+            seen_entry_indices.insert(function_index);
+            entry_candidates.push((function_index as u32, function.symbol.clone(), priority));
+        }
+    }
     if let Some(target_entry) = &context.options.entry_point {
         let target_base = target_entry.split('(').next().unwrap_or(target_entry);
         for (function_index, function) in program.functions.iter().enumerate() {
@@ -1377,13 +1465,35 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 || func_base.ends_with(&format!("::{target_base}"))
                 || target_base.ends_with(&format!("::{func_base}"))
             {
-                program.entry_point_id = Some(function_index as u32);
-                program.entry_point_symbol = Some(function.symbol.clone());
+                if seen_entry_indices.insert(function_index) {
+                    entry_candidates.push((function_index as u32, function.symbol.clone(), 0));
+                }
                 break;
             }
         }
     }
-    if program.entry_point_id.is_none() {
+
+    let mut tied_entry_points = false;
+    if !entry_candidates.is_empty() {
+        let max_priority = entry_candidates
+            .iter()
+            .map(|(_, _, priority)| *priority)
+            .max()
+            .unwrap_or(0);
+        let winners: Vec<&(u32, String, i32)> = entry_candidates
+            .iter()
+            .filter(|(_, _, priority)| *priority == max_priority)
+            .collect();
+        if winners.len() == 1 {
+            program.entry_point_id = Some(winners[0].0);
+            program.entry_point_symbol = Some(winners[0].1.clone());
+        } else {
+            // Tie at highest priority: leave entry_point unset so runtime specifies --entry.
+            tied_entry_points = true;
+            program.entry_point_id = None;
+            program.entry_point_symbol = None;
+        }
+    } else {
         for (function_index, function) in program.functions.iter().enumerate() {
             let func_base = function
                 .symbol
@@ -1402,6 +1512,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     if (context.options.target_kind == solix_common::TargetKind::Executable
         || context.options.strip_dead_code)
         && program.entry_point_id.is_none()
+        && !tied_entry_points
     {
         return Err(EmissionError::MissingEntryPoint {
             entry_symbol: context
@@ -1431,7 +1542,27 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .collect();
 
     for compiled_function in &mut program.functions {
-        compiled_function.jit_mode = context.options.jit_mode;
+        // Apply method-level then class-level attribute flags and JIT recommendation.
+        let mut combined_records = Vec::new();
+        if let Some((class_prefix, _)) = compiled_function.symbol.rsplit_once("::")
+            && let Some(class_recs) = resolved_attrs.by_class_fqn.get(class_prefix)
+        {
+            combined_records.extend(class_recs.iter().cloned());
+        }
+        if let Some(method_recs) = resolved_attrs.by_method_fqn.get(&compiled_function.symbol) {
+            combined_records.extend(method_recs.iter().cloned());
+        } else if let Some(bare_sym) = compiled_function.symbol.split('(').next()
+            && let Some(method_recs) = resolved_attrs.by_method_fqn.get(bare_sym)
+        {
+            combined_records.extend(method_recs.iter().cloned());
+        }
+        if !combined_records.is_empty() {
+            compiled_function.attr_flags |=
+                crate::phases::binder::attributes::compute_attr_flags(&combined_records);
+        }
+        compiled_function.jit_mode =
+            crate::phases::binder::attributes::extract_jit_mode_hint(&combined_records)
+                .unwrap_or(context.options.jit_mode);
         if context.options.debug_symbols {
             let source_index = compiled_function.source_id as usize;
             if let Some(line_starting_offsets) = line_offsets_by_source.get(source_index) {
@@ -4360,6 +4491,177 @@ fn build_direct_method_targets(
     }
 
     direct_targets
+}
+
+fn build_attribute_metadata_table(
+    classes: &[solix_common::bytecode::CompiledClass],
+    functions: &[CompiledFunction],
+    sym_table: &SymbolTable,
+    resolved_attrs: &crate::phases::binder::attributes::ResolvedAttributeMap,
+) -> solix_common::bytecode::AttributeMetadataTable {
+    use solix_common::bytecode::{
+        AttributeEntry, AttributeMetadataTable, AttributeRetention, AttributeTargetKind,
+    };
+
+    let mut table = AttributeMetadataTable::default();
+    if resolved_attrs.by_symbol.is_empty()
+        && resolved_attrs.by_class_fqn.is_empty()
+        && resolved_attrs.by_field_fqn.is_empty()
+        && resolved_attrs.by_enum_fqn.is_empty()
+        && resolved_attrs.by_enum_variant.is_empty()
+        && resolved_attrs.by_interface_fqn.is_empty()
+        && resolved_attrs.by_param_fqn.is_empty()
+        && resolved_attrs.by_method_fqn.is_empty()
+    {
+        return table;
+    }
+
+    // Class and Field attributes
+    for cls in classes {
+        let cls_key = &cls.symbol;
+        let cls_attrs = resolved_attrs.by_class_fqn.get(cls_key).or_else(|| {
+            sym_table
+                .global_names
+                .get(cls_key)
+                .and_then(|sym_id| resolved_attrs.by_symbol.get(sym_id))
+        });
+        if let Some(recs) = cls_attrs {
+            for rec in recs {
+                if rec.retention == AttributeRetention::Source {
+                    continue;
+                }
+                table.entries.push(AttributeEntry {
+                    target_kind: AttributeTargetKind::Class,
+                    target_id: cls.vtable_id,
+                    target_symbol: cls.symbol.clone(),
+                    member_name: String::new(),
+                    member_index: 0,
+                    attribute: rec.clone(),
+                });
+            }
+        }
+        for ((owner_fqn, field_name), recs) in &resolved_attrs.by_field_fqn {
+            if owner_fqn != cls_key {
+                continue;
+            }
+            for rec in recs {
+                if rec.retention == AttributeRetention::Source {
+                    continue;
+                }
+                table.entries.push(AttributeEntry {
+                    target_kind: AttributeTargetKind::Field,
+                    target_id: cls.vtable_id,
+                    target_symbol: cls.symbol.clone(),
+                    member_name: field_name.clone(),
+                    member_index: 0,
+                    attribute: rec.clone(),
+                });
+            }
+        }
+    }
+
+    // Function and Parameter attributes
+    for (func_idx, func) in functions.iter().enumerate() {
+        let Ok(func_id) = u32::try_from(func_idx) else {
+            break;
+        };
+        let func_base = func.symbol.split('(').next().unwrap_or(&func.symbol);
+        let func_no_arity = func_base.split('/').next().unwrap_or(func_base);
+        let method_recs = resolved_attrs
+            .by_method_fqn
+            .get(&func.symbol)
+            .or_else(|| resolved_attrs.by_method_fqn.get(func_base))
+            .or_else(|| resolved_attrs.by_method_fqn.get(func_no_arity))
+            .or_else(|| {
+                sym_table
+                    .global_names
+                    .get(&func.symbol)
+                    .or_else(|| sym_table.global_names.get(func_base))
+                    .and_then(|sym_id| resolved_attrs.by_symbol.get(sym_id))
+            });
+        if let Some(recs) = method_recs {
+            for rec in recs {
+                if rec.retention == AttributeRetention::Source {
+                    continue;
+                }
+                table.entries.push(AttributeEntry {
+                    target_kind: AttributeTargetKind::Function,
+                    target_id: func_id,
+                    target_symbol: func.symbol.clone(),
+                    member_name: String::new(),
+                    member_index: 0,
+                    attribute: rec.clone(),
+                });
+            }
+        }
+        for ((callable_fqn, param_index), recs) in &resolved_attrs.by_param_fqn {
+            if callable_fqn != func_base && callable_fqn != &func.symbol {
+                continue;
+            }
+            for rec in recs {
+                if rec.retention == AttributeRetention::Source {
+                    continue;
+                }
+                table.entries.push(AttributeEntry {
+                    target_kind: AttributeTargetKind::Parameter,
+                    target_id: func_id,
+                    target_symbol: func.symbol.clone(),
+                    member_name: param_index.to_string(),
+                    member_index: *param_index,
+                    attribute: rec.clone(),
+                });
+            }
+        }
+    }
+
+    // Interface, Enum, and EnumVariant attributes
+    for (iface_fqn, recs) in &resolved_attrs.by_interface_fqn {
+        for rec in recs {
+            if rec.retention == AttributeRetention::Source {
+                continue;
+            }
+            table.entries.push(AttributeEntry {
+                target_kind: AttributeTargetKind::Interface,
+                target_id: 0,
+                target_symbol: iface_fqn.clone(),
+                member_name: String::new(),
+                member_index: 0,
+                attribute: rec.clone(),
+            });
+        }
+    }
+    for (enum_fqn, recs) in &resolved_attrs.by_enum_fqn {
+        for rec in recs {
+            if rec.retention == AttributeRetention::Source {
+                continue;
+            }
+            table.entries.push(AttributeEntry {
+                target_kind: AttributeTargetKind::Enum,
+                target_id: 0,
+                target_symbol: enum_fqn.clone(),
+                member_name: String::new(),
+                member_index: 0,
+                attribute: rec.clone(),
+            });
+        }
+    }
+    for ((enum_fqn, variant_name), recs) in &resolved_attrs.by_enum_variant {
+        for rec in recs {
+            if rec.retention == AttributeRetention::Source {
+                continue;
+            }
+            table.entries.push(AttributeEntry {
+                target_kind: AttributeTargetKind::EnumVariant,
+                target_id: 0,
+                target_symbol: enum_fqn.clone(),
+                member_name: variant_name.clone(),
+                member_index: 0,
+                attribute: rec.clone(),
+            });
+        }
+    }
+
+    table
 }
 
 #[cfg(test)]

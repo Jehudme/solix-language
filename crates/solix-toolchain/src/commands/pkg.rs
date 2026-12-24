@@ -495,6 +495,11 @@ pub fn execute_install_package(args: InstallPackageArgs) -> Result<()> {
             strip_dead_code: false,
             no_strip_dead_code: false,
             disasm: false,
+            log_level: None,
+            log_file: None,
+            log_format: None,
+            deny_warnings: false,
+            flags: Vec::new(),
         })?;
 
         let candidate_slxp = resolved_path
@@ -710,6 +715,11 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
             strip_dead_code: false,
             no_strip_dead_code: false,
             disasm: false,
+            log_level: None,
+            log_file: None,
+            log_format: None,
+            deny_warnings: false,
+            flags: Vec::new(),
         })?;
 
         let candidate_slxp = resolved_path
@@ -1401,6 +1411,11 @@ pub fn execute_update(args: UpdateArgs) -> Result<()> {
                 strip_dead_code: false,
                 no_strip_dead_code: false,
                 disasm: false,
+                log_level: None,
+                log_file: None,
+                log_format: None,
+                deny_warnings: false,
+                flags: Vec::new(),
             })?;
             let built_slxp = dep_root
                 .join("build")

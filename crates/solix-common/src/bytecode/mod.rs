@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attributes;
 pub mod binary;
 pub mod class;
 pub mod function;
@@ -11,9 +12,15 @@ pub mod manifest;
 pub mod opcodes;
 pub mod symbols;
 
+pub use attributes::{
+    ATTR_FLAG_COLD, ATTR_FLAG_DEINITIALIZE, ATTR_FLAG_EXPORT, ATTR_FLAG_FORCE_JIT,
+    ATTR_FLAG_INITIALIZE, ATTR_FLAG_INLINE, ATTR_FLAG_KEEP, ATTR_FLAG_NO_INLINE, ATTR_FLAG_NO_JIT,
+    AttributeEntry, AttributeMetadataTable, AttributeRecord, AttributeRetention,
+    AttributeTargetKind, AttributeValue, LifecycleHook,
+};
 pub use binary::{
-    BinaryProgram, ConstantPool, ConstantPoolValue, FLAG_HAS_EXPORT_AST, FLAG_KIND_LIBRARY, MAGIC,
-    VERSION_MAJOR, VERSION_MINOR,
+    BinaryProgram, ConstantPool, ConstantPoolValue, FLAG_HAS_ATTRIBUTES, FLAG_HAS_EXPORT_AST,
+    FLAG_KIND_LIBRARY, MAGIC, VERSION_MAJOR, VERSION_MINOR,
 };
 pub use class::CompiledClass;
 pub use function::{

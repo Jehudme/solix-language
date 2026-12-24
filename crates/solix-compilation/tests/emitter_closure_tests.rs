@@ -43,6 +43,7 @@ fn test_free_variable_capture_analysis() {
                 },
                 default_value: None,
                 is_variadic: false,
+                attributes: Vec::new(),
             },
             Parameter {
                 span: make_span(40, 41),
@@ -53,6 +54,7 @@ fn test_free_variable_capture_analysis() {
                 },
                 default_value: None,
                 is_variadic: false,
+                attributes: Vec::new(),
             },
         ],
         body: LambdaBody::Expression(Box::new(Expression::Binary {
@@ -104,6 +106,7 @@ fn test_closure_packing_and_synthesized_lambda() {
             },
             default_value: None,
             is_variadic: false,
+            attributes: Vec::new(),
         }],
         body: LambdaBody::Expression(Box::new(Expression::Binary {
             span: make_span(15, 22),

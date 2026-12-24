@@ -2281,6 +2281,102 @@ profiles:
     );
 }
 
+#[test]
+fn test_build_fails_when_universal_consumer_uses_non_universal_dependency() {
+    let workspace = HermeticCliWorkspace::create().expect("create workspace");
+    let pkg_store = workspace.root_path().join("pkg_store");
+    let pkg_store_str = pkg_store.to_str().expect("valid utf8");
+
+    let dep_stage = workspace.root_path().join("dep_stage");
+    let host_triple = solix_common::project::host_target_triple();
+    let host_lib_name = if cfg!(windows) {
+        "demo_host_native.dll"
+    } else if cfg!(target_os = "macos") {
+        "libdemo_host_native.dylib"
+    } else {
+        "libdemo_host_native.so"
+    };
+    fs::create_dir_all(dep_stage.join("bin")).expect("create dep bin");
+    fs::create_dir_all(dep_stage.join("lib").join(host_triple)).expect("create dep host lib");
+    fs::write(
+        dep_stage.join("manifest.yaml"),
+        "configuration:\n  name: host_only_dep\n  version: \"1.0.0\"\nprofiles:\n  release:\n    sources:\n      - src\n",
+    )
+    .expect("write dep manifest");
+    fs::write(
+        dep_stage.join("bin").join("host_only_dep.slxb"),
+        solix_common::BinaryProgram::new().to_bytes(),
+    )
+    .expect("write dep slxb");
+    fs::write(
+        dep_stage.join("lib").join(host_triple).join(host_lib_name),
+        b"host_only_native_bytes",
+    )
+    .expect("write dep native lib");
+
+    let dep_archive = workspace.file_path("host_only_dep.slxarc");
+    SlxarcArchive::pack_directory(&dep_stage, &dep_archive).expect("pack dep archive");
+
+    let install_cli = Cli::try_parse_from([
+        "solix",
+        "install",
+        dep_archive.to_str().expect("valid utf8"),
+        "--profile",
+        "release",
+        "--pkg-dir",
+        pkg_store_str,
+    ])
+    .expect("parse dep install");
+    assert_eq!(run(install_cli).expect("install host-only dep"), 0);
+
+    // Consumer requests `platforms: [universal]` which MUST fail for a host-only native dependency.
+    let consumer_root = workspace.root_path().join("universal_consumer");
+    fs::create_dir_all(consumer_root.join("src")).expect("create consumer src");
+    fs::write(
+        consumer_root.join("src").join("main.slx"),
+        "public class Main {\n    public static int32 main() { return 0; }\n}\n",
+    )
+    .expect("write consumer main.slx");
+    fs::write(
+        consumer_root.join("manifest.yaml"),
+        r#"configuration:
+  name: universal_consumer
+  version: "0.1.0"
+profiles:
+  release:
+    entrypoint: Main::main
+    static: true
+    sources:
+      - src
+    platforms:
+      - universal
+    dependencies:
+      host_only_dep:
+        version: "1.0.0"
+        profile: release
+"#,
+    )
+    .expect("write consumer manifest.yaml");
+
+    let build_cli = Cli::try_parse_from([
+        "solix",
+        "build",
+        consumer_root.to_str().expect("valid utf8"),
+        "--release",
+        "--pkg-dir",
+        pkg_store_str,
+    ])
+    .expect("parse consumer build cli");
+    let build_err = run(build_cli)
+        .expect_err("building universal consumer against host-only native dependency must fail");
+    let err_msg = format!("{build_err:#}");
+    assert!(
+        err_msg.contains("host_only_dep@1.0.0")
+            && err_msg.contains("does not support requested target platform"),
+        "Unexpected error message: {err_msg}"
+    );
+}
+
 // ============================================================================
 // Test B.17: .slxp Package Architecture, Root binaries.slxb, and Native Loader Filtering
 // ============================================================================
@@ -3295,6 +3391,11 @@ profiles:
         strip_dead_code: false,
         no_strip_dead_code: false,
         disasm: false,
+        log_level: None,
+        log_file: None,
+        log_format: None,
+        deny_warnings: false,
+        flags: Vec::new(),
     });
     assert!(
         build_result.is_ok(),

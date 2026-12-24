@@ -41,6 +41,7 @@ pub fn register_all_builtins(registry: &mut NativeRegistry) {
 
     crate::native::thread_builtins::register_thread_builtins(registry);
     crate::native::sync_builtins::register_sync_builtins(registry);
+    crate::native::reflect_builtins::register_reflect_builtins(registry);
 }
 
 unsafe extern "C" fn unboxed_str_concat(

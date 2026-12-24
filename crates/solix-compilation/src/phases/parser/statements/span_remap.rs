@@ -4,10 +4,11 @@
 
 use crate::phases::lexing::Span;
 use crate::phases::parser::statements::{
-    AliasStatement, BlockStatement, ClassDeclaration, ClassMember, ConstructorDeclaration,
-    Declaration, DestructorDeclaration, EnumDeclaration, EnumVariant, Expression, FieldDeclaration,
-    GenericParameter, ImportStatement, InterfaceDeclaration, LambdaBody, MethodDeclaration,
-    OperatorDeclaration, PackageStatement, Parameter, ProgramAst, Statement, TypeAnnotation,
+    AliasStatement, AttributeAnnotation, BlockStatement, ClassDeclaration, ClassMember,
+    ConstructorDeclaration, Declaration, DestructorDeclaration, EnumDeclaration, EnumVariant,
+    Expression, FieldDeclaration, GenericParameter, ImportStatement, InterfaceDeclaration,
+    LambdaBody, MethodDeclaration, OperatorDeclaration, PackageStatement, Parameter, ProgramAst,
+    Statement, TypeAnnotation,
 };
 
 /// Coordinate transformation applied to every `Span` in a deserialized AST subtree.
@@ -349,6 +350,23 @@ fn remap_generic_parameter(param: &mut GenericParameter, transform: SpanTransfor
     }
 }
 
+fn remap_attributes(attributes: &mut [AttributeAnnotation], transform: SpanTransform) {
+    for attr in attributes {
+        transform.apply(&mut attr.span);
+        transform.apply(&mut attr.path_span);
+        for type_arg in &mut attr.type_args {
+            remap_type_annotation(type_arg, transform);
+        }
+        for arg in &mut attr.args {
+            transform.apply(&mut arg.span);
+            if let Some(name_span) = &mut arg.name_span {
+                transform.apply(name_span);
+            }
+            remap_expression(&mut arg.value, transform);
+        }
+    }
+}
+
 fn remap_parameter(param: &mut Parameter, transform: SpanTransform) {
     transform.apply(&mut param.span);
     transform.apply(&mut param.name_span);
@@ -356,6 +374,7 @@ fn remap_parameter(param: &mut Parameter, transform: SpanTransform) {
     if let Some(default_val) = &mut param.default_value {
         remap_expression(default_val, transform);
     }
+    remap_attributes(&mut param.attributes, transform);
 }
 
 fn remap_field(field: &mut FieldDeclaration, transform: SpanTransform) {
@@ -366,6 +385,7 @@ fn remap_field(field: &mut FieldDeclaration, transform: SpanTransform) {
     if let Some(init_expr) = &mut field.initializer {
         remap_expression(init_expr, transform);
     }
+    remap_attributes(&mut field.attributes, transform);
 }
 
 fn remap_method(method: &mut MethodDeclaration, transform: SpanTransform) {
@@ -382,6 +402,7 @@ fn remap_method(method: &mut MethodDeclaration, transform: SpanTransform) {
     if let Some(body) = &mut method.body {
         remap_block(body, transform);
     }
+    remap_attributes(&mut method.attributes, transform);
 }
 
 fn remap_constructor(ctor: &mut ConstructorDeclaration, transform: SpanTransform) {
@@ -396,12 +417,14 @@ fn remap_constructor(ctor: &mut ConstructorDeclaration, transform: SpanTransform
         }
     }
     remap_block(&mut ctor.body, transform);
+    remap_attributes(&mut ctor.attributes, transform);
 }
 
 fn remap_destructor(dtor: &mut DestructorDeclaration, transform: SpanTransform) {
     transform.apply(&mut dtor.span);
     transform.apply(&mut dtor.name_span);
     remap_block(&mut dtor.body, transform);
+    remap_attributes(&mut dtor.attributes, transform);
 }
 
 fn remap_operator(op_decl: &mut OperatorDeclaration, transform: SpanTransform) {
@@ -412,6 +435,7 @@ fn remap_operator(op_decl: &mut OperatorDeclaration, transform: SpanTransform) {
     }
     remap_type_annotation(&mut op_decl.return_type, transform);
     remap_block(&mut op_decl.body, transform);
+    remap_attributes(&mut op_decl.attributes, transform);
 }
 
 fn remap_enum(enum_decl: &mut EnumDeclaration, transform: SpanTransform) {
@@ -422,6 +446,7 @@ fn remap_enum(enum_decl: &mut EnumDeclaration, transform: SpanTransform) {
         span,
         name_span,
         explicit_value,
+        attributes,
     } in &mut enum_decl.variants
     {
         transform.apply(span);
@@ -429,7 +454,9 @@ fn remap_enum(enum_decl: &mut EnumDeclaration, transform: SpanTransform) {
         if let Some(val_expr) = explicit_value {
             remap_expression(val_expr, transform);
         }
+        remap_attributes(attributes, transform);
     }
+    remap_attributes(&mut enum_decl.attributes, transform);
 }
 
 fn remap_interface(iface_decl: &mut InterfaceDeclaration, transform: SpanTransform) {
@@ -445,6 +472,7 @@ fn remap_interface(iface_decl: &mut InterfaceDeclaration, transform: SpanTransfo
     for method in &mut iface_decl.methods {
         remap_method(method, transform);
     }
+    remap_attributes(&mut iface_decl.attributes, transform);
 }
 
 fn remap_class(class_decl: &mut ClassDeclaration, transform: SpanTransform) {
@@ -474,6 +502,7 @@ fn remap_class(class_decl: &mut ClassDeclaration, transform: SpanTransform) {
             }
         }
     }
+    remap_attributes(&mut class_decl.attributes, transform);
 }
 
 fn remap_declaration(decl: &mut Declaration, transform: SpanTransform) {

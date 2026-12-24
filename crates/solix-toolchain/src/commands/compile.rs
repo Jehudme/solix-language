@@ -157,6 +157,11 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         strip_dead_code: args.strip_dead_code,
         no_strip_dead_code: args.no_strip_dead_code,
         disasm: args.disasm,
+        log_level: args.log_level,
+        log_file: args.log_file,
+        log_format: args.log_format,
+        deny_warnings: args.deny_warnings,
+        flags: args.flags,
     };
 
     execute_compile_source(source_args)
@@ -167,12 +172,13 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
 /// # Errors
 /// Returns an error if reading sources, resolving dependencies, or compilation fails.
 pub fn execute_compile_source(args: CompileSourceArgs) -> Result<()> {
-    execute_compile_source_with_resolved(args, None)
+    execute_compile_source_with_resolved(args, None, false)
 }
 
 pub(crate) fn execute_compile_source_with_resolved(
     args: CompileSourceArgs,
     explicit_resolved_profile: Option<&solix_common::project::ResolvedProfile>,
+    for_project_build: bool,
 ) -> Result<()> {
     let start_total = Instant::now();
 
@@ -305,6 +311,35 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_bytecode_optimization(resolved_prof.bytecode_optimization)
             .with_jit_mode(resolved_prof.jit_mode);
     }
+
+    let (resolved_log_level, resolved_log_output, resolved_log_format) =
+        crate::logging::resolve_log_config(
+            args.log_level.as_deref(),
+            args.log_file.as_deref(),
+            args.log_format.as_deref(),
+            effective_resolved_profile.map(|resolved| resolved.log_level),
+            effective_resolved_profile.map(|resolved| &resolved.log_output),
+            effective_resolved_profile.map(|resolved| resolved.log_format),
+        )?;
+    crate::logging::install_global_logger(
+        resolved_log_level,
+        &resolved_log_output,
+        resolved_log_format,
+    )?;
+    let effective_deny_warnings = args.deny_warnings
+        || effective_resolved_profile.is_some_and(|resolved| resolved.deny_warnings);
+    let mut cfg_flags = effective_resolved_profile
+        .map(|resolved| resolved.flags.clone())
+        .unwrap_or_default();
+    for flag in &args.flags {
+        cfg_flags.insert(flag.clone());
+    }
+    options = options
+        .with_log_level(resolved_log_level)
+        .with_log_output(resolved_log_output)
+        .with_log_format(resolved_log_format)
+        .with_deny_warnings(effective_deny_warnings)
+        .with_cfg_flags(cfg_flags);
 
     let effective_target_kind_hint =
         explicit_cli_kind.or_else(|| effective_resolved_profile.map(|resolved| resolved.kind));
@@ -591,9 +626,28 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     let compile_result = pipeline.execute(&mut context);
 
+    if context
+        .options
+        .log_level
+        .allows(solix_common::LogLevel::Warn)
+        && !context.warnings.is_empty()
+    {
+        crate::diagnostics::render_warnings(
+            &context.source_names,
+            &context.sources,
+            &context.warnings,
+        );
+    }
+
     if let Err(diagnostics) = compile_result {
         render_diagnostics(&context.source_names, &context.sources, &diagnostics);
+        println!();
+        crate::logging::flush_console_report();
         bail!("Compilation aborted due to previous error(s)");
+    }
+
+    if !for_project_build {
+        crate::logging::flush_console_report();
     }
 
     let elapsed = start_total.elapsed();
@@ -621,7 +675,7 @@ pub(crate) fn execute_compile_source_with_resolved(
             println!("{json_output}");
         } else if is_text_metrics {
             let telemetry = context.telemetry.unwrap_or_default();
-            println!("=== Solix Compiler Metrics ===");
+            println!("{}", crate::logging::stdout_section_header("Metrics"));
             println!("Package:      {package_name}");
             println!("Status:       check passed");
             println!(
@@ -725,7 +779,7 @@ pub(crate) fn execute_compile_source_with_resolved(
         println!("{json_output}");
     } else if is_text_metrics {
         let telemetry = context.telemetry.unwrap_or_default();
-        println!("=== Solix Compiler Metrics ===");
+        println!("{}", crate::logging::stdout_section_header("Metrics"));
         println!("Package:      {package_name}");
         println!("Status:       success");
         println!(
@@ -749,8 +803,15 @@ pub(crate) fn execute_compile_source_with_resolved(
             output_path.display(),
             elapsed.as_secs_f64() * 1000.0
         );
-    } else {
-        println!("Compiled '{}' -> {}", package_name, output_path.display());
+    } else if !for_project_build {
+        if resolved_log_level == solix_common::LogLevel::Off
+            || resolved_log_level == solix_common::LogLevel::Error
+            || resolved_log_level == solix_common::LogLevel::Warn
+        {
+            println!("compiled  {} → {}", package_name, output_path.display());
+        } else {
+            println!("  out       {}", output_path.display());
+        }
     }
 
     if args.install {
@@ -789,6 +850,21 @@ pub fn execute_compile_package(args: CompilePackageArgs) -> Result<()> {
         Some(explicit_out) => explicit_out,
         None => project_root.join("binaries.slxb"),
     };
+
+    let (resolved_log_level, resolved_log_output, resolved_log_format) =
+        crate::logging::resolve_log_config(
+            args.log_level.as_deref(),
+            args.log_file.as_deref(),
+            args.log_format.as_deref(),
+            None,
+            None,
+            None,
+        )?;
+    crate::logging::install_global_logger(
+        resolved_log_level,
+        &resolved_log_output,
+        resolved_log_format,
+    )?;
 
     execute_compile_package_to_output_with_overrides(
         &project_root,
@@ -993,8 +1069,14 @@ fn execute_compile_package_to_output_with_overrides(
             strip_dead_code: strip_dead_code_flag,
             no_strip_dead_code: no_strip_dead_code_flag,
             disasm: disasm_override,
+            log_level: None,
+            log_file: None,
+            log_format: None,
+            deny_warnings: resolved_profile.deny_warnings,
+            flags: resolved_profile.flags.iter().cloned().collect(),
         },
         Some(&resolved_profile),
+        false,
     )
 }
 
@@ -1044,6 +1126,11 @@ mod tests {
             strip_dead_code: false,
             no_strip_dead_code: false,
             disasm: false,
+            log_level: None,
+            log_file: None,
+            log_format: None,
+            deny_warnings: false,
+            flags: Vec::new(),
         }
     }
 

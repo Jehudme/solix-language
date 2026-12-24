@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::bytecode::attributes::AttributeMetadataTable;
 use crate::bytecode::class::CompiledClass;
 use crate::bytecode::function::{
     CompiledFunction, ExceptionHandlerEntry, JitMode, LocalVariableDebugInfo, SourceMapEntry,
@@ -19,7 +20,7 @@ pub const MAGIC: &[u8; 4] = b"SLXB";
 pub const VERSION_MAJOR: u16 = 1;
 
 /// Container format minor version number.
-pub const VERSION_MINOR: u16 = 2;
+pub const VERSION_MINOR: u16 = 4;
 
 /// SLXB header flag bit indicating the binary was compiled as a reusable `library`
 /// target (`kind: library`) rather than an `executable` target (`kind: executable`).
@@ -28,6 +29,10 @@ pub const FLAG_KIND_LIBRARY: u32 = 1 << 0;
 /// SLXB header flag bit indicating serialized `SLXAST01` export AST metadata is
 /// embedded in Section 7 so downstream packages can import this binary.
 pub const FLAG_HAS_EXPORT_AST: u32 = 1 << 1;
+
+/// SLXB header flag bit indicating serialized `AttributeMetadataTable` metadata is
+/// embedded in Section 8.
+pub const FLAG_HAS_ATTRIBUTES: u32 = 1 << 2;
 
 /// Typed constant pool entry representing an immutable literal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,6 +193,9 @@ pub struct BinaryProgram {
     pub exported_ast_bytes: Vec<u8>,
     /// Full export manifest for dynamic linking and API reflection.
     pub export_manifest: ExportManifest,
+    /// Attribute metadata table (entries + pre-sorted lifecycle hooks) stored in Section 8.
+    #[serde(default)]
+    pub attributes: AttributeMetadataTable,
     /// Canonical source file paths indexed by `source_id`.
     #[serde(default)]
     pub source_files: Vec<String>,
@@ -228,6 +236,7 @@ impl BinaryProgram {
             dynamic_libraries: Vec::new(),
             exported_ast_bytes: Vec::new(),
             export_manifest: ExportManifest::default(),
+            attributes: AttributeMetadataTable::default(),
             source_files: Vec::new(),
             content_sha256: String::new(),
         }
@@ -340,7 +349,12 @@ impl BinaryProgram {
         buffer.extend_from_slice(&self.magic);
         buffer.extend_from_slice(&self.version_major.to_le_bytes());
         buffer.extend_from_slice(&self.version_minor.to_le_bytes());
-        buffer.extend_from_slice(&self.flags.to_le_bytes());
+        let effective_flags = if !self.attributes.is_empty() {
+            self.flags | FLAG_HAS_ATTRIBUTES
+        } else {
+            self.flags
+        };
+        buffer.extend_from_slice(&effective_flags.to_le_bytes());
         if self.version_minor >= 2 {
             buffer.extend_from_slice(&self.compiler_version.0.to_le_bytes());
             buffer.extend_from_slice(&self.compiler_version.1.to_le_bytes());
@@ -467,6 +481,10 @@ impl BinaryProgram {
                 write_checked_string(&mut buffer, field_name, "Classes")?;
                 write_checked_string(&mut buffer, field_type_name, "Classes")?;
             }
+
+            if self.version_minor >= 3 {
+                buffer.extend_from_slice(&cls.attr_flags.to_le_bytes());
+            }
         }
 
         // 5. Functions
@@ -576,6 +594,9 @@ impl BinaryProgram {
             if self.version_minor >= 1 {
                 buffer.push(func.jit_mode as u8);
             }
+            if self.version_minor >= 3 {
+                buffer.extend_from_slice(&func.attr_flags.to_le_bytes());
+            }
         }
 
         // 6. Metadata and Export Manifest
@@ -616,6 +637,19 @@ impl BinaryProgram {
         let ast_len = checked_u32_len(ast_slice.len(), "ExportedAst")?;
         buffer.extend_from_slice(&ast_len.to_le_bytes());
         buffer.extend_from_slice(ast_slice);
+
+        // 8. Section 8: Attribute Metadata Table (JSON)
+        if !self.attributes.is_empty() {
+            let attr_bytes = serde_json::to_vec(&self.attributes).map_err(|err| {
+                EmissionError::CorruptBinaryContainer {
+                    section: "Attributes".to_string(),
+                    details: format!("Failed to serialize attribute metadata table: {err}"),
+                }
+            })?;
+            let attr_len = checked_u32_len(attr_bytes.len(), "Attributes")?;
+            buffer.extend_from_slice(&attr_len.to_le_bytes());
+            buffer.extend_from_slice(&attr_bytes);
+        }
 
         Ok(buffer)
     }
@@ -787,6 +821,9 @@ impl BinaryProgram {
                 field_names.push((offset, name, type_name));
             }
             class.field_names = field_names;
+            if version_minor >= 3 {
+                class.attr_flags = reader.read_u32("Classes")?;
+            }
 
             classes.push(class);
         }
@@ -939,6 +976,11 @@ impl BinaryProgram {
             } else {
                 JitMode::Tiered
             };
+            let attr_flags = if version_minor >= 3 {
+                reader.read_u32("Functions")?
+            } else {
+                0
+            };
 
             let mut func = CompiledFunction::new(symbol, source_id, param_count, num_registers);
             func.static_base_offset = static_base_offset;
@@ -949,6 +991,7 @@ impl BinaryProgram {
             func.local_variables = local_variables;
             func.is_public = is_public;
             func.jit_mode = jit_mode;
+            func.attr_flags = attr_flags;
             func.return_type = return_type;
             func.parameter_types = parameter_types;
             functions.push(func);
@@ -996,6 +1039,20 @@ impl BinaryProgram {
         let dynamic_libraries = export_manifest.dynamic_libraries.clone();
         let source_files = export_manifest.source_files.clone();
 
+        // 8. Section 8: Attribute Metadata Table (JSON)
+        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 && reader.has_remaining() {
+            let attr_len = reader.read_u32("Attributes")? as usize;
+            let attr_slice = reader.read_bytes(attr_len, "Attributes")?;
+            serde_json::from_slice(attr_slice).map_err(|err| {
+                EmissionError::CorruptBinaryContainer {
+                    section: "Attributes".to_string(),
+                    details: format!("Failed to deserialize attribute metadata table: {err}"),
+                }
+            })?
+        } else {
+            AttributeMetadataTable::default()
+        };
+
         let mut binary = BinaryProgram {
             magic,
             version_major,
@@ -1018,6 +1075,7 @@ impl BinaryProgram {
             dynamic_libraries,
             exported_ast_bytes,
             export_manifest,
+            attributes,
             source_files,
             content_sha256,
         };
@@ -1137,6 +1195,9 @@ impl BinaryProgram {
                 reader.skip_string("Classes")?;
                 reader.skip_string("Classes")?;
             }
+            if version_minor >= 3 {
+                reader.skip_bytes(4, "Classes")?; // attr_flags
+            }
         }
 
         // 5. Skip Functions
@@ -1169,6 +1230,7 @@ impl BinaryProgram {
                 reader.skip_bytes(2, "Functions")?;
                 reader.skip_string("Functions")?;
                 reader.skip_string("Functions")?;
+                reader.skip_string("Functions")?; // var_type_json
                 reader.skip_bytes(9, "Functions")?; // start_pc(4)+end_pc(4)+is_param(1)
             }
             reader.skip_bytes(1, "Functions")?; // is_public
@@ -1179,6 +1241,9 @@ impl BinaryProgram {
             }
             if version_minor >= 1 {
                 reader.skip_bytes(1, "Functions")?; // jit_mode
+            }
+            if version_minor >= 3 {
+                reader.skip_bytes(4, "Functions")?; // attr_flags
             }
         }
 
@@ -1224,6 +1289,20 @@ impl BinaryProgram {
         let dynamic_libraries = export_manifest.dynamic_libraries.clone();
         let source_files = export_manifest.source_files.clone();
 
+        // 8. Section 8: Attribute Metadata Table (JSON)
+        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 && reader.has_remaining() {
+            let attr_len = reader.read_u32("Attributes")? as usize;
+            let attr_slice = reader.read_bytes(attr_len, "Attributes")?;
+            serde_json::from_slice(attr_slice).map_err(|err| {
+                EmissionError::CorruptBinaryContainer {
+                    section: "Attributes".to_string(),
+                    details: format!("Failed to deserialize attribute metadata table: {err}"),
+                }
+            })?
+        } else {
+            AttributeMetadataTable::default()
+        };
+
         Ok(BinaryProgram {
             magic,
             version_major,
@@ -1246,6 +1325,7 @@ impl BinaryProgram {
             dynamic_libraries,
             exported_ast_bytes,
             export_manifest,
+            attributes,
             source_files,
             content_sha256,
         })

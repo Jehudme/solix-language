@@ -6,7 +6,7 @@
 | **Architecture** | `compilation` |
 | **Status** | Normative Reference |
 | **Source Scope** | [`crates/solix-compilation/src/phases/optimizer/`](../../../../../crates/solix-compilation/src/phases/optimizer/) |
-| **Last Verified** | `2026-12-20` |
+| **Last Verified** | `2026-12-23` |
 
 ## Summary
 
@@ -24,11 +24,11 @@ Pass activation and aggressiveness are governed by `CompilationOptions::optimiza
 | Pass | Phase Stage | Target |
 | :--- | :--- | :--- |
 | [Generic Blueprint Monomorphizer](monomorphizer.md) | Binder (`GenericBlueprintRegistry`) | Specializes generic classes on demand and enforces `E0216`, `E0297`, and `E0318` |
-| [AST Function & Method Inliner](ast_inliner.md) | Pre-Emission AST (`AstInlinerPhase`) | Expands eligible bodies up to `CompilationOptions::inline_threshold` and preserves typed expression spans on guard-return ternaries |
+| [AST Function & Method Inliner](ast_inliner.md) | Pre-Emission AST (`AstInlinerPhase`) | Expands eligible bodies up to `CompilationOptions::inline_threshold`, preserves typed expression spans on guard-return ternaries, and logs inline decisions via `tracing` |
 | [ARC Escape Analysis & Scalar Replacement](escape_analysis.md) | Post-Emission Bytecode (`escape_analysis.rs`) | Performs `NoEscape` SRA on `POD` aggregates and elides paired `IncRef`/`DecRef` ops |
 | [Bytecode Peephole Optimizer](bytecode_optimizer.md) | Post-Emission Bytecode (`BytecodeOptimizerPhase`) | Executes post-link inlining (including `Throw`-safe callees), SROA, RLE with register promotion, dead-register-def elimination, CFG unreachable-block stripping, copy propagation, superinstruction fusion, `ModI32Imm`, and leaf inlining |
 | [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md) | Post-Emission Bytecode (`bytecode_optimizer.rs`) | Rotates loops, hoists invariants, marks array fills, and flattens additive recursion |
-| [AST & Bytecode Dead Code Elimination](dead_code_elimination.md) | Pre-Emission & Static Linker (`ast_dce.rs`, `reachability.rs`) | Enforces `E0310` entrypoints and prunes unreachable declarations and functions |
+| [AST & Bytecode Dead Code Elimination](dead_code_elimination.md) | Pre-Emission & Static Linker (`ast_dce.rs`, `reachability.rs`) | Enforces `E0310` entrypoints, prunes unreachable declarations/functions, and remaps `AttributeMetadataTable` targets (`prune_dead_functions_post_opt`) |
 
 ---
 

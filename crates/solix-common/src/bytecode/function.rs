@@ -137,6 +137,9 @@ pub struct CompiledFunction {
     /// Declared parameter types of this function/method (excluding implicit `this`).
     #[serde(default)]
     pub parameter_types: Vec<crate::types::Type>,
+    /// Bitmask of compiler/runtime attribute flags (`ATTR_FLAG_*`).
+    #[serde(default)]
+    pub attr_flags: u32,
 }
 
 impl CompiledFunction {
@@ -163,6 +166,7 @@ impl CompiledFunction {
             jit_mode: JitMode::Tiered,
             return_type: crate::types::Type::default(),
             parameter_types: Vec::new(),
+            attr_flags: 0,
         }
     }
 
