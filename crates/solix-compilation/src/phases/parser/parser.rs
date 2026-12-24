@@ -3857,12 +3857,12 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         .is_some()
                     {
                         if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-                            LambdaBody::Block(self.parse_block()?)
+                            LambdaBody::Block(Box::new(self.parse_block()?))
                         } else {
                             LambdaBody::Expression(Box::new(self.parse_expression()?))
                         }
                     } else if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-                        LambdaBody::Block(self.parse_block()?)
+                        LambdaBody::Block(Box::new(self.parse_block()?))
                     } else {
                         return Err(ParsingError::ExpectedLambdaArrow {
                             span: self.cursor.current_span().to_source_span(),
@@ -4025,7 +4025,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         .is_some()
                     {
                         let body = if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-                            LambdaBody::Block(self.parse_block()?)
+                            LambdaBody::Block(Box::new(self.parse_block()?))
                         } else {
                             LambdaBody::Expression(Box::new(self.parse_expression()?))
                         };
@@ -4061,12 +4061,12 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                         .is_some()
                     {
                         if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-                            LambdaBody::Block(self.parse_block()?)
+                            LambdaBody::Block(Box::new(self.parse_block()?))
                         } else {
                             LambdaBody::Expression(Box::new(self.parse_expression()?))
                         }
                     } else if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-                        LambdaBody::Block(self.parse_block()?)
+                        LambdaBody::Block(Box::new(self.parse_block()?))
                     } else {
                         return Err(ParsingError::ExpectedLambdaArrow {
                             span: self.cursor.current_span().to_source_span(),
@@ -4169,7 +4169,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 {
                     let param_name_span = first_expr.span();
                     let body = if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-                        LambdaBody::Block(self.parse_block()?)
+                        LambdaBody::Block(Box::new(self.parse_block()?))
                     } else {
                         LambdaBody::Expression(Box::new(self.parse_expression()?))
                     };
@@ -4271,12 +4271,12 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             .is_some()
         {
             if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-                LambdaBody::Block(self.parse_block()?)
+                LambdaBody::Block(Box::new(self.parse_block()?))
             } else {
                 LambdaBody::Expression(Box::new(self.parse_expression()?))
             }
         } else if self.cursor.check(TokenKind::PunctuationOpenBrace) {
-            LambdaBody::Block(self.parse_block()?)
+            LambdaBody::Block(Box::new(self.parse_block()?))
         } else {
             return Err(ParsingError::ExpectedLambdaArrow {
                 span: self.cursor.current_span().to_source_span(),
