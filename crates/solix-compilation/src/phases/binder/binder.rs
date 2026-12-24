@@ -89,6 +89,7 @@ fn is_builtin_prelude_symbol(qualified_name: &str) -> bool {
             | "solix::core::Keep"
             | "solix::core::Inline"
             | "solix::core::Jit"
+            | "solix::core::EntryPoint"
             | "solix::core::PrimitiveNumber"
             | "solix::core::PrimitiveArray"
             | "solix::core::PrimitiveNumberArray"

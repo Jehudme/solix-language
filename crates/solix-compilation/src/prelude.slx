@@ -948,6 +948,12 @@ public abstract class Jit extends Attribute {
     public JitMode mode = JitMode::TIERED;
 }
 
+@Retention(RetentionPolicy::RUNTIME)
+@Target(AttributeTarget::METHOD)
+public abstract class EntryPoint extends Attribute {
+    public int32 priority = 0;
+}
+
 // Marker bounds for generic templates (enforced by the compiler binder).
 public abstract class PrimitiveNumber {
 }

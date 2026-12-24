@@ -304,6 +304,18 @@ fn prune_dead_functions_post_opt(
     };
 
     enqueue_func(entry_id, &mut live_funcs, &mut work_queue);
+    for attr_entry in &program.attributes.entries {
+        if attr_entry.target_kind == solix_common::bytecode::AttributeTargetKind::Function
+            && attr_entry.attribute.attr_symbol
+                == crate::phases::binder::attributes::ENTRY_POINT_ATTR_FQN
+        {
+            enqueue_func(
+                attr_entry.target_id as usize,
+                &mut live_funcs,
+                &mut work_queue,
+            );
+        }
+    }
     for (func_idx, func) in program.functions.iter().enumerate() {
         let leaf = func.symbol.rsplit("::").next().unwrap_or(&func.symbol);
         if leaf == solix_common::INIT_SYMBOL

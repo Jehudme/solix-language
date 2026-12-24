@@ -98,6 +98,7 @@ fn is_builtin_prelude_symbol(normalized: &str) -> bool {
         "Keep",
         "Inline",
         "Jit",
+        "EntryPoint",
         "PrimitiveNumber",
         "PrimitiveArray",
         "PrimitiveNumberArray",

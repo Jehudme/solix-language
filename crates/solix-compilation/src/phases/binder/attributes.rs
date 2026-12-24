@@ -37,6 +37,120 @@ pub const KEEP_ATTR_FQN: &str = "solix::core::Keep";
 pub const INLINE_ATTR_FQN: &str = "solix::core::Inline";
 /// Fully qualified symbol name of the `@Jit` attribute.
 pub const JIT_ATTR_FQN: &str = "solix::core::Jit";
+/// Fully qualified symbol name of the `@EntryPoint` attribute.
+pub const ENTRY_POINT_ATTR_FQN: &str = "solix::core::EntryPoint";
+
+/// Extracts the `priority` value if `records` contains `@EntryPoint`.
+#[must_use]
+pub fn extract_entry_point_priority(records: &[AttributeRecord]) -> Option<i32> {
+    records
+        .iter()
+        .find(|rec| rec.attr_symbol == ENTRY_POINT_ATTR_FQN)
+        .map(|rec| match rec.field("priority") {
+            Some(AttributeValue::Int(val)) => i32::try_from(*val).unwrap_or(0),
+            _ => 0,
+        })
+}
+
+/// Validates that an entry-point method/function matches the CLI runtime contract (`E0353`).
+pub fn validate_entry_point_method(
+    method: &crate::phases::parser::statements::declarations::MethodDeclaration,
+    is_class_member: bool,
+    symbol: &str,
+    source_id: u16,
+    source_text: &str,
+    symbol_table: &SymbolTable,
+    errors: &mut Vec<(u16, BindingError)>,
+) {
+    if !method.modifiers.contains(&Modifier::Public) {
+        errors.push((
+            source_id,
+            BindingError::InvalidEntryPointSignature {
+                symbol: symbol.to_string(),
+                reason: "entry point must have 'public' visibility".to_string(),
+                span: method.name_span.to_source_span(),
+            },
+        ));
+        return;
+    }
+    if is_class_member && !method.modifiers.contains(&Modifier::Static) {
+        errors.push((
+            source_id,
+            BindingError::InvalidEntryPointSignature {
+                symbol: symbol.to_string(),
+                reason: "class method entry point must be 'static'".to_string(),
+                span: method.name_span.to_source_span(),
+            },
+        ));
+        return;
+    }
+    let ret_ty = resolve_type_annotation(source_id, source_text, &method.return_type, symbol_table);
+    let ret_ok = matches!(
+        ret_ty.unwrap_alias(),
+        Type::Primitive(PrimitiveKind::Int32 | PrimitiveKind::Void)
+    );
+    if !ret_ok {
+        errors.push((
+            source_id,
+            BindingError::InvalidEntryPointSignature {
+                symbol: symbol.to_string(),
+                reason: format!("return type must be 'int32' or 'void', found '{ret_ty}'"),
+                span: method.return_type.span().to_source_span(),
+            },
+        ));
+        return;
+    }
+    if method.parameters.len() > 1 {
+        errors.push((
+            source_id,
+            BindingError::InvalidEntryPointSignature {
+                symbol: symbol.to_string(),
+                reason: "entry point must accept () or a single 'string[]' / 'char[]' / 'char[][]' parameter".to_string(),
+                span: method.name_span.to_source_span(),
+            },
+        ));
+        return;
+    }
+    if let Some(param) = method.parameters.first() {
+        let param_ty =
+            resolve_type_annotation(source_id, source_text, &param.param_type, symbol_table);
+        let unwrapped = param_ty.unwrap_alias();
+        let param_ok = match unwrapped {
+            Type::Array {
+                element_type,
+                depth: 1,
+            } => match element_type.unwrap_alias() {
+                Type::Primitive(PrimitiveKind::Char) => true,
+                Type::Class { symbol_name, .. } => {
+                    symbol_name == "string"
+                        || symbol_name == "std.string"
+                        || symbol_name == "std::string"
+                }
+                _ => false,
+            },
+            Type::Array {
+                element_type,
+                depth: 2,
+            } => matches!(
+                element_type.unwrap_alias(),
+                Type::Primitive(PrimitiveKind::Char)
+            ),
+            _ => false,
+        };
+        if !param_ok {
+            errors.push((
+                source_id,
+                BindingError::InvalidEntryPointSignature {
+                    symbol: symbol.to_string(),
+                    reason: format!(
+                        "parameter type must be 'string[]', 'char[]', or 'char[][]', found '{param_ty}'"
+                    ),
+                    span: param.param_type.span().to_source_span(),
+                },
+            ));
+        }
+    }
+}
 
 /// Computes `.slxb` `ATTR_FLAG_*` bits from resolved attribute records (method/decl overrides class).
 #[must_use]
@@ -2177,6 +2291,17 @@ pub fn resolve_and_validate_attributes(
                                         errors,
                                     );
                                     if !recs.is_empty() {
+                                        if extract_entry_point_priority(&recs).is_some() {
+                                            validate_entry_point_method(
+                                                method_decl,
+                                                true,
+                                                &m_fqn,
+                                                source_id,
+                                                source_text,
+                                                symbol_table,
+                                                errors,
+                                            );
+                                        }
                                         resolved
                                             .by_decl_span
                                             .insert((source_id, method_decl.span), recs.clone());
@@ -2526,6 +2651,17 @@ pub fn resolve_and_validate_attributes(
                             errors,
                         );
                         if !recs.is_empty() {
+                            if extract_entry_point_priority(&recs).is_some() {
+                                validate_entry_point_method(
+                                    method_decl,
+                                    false,
+                                    &m_fqn,
+                                    source_id,
+                                    source_text,
+                                    symbol_table,
+                                    errors,
+                                );
+                            }
                             resolved
                                 .by_decl_span
                                 .insert((source_id, method_decl.span), recs.clone());

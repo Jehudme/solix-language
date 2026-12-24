@@ -1202,3 +1202,135 @@ public int32 main() {
     assert_eq!(overridden_slow.jit_mode, JitMode::Off);
     assert_ne!(overridden_slow.attr_flags & ATTR_FLAG_NO_INLINE, 0);
 }
+
+#[test]
+fn test_positive_and_negative_entry_point_priority_and_validation() {
+    use solix_common::bytecode::TargetKind;
+
+    // 1. Single @EntryPoint stamps binary entry_point and survives strip_dead_code.
+    let single_src = r#"
+package demo;
+@EntryPoint
+public int32 start_app() {
+    return 42;
+}
+"#;
+    let single_opts = CompilationOptions::new()
+        .with_source("main.slx", single_src)
+        .with_profile(BuildProfile::Release)
+        .with_target_kind(TargetKind::Executable)
+        .with_strip_dead_code(true);
+    let mut single_ctx = CompilationContext::new(single_opts);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut single_ctx)
+        .expect("single @EntryPoint compiles");
+    let single_prog = single_ctx.emission_artifacts.expect("artifacts").program;
+    assert_eq!(single_prog.entry_point.as_deref(), Some("demo::start_app"));
+
+    // 2. Multiple @EntryPoint with distinct priorities: strictly highest wins, both survive pruning.
+    let prio_src = r#"
+package demo;
+@EntryPoint(priority = 1)
+public void low_entry() {}
+
+@EntryPoint(priority = 10)
+public int32 high_entry() { return 0; }
+"#;
+    let prio_opts = CompilationOptions::new()
+        .with_source("main.slx", prio_src)
+        .with_profile(BuildProfile::Release)
+        .with_target_kind(TargetKind::Executable)
+        .with_strip_dead_code(true);
+    let mut prio_ctx = CompilationContext::new(prio_opts);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut prio_ctx)
+        .expect("priority @EntryPoint compiles");
+    let prio_prog = prio_ctx.emission_artifacts.expect("artifacts").program;
+    assert_eq!(prio_prog.entry_point.as_deref(), Some("demo::high_entry"));
+    assert!(
+        prio_prog
+            .functions
+            .iter()
+            .any(|func| func.symbol == "demo::low_entry"),
+        "lower-priority @EntryPoint must still survive strip_dead_code"
+    );
+
+    // 3. Tie at highest priority: entry_point is left unset (None) for runtime --entry.
+    let tie_src = r#"
+package demo;
+@EntryPoint(priority = 5)
+public void entry_a() {}
+
+@EntryPoint(priority = 5)
+public void entry_b() {}
+"#;
+    let tie_opts = CompilationOptions::new()
+        .with_source("main.slx", tie_src)
+        .with_profile(BuildProfile::Release)
+        .with_target_kind(TargetKind::Executable)
+        .with_strip_dead_code(true);
+    let mut tie_ctx = CompilationContext::new(tie_opts);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut tie_ctx)
+        .expect("tied @EntryPoint compiles with unset entry_point");
+    let tie_prog = tie_ctx.emission_artifacts.expect("artifacts").program;
+    assert!(tie_prog.entry_point.is_none());
+    assert!(tie_prog.entry_point_id.is_none());
+
+    // 4. Library with 0 @EntryPoint and strip_dead_code=false preserves public functions.
+    let lib_src = r#"
+package test_target;
+public void unreferenced_test_fn() {}
+"#;
+    let lib_opts = CompilationOptions::new()
+        .with_source("lib.slx", lib_src)
+        .with_profile(BuildProfile::Debug)
+        .with_target_kind(TargetKind::Library)
+        .with_strip_dead_code(false);
+    let mut lib_ctx = CompilationContext::new(lib_opts);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut lib_ctx)
+        .expect("library compiles");
+    let lib_prog = lib_ctx.emission_artifacts.expect("artifacts").program;
+    assert!(lib_prog.entry_point.is_none());
+    assert!(
+        lib_prog
+            .functions
+            .iter()
+            .any(|func| func.symbol.ends_with("unreferenced_test_fn"))
+    );
+
+    // 5. Invalid @EntryPoint signatures emit E0353.
+    assert_compile_error(
+        r#"
+public class PrivApp {
+    @EntryPoint
+    private static int32 bad_priv() { return 0; }
+}
+"#,
+        "E0353",
+    );
+    assert_compile_error(
+        r#"
+@EntryPoint
+public string bad_ret() { return "nope"; }
+"#,
+        "E0353",
+    );
+    assert_compile_error(
+        r#"
+@EntryPoint
+public int32 bad_param(int32 num) { return num; }
+"#,
+        "E0353",
+    );
+    assert_compile_error(
+        r#"
+public class App {
+    @EntryPoint
+    public int32 instance_entry() { return 0; }
+}
+"#,
+        "E0353",
+    );
+}

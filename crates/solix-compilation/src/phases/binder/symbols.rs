@@ -477,6 +477,7 @@ impl SymbolTable {
                 | "Keep"
                 | "Inline"
                 | "Jit"
+                | "EntryPoint"
                 | "PrimitiveNumber"
                 | "PrimitiveArray"
                 | "PrimitiveNumberArray"

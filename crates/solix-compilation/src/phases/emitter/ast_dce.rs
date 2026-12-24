@@ -647,6 +647,17 @@ fn collect_polymorphic_method_names(
 
 fn has_local_ast_entrypoint(context: &CompilationContext) -> bool {
     let configured = context.options.entry_point.as_deref();
+    let resolved_attrs = context
+        .binding_artifacts
+        .as_ref()
+        .map(|ba| &ba.resolved_attributes);
+    let is_entry_attr = |src_id: u16, span: crate::phases::lexing::Span| {
+        resolved_attrs
+            .and_then(|map| map.by_decl_span.get(&(src_id, span)))
+            .is_some_and(|recs| {
+                crate::phases::binder::attributes::extract_entry_point_priority(recs).is_some()
+            })
+    };
     for (source_index, ast_opt) in context.ast.iter().enumerate() {
         if context.is_external_source(source_index as u16) {
             continue;
@@ -668,7 +679,14 @@ fn has_local_ast_entrypoint(context: &CompilationContext) -> bool {
                         method_name,
                         &context.sources,
                     );
-                    if symbol_matches_entrypoint(&full_sym, method_name, method_name, configured) {
+                    if is_entry_attr(source_index as u16, method_decl.span)
+                        || symbol_matches_entrypoint(
+                            &full_sym,
+                            method_name,
+                            method_name,
+                            configured,
+                        )
+                    {
                         return true;
                     }
                 }
@@ -691,12 +709,14 @@ fn has_local_ast_entrypoint(context: &CompilationContext) -> bool {
                                 method_name,
                                 &context.sources,
                             );
-                            if symbol_matches_entrypoint(
-                                &full_sym,
-                                &short_sym,
-                                method_name,
-                                configured,
-                            ) {
+                            if is_entry_attr(source_index as u16, method_decl.span)
+                                || symbol_matches_entrypoint(
+                                    &full_sym,
+                                    &short_sym,
+                                    method_name,
+                                    configured,
+                                )
+                            {
                                 return true;
                             }
                         }
@@ -750,8 +770,11 @@ pub fn enforce_and_prune_ast(context: &mut CompilationContext) -> Result<(), Emi
         resolved_attrs
             .and_then(|map| map.by_decl_span.get(&(src_id, span)))
             .is_some_and(|recs| {
-                recs.iter()
-                    .any(|rec| rec.attr_symbol == crate::phases::binder::attributes::KEEP_ATTR_FQN)
+                recs.iter().any(|rec| {
+                    rec.attr_symbol == crate::phases::binder::attributes::KEEP_ATTR_FQN
+                        || rec.attr_symbol
+                            == crate::phases::binder::attributes::ENTRY_POINT_ATTR_FQN
+                })
             })
     };
 

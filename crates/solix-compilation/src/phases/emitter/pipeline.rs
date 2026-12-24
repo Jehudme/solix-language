@@ -1433,7 +1433,25 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     program.static_symbols_map = static_layout.static_symbols_map;
     program.constant_pool = constant_pool;
     program.dynamic_libraries = context.options.dynamic_libraries.clone();
-    program.entry_point = context.options.entry_point.clone();
+    // Resolve @EntryPoint candidates (+ manifest/CLI entrypoint treated as virtual @EntryPoint(0)).
+    let mut entry_candidates: Vec<(u32, String, i32)> = Vec::new();
+    let mut seen_entry_indices: HashSet<usize> = HashSet::new();
+    for (function_index, function) in program.functions.iter().enumerate() {
+        let func_base = function
+            .symbol
+            .split('(')
+            .next()
+            .unwrap_or(&function.symbol);
+        let attr_priority = resolved_attrs
+            .by_method_fqn
+            .get(&function.symbol)
+            .or_else(|| resolved_attrs.by_method_fqn.get(func_base))
+            .and_then(|recs| crate::phases::binder::attributes::extract_entry_point_priority(recs));
+        if let Some(priority) = attr_priority {
+            seen_entry_indices.insert(function_index);
+            entry_candidates.push((function_index as u32, function.symbol.clone(), priority));
+        }
+    }
     if let Some(target_entry) = &context.options.entry_point {
         let target_base = target_entry.split('(').next().unwrap_or(target_entry);
         for (function_index, function) in program.functions.iter().enumerate() {
@@ -1447,13 +1465,35 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 || func_base.ends_with(&format!("::{target_base}"))
                 || target_base.ends_with(&format!("::{func_base}"))
             {
-                program.entry_point_id = Some(function_index as u32);
-                program.entry_point_symbol = Some(function.symbol.clone());
+                if seen_entry_indices.insert(function_index) {
+                    entry_candidates.push((function_index as u32, function.symbol.clone(), 0));
+                }
                 break;
             }
         }
     }
-    if program.entry_point_id.is_none() {
+
+    let mut tied_entry_points = false;
+    if !entry_candidates.is_empty() {
+        let max_priority = entry_candidates
+            .iter()
+            .map(|(_, _, priority)| *priority)
+            .max()
+            .unwrap_or(0);
+        let winners: Vec<&(u32, String, i32)> = entry_candidates
+            .iter()
+            .filter(|(_, _, priority)| *priority == max_priority)
+            .collect();
+        if winners.len() == 1 {
+            program.entry_point_id = Some(winners[0].0);
+            program.entry_point_symbol = Some(winners[0].1.clone());
+        } else {
+            // Tie at highest priority: leave entry_point unset so runtime specifies --entry.
+            tied_entry_points = true;
+            program.entry_point_id = None;
+            program.entry_point_symbol = None;
+        }
+    } else {
         for (function_index, function) in program.functions.iter().enumerate() {
             let func_base = function
                 .symbol
@@ -1472,6 +1512,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     if (context.options.target_kind == solix_common::TargetKind::Executable
         || context.options.strip_dead_code)
         && program.entry_point_id.is_none()
+        && !tied_entry_points
     {
         return Err(EmissionError::MissingEntryPoint {
             entry_symbol: context
