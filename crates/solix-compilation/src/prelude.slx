@@ -878,14 +878,24 @@ public abstract class Retention extends Attribute {
     public RetentionPolicy policy = RetentionPolicy::RUNTIME;
 }
 
+@Repeatable(max = -1)
 public abstract class Target extends Attribute {
     public AttributeTarget target = AttributeTarget::ANY;
 }
 
 public abstract class Repeatable extends Attribute {
+    public int32 min = 0;
+    public int32 max = 1;
 }
 
-public abstract class Inherited extends Attribute {
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::RUNTIME)
+public abstract class Requires<T : Attribute> extends Attribute {
+}
+
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::RUNTIME)
+public abstract class ConflictsWith<T : Attribute> extends Attribute {
 }
 
 // Marker bounds for generic templates (enforced by the compiler binder).

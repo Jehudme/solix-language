@@ -27,8 +27,10 @@ pub const RETENTION_ATTR_FQN: &str = "solix::core::Retention";
 pub const TARGET_ATTR_FQN: &str = "solix::core::Target";
 /// Fully qualified symbol name of the `@Repeatable` meta-attribute.
 pub const REPEATABLE_ATTR_FQN: &str = "solix::core::Repeatable";
-/// Fully qualified symbol name of the `@Inherited` meta-attribute.
-pub const INHERITED_ATTR_FQN: &str = "solix::core::Inherited";
+/// Fully qualified symbol name of the `@Requires` meta-attribute.
+pub const REQUIRES_ATTR_FQN: &str = "solix::core::Requires";
+/// Fully qualified symbol name of the `@ConflictsWith` meta-attribute.
+pub const CONFLICTS_WITH_ATTR_FQN: &str = "solix::core::ConflictsWith";
 
 /// Target declaration kind matching `solix.core.AttributeTarget`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -211,8 +213,10 @@ struct AttrClassInfo {
 struct AttrClassMeta {
     retention: AttributeRetention,
     allowed_targets: Vec<DeclTargetKind>,
-    repeatable: bool,
-    inherited: bool,
+    repeat_min: i32,
+    repeat_max: i32,
+    requires: Vec<String>,
+    conflicts_with: Vec<String>,
     flattened_meta_attrs: Vec<AttributeRecord>,
 }
 
@@ -221,8 +225,10 @@ impl Default for AttrClassMeta {
         Self {
             retention: AttributeRetention::Runtime,
             allowed_targets: vec![DeclTargetKind::Any],
-            repeatable: false,
-            inherited: false,
+            repeat_min: 0,
+            repeat_max: 1,
+            requires: Vec::new(),
+            conflicts_with: Vec::new(),
             flattened_meta_attrs: Vec::new(),
         }
     }
@@ -264,7 +270,11 @@ fn join_qualified(prefix: &str, name: &str) -> String {
 fn is_meta_attribute_fqn(fqn: &str) -> bool {
     matches!(
         fqn,
-        RETENTION_ATTR_FQN | TARGET_ATTR_FQN | REPEATABLE_ATTR_FQN | INHERITED_ATTR_FQN
+        RETENTION_ATTR_FQN
+            | TARGET_ATTR_FQN
+            | REPEATABLE_ATTR_FQN
+            | REQUIRES_ATTR_FQN
+            | CONFLICTS_WITH_ATTR_FQN
     )
 }
 
@@ -1295,7 +1305,7 @@ fn build_attr_record_from_annotation(
         attr_symbol: attr_info.fqn.clone(),
         attr_short_name: attr_info.short_name.clone(),
         retention: attr_meta.retention,
-        inherited: attr_meta.inherited,
+        inherited: false,
         type_args: resolved_type_arg_names,
         fields,
     })
@@ -1346,6 +1356,7 @@ fn check_meta_attribute_cycle(
 fn resolve_decl_attributes(
     attrs: &[AttributeAnnotation],
     target_kind: DeclTargetKind,
+    is_attr_class_decl: bool,
     source_id: u16,
     source_text: &str,
     sources: &[String],
@@ -1360,7 +1371,8 @@ fn resolve_decl_attributes(
     errors: &mut Vec<(u16, BindingError)>,
 ) -> Vec<AttributeRecord> {
     let mut records = Vec::new();
-    let mut seen_fqns: HashSet<String> = HashSet::new();
+    let mut seen_counts: HashMap<String, (usize, Span, String)> = HashMap::new();
+    let mut first_attr_span: HashMap<String, Span> = HashMap::new();
 
     for attr in attrs {
         let Some(target_fqn) = resolve_attr_class_fqn(
@@ -1427,8 +1439,16 @@ fn resolve_decl_attributes(
             continue;
         }
 
-        // Check @Repeatable
-        if !meta.repeatable && !seen_fqns.insert(target_fqn.clone()) {
+        // Track occurrence count for @Repeatable(min, max).
+        let entry = seen_counts
+            .entry(target_fqn.clone())
+            .or_insert_with(|| (0, attr.span, attr_info.short_name.clone()));
+        entry.0 += 1;
+        entry.1 = attr.span;
+        first_attr_span
+            .entry(target_fqn.clone())
+            .or_insert(attr.span);
+        if meta.repeat_max == 1 && entry.0 > 1 {
             errors.push((
                 source_id,
                 BindingError::DuplicateAttribute {
@@ -1461,8 +1481,98 @@ fn resolve_decl_attributes(
                     .get(&flattened.attr_symbol)
                     .cloned()
                     .unwrap_or_default();
-                if flat_meta.repeatable || seen_fqns.insert(flattened.attr_symbol.clone()) {
+                let flat_count = seen_counts
+                    .entry(flattened.attr_symbol.clone())
+                    .or_insert_with(|| (0, attr.span, flattened.attr_short_name.clone()));
+                if flat_meta.repeat_max == -1 || (flat_count.0 as i32) < flat_meta.repeat_max {
+                    flat_count.0 += 1;
+                    first_attr_span
+                        .entry(flattened.attr_symbol.clone())
+                        .or_insert(attr.span);
                     records.push(flattened.clone());
+                }
+            }
+        }
+    }
+
+    // Enforce @Repeatable(min, max) bounds (max == 1 already reported as E0343 above).
+    for (fqn, (count, last_span, short_name)) in &seen_counts {
+        let Some(meta) = attr_metas.get(fqn) else {
+            continue;
+        };
+        let too_few = meta.repeat_min > 0 && (*count as i32) < meta.repeat_min;
+        let too_many = meta.repeat_max > 1 && (*count as i32) > meta.repeat_max;
+        if too_few || too_many {
+            let max_label = if meta.repeat_max == -1 {
+                "unlimited".to_string()
+            } else {
+                meta.repeat_max.to_string()
+            };
+            errors.push((
+                source_id,
+                BindingError::AttributeCountOutOfRange {
+                    attr_name: short_name.clone(),
+                    actual_count: *count,
+                    min_label: meta.repeat_min.to_string(),
+                    max_label,
+                    span: last_span.to_source_span(),
+                },
+            ));
+        }
+    }
+
+    // Enforce @Requires<T> and symmetric @ConflictsWith<T> across all present (including flattened) attributes.
+    let present_fqns: HashSet<String> = records.iter().map(|rec| rec.attr_symbol.clone()).collect();
+    let mut reported_conflicts: HashSet<(String, String)> = HashSet::new();
+    let mut reported_missing: HashSet<(String, String)> = HashSet::new();
+    for rec in &records {
+        let Some(meta) = attr_metas.get(&rec.attr_symbol) else {
+            continue;
+        };
+        let span = first_attr_span
+            .get(&rec.attr_symbol)
+            .copied()
+            .unwrap_or_default();
+        if !is_attr_class_decl {
+            for req_fqn in &meta.requires {
+                if !present_fqns.contains(req_fqn)
+                    && reported_missing.insert((rec.attr_symbol.clone(), req_fqn.clone()))
+                {
+                    let req_short = classes_by_fqn.get(req_fqn).map_or_else(
+                        || req_fqn.rsplit("::").next().unwrap_or(req_fqn),
+                        |info| info.short_name.as_str(),
+                    );
+                    errors.push((
+                        source_id,
+                        BindingError::MissingRequiredAttribute {
+                            attr_name: rec.attr_short_name.clone(),
+                            required_attr: req_short.to_string(),
+                            span: span.to_source_span(),
+                        },
+                    ));
+                }
+            }
+        }
+        for conflict_fqn in &meta.conflicts_with {
+            if present_fqns.contains(conflict_fqn) && conflict_fqn != &rec.attr_symbol {
+                let pair = if rec.attr_symbol < *conflict_fqn {
+                    (rec.attr_symbol.clone(), conflict_fqn.clone())
+                } else {
+                    (conflict_fqn.clone(), rec.attr_symbol.clone())
+                };
+                if reported_conflicts.insert(pair) {
+                    let conflict_short = classes_by_fqn.get(conflict_fqn).map_or_else(
+                        || conflict_fqn.rsplit("::").next().unwrap_or(conflict_fqn),
+                        |info| info.short_name.as_str(),
+                    );
+                    errors.push((
+                        source_id,
+                        BindingError::ConflictingAttributes {
+                            attr_name: rec.attr_short_name.clone(),
+                            conflicts_with: conflict_short.to_string(),
+                            span: span.to_source_span(),
+                        },
+                    ));
                 }
             }
         }
@@ -1724,7 +1834,7 @@ pub fn resolve_and_validate_attributes(
         );
     }
 
-    // First pass: extract @Retention, @Target, @Repeatable, @Inherited and direct meta-attributes.
+    // First pass: extract @Retention, @Target, @Repeatable, @Requires, @ConflictsWith and direct meta-attributes.
     let mut attr_metas: HashMap<String, AttrClassMeta> = HashMap::new();
     for fqn in &sorted_attr_fqns {
         let Some(info) = classes_by_fqn.get(fqn) else {
@@ -1735,6 +1845,7 @@ pub fn resolve_and_validate_attributes(
             .map_or("", String::as_str);
         let mut meta = AttrClassMeta::default();
         let mut explicit_targets = Vec::new();
+        let is_external = external_source_ids.contains(&info.source_id);
 
         for attr in &info.raw_meta_attrs {
             let Some(target_fqn) = resolve_attr_class_fqn(
@@ -1752,21 +1863,40 @@ pub fn resolve_and_validate_attributes(
             };
             let mut scratch_errors = Vec::new();
             let temp_meta = AttrClassMeta::default();
-            let Some(rec) = build_attr_record_from_annotation(
-                attr,
-                target_info,
-                &temp_meta,
-                info.source_id,
-                source_text,
-                sources,
-                &info.file_package,
-                symbol_table,
-                layouts,
-                &classes_by_fqn,
-                &classes_by_short,
-                &enum_index,
-                &mut scratch_errors,
-            ) else {
+            let rec_opt = if !is_external && is_meta_attribute_fqn(&target_fqn) {
+                build_attr_record_from_annotation(
+                    attr,
+                    target_info,
+                    &temp_meta,
+                    info.source_id,
+                    source_text,
+                    sources,
+                    &info.file_package,
+                    symbol_table,
+                    layouts,
+                    &classes_by_fqn,
+                    &classes_by_short,
+                    &enum_index,
+                    errors,
+                )
+            } else {
+                build_attr_record_from_annotation(
+                    attr,
+                    target_info,
+                    &temp_meta,
+                    info.source_id,
+                    source_text,
+                    sources,
+                    &info.file_package,
+                    symbol_table,
+                    layouts,
+                    &classes_by_fqn,
+                    &classes_by_short,
+                    &enum_index,
+                    &mut scratch_errors,
+                )
+            };
+            let Some(rec) = rec_opt else {
                 continue;
             };
             match target_fqn.as_str() {
@@ -1786,10 +1916,30 @@ pub fn resolve_and_validate_attributes(
                     }
                 }
                 REPEATABLE_ATTR_FQN => {
-                    meta.repeatable = true;
+                    if let Some(AttributeValue::Int(min_val)) = rec.field("min")
+                        && let Ok(parsed_min) = i32::try_from(*min_val)
+                    {
+                        meta.repeat_min = parsed_min.max(0);
+                    }
+                    if let Some(AttributeValue::Int(max_val)) = rec.field("max")
+                        && let Ok(parsed_max) = i32::try_from(*max_val)
+                    {
+                        meta.repeat_max = if parsed_max < 0 { -1 } else { parsed_max };
+                    }
                 }
-                INHERITED_ATTR_FQN => {
-                    meta.inherited = true;
+                REQUIRES_ATTR_FQN => {
+                    if let Some(req_fqn) = rec.type_args.first()
+                        && !meta.requires.contains(req_fqn)
+                    {
+                        meta.requires.push(req_fqn.clone());
+                    }
+                }
+                CONFLICTS_WITH_ATTR_FQN => {
+                    if let Some(conflict_fqn) = rec.type_args.first()
+                        && !meta.conflicts_with.contains(conflict_fqn)
+                    {
+                        meta.conflicts_with.push(conflict_fqn.clone());
+                    }
                 }
                 _ if !is_meta_attribute_fqn(&target_fqn) => {
                     meta.flattened_meta_attrs.push(rec);
@@ -1813,13 +1963,13 @@ pub fn resolve_and_validate_attributes(
         }
     }
 
-    // Update retention/inherited fields inside flattened meta-attr records.
+    // Update retention fields inside flattened meta-attr records.
     let meta_snapshot = attr_metas.clone();
     for meta in attr_metas.values_mut() {
         for rec in &mut meta.flattened_meta_attrs {
             if let Some(target_meta) = meta_snapshot.get(&rec.attr_symbol) {
                 rec.retention = target_meta.retention;
-                rec.inherited = target_meta.inherited;
+                rec.inherited = false;
             }
         }
     }
@@ -1865,6 +2015,7 @@ pub fn resolve_and_validate_attributes(
                         let recs = resolve_decl_attributes(
                             &class_decl.attributes,
                             DeclTargetKind::Class,
+                            attr_class_set.contains(&cls_fqn),
                             source_id,
                             source_text,
                             sources,
@@ -1898,6 +2049,7 @@ pub fn resolve_and_validate_attributes(
                                     let recs = resolve_decl_attributes(
                                         &field_decl.attributes,
                                         DeclTargetKind::Field,
+                                        false,
                                         source_id,
                                         source_text,
                                         sources,
@@ -1939,6 +2091,7 @@ pub fn resolve_and_validate_attributes(
                                     let recs = resolve_decl_attributes(
                                         &method_decl.attributes,
                                         DeclTargetKind::Method,
+                                        false,
                                         source_id,
                                         source_text,
                                         sources,
@@ -1989,6 +2142,7 @@ pub fn resolve_and_validate_attributes(
                                     let recs = resolve_decl_attributes(
                                         &ctor_decl.attributes,
                                         DeclTargetKind::Constructor,
+                                        false,
                                         source_id,
                                         source_text,
                                         sources,
@@ -2036,6 +2190,7 @@ pub fn resolve_and_validate_attributes(
                                     let recs = resolve_decl_attributes(
                                         &dtor_decl.attributes,
                                         DeclTargetKind::Destructor,
+                                        false,
                                         source_id,
                                         source_text,
                                         sources,
@@ -2067,6 +2222,7 @@ pub fn resolve_and_validate_attributes(
                                     let recs = resolve_decl_attributes(
                                         &op_decl.attributes,
                                         DeclTargetKind::Operator,
+                                        false,
                                         source_id,
                                         source_text,
                                         sources,
@@ -2126,6 +2282,7 @@ pub fn resolve_and_validate_attributes(
                         let recs = resolve_decl_attributes(
                             &iface_decl.attributes,
                             DeclTargetKind::Interface,
+                            false,
                             source_id,
                             source_text,
                             sources,
@@ -2162,6 +2319,7 @@ pub fn resolve_and_validate_attributes(
                             let recs = resolve_decl_attributes(
                                 &method_decl.attributes,
                                 DeclTargetKind::Method,
+                                false,
                                 source_id,
                                 source_text,
                                 sources,
@@ -2216,6 +2374,7 @@ pub fn resolve_and_validate_attributes(
                         let recs = resolve_decl_attributes(
                             &enum_decl.attributes,
                             DeclTargetKind::Enum,
+                            false,
                             source_id,
                             source_text,
                             sources,
@@ -2245,6 +2404,7 @@ pub fn resolve_and_validate_attributes(
                             let recs = resolve_decl_attributes(
                                 &variant.attributes,
                                 DeclTargetKind::EnumVariant,
+                                false,
                                 source_id,
                                 source_text,
                                 sources,
@@ -2280,6 +2440,7 @@ pub fn resolve_and_validate_attributes(
                         let recs = resolve_decl_attributes(
                             &method_decl.attributes,
                             DeclTargetKind::Method,
+                            false,
                             source_id,
                             source_text,
                             sources,
@@ -2328,6 +2489,7 @@ pub fn resolve_and_validate_attributes(
                         let recs = resolve_decl_attributes(
                             &field_decl.attributes,
                             DeclTargetKind::Field,
+                            false,
                             source_id,
                             source_text,
                             sources,
@@ -2394,6 +2556,7 @@ fn resolve_param_attrs(
         let recs = resolve_decl_attributes(
             &param.attributes,
             DeclTargetKind::Parameter,
+            false,
             source_id,
             source_text,
             sources,

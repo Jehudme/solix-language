@@ -313,7 +313,8 @@ impl RuntimeContext {
                     "solix::core::Retention",
                     "solix::core::Target",
                     "solix::core::Repeatable",
-                    "solix::core::Inherited",
+                    "solix::core::Requires",
+                    "solix::core::ConflictsWith",
                     "solix::core::PrimitiveNumber",
                     "solix::core::PrimitiveArray",
                     "solix::core::PrimitiveNumberArray",
@@ -1316,7 +1317,6 @@ impl RuntimeContext {
     }
 
     /// Returns `RUNTIME`-retained attribute records attached directly to `(target_kind, target_id)`.
-    /// For [`AttributeTargetKind::Class`], also walks `base_vtable_id` for `@Inherited` attributes.
     #[must_use]
     pub fn runtime_attrs_for_target(
         &self,
@@ -1324,7 +1324,7 @@ impl RuntimeContext {
         target_id: u32,
         attr_name: &str,
     ) -> Vec<&solix_common::bytecode::AttributeRecord> {
-        use solix_common::bytecode::{AttributeRetention, AttributeTargetKind};
+        use solix_common::bytecode::AttributeRetention;
         let mut results = Vec::new();
         for entry in &self.runtime_attributes.entries {
             if entry.target_kind == target_kind
@@ -1335,36 +1335,10 @@ impl RuntimeContext {
                 results.push(&entry.attribute);
             }
         }
-        if target_kind == AttributeTargetKind::Class {
-            let mut visited = std::collections::HashSet::new();
-            visited.insert(target_id);
-            let mut next_base = self
-                .get_class_by_vtable_id(target_id)
-                .and_then(|cls| cls.base_vtable_id);
-            while let Some(base_vt) = next_base {
-                if !visited.insert(base_vt) {
-                    break;
-                }
-                for entry in &self.runtime_attributes.entries {
-                    if entry.target_kind == AttributeTargetKind::Class
-                        && entry.target_id == base_vt
-                        && entry.attribute.retention == AttributeRetention::Runtime
-                        && entry.attribute.inherited
-                        && (attr_name.is_empty()
-                            || Self::attr_record_matches(&entry.attribute, attr_name))
-                    {
-                        results.push(&entry.attribute);
-                    }
-                }
-                next_base = self
-                    .get_class_by_vtable_id(base_vt)
-                    .and_then(|cls| cls.base_vtable_id);
-            }
-        }
         results
     }
 
-    /// Returns all `vtable_id`s carrying a `RUNTIME` attribute matching `attr_name` (respects `@Inherited`).
+    /// Returns all `vtable_id`s carrying a `RUNTIME` attribute matching `attr_name`.
     #[must_use]
     pub fn find_classes_with_attr(&self, attr_name: &str) -> Vec<u32> {
         use solix_common::bytecode::AttributeTargetKind;

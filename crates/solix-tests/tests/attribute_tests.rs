@@ -1,6 +1,6 @@
 //! Integration tests for the core `Attribute` system:
 //! lexing, parsing, semantic validation (`E0340`–`E0348`), retention policies,
-//! `@Target`, `@Repeatable`, `@Inherited`, meta-attribute flattening, `.slxb` v1.3
+//! `@Target`, `@Repeatable(min, max)`, `@Requires<T>`, `@ConflictsWith<T>`, meta-attribute flattening, `.slxb` v1.4
 //! round-trip (including `from_bytes_manifest_only`), and runtime `Reflect` builtins.
 
 use solix_common::bytecode::{
@@ -74,7 +74,7 @@ fn test_positive_parse_and_emit_all_target_kinds() {
     let source = r#"
 package demo;
 
-@Repeatable
+@Repeatable(max = -1)
 public abstract class Tag extends Attribute {
     public string label = "default";
 }
@@ -301,7 +301,6 @@ public abstract class ClassOnly extends Attribute {
 }
 
 @Retention(RetentionPolicy::RUNTIME)
-@Inherited
 public abstract class ServiceTag extends Attribute {
     public string role = "base";
 }
@@ -358,7 +357,7 @@ public int32 main() {
     if (!__solix_reflect_has_class_attr("demo::BaseSvc", "ServiceTag")) {
         return 3;
     }
-    if (!__solix_reflect_has_class_attr("demo::DerivedSvc", "ServiceTag")) {
+    if (__solix_reflect_has_class_attr("demo::DerivedSvc", "ServiceTag")) {
         return 4;
     }
     if (!__solix_reflect_has_class_attr("demo::FlatSvc", "ServiceTag")) {
@@ -368,9 +367,9 @@ public int32 main() {
         return 6;
     }
 
-    // BaseSvc, DerivedSvc (@Inherited), FlatSvc (flattened meta-attr), and ComposedService itself.
+    // BaseSvc, FlatSvc (flattened meta-attr), and ComposedService itself (@Inherited removed).
     int64[] service_classes = __solix_reflect_find_classes_with_attr("ServiceTag");
-    if (service_classes.length != 4) {
+    if (service_classes.length != 3) {
         return 7;
     }
 
@@ -764,5 +763,131 @@ public int32 main() {
 }
 "#,
         "E0297",
+    );
+}
+
+#[test]
+fn test_positive_repeatable_bounds_requires_and_conflicts() {
+    let source = r#"
+package demo;
+
+public abstract class Service extends Attribute {}
+public abstract class Singleton extends Attribute {}
+public abstract class Transient extends Attribute {}
+
+@Requires<Service>
+@ConflictsWith<Singleton>
+public abstract class RequestScoped extends Attribute {}
+
+@RequestScoped
+public abstract class ComposedRequest extends Attribute {}
+
+@Repeatable(min = 2, max = 3)
+public abstract class Tag extends Attribute {
+    public string label;
+}
+
+@Service
+@RequestScoped
+@Tag("one")
+@Tag("two")
+public class ValidHandler {}
+
+@Service
+@ComposedRequest
+@Tag("a")
+@Tag("b")
+@Tag("c")
+public class ValidComposed {}
+
+@Singleton
+@Transient
+public class ValidUnrelated {}
+
+public int32 main() { return 0; }
+"#;
+    let program = compile_source(source, BuildProfile::Debug).expect("compile meta-attrs");
+    assert!(!program.attributes.entries.is_empty());
+}
+
+#[test]
+fn test_negative_meta_attribute_errors_and_inherited_removed() {
+    // @ConflictsWith<T> symmetric check (E0349)
+    assert_compile_error(
+        r#"
+public abstract class Alpha extends Attribute {}
+@ConflictsWith<Alpha>
+public abstract class Beta extends Attribute {}
+@Alpha
+@Beta
+public class Bad {}
+public int32 main() { return 0; }
+"#,
+        "E0349",
+    );
+
+    // @ConflictsWith<T> via composed meta-attribute (E0349)
+    assert_compile_error(
+        r#"
+public abstract class Singleton extends Attribute {}
+@ConflictsWith<Singleton>
+public abstract class RequestScoped extends Attribute {}
+@RequestScoped
+public abstract class ComposedReq extends Attribute {}
+@Singleton
+@ComposedReq
+public class Bad {}
+public int32 main() { return 0; }
+"#,
+        "E0349",
+    );
+
+    // @Requires<T> missing required attribute (E0350)
+    assert_compile_error(
+        r#"
+public abstract class Service extends Attribute {}
+@Requires<Service>
+public abstract class Route extends Attribute {}
+@Route
+public class Bad {}
+public int32 main() { return 0; }
+"#,
+        "E0350",
+    );
+
+    // @Repeatable(min = 2, max = 3) too few (E0351)
+    assert_compile_error(
+        r#"
+@Repeatable(min = 2, max = 3)
+public abstract class Tag extends Attribute { public string label; }
+@Tag("only_one")
+public class Bad {}
+public int32 main() { return 0; }
+"#,
+        "E0351",
+    );
+
+    // @Repeatable(min = 1, max = 2) too many (E0351)
+    assert_compile_error(
+        r#"
+@Repeatable(min = 1, max = 2)
+public abstract class Tag extends Attribute { public string label; }
+@Tag("1")
+@Tag("2")
+@Tag("3")
+public class Bad {}
+public int32 main() { return 0; }
+"#,
+        "E0351",
+    );
+
+    // @Inherited has been removed
+    assert_compile_error(
+        r#"
+@Inherited
+public abstract class OldTag extends Attribute {}
+public int32 main() { return 0; }
+"#,
+        "E0201",
     );
 }
