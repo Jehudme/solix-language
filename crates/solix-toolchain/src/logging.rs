@@ -18,7 +18,7 @@ static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct ConsoleSections {
-    info_header_printed: bool,
+    info_lines: Vec<String>,
     debug_lines: Vec<String>,
 }
 
@@ -195,10 +195,23 @@ fn format_bytes(raw: &str) -> String {
 }
 
 fn section_title(title: &str, ansi: &str, color: bool) -> String {
+    const TOTAL_WIDTH: usize = 64;
+    let prefix = format!("── {title} ");
+    let fill_len = TOTAL_WIDTH.saturating_sub(prefix.chars().count());
+    let rule: String = std::iter::repeat_n('─', fill_len).collect();
     if color {
-        format!("\x1b[{ansi}m{title}\x1b[0m")
+        format!("\x1b[{ansi}m{prefix}\x1b[2m{rule}\x1b[0m")
     } else {
-        title.to_string()
+        format!("{prefix}{rule}")
+    }
+}
+
+fn thin_divider(color: bool) -> String {
+    let line: String = std::iter::repeat_n('─', 60).collect();
+    if color {
+        format!("\x1b[2m{line}\x1b[0m")
+    } else {
+        line
     }
 }
 
@@ -386,30 +399,30 @@ impl Subscriber for SolixLogSubscriber {
 
                 if visitor.message == "compilation summary" {
                     let mut out = String::new();
-                    if let Ok(mut state) = sections.lock()
-                        && !state.debug_lines.is_empty()
-                    {
-                        let _ = writeln!(&mut out, "\n{}", section_title("Debug", "1;34", *color));
-                        for debug_line in state.debug_lines.drain(..) {
-                            let _ = writeln!(&mut out, "  {debug_line}");
+                    if let Ok(mut state) = sections.lock() {
+                        if !state.debug_lines.is_empty() {
+                            let _ =
+                                writeln!(&mut out, "{}", section_title("Debug", "1;34", *color));
+                            for debug_line in state.debug_lines.drain(..) {
+                                let _ = writeln!(&mut out, "  {debug_line}");
+                            }
+                            out.push('\n');
                         }
+                        let _ = writeln!(&mut out, "{}", section_title("Info", "1;36", *color));
+                        for info_line in state.info_lines.drain(..) {
+                            let _ = writeln!(&mut out, "  {info_line}");
+                        }
+                        let _ = writeln!(&mut out, "  {}", thin_divider(*color));
+                        let _ = writeln!(&mut out, "  {body}\n");
                     }
-                    let _ = writeln!(&mut out, "\n{}", section_title("Summary", "1;36", *color));
-                    let _ = writeln!(&mut out, "  {body}\n");
                     self.sink.write_raw(&out);
                     return;
                 }
 
                 if *metadata.level() == Level::INFO {
-                    let mut out = String::new();
-                    if let Ok(mut state) = sections.lock()
-                        && !state.info_header_printed
-                    {
-                        state.info_header_printed = true;
-                        let _ = writeln!(&mut out, "{}", section_title("Info", "1;36", *color));
+                    if let Ok(mut state) = sections.lock() {
+                        state.info_lines.push(body);
                     }
-                    let _ = writeln!(&mut out, "  {body}");
-                    self.sink.write_raw(&out);
                     return;
                 }
 
