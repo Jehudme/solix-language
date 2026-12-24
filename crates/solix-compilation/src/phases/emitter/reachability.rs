@@ -787,6 +787,7 @@ impl<'program> StaticLinker<'program> {
                     entry.target_kind,
                     solix_common::bytecode::AttributeTargetKind::Function
                         | solix_common::bytecode::AttributeTargetKind::Parameter
+                        | solix_common::bytecode::AttributeTargetKind::Block
                 ) && entry.target_id == dep_func_u32
                 {
                     let mut relocated = entry.clone();
@@ -1561,6 +1562,7 @@ impl<'program> StaticLinker<'program> {
                     entry.target_kind,
                     solix_common::bytecode::AttributeTargetKind::Function
                         | solix_common::bytecode::AttributeTargetKind::Parameter
+                        | solix_common::bytecode::AttributeTargetKind::Block
                 ) {
                     let new_id = old_to_new_index.get(&(entry.target_id as usize))?;
                     entry.target_id = *new_id as u32;

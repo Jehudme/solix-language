@@ -21,7 +21,7 @@ All built-in attributes live in `solix.core` (automatically imported from `prelu
 | `@Repeatable` | `RUNTIME` *(default)* | `ANY` | `0..=1` | `min: int32 = 0`, `max: int32 = 1` |
 | `@Requires<T : Attribute>` | `RUNTIME` | `ANY` | `0..=-1` | *(type parameter `T` only)* |
 | `@ConflictsWith<T : Attribute>` | `RUNTIME` | `ANY` | `0..=-1` | *(type parameter `T` only)* |
-| `@Conditional` | `SOURCE` | `CLASS`, `INTERFACE`, `ENUM`, `FIELD`, `METHOD`, `CONSTRUCTOR` | `0..=-1` | `flag: string`, `enabled: bool = true` |
+| `@Conditional` | `SOURCE` | `CLASS`, `INTERFACE`, `ENUM`, `FIELD`, `METHOD`, `CONSTRUCTOR`, `BLOCK` | `0..=-1` | `flag: string`, `enabled: bool = true` |
 | `@Keep` | `CLASS` | `CLASS`, `INTERFACE`, `ENUM`, `FIELD`, `METHOD`, `CONSTRUCTOR` | `0..=1` | `reason: string = ""` |
 | `@Inline` | `CLASS` | `CLASS`, `METHOD` | `0..=1` | `mode: InlineMode = InlineMode::ON` |
 | `@Jit` | `CLASS` | `CLASS`, `METHOD` | `0..=1` | `mode: JitMode = JitMode::TIERED` |
@@ -59,7 +59,7 @@ Declares a symmetric mutual exclusion between this attribute and `T`. Applying b
 ## Compilation & Runtime Hints
 
 ### `@Conditional`
-Conditionally strips a declaration **before semantic binding** based on active compilation flags:
+Conditionally strips a declaration **or `{ ... }` block statement** before semantic binding based on active compilation flags:
 
 ```solix
 @Conditional("DEBUG")
@@ -69,6 +69,13 @@ public static void log_verbose(string msg) {
 
 @Conditional("DEBUG", enabled = false)
 public static void log_verbose(string msg) {
+}
+
+public static void run() {
+    @Conditional("DEBUG") {
+        string report = "diagnostics";
+        print(report);
+    }
 }
 ```
 
@@ -118,7 +125,7 @@ Emits warning **`W0501`** (`unused_must_use_result`) when the return value of a 
 Emits warning **`W0502`** (`experimental_usage`) when active code references the annotated declaration, displaying `message` and `since` if provided.
 
 ### `@Generated`
-Marks code produced by a generator tool (`generator` label). Suppresses style/unused/diagnostic warnings (`W01xx`–`W05xx`) inside the annotated scope while retaining `CLASS`-level attribution metadata.
+Marks code produced by a generator tool (`generator` label). Suppresses style/unused/diagnostic warnings (`W01xx`–`W05xx`) inside the annotated declaration or `{ ... }` block scope while retaining `CLASS`-level attribution metadata (for blocks, stored as `AttributeTargetKind::Block` with exact post-optimization `start_pc..end_pc` bounds).
 
 ---
 

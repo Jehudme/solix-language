@@ -47,7 +47,7 @@ pub enum LambdaBody {
     /// Single expression body (e.g. `(x) => x + 1`).
     Expression(Box<Expression>),
     /// Block body with multiple statements (e.g. `(x) => { return x + 1; }`).
-    Block(BlockStatement),
+    Block(Box<BlockStatement>),
 }
 
 /// Abstract Syntax Tree node representing a Solix expression.

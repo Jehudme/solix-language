@@ -236,6 +236,22 @@ impl CompilationPhase for BytecodeOptimizerPhase {
             functions.iter_mut().for_each(run_tail_passes);
         }
 
+        // Refresh AttributeTargetKind::Block PC ranges from the final post-optimization instructions.
+        for attr_entry in &mut emission_artifacts.program.attributes.entries {
+            if attr_entry.target_kind == solix_common::bytecode::AttributeTargetKind::Block
+                && let Some(func) = emission_artifacts
+                    .program
+                    .functions
+                    .get(attr_entry.target_id as usize)
+                && let Some(range) = func
+                    .block_ranges
+                    .iter()
+                    .find(|entry| entry.block_index == attr_entry.member_index)
+            {
+                attr_entry.member_name = format!("{}..{}", range.start_pc, range.end_pc);
+            }
+        }
+
         if context.options.strip_dead_code {
             prune_dead_functions_post_opt(
                 &mut emission_artifacts.program,
@@ -539,6 +555,7 @@ fn prune_dead_functions_post_opt(
                 entry.target_kind,
                 solix_common::bytecode::AttributeTargetKind::Function
                     | solix_common::bytecode::AttributeTargetKind::Parameter
+                    | solix_common::bytecode::AttributeTargetKind::Block
             ) {
                 let new_id = old_to_new
                     .get(entry.target_id as usize)
@@ -7504,6 +7521,22 @@ pub(super) fn apply_pc_relocation(
             local.end_pc = old_pc_to_new_pc[end_idx];
         } else if !old_pc_to_new_pc.is_empty() {
             local.end_pc = last_new_pc;
+        }
+    }
+
+    // Translate attributed block PC ranges so Section 8 records exact post-optimization PCs.
+    for block_range in &mut function.block_ranges {
+        let start_idx = block_range.start_pc as usize;
+        if start_idx < old_pc_to_new_pc.len() {
+            block_range.start_pc = old_pc_to_new_pc[start_idx];
+        } else if !old_pc_to_new_pc.is_empty() {
+            block_range.start_pc = last_new_pc;
+        }
+        let end_idx = block_range.end_pc as usize;
+        if end_idx < old_pc_to_new_pc.len() {
+            block_range.end_pc = old_pc_to_new_pc[end_idx];
+        } else if !old_pc_to_new_pc.is_empty() {
+            block_range.end_pc = last_new_pc;
         }
     }
 }

@@ -279,6 +279,12 @@ impl<'ctx> Emitter<'ctx> {
         block: &BlockStatement,
         loop_stack: &mut Vec<LoopContext>,
     ) -> Result<(), EmissionError> {
+        let tracked_block_index = self.block_index_by_span.and_then(|map| {
+            map.get(&(self.function.source_id, block.span))
+                .copied()
+                .or_else(|| map.get(&(block.span.id, block.span)).copied())
+        });
+        let block_start_pc = tracked_block_index.map(|_| self.function.instructions.len() as u32);
         self.allocator.enter_scope();
         for stmt in &block.statements {
             self.emit_statement(stmt, loop_stack)?;
@@ -291,6 +297,16 @@ impl<'ctx> Emitter<'ctx> {
             self.emit_block_exit_arc_cleanup();
         }
         self.allocator.exit_scope();
+        if let (Some(block_index), Some(start_pc)) = (tracked_block_index, block_start_pc) {
+            let end_pc = self.function.instructions.len() as u32;
+            self.function
+                .block_ranges
+                .push(solix_common::bytecode::BlockRangeEntry {
+                    block_index,
+                    start_pc,
+                    end_pc,
+                });
+        }
         Ok(())
     }
 

@@ -51,5 +51,5 @@ When host or standard-library functions are invoked via `CallSymbol` or `CallNat
 
 ### Used By / Referenced From
 - [Runtime Index](../README.md) — Parent runtime specification tree organizing all execution, memory, loader, and FFI subsystems.
-- [Loader Index](../loader/README.md) — Verifies bytecode containers and constructs `RuntimeContext` before execution begins.
+- [Loader Index](../loader/README.md) — Verifies bytecode containers and constructs `RuntimeContext` before execution begins (relocating `Function`, `Parameter`, and `Block` attribute entries by `func_offset`).
 - [Bytecode Emitter](../../compilation/pipeline/emitter/bytecode_emitter.md) — Emits targeted 64-bit VM instructions conforming to the ISA.

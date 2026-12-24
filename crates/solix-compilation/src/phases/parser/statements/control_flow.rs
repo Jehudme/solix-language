@@ -4,6 +4,7 @@
 
 use crate::phases::lexing::Span;
 use crate::phases::parser::statements::Statement;
+use crate::phases::parser::statements::declarations::AttributeAnnotation;
 use crate::phases::parser::statements::expressions::Expression;
 use crate::phases::parser::statements::types::TypeAnnotation;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,9 @@ pub struct BlockStatement {
     pub span: Span,
     /// List of nested statements within the block.
     pub statements: Vec<Statement>,
+    /// Optional declarative attribute annotations attached to this block (`@Attr(...) { ... }`).
+    #[serde(default)]
+    pub attributes: Vec<AttributeAnnotation>,
 }
 
 /// Conditional branch statement (`if (cond) stmt [else stmt]`).

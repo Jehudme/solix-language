@@ -103,6 +103,7 @@ fn test_while_loop_backward_jump_and_break_backpatching() {
             statements: vec![Statement::Break(BreakStatement {
                 span: make_span(15, 21),
             })],
+            attributes: Vec::new(),
         })),
     };
 
@@ -149,6 +150,7 @@ fn test_do_while_loop_execution_and_continue() {
             statements: vec![Statement::Continue(ContinueStatement {
                 span: make_span(5, 14),
             })],
+            attributes: Vec::new(),
         })),
         condition: Expression::Literal {
             span: make_span(27, 31),

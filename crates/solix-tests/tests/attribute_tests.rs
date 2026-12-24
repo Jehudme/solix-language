@@ -239,7 +239,7 @@ public int32 main() {
     // Verify full .slxb v1.4 round-trip and manifest-only skip path.
     let bytes = program.try_to_bytes().expect("serialize v1.4");
     let decoded = BinaryProgram::from_bytes(&bytes).expect("decode full v1.4");
-    assert_eq!(decoded.version_minor, 4);
+    assert_eq!(decoded.version_minor, 5);
     assert_eq!(decoded.attributes, program.attributes);
 
     let manifest_only =
@@ -619,7 +619,7 @@ public int32 main() {
 }
 "#;
     let program = compile_source(source, BuildProfile::Debug).expect("compile generic attrs");
-    assert_eq!(program.version_minor, 4);
+    assert_eq!(program.version_minor, 5);
 
     let find_attr = |cls_suffix: &str, attr_short: &str| {
         program
@@ -1430,5 +1430,222 @@ public int32 main() {
     assert!(
         !codes.contains(&"W0104".to_string()),
         "did not expect W0104 in {codes:?}"
+    );
+}
+
+#[test]
+fn test_positive_block_attributes_conditional_suppress_generated_and_slxb_pc_range() {
+    use solix_common::bytecode::AttributeTargetKind;
+    use solix_compilation::BuildProfile;
+
+    let source = r#"
+package demo;
+
+@Target(AttributeTarget::BLOCK)
+@Retention(RetentionPolicy::RUNTIME)
+public abstract class TraceBlock extends Attribute {
+    public string label = "default";
+}
+
+@Conditional("DEBUG_TOOLS")
+public class DebugTools {
+    public static int32 measure() {
+        return 7;
+    }
+}
+
+public class Main {
+    public static int32 compute(int64 big_value) {
+        int32 acc = 10;
+
+        // Stripped completely when DEBUG_TOOLS is absent (references stripped class + non-void call).
+        @Conditional("DEBUG_TOOLS") {
+            int32 measured = DebugTools::measure();
+            acc = acc + measured;
+        }
+
+        // Scoped warning suppression: only suppresses W0503 inside this block.
+        @Suppress(["W0503"]) {
+            int32 quiet_narrow = big_value;
+            acc = acc + quiet_narrow;
+        }
+
+        // Scoped @Generated: suppresses W0100/W0503 inside the block and stores Block metadata in .slxb.
+        @Generated("codegen-v1") {
+            int32 unused_gen = big_value;
+        }
+
+        // Custom RUNTIME block attribute with exact post-optimization PC range.
+        @TraceBlock(label = "hot-section") {
+            acc = acc + 1;
+        }
+
+        // Outside the suppressed/generated blocks, W0503 must still fire!
+        int32 loud_narrow = big_value;
+        return acc + loud_narrow;
+    }
+
+    public static int32 main() {
+        return Main::compute(1L);
+    }
+}
+"#;
+
+    // 1. Without DEBUG_TOOLS (release opt pipeline exercises post-opt PC range remapping).
+    let opts_off = CompilationOptions::new()
+        .with_source("block_attrs.slx", source)
+        .with_profile(BuildProfile::Release);
+    let mut ctx_off = CompilationContext::new(opts_off);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut ctx_off)
+        .expect("block attributes should compile without DEBUG_TOOLS");
+
+    let warn_codes: Vec<&str> = ctx_off
+        .warnings
+        .iter()
+        .map(|loc| loc.warning.error_code())
+        .collect();
+    let w0503_count = warn_codes.iter().filter(|code| **code == "W0503").count();
+    assert_eq!(
+        w0503_count, 1,
+        "expected exactly 1 unsuppressed W0503 (loud_narrow outside blocks), got {:?}",
+        ctx_off.warnings
+    );
+    assert!(
+        !warn_codes.contains(&"W0100"),
+        "expected @Generated block to suppress W0100 on unused_gen, got {:?}",
+        ctx_off.warnings
+    );
+
+    let program = ctx_off
+        .emission_artifacts
+        .as_ref()
+        .expect("emission artifacts")
+        .program
+        .clone();
+    assert_eq!(program.version_minor, 5);
+
+    // @Conditional and @Suppress are SOURCE-retained and must not appear in .slxb Section 8.
+    let block_entries: Vec<_> = program
+        .attributes
+        .entries
+        .iter()
+        .filter(|entry| entry.target_kind == AttributeTargetKind::Block)
+        .collect();
+    assert!(
+        block_entries
+            .iter()
+            .all(|entry| entry.attribute.attr_short_name != "Conditional"
+                && entry.attribute.attr_short_name != "Suppress"),
+        "SOURCE attributes must not be serialized in Section 8: {block_entries:?}"
+    );
+    let gen_entry = block_entries
+        .iter()
+        .find(|entry| entry.attribute.attr_short_name == "Generated")
+        .expect("expected @Generated block entry in .slxb Section 8");
+    assert_eq!(gen_entry.member_index, 1);
+    let trace_entry = block_entries
+        .iter()
+        .find(|entry| entry.attribute.attr_short_name == "TraceBlock")
+        .expect("expected @TraceBlock block entry in .slxb Section 8");
+    assert_eq!(trace_entry.member_index, 2);
+    let pc_parts: Vec<&str> = trace_entry.member_name.split("..").collect();
+    assert_eq!(
+        pc_parts.len(),
+        2,
+        "expected 'start_pc..end_pc' in member_name, got '{}'",
+        trace_entry.member_name
+    );
+    let start_pc: u32 = pc_parts[0].parse().expect("start_pc u32");
+    let end_pc: u32 = pc_parts[1].parse().expect("end_pc u32");
+    let func = &program.functions[trace_entry.target_id as usize];
+    assert!(
+        start_pc <= end_pc && (end_pc as usize) <= func.instructions.len(),
+        "post-optimization PC range {start_pc}..{end_pc} out of bounds for {} instructions",
+        func.instructions.len()
+    );
+
+    // Round-trip through .slxb v1.5 serialization.
+    let bytes = program.to_bytes();
+    let decoded = BinaryProgram::from_bytes(&bytes).expect("deserialize v1.5");
+    assert!(
+        decoded
+            .attributes
+            .entries
+            .iter()
+            .any(|entry| entry.target_kind == AttributeTargetKind::Block
+                && entry.attribute.attr_short_name == "TraceBlock"
+                && entry.member_name == trace_entry.member_name)
+    );
+
+    // Execute without DEBUG_TOOLS: 10 + 1 + 1 + 1 = 13.
+    let rt_off = RuntimeContext::new(RuntimeOptions::new().with_binary(program))
+        .expect("runtime context off");
+    let mut vm_off = VirtualMachine::new(rt_off);
+    assert_eq!(
+        vm_off.run().expect("run off"),
+        solix_runtime::Value::I32(13)
+    );
+
+    // 2. With DEBUG_TOOLS enabled: 10 + 7 + 1 + 1 + 1 = 20.
+    let opts_on = CompilationOptions::new()
+        .with_source("block_attrs.slx", source)
+        .with_profile(BuildProfile::Debug)
+        .with_cfg_flag("DEBUG_TOOLS");
+    let mut ctx_on = CompilationContext::new(opts_on);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut ctx_on)
+        .expect("block attributes should compile with DEBUG_TOOLS");
+    let program_on = ctx_on
+        .emission_artifacts
+        .as_ref()
+        .expect("emission artifacts")
+        .program
+        .clone();
+    let rt_on = RuntimeContext::new(RuntimeOptions::new().with_binary(program_on))
+        .expect("runtime context on");
+    let mut vm_on = VirtualMachine::new(rt_on);
+    assert_eq!(vm_on.run().expect("run on"), solix_runtime::Value::I32(20));
+}
+
+#[test]
+fn test_negative_inline_rejected_on_block_and_non_block_statement_attr_rejected() {
+    // @Inline must be rejected on blocks with E0342 (InvalidAttributeTarget).
+    let inline_block = r#"
+package demo;
+public int32 main() {
+    @Inline(InlineMode::ON) {
+        return 1;
+    }
+    return 0;
+}
+"#;
+    let opts = CompilationOptions::new().with_source("inline_block.slx", inline_block);
+    let mut ctx = CompilationContext::new(opts);
+    let err = CompilationPipeline::default()
+        .execute(&mut ctx)
+        .expect_err("@Inline on block must fail with E0342");
+    assert!(
+        err.iter().any(|diag| diag.error_code() == "E0342"),
+        "expected E0342, got {err:?}"
+    );
+
+    // Attribute before a non-block statement must fail parsing (ExpectedBlock).
+    let non_block = r#"
+package demo;
+public int32 main() {
+    @Generated("tool")
+    int32 bad = 1;
+    return bad;
+}
+"#;
+    let opts_nb = CompilationOptions::new().with_source("non_block.slx", non_block);
+    let mut ctx_nb = CompilationContext::new(opts_nb);
+    let err_nb = CompilationPipeline::default()
+        .execute(&mut ctx_nb)
+        .expect_err("attribute before non-block statement must fail parsing");
+    assert!(
+        err_nb.iter().any(|diag| diag.error_code() == "E0139"),
+        "expected E0139 (ExpectedBlock), got {err_nb:?}"
     );
 }

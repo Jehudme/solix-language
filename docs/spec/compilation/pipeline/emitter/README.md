@@ -43,7 +43,7 @@ Cross-cutting runtime guarantees are woven directly into the emission pass rathe
 ### Uses / Redirects To
 - [Bytecode Emitter Driver](bytecode_emitter.md) — Explains `emit_context` pass ordering, `Emitter<'ctx>` destination-driven expression lowering, and `BinaryProgram` construction.
 - [Closures Lowering](closures.md) — Specifies AST free-variable capture analysis, `@lambda_<id>` function synthesis, and `PackClosure` / `UnpackCaptures` emission.
-- [Control Flow Lowering](control_flow.md) — Details `LoopContext` tracking, signed 32-bit jump backpatching, `finally` inlining, and lexical ARC drops on `break`/`continue`/`return`.
+- [Control Flow Lowering](control_flow.md) — Details `LoopContext` tracking, signed 32-bit jump backpatching, `finally` inlining, lexical ARC drops on `break`/`continue`/`return`, and `BlockRangeEntry` recording for attributed `{ ... }` blocks (`block_index_by_span`).
 - [Object Model Lowering](object_model.md) — Documents `compile_class_layout`, vtable/itable generation, `FLAG_WEAK` field access, `AllocArray`, and `AllocTuple`.
 - [Static Layout](static_layout.md) — Describes deterministic static slot allocation and `@init` module initializer synthesis.
 - [Register Allocator](register_allocator.md) — Specifies lexical scope register binding, `BTreeSet` scratch recycling, and contiguous call window reservation.

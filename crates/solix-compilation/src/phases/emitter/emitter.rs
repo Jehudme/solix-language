@@ -58,6 +58,8 @@ pub struct Emitter<'ctx> {
     /// External array element class symbols indexed by `(function_symbol, instruction_pc)`.
     pub extern_array_elem_symbols:
         Option<&'ctx std::cell::RefCell<HashMap<(String, usize), String>>>,
+    /// Per-function attributed block ordinals keyed by `(source_id, block.span)`.
+    pub block_index_by_span: Option<&'ctx HashMap<(u16, Span), u32>>,
     /// Local variable names initialized with guaranteed non-null references and never reassigned.
     pub non_null_locals: HashSet<String>,
     /// Local variable names that may be reassigned or declared nullable within the current function.
@@ -94,6 +96,7 @@ impl<'ctx> Emitter<'ctx> {
             external_mangler: None,
             import_aliases: None,
             extern_array_elem_symbols: None,
+            block_index_by_span: None,
             non_null_locals: HashSet::new(),
             unsafe_non_null_locals: HashSet::new(),
             try_temp_ref_stack: Vec::new(),
@@ -4845,6 +4848,15 @@ impl<'ctx> Emitter<'ctx> {
         extern_array_elem_symbols: &'ctx std::cell::RefCell<HashMap<(String, usize), String>>,
     ) -> Self {
         self.extern_array_elem_symbols = Some(extern_array_elem_symbols);
+        self
+    }
+
+    /// Supplies per-function attributed block ordinals for exact post-optimization PC tracking.
+    pub fn with_block_index_by_span(
+        mut self,
+        block_index_by_span: &'ctx HashMap<(u16, Span), u32>,
+    ) -> Self {
+        self.block_index_by_span = Some(block_index_by_span);
         self
     }
 

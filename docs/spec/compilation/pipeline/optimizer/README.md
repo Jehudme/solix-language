@@ -38,7 +38,7 @@ Pass activation and aggressiveness are governed by `CompilationOptions::optimiza
 - [Generic Blueprint Monomorphizer (`monomorphizer.rs`)](monomorphizer.md) — Specifies on-demand generic class specialization, name mangling, bounds checking, and depth enforcement (`E0318`).
 - [AST Function & Method Inliner (`ast_inliner.rs`)](ast_inliner.md) — Specifies pre-emission AST inlining eligibility, guard-return flattening, `inline_threshold`, and `MAX_INLINE_DEPTH` bounds.
 - [ARC Escape Analysis (`escape_analysis.rs`)](escape_analysis.md) — Specifies `EscapeCategory` classification, scalar replacement of non-escaping `POD` objects, and ARC elision.
-- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Specifies convergent peephole optimization, superinstruction fusion, leaf inlining, and tail-call lowering.
+- [Bytecode Peephole Optimizer (`bytecode_optimizer.rs`)](bytecode_optimizer.md) — Specifies convergent peephole optimization, superinstruction fusion, leaf inlining, tail-call lowering, and `old_pc_to_new_pc` remapping of `CompiledFunction::block_ranges` (refreshing Section 8 `AttributeTargetKind::Block` PC bounds).
 - [Loop Invariant Motion & Scalar Loop Specialization](loop_optimization.md) — Specifies loop rotation, loop-invariant constant hoisting, `ForLoopI32` array-fill marking, and additive recursion lowering.
 - [AST & Bytecode Dead Code Elimination (`ast_dce.rs`, `reachability.rs`)](dead_code_elimination.md) — Specifies entrypoint validation (`E0310`), AST reachability pruning, and static-linker bytecode compaction.
 - [Optimization Presets](../../project_config/optimization_presets.md) — Defines how optimization levels `0..=3` derive `inline_threshold` and `bytecode_optimization`.

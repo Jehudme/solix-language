@@ -328,6 +328,7 @@ fn collect_identifiers_expr(
                 &crate::phases::parser::statements::control_flow::BlockStatement {
                     span: *span,
                     statements: statements.clone(),
+                    attributes: Vec::new(),
                 },
                 &mut block_scope,
                 outer_allocator,
