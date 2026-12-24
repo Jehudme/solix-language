@@ -20,7 +20,7 @@ pub const MAGIC: &[u8; 4] = b"SLXB";
 pub const VERSION_MAJOR: u16 = 1;
 
 /// Container format minor version number.
-pub const VERSION_MINOR: u16 = 4;
+pub const VERSION_MINOR: u16 = 5;
 
 /// SLXB header flag bit indicating the binary was compiled as a reusable `library`
 /// target (`kind: library`) rather than an `executable` target (`kind: executable`).

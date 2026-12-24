@@ -129,6 +129,37 @@ public static void trace_packet(string payload) {
 }
 ```
 
+### Block-level `@Conditional`, `@Suppress`, and `@Generated`
+
+You can also attach `@Conditional`, `@Suppress`, `@Generated`, or custom `@Target(AttributeTarget::BLOCK)` attributes directly to a `{ ... }` block inside a method—no stub needed even when calling stripped non-`void` helpers:
+
+```solix
+@Conditional("DEBUG")
+public class DebugTools {
+    public static int32 measure() { return 7; }
+}
+
+public class App {
+    public static int32 run(int64 big_value) {
+        @Conditional("DEBUG") {
+            int32 elapsed = DebugTools::measure();
+            print(elapsed);
+        }
+
+        @Suppress(["W0503"]) {
+            int32 quiet_narrow = big_value;
+        }
+
+        @Generated("codegen-v1") {
+            int32 unused_scratch = big_value;
+        }
+        return 0;
+    }
+}
+```
+
+Note that `@Inline` is **not** valid on blocks (`E0342`); apply it to classes or methods instead.
+
 ## 6. Framework Pattern: `@EntryPoint` + Runtime Reflection
 
 A test runner or Spring-Boot-style micro-framework can ship its own `@EntryPoint` with a higher priority than default app `main` (`0`) and discover user-annotated methods at runtime:

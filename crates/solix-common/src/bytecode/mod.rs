@@ -24,7 +24,8 @@ pub use binary::{
 };
 pub use class::CompiledClass;
 pub use function::{
-    CompiledFunction, ExceptionHandlerEntry, JitMode, LocalVariableDebugInfo, SourceMapEntry,
+    BlockRangeEntry, CompiledFunction, ExceptionHandlerEntry, JitMode, LocalVariableDebugInfo,
+    SourceMapEntry,
 };
 pub use instruction::Instruction;
 pub use light_ast::{

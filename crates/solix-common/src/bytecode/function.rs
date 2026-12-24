@@ -97,6 +97,19 @@ pub struct LocalVariableDebugInfo {
     pub is_parameter: bool,
 }
 
+/// Tracks the bytecode PC range of an attributed `{ ... }` block inside a compiled function
+/// during emission and optimization so Section 8 `AttributeTargetKind::Block` entries record
+/// exact post-optimization instruction boundaries.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BlockRangeEntry {
+    /// Per-function block ordinal matching `AttributeEntry::member_index`.
+    pub block_index: u32,
+    /// Inclusive starting bytecode PC of the block.
+    pub start_pc: u32,
+    /// Exclusive ending bytecode PC of the block.
+    pub end_pc: u32,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -140,6 +153,9 @@ pub struct CompiledFunction {
     /// Bitmask of compiler/runtime attribute flags (`ATTR_FLAG_*`).
     #[serde(default)]
     pub attr_flags: u32,
+    /// In-memory PC ranges for attributed blocks, remapped across optimization passes.
+    #[serde(skip)]
+    pub block_ranges: Vec<BlockRangeEntry>,
 }
 
 impl CompiledFunction {
@@ -167,6 +183,7 @@ impl CompiledFunction {
             return_type: crate::types::Type::default(),
             parameter_types: Vec::new(),
             attr_flags: 0,
+            block_ranges: Vec::new(),
         }
     }
 

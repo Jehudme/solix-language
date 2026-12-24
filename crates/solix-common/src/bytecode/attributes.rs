@@ -67,6 +67,8 @@ pub enum AttributeTargetKind {
     EnumVariant = 5,
     /// Attached to a function/method parameter (keyed by `func_id` + `member_index` param index).
     Parameter = 6,
+    /// Attached to a compound `{ ... }` block statement (keyed by `func_id` + `member_index` block ordinal; `member_name` holds `"start_pc..end_pc"`).
+    Block = 7,
 }
 
 /// Compile-time constant value stored inside an [`AttributeRecord`] field.
@@ -230,5 +232,13 @@ mod tests {
         let legacy_rec: AttributeRecord =
             serde_json::from_str(legacy_json).expect("decode legacy record");
         assert!(legacy_rec.type_args.is_empty());
+    }
+
+    #[test]
+    fn test_attribute_target_kind_block_roundtrip() {
+        let json = serde_json::to_string(&super::AttributeTargetKind::Block).expect("encode block");
+        let decoded: super::AttributeTargetKind =
+            serde_json::from_str(&json).expect("decode block");
+        assert_eq!(decoded, super::AttributeTargetKind::Block);
     }
 }

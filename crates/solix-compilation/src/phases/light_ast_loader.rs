@@ -565,6 +565,7 @@ impl LightAstBuilder {
             let body = body_opt.unwrap_or(BlockStatement {
                 span: ctor_name_span,
                 statements: Vec::new(),
+                attributes: Vec::new(),
             });
             return ClassMember::Constructor(ConstructorDeclaration {
                 span: ctor_name_span,
@@ -587,6 +588,7 @@ impl LightAstBuilder {
             let body = body_opt.unwrap_or(BlockStatement {
                 span: dtor_name_span,
                 statements: Vec::new(),
+                attributes: Vec::new(),
             });
             return ClassMember::Destructor(DestructorDeclaration {
                 span: dtor_name_span,
@@ -629,6 +631,7 @@ impl LightAstBuilder {
             let body = body_opt.unwrap_or(BlockStatement {
                 span: op_span,
                 statements: Vec::new(),
+                attributes: Vec::new(),
             });
             return ClassMember::Operator(OperatorDeclaration {
                 span: op_span,

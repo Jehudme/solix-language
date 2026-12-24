@@ -1829,6 +1829,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             BlockStatement {
                 span: name_span,
                 statements: Vec::new(),
+                attributes: Vec::new(),
             }
         } else {
             self.parse_block()?
@@ -1880,6 +1881,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             BlockStatement {
                 span: name_span,
                 statements: Vec::new(),
+                attributes: Vec::new(),
             }
         };
         let span = tilde_span.combine(body.span);
@@ -1973,6 +1975,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
             BlockStatement {
                 span: semi_span,
                 statements: Vec::new(),
+                attributes: Vec::new(),
             }
         } else {
             self.parse_block()?
@@ -1998,6 +2001,12 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 Err(ParsingError::UnexpectedSemicolon {
                     span: semi.span.to_source_span(),
                 })
+            }
+            TokenKind::PunctuationAt => {
+                let attrs = self.parse_attributes()?;
+                let mut block = self.parse_block()?;
+                block.attributes = attrs;
+                Ok(vec![Statement::Block(block)])
             }
             TokenKind::PunctuationOpenBrace => Ok(vec![Statement::Block(self.parse_block()?)]),
             TokenKind::KeywordIf => Ok(vec![Statement::If(self.parse_if_statement()?)]),
@@ -2072,6 +2081,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 Ok(vec![Statement::Block(BlockStatement {
                     span: class_decl.span,
                     statements: Vec::new(),
+                    attributes: Vec::new(),
                 })])
             }
             TokenKind::KeywordInterface => {
@@ -2083,6 +2093,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 Ok(vec![Statement::Block(BlockStatement {
                     span: iface_decl.span,
                     statements: Vec::new(),
+                    attributes: Vec::new(),
                 })])
             }
             TokenKind::KeywordEnum => {
@@ -2094,6 +2105,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 Ok(vec![Statement::Block(BlockStatement {
                     span: enum_decl.span,
                     statements: Vec::new(),
+                    attributes: Vec::new(),
                 })])
             }
             TokenKind::KeywordPackage => {
@@ -2105,6 +2117,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 Ok(vec![Statement::Block(BlockStatement {
                     span: pkg.span,
                     statements: Vec::new(),
+                    attributes: Vec::new(),
                 })])
             }
             TokenKind::KeywordImport => {
@@ -2116,6 +2129,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 Ok(vec![Statement::Block(BlockStatement {
                     span: imp.span,
                     statements: Vec::new(),
+                    attributes: Vec::new(),
                 })])
             }
             TokenKind::KeywordOperator => {
@@ -2265,6 +2279,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                             BlockStatement {
                                 span: name_span,
                                 statements: Vec::new(),
+                                attributes: Vec::new(),
                             },
                         ))]);
                     }
@@ -2339,6 +2354,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         Ok(Statement::Block(BlockStatement {
             span: start_span.combine(end_span),
             statements: stmts,
+            attributes: Vec::new(),
         }))
     }
 
@@ -2378,7 +2394,11 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
         self.scope_depth -= 1;
         let span = open_brace.combine(close_brace_span);
 
-        Ok(BlockStatement { span, statements })
+        Ok(BlockStatement {
+            span,
+            statements,
+            attributes: Vec::new(),
+        })
     }
 
     fn parse_if_statement(&mut self) -> Result<IfStatement, ParsingError> {

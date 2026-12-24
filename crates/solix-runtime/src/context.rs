@@ -972,7 +972,8 @@ impl RuntimeContext {
                             relocated.target_id = relocated.target_id.saturating_add(vtable_offset);
                         }
                         solix_common::bytecode::AttributeTargetKind::Function
-                        | solix_common::bytecode::AttributeTargetKind::Parameter => {
+                        | solix_common::bytecode::AttributeTargetKind::Parameter
+                        | solix_common::bytecode::AttributeTargetKind::Block => {
                             relocated.target_id = relocated.target_id.saturating_add(func_offset);
                         }
                         solix_common::bytecode::AttributeTargetKind::Interface

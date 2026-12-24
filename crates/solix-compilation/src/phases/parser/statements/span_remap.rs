@@ -235,6 +235,7 @@ fn remap_expression(expr: &mut Expression, transform: SpanTransform) {
 
 fn remap_block(block: &mut BlockStatement, transform: SpanTransform) {
     transform.apply(&mut block.span);
+    remap_attributes(&mut block.attributes, transform);
     for stmt in &mut block.statements {
         remap_statement(stmt, transform);
     }

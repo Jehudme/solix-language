@@ -1,4 +1,4 @@
-# `.slxb` Bytecode Container Format (`SLXB` v1.4)
+# `.slxb` Bytecode Container Format (`SLXB` v1.5)
 
 | Field | Value |
 | :--- | :--- |
@@ -19,7 +19,9 @@ Solix enforces strict structural invariants on `.slxb` containers so that both t
 
 ## Container Header & Version Flags
 
-Every `.slxb` stream opens with Section 1 (the Header), beginning with the 4-byte ASCII magic identifier `b"SLXB"` (`MAGIC`), followed by `version_major` (`u16` LE, `VERSION_MAJOR = 1`), `version_minor` (`u16` LE, `VERSION_MINOR = 4`), a 32-bit `flags` bitmask (`u32` LE), and—for `version_minor >= 2`—the 6-byte `compiler_version` (`(u16, u16, u16)` LE `(major, minor, patch)`). When deserializing, `BinaryProgram` rejects any container whose `version_major != 1` or `version_minor > 4` with `EmissionError::UnsupportedVersion` (`E0306`), while preserving backwards compatibility with v1.0, v1.1, v1.2, and v1.3 binaries (`compiler_version` defaults to `(0, 0, 0)` for `< 1.2`; `attr_flags` defaults to `0` and Section 8 is omitted for `< 1.3`; `AttributeRecord::type_args` defaults to `[]` for `< 1.4`). Binaries with `compiler_version` exceeding `BinaryProgram::current_compiler_version()` fail `check_compiler_compatibility()` with `EmissionError::IncompatibleCompilerVersion` (`E0335`).
+Every `.slxb` stream opens with Section 1 (the Header), beginning with the 4-byte ASCII magic identifier `b"SLXB"` (`MAGIC`), followed by `version_major` (`u16` LE, `VERSION_MAJOR = 1`), `version_minor` (`u16` LE, `VERSION_MINOR = 5`), a 32-bit `flags` bitmask (`u32` LE), and—for `version_minor >= 2`—the 6-byte `compiler_version` (`(u16, u16, u16)` LE `(major, minor, patch)`). When deserializing, `BinaryProgram` rejects any container whose `version_major != 1` or `version_minor > 5` with `EmissionError::UnsupportedVersion` (`E0306`), while preserving backwards compatibility with v1.0, v1.1, v1.2, v1.3, and v1.4 binaries (`compiler_version` defaults to `(0, 0, 0)` for `< 1.2`; `attr_flags` defaults to `0` and Section 8 is omitted for `< 1.3`; `AttributeRecord::type_args` defaults to `[]` for `< 1.4`; `< 1.5` omit `AttributeTargetKind::Block = 7`). Binaries with `compiler_version` exceeding `BinaryProgram::current_compiler_version()` fail `check_compiler_compatibility()` with `EmissionError::IncompatibleCompilerVersion` (`E0335`).
+
+In Section 8 (`AttributeMetadataTable`), block-level attributes (`AttributeTargetKind::Block = 7`) record `target_id = enclosing func_id`, `target_symbol = enclosing function symbol`, `member_index = per-function block ordinal`, and `member_name = "{start_pc}..{end_pc}"` reflecting exact post-optimization instruction bounds remapped through `old_pc_to_new_pc`.
 
 Three normative flag bits are defined in the `flags` bitmask: `FLAG_KIND_LIBRARY` (`1 << 0`) marks the binary as a `TargetKind::Library` module rather than a `TargetKind::Executable`, `FLAG_HAS_EXPORT_AST` (`1 << 1`) indicates that Section 7 carries embedded `SLXAST01` or serialized `ProgramAst` bytes for downstream package imports, and `FLAG_HAS_ATTRIBUTES` (`1 << 2`) indicates that Section 8 carries an `AttributeMetadataTable` JSON blob. Calling `BinaryProgram::set_target_kind` synchronizes `FLAG_KIND_LIBRARY` in `flags` with `export_manifest.target_kind`.
 

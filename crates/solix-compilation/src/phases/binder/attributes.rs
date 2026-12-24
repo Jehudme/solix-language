@@ -231,6 +231,7 @@ pub enum DeclTargetKind {
     Destructor = 8,
     Operator = 9,
     Parameter = 10,
+    Block = 11,
 }
 
 impl DeclTargetKind {
@@ -249,6 +250,7 @@ impl DeclTargetKind {
             8 => Some(Self::Destructor),
             9 => Some(Self::Operator),
             10 => Some(Self::Parameter),
+            11 => Some(Self::Block),
             _ => None,
         }
     }
@@ -268,6 +270,7 @@ impl DeclTargetKind {
             Self::Destructor => "DESTRUCTOR",
             Self::Operator => "OPERATOR",
             Self::Parameter => "PARAMETER",
+            Self::Block => "BLOCK",
         }
     }
 }
@@ -297,6 +300,10 @@ pub struct ResolvedAttributeMap {
     pub by_param_fqn: HashMap<(String, u32), Vec<AttributeRecord>>,
     /// Resolved attributes keyed by callable FQN (methods, free functions, constructors, operators).
     pub by_method_fqn: HashMap<String, Vec<AttributeRecord>>,
+    /// Resolved block attributes keyed by enclosing callable FQN as `(block_index, records)`.
+    pub by_block_fqn: HashMap<String, Vec<(u32, Vec<AttributeRecord>)>>,
+    /// Per-function block ordinal lookup keyed by `(source_id, block.span)` for bytecode emission.
+    pub block_index_by_span: HashMap<(u16, Span), u32>,
 }
 
 /// Lookup context for constant enum resolution during attribute evaluation.
@@ -2330,6 +2337,27 @@ pub fn resolve_and_validate_attributes(
                                     &mut resolved,
                                     errors,
                                 );
+                                if let Some(body) = &method_decl.body {
+                                    let mut next_block_idx = 0u32;
+                                    resolve_block_attrs(
+                                        body,
+                                        &mut next_block_idx,
+                                        &m_fqn,
+                                        source_id,
+                                        source_text,
+                                        sources,
+                                        eff_pkg,
+                                        symbol_table,
+                                        layouts,
+                                        &enum_index,
+                                        &classes_by_fqn,
+                                        &classes_by_short,
+                                        &attr_class_set,
+                                        &attr_metas,
+                                        &mut resolved,
+                                        errors,
+                                    );
+                                }
                             }
                             ClassMember::Constructor(ctor_decl) => {
                                 let c_fqn =
@@ -2381,8 +2409,28 @@ pub fn resolve_and_validate_attributes(
                                     &mut resolved,
                                     errors,
                                 );
+                                let mut next_block_idx = 0u32;
+                                resolve_block_attrs(
+                                    &ctor_decl.body,
+                                    &mut next_block_idx,
+                                    &c_fqn,
+                                    source_id,
+                                    source_text,
+                                    sources,
+                                    eff_pkg,
+                                    symbol_table,
+                                    layouts,
+                                    &enum_index,
+                                    &classes_by_fqn,
+                                    &classes_by_short,
+                                    &attr_class_set,
+                                    &attr_metas,
+                                    &mut resolved,
+                                    errors,
+                                );
                             }
                             ClassMember::Destructor(dtor_decl) => {
+                                let dtor_fqn = format!("{cls_fqn}::@dtor");
                                 if !dtor_decl.attributes.is_empty() {
                                     let recs = resolve_decl_attributes(
                                         &dtor_decl.attributes,
@@ -2407,6 +2455,25 @@ pub fn resolve_and_validate_attributes(
                                             .insert((source_id, dtor_decl.span), recs);
                                     }
                                 }
+                                let mut next_block_idx = 0u32;
+                                resolve_block_attrs(
+                                    &dtor_decl.body,
+                                    &mut next_block_idx,
+                                    &dtor_fqn,
+                                    source_id,
+                                    source_text,
+                                    sources,
+                                    eff_pkg,
+                                    symbol_table,
+                                    layouts,
+                                    &enum_index,
+                                    &classes_by_fqn,
+                                    &classes_by_short,
+                                    &attr_class_set,
+                                    &attr_metas,
+                                    &mut resolved,
+                                    errors,
+                                );
                             }
                             ClassMember::Operator(op_decl) => {
                                 let op_text = span_text(source_text, op_decl.operator_span);
@@ -2446,6 +2513,25 @@ pub fn resolve_and_validate_attributes(
                                 resolve_param_attrs(
                                     &op_decl.parameters,
                                     op_sym,
+                                    &op_fqn,
+                                    source_id,
+                                    source_text,
+                                    sources,
+                                    eff_pkg,
+                                    symbol_table,
+                                    layouts,
+                                    &enum_index,
+                                    &classes_by_fqn,
+                                    &classes_by_short,
+                                    &attr_class_set,
+                                    &attr_metas,
+                                    &mut resolved,
+                                    errors,
+                                );
+                                let mut next_block_idx = 0u32;
+                                resolve_block_attrs(
+                                    &op_decl.body,
+                                    &mut next_block_idx,
                                     &op_fqn,
                                     source_id,
                                     source_text,
@@ -2690,6 +2776,27 @@ pub fn resolve_and_validate_attributes(
                         &mut resolved,
                         errors,
                     );
+                    if let Some(body) = &method_decl.body {
+                        let mut next_block_idx = 0u32;
+                        resolve_block_attrs(
+                            body,
+                            &mut next_block_idx,
+                            &m_fqn,
+                            source_id,
+                            source_text,
+                            sources,
+                            &file_pkg,
+                            symbol_table,
+                            layouts,
+                            &enum_index,
+                            &classes_by_fqn,
+                            &classes_by_short,
+                            &attr_class_set,
+                            &attr_metas,
+                            &mut resolved,
+                            errors,
+                        );
+                    }
                 }
                 Declaration::Field(field_decl) => {
                     if !field_decl.attributes.is_empty() {
@@ -2789,6 +2896,193 @@ fn resolve_param_attrs(
                 resolved.by_parameter.insert((sym_id, param_index), recs);
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_block_attrs(
+    block: &crate::phases::parser::statements::control_flow::BlockStatement,
+    next_block_idx: &mut u32,
+    callable_fqn: &str,
+    source_id: u16,
+    source_text: &str,
+    sources: &[String],
+    file_package: &str,
+    symbol_table: &SymbolTable,
+    layouts: &HashMap<SymbolId, ClassLayout>,
+    enum_index: &EnumConstIndex,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
+    attr_class_set: &HashSet<String>,
+    attr_metas: &HashMap<String, AttrClassMeta>,
+    resolved: &mut ResolvedAttributeMap,
+    errors: &mut Vec<(u16, BindingError)>,
+) {
+    if !block.attributes.is_empty() {
+        let recs = resolve_decl_attributes(
+            &block.attributes,
+            DeclTargetKind::Block,
+            false,
+            source_id,
+            source_text,
+            sources,
+            file_package,
+            symbol_table,
+            layouts,
+            enum_index,
+            classes_by_fqn,
+            classes_by_short,
+            attr_class_set,
+            attr_metas,
+            errors,
+        );
+        if !recs.is_empty() {
+            let block_index = *next_block_idx;
+            *next_block_idx += 1;
+            resolved
+                .by_decl_span
+                .insert((source_id, block.span), recs.clone());
+            resolved
+                .block_index_by_span
+                .insert((source_id, block.span), block_index);
+            resolved
+                .by_block_fqn
+                .entry(callable_fqn.to_string())
+                .or_default()
+                .push((block_index, recs));
+        }
+    }
+
+    for stmt in &block.statements {
+        resolve_statement_block_attrs(
+            stmt,
+            next_block_idx,
+            callable_fqn,
+            source_id,
+            source_text,
+            sources,
+            file_package,
+            symbol_table,
+            layouts,
+            enum_index,
+            classes_by_fqn,
+            classes_by_short,
+            attr_class_set,
+            attr_metas,
+            resolved,
+            errors,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_statement_block_attrs(
+    stmt: &crate::phases::parser::statements::Statement,
+    next_block_idx: &mut u32,
+    callable_fqn: &str,
+    source_id: u16,
+    source_text: &str,
+    sources: &[String],
+    file_package: &str,
+    symbol_table: &SymbolTable,
+    layouts: &HashMap<SymbolId, ClassLayout>,
+    enum_index: &EnumConstIndex,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
+    attr_class_set: &HashSet<String>,
+    attr_metas: &HashMap<String, AttrClassMeta>,
+    resolved: &mut ResolvedAttributeMap,
+    errors: &mut Vec<(u16, BindingError)>,
+) {
+    use crate::phases::parser::statements::Statement;
+
+    let recurse_block =
+        |inner: &crate::phases::parser::statements::control_flow::BlockStatement,
+         idx: &mut u32,
+         res: &mut ResolvedAttributeMap,
+         errs: &mut Vec<(u16, BindingError)>| {
+            resolve_block_attrs(
+                inner,
+                idx,
+                callable_fqn,
+                source_id,
+                source_text,
+                sources,
+                file_package,
+                symbol_table,
+                layouts,
+                enum_index,
+                classes_by_fqn,
+                classes_by_short,
+                attr_class_set,
+                attr_metas,
+                res,
+                errs,
+            );
+        };
+    let recurse_stmt = |inner: &Statement,
+                        idx: &mut u32,
+                        res: &mut ResolvedAttributeMap,
+                        errs: &mut Vec<(u16, BindingError)>| {
+        resolve_statement_block_attrs(
+            inner,
+            idx,
+            callable_fqn,
+            source_id,
+            source_text,
+            sources,
+            file_package,
+            symbol_table,
+            layouts,
+            enum_index,
+            classes_by_fqn,
+            classes_by_short,
+            attr_class_set,
+            attr_metas,
+            res,
+            errs,
+        );
+    };
+
+    match stmt {
+        Statement::Block(inner) => recurse_block(inner, next_block_idx, resolved, errors),
+        Statement::If(if_stmt) => {
+            recurse_stmt(&if_stmt.then_branch, next_block_idx, resolved, errors);
+            if let Some(else_branch) = &if_stmt.else_branch {
+                recurse_stmt(else_branch, next_block_idx, resolved, errors);
+            }
+        }
+        Statement::While(while_stmt) => {
+            recurse_stmt(&while_stmt.body, next_block_idx, resolved, errors);
+        }
+        Statement::DoWhile(do_stmt) => {
+            recurse_stmt(&do_stmt.body, next_block_idx, resolved, errors);
+        }
+        Statement::For(for_stmt) => {
+            recurse_stmt(&for_stmt.body, next_block_idx, resolved, errors);
+        }
+        Statement::Switch(switch_stmt) => {
+            for case_clause in &switch_stmt.cases {
+                for inner in &case_clause.statements {
+                    recurse_stmt(inner, next_block_idx, resolved, errors);
+                }
+            }
+            if let Some(default_stmts) = &switch_stmt.default_case {
+                for inner in default_stmts {
+                    recurse_stmt(inner, next_block_idx, resolved, errors);
+                }
+            }
+        }
+        Statement::Try(try_stmt) => {
+            recurse_block(&try_stmt.try_block, next_block_idx, resolved, errors);
+            for catch_clause in &try_stmt.catch_clauses {
+                recurse_block(&catch_clause.block, next_block_idx, resolved, errors);
+            }
+            if let Some(finally_block) = &try_stmt.finally_block {
+                recurse_block(finally_block, next_block_idx, resolved, errors);
+            }
+        }
+        _ => {}
     }
 }
 

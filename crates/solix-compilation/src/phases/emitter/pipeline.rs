@@ -64,6 +64,7 @@ struct PipelineEmitEnv<'ctx> {
     external_mangler: &'ctx ExternalSymbolMangler,
     import_aliases_by_source: &'ctx HashMap<u16, HashMap<String, String>>,
     extern_array_elem_symbols: &'ctx std::cell::RefCell<HashMap<(String, usize), String>>,
+    block_index_by_span: &'ctx HashMap<(u16, Span), u32>,
 }
 
 impl<'ctx> PipelineEmitEnv<'ctx> {
@@ -92,7 +93,8 @@ impl<'ctx> PipelineEmitEnv<'ctx> {
             .with_monomorphized_node_types(self.monomorphized_node_types)
             .with_synthesized_functions(synthesized_lambdas)
             .with_external_mangler(self.external_mangler)
-            .with_extern_array_elem_symbols(self.extern_array_elem_symbols);
+            .with_extern_array_elem_symbols(self.extern_array_elem_symbols)
+            .with_block_index_by_span(self.block_index_by_span);
         if let Some(aliases) = self.import_aliases_by_source.get(&function_source_id) {
             emitter = emitter.with_import_aliases(aliases);
         }
@@ -651,6 +653,12 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         }
     }
 
+    let dummy_attrs = crate::phases::binder::attributes::ResolvedAttributeMap::default();
+    let resolved_attrs = context
+        .binding_artifacts
+        .as_ref()
+        .map(|ba| &ba.resolved_attributes)
+        .unwrap_or(&dummy_attrs);
     let extern_array_elem_symbols_by_name = std::cell::RefCell::new(HashMap::new());
     let emit_env = PipelineEmitEnv {
         root_package: &root_package,
@@ -666,6 +674,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         external_mangler: &external_mangler,
         import_aliases_by_source: &import_aliases_by_source,
         extern_array_elem_symbols: &extern_array_elem_symbols_by_name,
+        block_index_by_span: &resolved_attrs.block_index_by_span,
     };
 
     // 4. Compile functions for each source file
@@ -811,12 +820,6 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
         .as_ref()
         .map(|ba| &ba.symbol_table)
         .unwrap_or(&dummy_sym_table);
-    let dummy_attrs = crate::phases::binder::attributes::ResolvedAttributeMap::default();
-    let resolved_attrs = context
-        .binding_artifacts
-        .as_ref()
-        .map(|ba| &ba.resolved_attributes)
-        .unwrap_or(&dummy_attrs);
     let retained_attrs_for = |src_id: u16, span: solix_common::span::Span| {
         resolved_attrs
             .by_decl_span
@@ -4610,6 +4613,33 @@ fn build_attribute_metadata_table(
                     member_index: *param_index,
                     attribute: rec.clone(),
                 });
+            }
+        }
+        let block_entries = resolved_attrs
+            .by_block_fqn
+            .get(&func.symbol)
+            .or_else(|| resolved_attrs.by_block_fqn.get(func_base));
+        if let Some(blocks) = block_entries {
+            for (block_index, recs) in blocks {
+                let pc_range_text = func
+                    .block_ranges
+                    .iter()
+                    .find(|range| range.block_index == *block_index)
+                    .map(|range| format!("{}..{}", range.start_pc, range.end_pc))
+                    .unwrap_or_default();
+                for rec in recs {
+                    if rec.retention == AttributeRetention::Source {
+                        continue;
+                    }
+                    table.entries.push(AttributeEntry {
+                        target_kind: AttributeTargetKind::Block,
+                        target_id: func_id,
+                        target_symbol: func.symbol.clone(),
+                        member_name: pc_range_text.clone(),
+                        member_index: *block_index,
+                        attribute: rec.clone(),
+                    });
+                }
             }
         }
     }

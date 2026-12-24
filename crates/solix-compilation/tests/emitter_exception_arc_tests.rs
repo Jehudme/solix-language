@@ -33,6 +33,7 @@ fn test_arc_retain_release_placement() {
     // Block with User u2 (reg 0), User u1 = u2 (reg 1), then u1 = null;
     let block = BlockStatement {
         span: make_span(0, 50),
+        attributes: Vec::new(),
         statements: vec![
             // User u2; (allocated reg 0)
             Statement::VariableDeclaration(VariableDeclarationStatement {
@@ -132,6 +133,7 @@ fn test_loop_break_arc_cleanup() {
         },
         body: Box::new(Statement::Block(BlockStatement {
             span: make_span(0, 40),
+            attributes: Vec::new(),
             statements: vec![
                 Statement::VariableDeclaration(VariableDeclarationStatement {
                     span: make_span(0, 9),
@@ -240,6 +242,7 @@ fn test_zero_cost_exception_tables_and_pc_bounds() {
         span: make_span(0, 50),
         try_block: BlockStatement {
             span: make_span(0, 20),
+            attributes: Vec::new(),
             statements: vec![Statement::Return(ReturnStatement {
                 span: make_span(5, 15),
                 value: Some(Expression::Literal {
@@ -257,6 +260,7 @@ fn test_zero_cost_exception_tables_and_pc_bounds() {
             variable_name: make_span(10, 11), // "e"
             block: BlockStatement {
                 span: make_span(25, 45),
+                attributes: Vec::new(),
                 statements: vec![Statement::Return(ReturnStatement {
                     span: make_span(30, 40),
                     value: Some(Expression::Literal {
@@ -301,6 +305,7 @@ fn test_dual_emission_finally_normal_and_early_return() {
         span: make_span(0, 50),
         try_block: BlockStatement {
             span: make_span(0, 20),
+            attributes: Vec::new(),
             statements: vec![Statement::Return(ReturnStatement {
                 span: make_span(5, 15),
                 value: Some(Expression::Literal {
@@ -312,6 +317,7 @@ fn test_dual_emission_finally_normal_and_early_return() {
         catch_clauses: Vec::new(),
         finally_block: Some(BlockStatement {
             span: make_span(25, 45),
+            attributes: Vec::new(),
             statements: vec![Statement::Expression(
                 solix_compilation::phases::parser::statements::control_flow::ExpressionStatement {
                     span: make_span(30, 40),
