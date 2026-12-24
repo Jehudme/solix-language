@@ -407,12 +407,12 @@ fn try_register_inlinable_method(
         return;
     }
 
+    let log_callee = sources
+        .get(method.name_span.id as usize)
+        .and_then(|src| src.get(method.name_span.start as usize..method.name_span.end as usize))
+        .unwrap_or("<method>");
     let is_explicit = method.modifiers.contains(&Modifier::Inline);
     if !is_explicit && (inline_threshold == 0 || statement_count > inline_threshold) {
-        let log_callee = sources
-            .get(method.name_span.id as usize)
-            .and_then(|src| src.get(method.name_span.start as usize..method.name_span.end as usize))
-            .unwrap_or("<method>");
         tracing::debug!(
             callee = %log_callee,
             stmt_count = statement_count,
@@ -423,6 +423,7 @@ fn try_register_inlinable_method(
         return;
     }
     tracing::trace!(
+        callee = %log_callee,
         stmt_count = statement_count,
         explicit = is_explicit,
         "AST inline candidate accepted"

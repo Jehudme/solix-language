@@ -608,6 +608,20 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     let compile_result = pipeline.execute(&mut context);
 
+    if context
+        .options
+        .log_level
+        .allows(solix_common::LogLevel::Warn)
+        && context.options.log_output == solix_common::LogOutput::Console
+        && !context.warnings.is_empty()
+    {
+        crate::diagnostics::render_warnings(
+            &context.source_names,
+            &context.sources,
+            &context.warnings,
+        );
+    }
+
     if let Err(diagnostics) = compile_result {
         render_diagnostics(&context.source_names, &context.sources, &diagnostics);
         bail!("Compilation aborted due to previous error(s)");

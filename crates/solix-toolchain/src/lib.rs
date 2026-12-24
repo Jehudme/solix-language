@@ -36,7 +36,7 @@ pub use commands::{
     resolve_cmake_target_cache_dir, resolve_native_triples_for_test, select_cargo_strategy,
     verify_docker_daemon_active, write_zig_toolchain_file_for_test,
 };
-pub use diagnostics::render_diagnostics;
+pub use diagnostics::{render_diagnostics, render_warnings};
 pub use logging::{SolixLogSubscriber, install_global_logger, resolve_log_config, with_log_sink};
 pub use process::{
     create_process_command, find_executable_in_path, find_executable_in_search_paths,

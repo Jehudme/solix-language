@@ -3,9 +3,10 @@
 #![forbid(unsafe_code)]
 
 use solix_common::{LogLevel, LogOutput};
+use std::collections::HashMap;
 use std::fmt::{self, Write as FmtWrite};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,14 +17,16 @@ use tracing::{Event, Level, Metadata, Subscriber};
 static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
 
 enum LogSink {
-    Console,
+    Console { color: bool },
     File(Mutex<BufWriter<File>>),
 }
 
 impl LogSink {
     fn open(output: &LogOutput) -> io::Result<Self> {
         match output {
-            LogOutput::Console => Ok(Self::Console),
+            LogOutput::Console => Ok(Self::Console {
+                color: io::stderr().is_terminal(),
+            }),
             LogOutput::File(path) => {
                 if let Some(parent) = path.parent()
                     && !parent.as_os_str().is_empty()
@@ -36,9 +39,13 @@ impl LogSink {
         }
     }
 
+    fn is_console(&self) -> bool {
+        matches!(self, Self::Console { .. })
+    }
+
     fn write_line(&self, line: &str) {
         match self {
-            Self::Console => {
+            Self::Console { .. } => {
                 let stderr = io::stderr();
                 let mut handle = stderr.lock();
                 let _ = handle.write_all(line.as_bytes());
@@ -87,15 +94,29 @@ impl SolixLogSubscriber {
 
 struct LineFieldVisitor {
     message: String,
-    fields: String,
+    fields: Vec<(String, String)>,
 }
 
 impl LineFieldVisitor {
     fn new() -> Self {
         Self {
             message: String::new(),
-            fields: String::new(),
+            fields: Vec::new(),
         }
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, val)| val.as_str())
+    }
+
+    fn as_map(&self) -> HashMap<&str, &str> {
+        self.fields
+            .iter()
+            .map(|(name, val)| (name.as_str(), val.as_str()))
+            .collect()
     }
 }
 
@@ -104,7 +125,8 @@ impl Visit for LineFieldVisitor {
         if field.name() == "message" {
             let _ = write!(&mut self.message, "{value:?}");
         } else {
-            let _ = write!(&mut self.fields, " {}={value:?}", field.name());
+            self.fields
+                .push((field.name().to_string(), format!("{value:?}")));
         }
     }
 
@@ -112,26 +134,195 @@ impl Visit for LineFieldVisitor {
         if field.name() == "message" {
             self.message.push_str(value);
         } else {
-            let _ = write!(&mut self.fields, " {}={value}", field.name());
+            self.fields
+                .push((field.name().to_string(), value.to_string()));
         }
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        let _ = write!(&mut self.fields, " {}={value}", field.name());
+        self.fields
+            .push((field.name().to_string(), value.to_string()));
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        let _ = write!(&mut self.fields, " {}={value}", field.name());
+        self.fields
+            .push((field.name().to_string(), value.to_string()));
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        let _ = write!(&mut self.fields, " {}={value}", field.name());
+        self.fields
+            .push((field.name().to_string(), value.to_string()));
+    }
+}
+
+fn short_target(target: &str) -> &str {
+    match target {
+        "solix_compilation::pipeline" => "",
+        "solix_compilation::phases::optimizer::ast_inliner" => "inliner",
+        "solix_compilation::phases::optimizer::bytecode_optimizer" => "optimizer",
+        "solix_compilation::phases::emitter::reachability" => "linker",
+        "solix_runtime::vm::engine" => "vm",
+        other => other.rsplit("::").next().unwrap_or(other),
+    }
+}
+
+fn format_duration_us(raw: &str) -> String {
+    match raw.parse::<u64>() {
+        Ok(micros) if micros >= 1000 => format!("{:.2} ms", micros as f64 / 1000.0),
+        Ok(micros) => format!("{micros} µs"),
+        Err(_) => raw.to_string(),
+    }
+}
+
+fn format_bytes(raw: &str) -> String {
+    match raw.parse::<u64>() {
+        Ok(bytes) if bytes >= 1024 * 1024 => format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0)),
+        Ok(bytes) if bytes >= 1024 => format!("{:.2} KB", bytes as f64 / 1024.0),
+        Ok(bytes) => format!("{bytes} B"),
+        Err(_) => raw.to_string(),
+    }
+}
+
+fn paint_tag(level: &Level, color: bool) -> String {
+    let label = match *level {
+        Level::ERROR => "error",
+        Level::WARN => " warn",
+        Level::INFO => " info",
+        Level::DEBUG => "debug",
+        Level::TRACE => "trace",
+    };
+    if !color {
+        return label.to_string();
+    }
+    let code = match *level {
+        Level::ERROR => "1;31",
+        Level::WARN => "1;33",
+        Level::INFO => "1;36",
+        Level::DEBUG => "1;34",
+        Level::TRACE => "2;37",
+    };
+    format!("\x1b[{code}m{label}\x1b[0m")
+}
+
+fn format_console_line(
+    level: &Level,
+    target: &str,
+    visitor: &LineFieldVisitor,
+    color: bool,
+) -> String {
+    let tag = paint_tag(level, color);
+    let dim_open = if color { "\x1b[2m" } else { "" };
+    let dim_close = if color { "\x1b[0m" } else { "" };
+    let map = visitor.as_map();
+
+    match visitor.message.as_str() {
+        "phase completed" => {
+            let phase = map.get("phase").copied().unwrap_or("phase");
+            let dur = map
+                .get("duration_us")
+                .map_or_else(String::new, |raw| format_duration_us(raw));
+            return format!("  {tag}  {phase:<44} {dim_open}{dur:>10}{dim_close}");
+        }
+        "phase entered" => {
+            let phase = map.get("phase").copied().unwrap_or("phase");
+            return format!("  {tag}  {dim_open}→ {phase}{dim_close}");
+        }
+        "compilation started" => {
+            let pkg = map.get("package").copied().unwrap_or("app");
+            let ver = map.get("version").copied().unwrap_or("0.1.0");
+            let profile = map.get("profile").copied().unwrap_or("release");
+            let kind = map.get("target_kind").copied().unwrap_or("executable");
+            let jit = map.get("jit_mode").copied().unwrap_or("Tiered");
+            return format!("  {tag}  building {pkg} v{ver} ({profile}, {kind}, jit={jit})");
+        }
+        "compilation summary" => {
+            let status = map.get("status").copied().unwrap_or("ok");
+            let total_ms = map.get("total_ms").copied().unwrap_or("0");
+            let classes = map.get("classes").copied().unwrap_or("0");
+            let functions = map.get("functions").copied().unwrap_or("0");
+            let warnings = map.get("warnings").copied().unwrap_or("0");
+            let errors = map.get("errors").copied().unwrap_or("0");
+            let size = map
+                .get("binary_bytes")
+                .map_or_else(|| "0 B".to_string(), |raw| format_bytes(raw));
+            let icon = if status == "ok" { "✓" } else { "✗" };
+            return format!(
+                "  {tag}  {icon} {status} in {total_ms} ms  |  {classes} classes, {functions} funcs, {size}  |  {errors} errors, {warnings} warnings"
+            );
+        }
+        "class layout" => {
+            let cls = map.get("class").copied().unwrap_or("?");
+            let size = map
+                .get("instance_size_bytes")
+                .map_or_else(|| "?".to_string(), |raw| format_bytes(raw));
+            let refs = map.get("ref_field_count").copied().unwrap_or("0");
+            let weak = map.get("weak_field_count").copied().unwrap_or("0");
+            let vslots = map.get("vtable_slots").copied().unwrap_or("0");
+            let pod = map.get("is_pod").copied().unwrap_or("false");
+            return format!(
+                "  {tag}  class {cls:<28} {size:>6}  refs={refs} weak={weak} vslots={vslots} pod={pod}"
+            );
+        }
+        "binary size breakdown" => {
+            let size = map
+                .get("total_bytes")
+                .map_or_else(|| "0 B".to_string(), |raw| format_bytes(raw));
+            let classes = map.get("classes").copied().unwrap_or("0");
+            let functions = map.get("functions").copied().unwrap_or("0");
+            let constants = map.get("constants").copied().unwrap_or("0");
+            let statics = map.get("static_slots").copied().unwrap_or("0");
+            return format!(
+                "  {tag}  binary {size} ({classes} classes, {functions} funcs, {constants} consts, {statics} statics)"
+            );
+        }
+        "post-optimization dead function pruning" => {
+            let before = map.get("functions_before").copied().unwrap_or("0");
+            let after = map.get("functions_after").copied().unwrap_or("0");
+            let removed = map.get("removed_count").copied().unwrap_or("0");
+            return format!("  {tag}  optimizer  pruned {removed} dead funcs ({before} → {after})");
+        }
+        "AST inline skipped" => {
+            let callee = map.get("callee").copied().unwrap_or("?");
+            let stmts = map.get("stmt_count").copied().unwrap_or("?");
+            let limit = map.get("threshold").copied().unwrap_or("?");
+            let reason = map.get("reason").copied().unwrap_or("?");
+            return format!(
+                "  {tag}  inliner    skipped {callee} ({stmts} stmts, threshold {limit}, {reason})"
+            );
+        }
+        "AST inline candidate accepted" => {
+            let callee = visitor.get("callee").unwrap_or("?");
+            let stmts = map.get("stmt_count").copied().unwrap_or("?");
+            return format!("  {tag}  inliner    accepted {callee} ({stmts} stmts)");
+        }
+        _ => {}
+    }
+
+    let label = short_target(target);
+    let mut extras = String::new();
+    for (name, val) in &visitor.fields {
+        let _ = write!(&mut extras, " {name}={val}");
+    }
+    if label.is_empty() {
+        format!("  {tag}  {}{dim_open}{extras}{dim_close}", visitor.message)
+    } else {
+        format!(
+            "  {tag}  {label:<10} {}{dim_open}{extras}{dim_close}",
+            visitor.message
+        )
     }
 }
 
 impl Subscriber for SolixLogSubscriber {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         if self.level == LogLevel::Off {
+            return false;
+        }
+        // On console, warnings are rendered with rich `miette` source snippets instead of single lines.
+        if self.sink.is_console()
+            && *metadata.level() == Level::WARN
+            && metadata.target() == "solix_compilation::CompilationContext"
+        {
             return false;
         }
         Self::level_rank(metadata.level()) <= (self.level as u8)
@@ -152,17 +343,24 @@ impl Subscriber for SolixLogSubscriber {
         }
         let mut visitor = LineFieldVisitor::new();
         event.record(&mut visitor);
-        let level_label = metadata.level().as_str();
-        let target = metadata.target();
-        let formatted = if visitor.message.is_empty() {
-            format!("[{level_label}] {target}:{}", visitor.fields)
-        } else if visitor.fields.is_empty() {
-            format!("[{level_label}] {target}: {}", visitor.message)
-        } else {
-            format!(
-                "[{level_label}] {target}: {}{}",
-                visitor.message, visitor.fields
-            )
+
+        let formatted = match self.sink.as_ref() {
+            LogSink::Console { color } => {
+                format_console_line(metadata.level(), metadata.target(), &visitor, *color)
+            }
+            LogSink::File(_) => {
+                let level_label = metadata.level().as_str();
+                let target = metadata.target();
+                let mut extras = String::new();
+                for (name, val) in &visitor.fields {
+                    let _ = write!(&mut extras, " {name}={val}");
+                }
+                if visitor.message.is_empty() {
+                    format!("[{level_label}] {target}:{extras}")
+                } else {
+                    format!("[{level_label}] {target}: {}{extras}", visitor.message)
+                }
+            }
         };
         self.sink.write_line(&formatted);
     }

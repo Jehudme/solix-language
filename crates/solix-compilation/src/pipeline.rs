@@ -252,7 +252,11 @@ impl CompilationPipeline {
                 ));
             }
             if log_level.allows(solix_common::LogLevel::Debug) {
+                let show_prelude = log_level.allows(solix_common::LogLevel::Trace);
                 for cls in &program.classes {
+                    if !show_prelude && cls.symbol.starts_with("solix::core::") {
+                        continue;
+                    }
                     tracing::debug!(
                         class = %cls.symbol,
                         vtable_id = cls.vtable_id,
