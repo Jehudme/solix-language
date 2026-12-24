@@ -1,4 +1,4 @@
-# Semantic Binder Diagnostics (`E0201`–`E0299`, `E0315`–`E0329`, `E0340`–`E0348`)
+# Semantic Binder Diagnostics (`E0201`–`E0299`, `E0315`–`E0329`, `E0340`–`E0353`)
 
 | Field | Value |
 | :--- | :--- |
@@ -298,9 +298,9 @@ try {
 
 **Fix:** Catch `solix.core.ThreadInterruptedException` for cooperative Stage 1 cleanup instead of `ThreadAbortError`.
 
-### `E0340`–`E0348` — Attribute Annotation Validation
+### `E0340`–`E0353` — Attribute Annotation & Entry Point Validation
 
-Attribute resolution in `crates/solix-compilation/src/phases/binder/attributes.rs` emits `E0340` (`NotAnAttribute`), `E0341` (`AttributeMustBeAbstract`), `E0342` (`InvalidAttributeTarget`), `E0343` (`DuplicateAttribute`), `E0344` (`UnknownAttributeArgument`), `E0345` (`MissingAttributeArgument`), `E0346` (`NonConstantAttributeArg`), `E0347` (`InvalidAttributeFieldType`), and `E0348` (`CyclicMetaAttribute`). See [Attribute Annotations](../../language/attributes.md) for full rules and examples.
+Attribute resolution in `crates/solix-compilation/src/phases/binder/attributes.rs` emits `E0340` (`NotAnAttribute`), `E0341` (`AttributeMustBeAbstract`), `E0342` (`InvalidAttributeTarget`), `E0343` (`DuplicateAttribute`), `E0344` (`UnknownAttributeArgument`), `E0345` (`MissingAttributeArgument`), `E0346` (`NonConstantAttributeArg`), `E0347` (`InvalidAttributeFieldType`), `E0348` (`CyclicMetaAttribute`), `E0349` (`ConflictingAttributes`), `E0350` (`MissingRequiredAttribute`), `E0351` (`AttributeCountOutOfRange`), `E0352` (`InvalidAttributeTypeArg`), and `E0353` (`InvalidEntryPointSignature`). See [Attribute Annotations](../../language/attributes.md) for full rules and examples.
 
 ---
 

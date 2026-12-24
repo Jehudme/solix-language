@@ -4,6 +4,7 @@
 
 use crate::BindingError;
 use crate::phases::binder::layout::ClassLayout;
+use crate::phases::binder::monomorphizer::satisfies_builtin_marker_bound;
 use crate::phases::binder::symbols::{SymbolId, SymbolTable};
 use crate::phases::binder::type_resolver::resolve_type_annotation;
 use crate::phases::lexing::{Span, TokenKind};
@@ -13,6 +14,7 @@ use crate::phases::parser::statements::declarations::{
     Parameter,
 };
 use crate::phases::parser::statements::expressions::{Expression, LiteralValue};
+use crate::phases::parser::statements::types::TypeAnnotation;
 use solix_common::bytecode::{AttributeRecord, AttributeRetention, AttributeValue};
 use solix_common::{PrimitiveKind, Type};
 use std::collections::{HashMap, HashSet};
@@ -177,6 +179,12 @@ impl EnumConstIndex {
 }
 
 #[derive(Debug, Clone)]
+struct AttrGenericParam {
+    name: String,
+    bounds: Vec<TypeAnnotation>,
+}
+
+#[derive(Debug, Clone)]
 struct AttrFieldInfo {
     name: String,
     span: Span,
@@ -194,6 +202,7 @@ struct AttrClassInfo {
     decl_span: Span,
     is_abstract: bool,
     super_class_name: Option<String>,
+    generic_params: Vec<AttrGenericParam>,
     fields: Vec<AttrFieldInfo>,
     raw_meta_attrs: Vec<AttributeAnnotation>,
 }
@@ -504,6 +513,9 @@ fn eval_const_expr(
             let enum_path = extract_dotted_path(object, source_text)?;
             enum_index.resolve(&enum_path, variant_name, file_package)
         }
+        Expression::Cast {
+            expression: inner, ..
+        } => eval_const_expr(inner, source_text, file_package, enum_index),
         Expression::ArrayLiteral { elements, .. } => {
             let mut values = Vec::with_capacity(elements.len());
             for elem in elements {
@@ -734,6 +746,252 @@ fn is_attribute_subclass_fqn(
     }
 }
 
+fn generic_param_match<'params>(
+    ty: &Type,
+    params: &'params [AttrGenericParam],
+) -> Option<(&'params str, bool)> {
+    let matches_param = |candidate: &Type| -> Option<&'params str> {
+        let name = match candidate {
+            Type::GenericParameter { name, .. } | Type::Unresolved(name) => name.as_str(),
+            Type::Class {
+                symbol_name,
+                type_arguments,
+            } if type_arguments.is_empty() => symbol_name.as_str(),
+            _ => return None,
+        };
+        params
+            .iter()
+            .find(|param| param.name == name)
+            .map(|param| param.name.as_str())
+    };
+    if let Some(name) = matches_param(ty) {
+        return Some((name, false));
+    }
+    if let Type::Array {
+        element_type,
+        depth: 1,
+    } = ty
+        && let Some(name) = matches_param(element_type)
+    {
+        return Some((name, true));
+    }
+    None
+}
+
+fn substitute_generic_field_type(ty: &Type, bindings: &HashMap<String, Type>) -> Type {
+    match ty {
+        Type::GenericParameter { name, .. } | Type::Unresolved(name) => {
+            bindings.get(name).cloned().unwrap_or_else(|| ty.clone())
+        }
+        Type::Class {
+            symbol_name,
+            type_arguments,
+        } if type_arguments.is_empty() => bindings
+            .get(symbol_name)
+            .cloned()
+            .unwrap_or_else(|| ty.clone()),
+        Type::Array {
+            element_type,
+            depth,
+        } => Type::Array {
+            element_type: Box::new(substitute_generic_field_type(element_type, bindings)),
+            depth: *depth,
+        },
+        _ => ty.clone(),
+    }
+}
+
+fn canonical_type_arg_name(
+    ty: &Type,
+    symbol_table: &SymbolTable,
+    source_id: u16,
+    file_package: &str,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
+) -> String {
+    match ty {
+        Type::Class {
+            symbol_name,
+            type_arguments,
+        } if type_arguments.is_empty() => {
+            if symbol_name == "std.string" || symbol_name == "std::string" {
+                return "string".to_string();
+            }
+            let normalized = symbol_name.replace('.', "::");
+            if classes_by_fqn.contains_key(&normalized) {
+                return normalized;
+            }
+            let same_pkg = join_qualified(file_package, &normalized);
+            if classes_by_fqn.contains_key(&same_pkg) {
+                return same_pkg;
+            }
+            let prelude = format!("solix::core::{normalized}");
+            if classes_by_fqn.contains_key(&prelude) {
+                return prelude;
+            }
+            if let Some(sym_id) = symbol_table.resolve_symbol(source_id, symbol_name)
+                && let Some(entry) = symbol_table.get_symbol(sym_id)
+            {
+                return entry.fully_qualified_name.clone();
+            }
+            if let Some(matches) = classes_by_short.get(&normalized)
+                && matches.len() == 1
+            {
+                return matches[0].clone();
+            }
+            normalized
+        }
+        Type::Enum { symbol_name } => symbol_name.replace('.', "::"),
+        other => other.to_string(),
+    }
+}
+
+fn infer_type_from_expr_and_value(
+    expr: &Expression,
+    value: &AttributeValue,
+    source_id: u16,
+    source_text: &str,
+    symbol_table: &SymbolTable,
+) -> Option<Type> {
+    if let Expression::Cast { target_type, .. } = expr {
+        return Some(resolve_type_annotation(
+            source_id,
+            source_text,
+            target_type,
+            symbol_table,
+        ));
+    }
+    match value {
+        AttributeValue::Bool(_) => Some(Type::Primitive(PrimitiveKind::Bool)),
+        AttributeValue::Char(_) => Some(Type::Primitive(PrimitiveKind::Char)),
+        AttributeValue::Int(num) => {
+            if i32::try_from(*num).is_ok() {
+                Some(Type::Primitive(PrimitiveKind::Int32))
+            } else {
+                Some(Type::Primitive(PrimitiveKind::Int64))
+            }
+        }
+        AttributeValue::FloatBits(_) => Some(Type::Primitive(PrimitiveKind::Float64)),
+        AttributeValue::String(_) => Some(Type::Class {
+            symbol_name: "std.string".to_string(),
+            type_arguments: Vec::new(),
+        }),
+        AttributeValue::Enum { type_symbol, .. } => Some(Type::Enum {
+            symbol_name: type_symbol.clone(),
+        }),
+        AttributeValue::Array(items) => {
+            let first = items.first()?;
+            let elem_ty = infer_type_from_value(first)?;
+            Some(Type::Array {
+                element_type: Box::new(elem_ty),
+                depth: 1,
+            })
+        }
+    }
+}
+
+fn infer_type_from_value(value: &AttributeValue) -> Option<Type> {
+    match value {
+        AttributeValue::Bool(_) => Some(Type::Primitive(PrimitiveKind::Bool)),
+        AttributeValue::Char(_) => Some(Type::Primitive(PrimitiveKind::Char)),
+        AttributeValue::Int(num) => {
+            if i32::try_from(*num).is_ok() {
+                Some(Type::Primitive(PrimitiveKind::Int32))
+            } else {
+                Some(Type::Primitive(PrimitiveKind::Int64))
+            }
+        }
+        AttributeValue::FloatBits(_) => Some(Type::Primitive(PrimitiveKind::Float64)),
+        AttributeValue::String(_) => Some(Type::Class {
+            symbol_name: "std.string".to_string(),
+            type_arguments: Vec::new(),
+        }),
+        AttributeValue::Enum { type_symbol, .. } => Some(Type::Enum {
+            symbol_name: type_symbol.clone(),
+        }),
+        AttributeValue::Array(items) => {
+            let elem_ty = infer_type_from_value(items.first()?)?;
+            Some(Type::Array {
+                element_type: Box::new(elem_ty),
+                depth: 1,
+            })
+        }
+    }
+}
+
+fn check_attr_type_param_bound(
+    concrete_ty: &Type,
+    concrete_fqn: &str,
+    bound_annot: &TypeAnnotation,
+    attr_info: &AttrClassInfo,
+    sources: &[String],
+    symbol_table: &SymbolTable,
+    layouts: &HashMap<SymbolId, ClassLayout>,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
+) -> bool {
+    let decl_source = sources
+        .get(attr_info.source_id as usize)
+        .map_or("", String::as_str);
+    let bound_type =
+        resolve_type_annotation(attr_info.source_id, decl_source, bound_annot, symbol_table);
+    if satisfies_builtin_marker_bound(concrete_ty, &bound_type) || concrete_ty == &bound_type {
+        return true;
+    }
+    let bound_fqn = canonical_type_arg_name(
+        &bound_type,
+        symbol_table,
+        attr_info.source_id,
+        &attr_info.file_package,
+        classes_by_fqn,
+        classes_by_short,
+    );
+    if bound_fqn == ATTRIBUTE_BASE_FQN {
+        return is_attribute_subclass_fqn(
+            concrete_fqn,
+            classes_by_fqn,
+            classes_by_short,
+            symbol_table,
+            layouts,
+        );
+    }
+    concrete_ty.is_assignable_to(&bound_type, &|src_name, tgt_name| {
+        let find_layout = |name: &str| {
+            let normalized = name.replace('.', "::");
+            layouts.values().find(|layout| {
+                layout.class_name == name
+                    || layout.class_name == normalized
+                    || layout.class_name.rsplit("::").next() == Some(name)
+            })
+        };
+        let Some(src_layout) = find_layout(src_name) else {
+            return false;
+        };
+        if src_layout.itable_methods.contains_key(tgt_name) {
+            return true;
+        }
+        let Some(tgt_layout) = find_layout(tgt_name) else {
+            return false;
+        };
+        let mut current = Some(src_layout.vtable_id);
+        let mut steps = 0usize;
+        while let Some(vtable_id) = current {
+            if vtable_id == tgt_layout.vtable_id {
+                return true;
+            }
+            steps += 1;
+            if steps > layouts.len() {
+                break;
+            }
+            current = layouts
+                .values()
+                .find(|candidate| candidate.vtable_id == vtable_id)
+                .and_then(|candidate| candidate.base_vtable_id);
+        }
+        false
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_attr_record_from_annotation(
     attr: &AttributeAnnotation,
@@ -741,11 +999,21 @@ fn build_attr_record_from_annotation(
     attr_meta: &AttrClassMeta,
     source_id: u16,
     source_text: &str,
+    sources: &[String],
     file_package: &str,
+    symbol_table: &SymbolTable,
+    layouts: &HashMap<SymbolId, ClassLayout>,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
     enum_index: &EnumConstIndex,
     errors: &mut Vec<(u16, BindingError)>,
 ) -> Option<AttributeRecord> {
     let mut assigned: HashMap<String, AttributeValue> = HashMap::new();
+    let mut evaluated_args: Vec<(
+        &crate::phases::parser::statements::declarations::AttributeArg,
+        &AttrFieldInfo,
+        AttributeValue,
+    )> = Vec::new();
     let mut positional_index = 0usize;
     let mut seen_named = false;
     let single_field_shorthand =
@@ -799,19 +1067,6 @@ fn build_attr_record_from_annotation(
             continue;
         };
 
-        if !value_matches_type(&evaluated, &field.field_type) {
-            errors.push((
-                source_id,
-                BindingError::TypeMismatch {
-                    expected: field.field_type.to_string(),
-                    found: value_type_label(&evaluated),
-                    span: arg.value.span().to_source_span(),
-                },
-            ));
-            had_error = true;
-            continue;
-        }
-
         if assigned.contains_key(&field.name) {
             errors.push((
                 source_id,
@@ -825,7 +1080,192 @@ fn build_attr_record_from_annotation(
             continue;
         }
 
-        assigned.insert(field.name.clone(), evaluated);
+        assigned.insert(field.name.clone(), evaluated.clone());
+        evaluated_args.push((arg, field, evaluated));
+    }
+
+    // Resolve explicit generic type arguments or deduce them from constant field arguments.
+    let mut type_bindings: HashMap<String, Type> = HashMap::new();
+    let mut resolved_type_arg_names: Vec<String> = Vec::new();
+    if !attr_info.generic_params.is_empty() {
+        if !attr.type_args.is_empty() {
+            if attr.type_args.len() != attr_info.generic_params.len() {
+                errors.push((
+                    source_id,
+                    BindingError::InvalidAttributeTypeArg {
+                        attr_name: attr_info.short_name.clone(),
+                        reason: format!(
+                            "expected {} type argument(s), found {}",
+                            attr_info.generic_params.len(),
+                            attr.type_args.len()
+                        ),
+                        span: attr.span.to_source_span(),
+                    },
+                ));
+                return None;
+            }
+            for (generic_param, type_annot) in attr_info.generic_params.iter().zip(&attr.type_args)
+            {
+                let concrete_ty =
+                    resolve_type_annotation(source_id, source_text, type_annot, symbol_table);
+                if matches!(concrete_ty, Type::Error) {
+                    errors.push((
+                        source_id,
+                        BindingError::InvalidAttributeTypeArg {
+                            attr_name: attr_info.short_name.clone(),
+                            reason: format!(
+                                "could not resolve type argument for '{}'",
+                                generic_param.name
+                            ),
+                            span: type_annot.span().to_source_span(),
+                        },
+                    ));
+                    had_error = true;
+                    continue;
+                }
+                type_bindings.insert(generic_param.name.clone(), concrete_ty);
+            }
+        } else {
+            for (arg, field, evaluated) in &evaluated_args {
+                let Some((param_name, is_array)) =
+                    generic_param_match(&field.field_type, &attr_info.generic_params)
+                else {
+                    continue;
+                };
+                let Some(inferred_full) = infer_type_from_expr_and_value(
+                    &arg.value,
+                    evaluated,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                ) else {
+                    continue;
+                };
+                let inferred = if is_array {
+                    match inferred_full {
+                        Type::Array { element_type, .. } => *element_type,
+                        other => other,
+                    }
+                } else {
+                    inferred_full
+                };
+                if let Some(existing) = type_bindings.get(param_name) {
+                    if existing != &inferred {
+                        errors.push((
+                            source_id,
+                            BindingError::InvalidAttributeTypeArg {
+                                attr_name: attr_info.short_name.clone(),
+                                reason: format!(
+                                    "conflicting deduced types for '{param_name}': '{existing}' and '{inferred}'"
+                                ),
+                                span: arg.value.span().to_source_span(),
+                            },
+                        ));
+                        had_error = true;
+                    }
+                } else {
+                    type_bindings.insert(param_name.to_string(), inferred);
+                }
+            }
+        }
+
+        for generic_param in &attr_info.generic_params {
+            let Some(concrete_ty) = type_bindings.get(&generic_param.name) else {
+                errors.push((
+                    source_id,
+                    BindingError::InvalidAttributeTypeArg {
+                        attr_name: attr_info.short_name.clone(),
+                        reason: format!(
+                            "could not deduce type parameter '{}'; specify it explicitly",
+                            generic_param.name
+                        ),
+                        span: attr.span.to_source_span(),
+                    },
+                ));
+                had_error = true;
+                continue;
+            };
+            let concrete_fqn = canonical_type_arg_name(
+                concrete_ty,
+                symbol_table,
+                source_id,
+                file_package,
+                classes_by_fqn,
+                classes_by_short,
+            );
+            for bound_annot in &generic_param.bounds {
+                if !check_attr_type_param_bound(
+                    concrete_ty,
+                    &concrete_fqn,
+                    bound_annot,
+                    attr_info,
+                    sources,
+                    symbol_table,
+                    layouts,
+                    classes_by_fqn,
+                    classes_by_short,
+                ) {
+                    errors.push((
+                        source_id,
+                        BindingError::InvalidAttributeTypeArg {
+                            attr_name: attr_info.short_name.clone(),
+                            reason: format!(
+                                "type '{concrete_fqn}' does not satisfy bound on '{}'",
+                                generic_param.name
+                            ),
+                            span: attr.span.to_source_span(),
+                        },
+                    ));
+                    had_error = true;
+                }
+            }
+            resolved_type_arg_names.push(concrete_fqn);
+        }
+
+        // Validate substituted generic field types are constant-compatible at use site.
+        for field in &attr_info.fields {
+            if generic_param_match(&field.field_type, &attr_info.generic_params).is_some() {
+                let substituted = substitute_generic_field_type(&field.field_type, &type_bindings);
+                if !is_valid_attribute_field_type(&substituted, symbol_table) {
+                    errors.push((
+                        source_id,
+                        BindingError::InvalidAttributeFieldType {
+                            class_name: attr_info.short_name.clone(),
+                            field_name: field.name.clone(),
+                            found: substituted.to_string(),
+                            span: attr.span.to_source_span(),
+                        },
+                    ));
+                    had_error = true;
+                }
+            }
+        }
+    } else if !attr.type_args.is_empty() {
+        errors.push((
+            source_id,
+            BindingError::InvalidAttributeTypeArg {
+                attr_name: attr_info.short_name.clone(),
+                reason: format!("expected 0 type arguments, found {}", attr.type_args.len()),
+                span: attr.span.to_source_span(),
+            },
+        ));
+        return None;
+    }
+
+    // Type-check evaluated arguments against substituted field types.
+    for (arg, field, evaluated) in &evaluated_args {
+        let expected_type = substitute_generic_field_type(&field.field_type, &type_bindings);
+        if !value_matches_type(evaluated, &expected_type) {
+            errors.push((
+                source_id,
+                BindingError::TypeMismatch {
+                    expected: expected_type.to_string(),
+                    found: value_type_label(evaluated),
+                    span: arg.value.span().to_source_span(),
+                },
+            ));
+            had_error = true;
+        }
     }
 
     let mut fields = Vec::with_capacity(attr_info.fields.len());
@@ -856,6 +1296,7 @@ fn build_attr_record_from_annotation(
         attr_short_name: attr_info.short_name.clone(),
         retention: attr_meta.retention,
         inherited: attr_meta.inherited,
+        type_args: resolved_type_arg_names,
         fields,
     })
 }
@@ -907,6 +1348,7 @@ fn resolve_decl_attributes(
     target_kind: DeclTargetKind,
     source_id: u16,
     source_text: &str,
+    sources: &[String],
     file_package: &str,
     symbol_table: &SymbolTable,
     layouts: &HashMap<SymbolId, ClassLayout>,
@@ -1003,7 +1445,12 @@ fn resolve_decl_attributes(
             &meta,
             source_id,
             source_text,
+            sources,
             file_package,
+            symbol_table,
+            layouts,
+            classes_by_fqn,
+            classes_by_short,
             enum_index,
             errors,
         ) {
@@ -1082,6 +1529,15 @@ fn collect_class_info(
         }
     }
 
+    let generic_params = class_decl
+        .generic_params
+        .iter()
+        .map(|param| AttrGenericParam {
+            name: span_text(source_text, param.name_span).to_string(),
+            bounds: param.bounds.clone(),
+        })
+        .collect();
+
     AttrClassInfo {
         symbol_id,
         source_id,
@@ -1091,6 +1547,7 @@ fn collect_class_info(
         decl_span: class_decl.span,
         is_abstract,
         super_class_name,
+        generic_params,
         fields,
         raw_meta_attrs: class_decl.attributes.clone(),
     }
@@ -1182,6 +1639,9 @@ pub fn resolve_and_validate_attributes(
                 _ => None,
             });
             for field in &info.fields {
+                if generic_param_match(&field.field_type, &info.generic_params).is_some() {
+                    continue;
+                }
                 if !is_valid_attribute_field_type(&field.field_type, symbol_table) {
                     errors.push((
                         info.source_id,
@@ -1298,7 +1758,12 @@ pub fn resolve_and_validate_attributes(
                 &temp_meta,
                 info.source_id,
                 source_text,
+                sources,
                 &info.file_package,
+                symbol_table,
+                layouts,
+                &classes_by_fqn,
+                &classes_by_short,
                 &enum_index,
                 &mut scratch_errors,
             ) else {
@@ -1402,6 +1867,7 @@ pub fn resolve_and_validate_attributes(
                             DeclTargetKind::Class,
                             source_id,
                             source_text,
+                            sources,
                             eff_pkg,
                             symbol_table,
                             layouts,
@@ -1434,6 +1900,7 @@ pub fn resolve_and_validate_attributes(
                                         DeclTargetKind::Field,
                                         source_id,
                                         source_text,
+                                        sources,
                                         eff_pkg,
                                         symbol_table,
                                         layouts,
@@ -1474,6 +1941,7 @@ pub fn resolve_and_validate_attributes(
                                         DeclTargetKind::Method,
                                         source_id,
                                         source_text,
+                                        sources,
                                         eff_pkg,
                                         symbol_table,
                                         layouts,
@@ -1500,6 +1968,7 @@ pub fn resolve_and_validate_attributes(
                                     &m_fqn,
                                     source_id,
                                     source_text,
+                                    sources,
                                     eff_pkg,
                                     symbol_table,
                                     layouts,
@@ -1522,6 +1991,7 @@ pub fn resolve_and_validate_attributes(
                                         DeclTargetKind::Constructor,
                                         source_id,
                                         source_text,
+                                        sources,
                                         eff_pkg,
                                         symbol_table,
                                         layouts,
@@ -1548,6 +2018,7 @@ pub fn resolve_and_validate_attributes(
                                     &c_fqn,
                                     source_id,
                                     source_text,
+                                    sources,
                                     eff_pkg,
                                     symbol_table,
                                     layouts,
@@ -1567,6 +2038,7 @@ pub fn resolve_and_validate_attributes(
                                         DeclTargetKind::Destructor,
                                         source_id,
                                         source_text,
+                                        sources,
                                         eff_pkg,
                                         symbol_table,
                                         layouts,
@@ -1597,6 +2069,7 @@ pub fn resolve_and_validate_attributes(
                                         DeclTargetKind::Operator,
                                         source_id,
                                         source_text,
+                                        sources,
                                         eff_pkg,
                                         symbol_table,
                                         layouts,
@@ -1623,6 +2096,7 @@ pub fn resolve_and_validate_attributes(
                                     &op_fqn,
                                     source_id,
                                     source_text,
+                                    sources,
                                     eff_pkg,
                                     symbol_table,
                                     layouts,
@@ -1654,6 +2128,7 @@ pub fn resolve_and_validate_attributes(
                             DeclTargetKind::Interface,
                             source_id,
                             source_text,
+                            sources,
                             &file_pkg,
                             symbol_table,
                             layouts,
@@ -1689,6 +2164,7 @@ pub fn resolve_and_validate_attributes(
                                 DeclTargetKind::Method,
                                 source_id,
                                 source_text,
+                                sources,
                                 &file_pkg,
                                 symbol_table,
                                 layouts,
@@ -1715,6 +2191,7 @@ pub fn resolve_and_validate_attributes(
                             &m_fqn,
                             source_id,
                             source_text,
+                            sources,
                             &file_pkg,
                             symbol_table,
                             layouts,
@@ -1741,6 +2218,7 @@ pub fn resolve_and_validate_attributes(
                             DeclTargetKind::Enum,
                             source_id,
                             source_text,
+                            sources,
                             &file_pkg,
                             symbol_table,
                             layouts,
@@ -1769,6 +2247,7 @@ pub fn resolve_and_validate_attributes(
                                 DeclTargetKind::EnumVariant,
                                 source_id,
                                 source_text,
+                                sources,
                                 &file_pkg,
                                 symbol_table,
                                 layouts,
@@ -1803,6 +2282,7 @@ pub fn resolve_and_validate_attributes(
                             DeclTargetKind::Method,
                             source_id,
                             source_text,
+                            sources,
                             &file_pkg,
                             symbol_table,
                             layouts,
@@ -1829,6 +2309,7 @@ pub fn resolve_and_validate_attributes(
                         &m_fqn,
                         source_id,
                         source_text,
+                        sources,
                         &file_pkg,
                         symbol_table,
                         layouts,
@@ -1849,6 +2330,7 @@ pub fn resolve_and_validate_attributes(
                             DeclTargetKind::Field,
                             source_id,
                             source_text,
+                            sources,
                             &file_pkg,
                             symbol_table,
                             layouts,
@@ -1890,6 +2372,7 @@ fn resolve_param_attrs(
     callable_fqn: &str,
     source_id: u16,
     source_text: &str,
+    sources: &[String],
     file_package: &str,
     symbol_table: &SymbolTable,
     layouts: &HashMap<SymbolId, ClassLayout>,
@@ -1913,6 +2396,7 @@ fn resolve_param_attrs(
             DeclTargetKind::Parameter,
             source_id,
             source_text,
+            sources,
             file_package,
             symbol_table,
             layouts,

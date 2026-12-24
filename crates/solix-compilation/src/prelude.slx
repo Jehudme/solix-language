@@ -887,3 +887,13 @@ public abstract class Repeatable extends Attribute {
 
 public abstract class Inherited extends Attribute {
 }
+
+// Marker bounds for generic templates (enforced by the compiler binder).
+public abstract class PrimitiveNumber {
+}
+
+public abstract class PrimitiveArray {
+}
+
+public abstract class PrimitiveNumberArray {
+}

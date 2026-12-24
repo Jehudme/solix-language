@@ -1309,6 +1309,76 @@ pub enum BindingError {
         #[label("cyclic meta-attribute")]
         span: SourceSpan,
     },
+
+    #[error("Attribute '@{attr_name}' conflicts with '@{conflicts_with}' on the same declaration")]
+    #[diagnostic(
+        code(solix::binder::conflicting_attributes),
+        help("Remove either '@{attr_name}' or '@{conflicts_with}' from this declaration.")
+    )]
+    ConflictingAttributes {
+        attr_name: String,
+        conflicts_with: String,
+        #[label("conflicting attribute")]
+        span: SourceSpan,
+    },
+
+    #[error("Attribute '@{attr_name}' requires '@{required_attr}' on the same declaration")]
+    #[diagnostic(
+        code(solix::binder::missing_required_attribute),
+        help("Add '@{required_attr}' to this declaration.")
+    )]
+    MissingRequiredAttribute {
+        attr_name: String,
+        required_attr: String,
+        #[label("missing required attribute")]
+        span: SourceSpan,
+    },
+
+    #[error(
+        "Attribute '@{attr_name}' appears {actual_count} time(s), outside allowed range [{min_label}, {max_label}]"
+    )]
+    #[diagnostic(
+        code(solix::binder::attribute_count_out_of_range),
+        help(
+            "Adjust the number of '@{attr_name}' annotations or update its @Repeatable(min, max)."
+        )
+    )]
+    AttributeCountOutOfRange {
+        attr_name: String,
+        actual_count: usize,
+        min_label: String,
+        max_label: String,
+        #[label("invalid attribute count")]
+        span: SourceSpan,
+    },
+
+    #[error("Invalid generic type argument for attribute '@{attr_name}': {reason}")]
+    #[diagnostic(
+        code(solix::binder::invalid_attribute_type_arg),
+        help(
+            "Supply valid explicit type argument(s) matching the attribute's generic parameters and bounds."
+        )
+    )]
+    InvalidAttributeTypeArg {
+        attr_name: String,
+        reason: String,
+        #[label("invalid attribute type argument")]
+        span: SourceSpan,
+    },
+
+    #[error("Invalid entry point signature for '{symbol}': {reason}")]
+    #[diagnostic(
+        code(solix::binder::invalid_entry_point_signature),
+        help(
+            "Entry points must be public (and static if in a class), return 'int32' or 'void', and accept '()' or a single 'string[]' / 'char[]' / 'char[][]' parameter."
+        )
+    )]
+    InvalidEntryPointSignature {
+        symbol: String,
+        reason: String,
+        #[label("invalid entry point signature")]
+        span: SourceSpan,
+    },
 }
 
 impl BindingError {
@@ -1420,6 +1490,11 @@ impl BindingError {
             Self::NonConstantAttributeArg { .. } => "E0346",
             Self::InvalidAttributeFieldType { .. } => "E0347",
             Self::CyclicMetaAttribute { .. } => "E0348",
+            Self::ConflictingAttributes { .. } => "E0349",
+            Self::MissingRequiredAttribute { .. } => "E0350",
+            Self::AttributeCountOutOfRange { .. } => "E0351",
+            Self::InvalidAttributeTypeArg { .. } => "E0352",
+            Self::InvalidEntryPointSignature { .. } => "E0353",
         }
     }
 
@@ -1529,7 +1604,12 @@ impl BindingError {
             | Self::MissingAttributeArgument { span, .. }
             | Self::NonConstantAttributeArg { span, .. }
             | Self::InvalidAttributeFieldType { span, .. }
-            | Self::CyclicMetaAttribute { span, .. } => *span,
+            | Self::CyclicMetaAttribute { span, .. }
+            | Self::ConflictingAttributes { span, .. }
+            | Self::MissingRequiredAttribute { span, .. }
+            | Self::AttributeCountOutOfRange { span, .. }
+            | Self::InvalidAttributeTypeArg { span, .. }
+            | Self::InvalidEntryPointSignature { span, .. } => *span,
         }
     }
 

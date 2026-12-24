@@ -91,6 +91,9 @@ fn is_builtin_prelude_symbol(normalized: &str) -> bool {
         "Target",
         "Repeatable",
         "Inherited",
+        "PrimitiveNumber",
+        "PrimitiveArray",
+        "PrimitiveNumberArray",
     ]
     .iter()
     .any(|name| {

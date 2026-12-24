@@ -314,6 +314,9 @@ impl RuntimeContext {
                     "solix::core::Target",
                     "solix::core::Repeatable",
                     "solix::core::Inherited",
+                    "solix::core::PrimitiveNumber",
+                    "solix::core::PrimitiveArray",
+                    "solix::core::PrimitiveNumberArray",
                 ]
                 .iter()
                 .any(|prefix| {

@@ -94,7 +94,7 @@ pub struct AttributeArg {
 
 /// Attribute annotation attached to a declaration, member, variant, or parameter.
 ///
-/// Syntax: `@AttrName` or `@pkg.AttrName(arg1, field = arg2)`.
+/// Syntax: `@AttrName`, `@AttrName<T>(...)`, or `@pkg.AttrName(arg1, field = arg2)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttributeAnnotation {
     /// Overall source coordinate span from `@` through closing `)` (or path end).
@@ -103,6 +103,9 @@ pub struct AttributeAnnotation {
     pub path: Vec<String>,
     /// Combined span of the attribute path segments.
     pub path_span: Span,
+    /// Optional generic type arguments (`@Requires<Service>` or `@UUID<uint64>(...)`).
+    #[serde(default)]
+    pub type_args: Vec<TypeAnnotation>,
     /// Arguments passed to the attribute.
     pub args: Vec<AttributeArg>,
 }

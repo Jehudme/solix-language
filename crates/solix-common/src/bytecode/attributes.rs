@@ -150,6 +150,9 @@ pub struct AttributeRecord {
     /// Whether this attribute is marked `@Inherited` for class hierarchy queries.
     #[serde(default)]
     pub inherited: bool,
+    /// Resolved canonical generic type arguments (e.g. `["string"]`, `["pkg::Service"]`).
+    #[serde(default)]
+    pub type_args: Vec<String>,
     /// Resolved field `(name, value)` pairs (explicit args merged with field defaults).
     #[serde(default)]
     pub fields: Vec<(String, AttributeValue)>,
@@ -214,5 +217,18 @@ impl AttributeMetadataTable {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.init_hooks.is_empty() && self.deinit_hooks.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AttributeRecord;
+
+    #[test]
+    fn test_legacy_attribute_record_defaults_type_args() {
+        let legacy_json = r#"{"attr_symbol":"demo::Old","attr_short_name":"Old","fields":[]}"#;
+        let legacy_rec: AttributeRecord =
+            serde_json::from_str(legacy_json).expect("decode legacy record");
+        assert!(legacy_rec.type_args.is_empty());
     }
 }

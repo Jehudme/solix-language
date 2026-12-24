@@ -733,6 +733,35 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 path_span = path_span.combine(seg);
             }
             let mut end_span = path_span;
+            let mut type_args = Vec::new();
+            if self
+                .cursor
+                .match_token(TokenKind::OperatorLessThan)
+                .is_some()
+            {
+                if !self.cursor.check(TokenKind::OperatorGreaterThan) {
+                    loop {
+                        type_args.push(self.parse_type_annotation()?);
+                        if self
+                            .cursor
+                            .match_token(TokenKind::PunctuationComma)
+                            .is_none()
+                        {
+                            break;
+                        }
+                    }
+                }
+                if self
+                    .cursor
+                    .match_token(TokenKind::OperatorGreaterThan)
+                    .is_none()
+                {
+                    return Err(ParsingError::ExpectedCloseAngle {
+                        span: self.cursor.current_span().to_source_span(),
+                    });
+                }
+                end_span = self.cursor.previous_span();
+            }
             let mut args = Vec::new();
             if self
                 .cursor
@@ -779,6 +808,7 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                 span: at_span.combine(end_span),
                 path,
                 path_span,
+                type_args,
                 args,
             });
         }

@@ -236,14 +236,14 @@ public int32 main() {
             .any(|entry| entry.target_kind == AttributeTargetKind::Parameter)
     );
 
-    // Verify full .slxb v1.3 round-trip and manifest-only skip path.
-    let bytes = program.try_to_bytes().expect("serialize v1.3");
-    let decoded = BinaryProgram::from_bytes(&bytes).expect("decode full v1.3");
-    assert_eq!(decoded.version_minor, 3);
+    // Verify full .slxb v1.4 round-trip and manifest-only skip path.
+    let bytes = program.try_to_bytes().expect("serialize v1.4");
+    let decoded = BinaryProgram::from_bytes(&bytes).expect("decode full v1.4");
+    assert_eq!(decoded.version_minor, 4);
     assert_eq!(decoded.attributes, program.attributes);
 
     let manifest_only =
-        BinaryProgram::from_bytes_manifest_only(&bytes).expect("decode manifest-only v1.3");
+        BinaryProgram::from_bytes_manifest_only(&bytes).expect("decode manifest-only v1.4");
     assert_eq!(manifest_only.attributes, program.attributes);
 }
 
@@ -549,5 +549,220 @@ public int32 main() {
 }
 "#,
         "E0217",
+    );
+}
+
+#[test]
+fn test_positive_generic_attributes_explicit_deduced_and_prelude_bounds() {
+    let source = r#"
+package demo;
+
+public abstract class RequiresAttr<T : Attribute> extends Attribute {}
+
+public abstract class UUID<Format> extends Attribute {
+    public Format uuid;
+}
+
+public abstract class NumTag<T : PrimitiveNumber> extends Attribute {
+    public T value;
+}
+
+public abstract class ArrTag<T : PrimitiveArray> extends Attribute {
+    public T items;
+}
+
+public abstract class NumArrTag<T : PrimitiveNumberArray> extends Attribute {
+    public T nums;
+}
+
+public abstract class MarkerSvc extends Attribute {}
+
+@RequiresAttr<MarkerSvc>
+@UUID<string>(uuid = "abc-123")
+@NumTag<int32>(value = 7)
+@ArrTag<string[]>(items = ["a", "b"])
+@NumArrTag<int32[]>(nums = [1, 2, 3])
+public class ExplicitTarget {}
+
+@UUID<uint64>(uuid = 73827483)
+public class ExplicitUIntTarget {}
+
+@UUID(uuid = 998738974)
+public class DeducedIntTarget {}
+
+@UUID(uuid = "deduced-str")
+public class DeducedStrTarget {}
+
+@UUID(uuid = (uint64)42)
+public class DeducedCastUIntTarget {}
+
+public class NumBox<T : PrimitiveNumber> {
+    public T held;
+}
+
+public class ArrBox<T : PrimitiveArray> {
+    public T held;
+}
+
+public class NumArrBox<T : PrimitiveNumberArray> {
+    public T held;
+}
+
+public int32 main() {
+    NumBox<int32> num_box = new NumBox<int32>();
+    num_box.held = 5;
+    ArrBox<string[]> arr_box = new ArrBox<string[]>();
+    NumArrBox<float64[]> num_arr_box = new NumArrBox<float64[]>();
+    if (arr_box != null && num_arr_box != null) {
+        return num_box.held;
+    }
+    return 0;
+}
+"#;
+    let program = compile_source(source, BuildProfile::Debug).expect("compile generic attrs");
+    assert_eq!(program.version_minor, 4);
+
+    let find_attr = |cls_suffix: &str, attr_short: &str| {
+        program
+            .attributes
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.target_kind == AttributeTargetKind::Class
+                    && entry.target_symbol.ends_with(cls_suffix)
+                    && entry.attribute.attr_short_name == attr_short
+            })
+            .unwrap_or_else(|| panic!("missing @{attr_short} on {cls_suffix}"))
+    };
+
+    assert_eq!(
+        find_attr("ExplicitTarget", "RequiresAttr")
+            .attribute
+            .type_args,
+        vec!["demo::MarkerSvc".to_string()]
+    );
+    assert_eq!(
+        find_attr("ExplicitTarget", "UUID").attribute.type_args,
+        vec!["string".to_string()]
+    );
+    assert_eq!(
+        find_attr("ExplicitUIntTarget", "UUID").attribute.type_args,
+        vec!["uint64".to_string()]
+    );
+    assert_eq!(
+        find_attr("DeducedIntTarget", "UUID").attribute.type_args,
+        vec!["int32".to_string()]
+    );
+    assert_eq!(
+        find_attr("DeducedStrTarget", "UUID").attribute.type_args,
+        vec!["string".to_string()]
+    );
+    assert_eq!(
+        find_attr("DeducedCastUIntTarget", "UUID")
+            .attribute
+            .type_args,
+        vec!["uint64".to_string()]
+    );
+
+    // Verify v1.4 round-trip preserves type_args.
+    let bytes = program.try_to_bytes().expect("serialize v1.4");
+    let decoded = BinaryProgram::from_bytes(&bytes).expect("decode v1.4");
+    assert_eq!(decoded.attributes, program.attributes);
+}
+
+#[test]
+fn test_negative_generic_attribute_and_marker_bound_errors() {
+    // Non-Attribute passed to <T : Attribute>
+    assert_compile_error(
+        r#"
+public class NotAnAttr {}
+public abstract class RequiresAttr<T : Attribute> extends Attribute {}
+@RequiresAttr<NotAnAttr>
+public class Sample {}
+public int32 main() { return 0; }
+"#,
+        "E0352",
+    );
+
+    // Wrong type argument arity
+    assert_compile_error(
+        r#"
+public abstract class UUID<T> extends Attribute {
+    public T uuid;
+}
+@UUID<string, int32>(uuid = "x")
+public class Sample {}
+public int32 main() { return 0; }
+"#,
+        "E0352",
+    );
+
+    // Conflicting deduced types across two fields sharing T
+    assert_compile_error(
+        r#"
+public abstract class Range<T> extends Attribute {
+    public T start;
+    public T end;
+}
+@Range(start = 1, end = "two")
+public class Sample {}
+public int32 main() { return 0; }
+"#,
+        "E0352",
+    );
+
+    // Mutable class substituted into generic field T fails E0347 at use site
+    assert_compile_error(
+        r#"
+public class MutableBox {}
+public abstract class UUID<T> extends Attribute {
+    public T uuid;
+}
+@UUID<MutableBox>(uuid = 1)
+public class Sample {}
+public int32 main() { return 0; }
+"#,
+        "E0347",
+    );
+
+    // PrimitiveNumber rejects string
+    assert_compile_error(
+        r#"
+public abstract class NumAttr<T : PrimitiveNumber> extends Attribute {
+    public T val;
+}
+@NumAttr<string>(val = "bad")
+public class Sample {}
+public int32 main() { return 0; }
+"#,
+        "E0352",
+    );
+
+    // PrimitiveArray rejects non-array
+    assert_compile_error(
+        r#"
+public class ArrBox<T : PrimitiveArray> {
+    public T held;
+}
+public int32 main() {
+    ArrBox<int32> bad_box = new ArrBox<int32>();
+    return 0;
+}
+"#,
+        "E0297",
+    );
+
+    // PrimitiveNumberArray rejects string[]
+    assert_compile_error(
+        r#"
+public class NumArrBox<T : PrimitiveNumberArray> {
+    public T held;
+}
+public int32 main() {
+    NumArrBox<string[]> bad_box = new NumArrBox<string[]>();
+    return 0;
+}
+"#,
+        "E0297",
     );
 }

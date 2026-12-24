@@ -12,6 +12,44 @@ use crate::phases::parser::statements::{Expression, LambdaBody, Statement};
 use solix_common::{PrimitiveKind, Type};
 use std::collections::{HashMap, HashSet};
 
+/// Checks whether `concrete_type` satisfies one of the compiler-enforced prelude marker bounds
+/// (`solix.core.PrimitiveNumber`, `solix.core.PrimitiveArray`, `solix.core.PrimitiveNumberArray`).
+#[must_use]
+pub(crate) fn satisfies_builtin_marker_bound(concrete_type: &Type, bound_type: &Type) -> bool {
+    let symbol_name = match bound_type.unwrap_alias() {
+        Type::Class { symbol_name, .. } | Type::Unresolved(symbol_name) => symbol_name.as_str(),
+        _ => return false,
+    };
+    let normalized = symbol_name.replace('.', "::");
+    let unwrapped = concrete_type.unwrap_alias();
+    let is_primitive_number = |candidate: &Type| {
+        matches!(
+            candidate,
+            Type::Primitive(
+                PrimitiveKind::Int8
+                    | PrimitiveKind::Int16
+                    | PrimitiveKind::Int32
+                    | PrimitiveKind::Int64
+                    | PrimitiveKind::UInt8
+                    | PrimitiveKind::UInt16
+                    | PrimitiveKind::UInt32
+                    | PrimitiveKind::UInt64
+                    | PrimitiveKind::Float32
+                    | PrimitiveKind::Float64
+            )
+        )
+    };
+    match normalized.as_str() {
+        "PrimitiveNumber" | "solix::core::PrimitiveNumber" => is_primitive_number(unwrapped),
+        "PrimitiveArray" | "solix::core::PrimitiveArray" => matches!(unwrapped, Type::Array { .. }),
+        "PrimitiveNumberArray" | "solix::core::PrimitiveNumberArray" => matches!(
+            unwrapped,
+            Type::Array { element_type, .. } if is_primitive_number(element_type.unwrap_alias())
+        ),
+        _ => false,
+    }
+}
+
 /// Registered AST blueprint for a generic type or method.
 #[derive(Debug, Clone)]
 pub struct GenericBlueprint {
@@ -228,7 +266,8 @@ impl GenericBlueprintRegistry {
                     bound_annot,
                     symbol_table,
                 );
-                let satisfies = concrete_type == &bound_type
+                let satisfies = satisfies_builtin_marker_bound(concrete_type, &bound_type)
+                    || concrete_type == &bound_type
                     || concrete_type.is_assignable_to(&bound_type, &|src_name, tgt_name| {
                         let find_layout = |name: &str| {
                             symbol_table

@@ -604,7 +604,7 @@ fn test_slxb_v1_1_per_function_jit_mode_roundtrip_compat_and_negative_validation
 
     let mut program = BinaryProgram::new();
     assert_eq!(program.version_minor, VERSION_MINOR);
-    assert_eq!(program.version_minor, 3);
+    assert_eq!(program.version_minor, 4);
 
     let mut off_fn = CompiledFunction::new("pkg::cold_fn", 0, 0, 1);
     off_fn.jit_mode = JitMode::Off;

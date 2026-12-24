@@ -354,6 +354,9 @@ fn remap_attributes(attributes: &mut [AttributeAnnotation], transform: SpanTrans
     for attr in attributes {
         transform.apply(&mut attr.span);
         transform.apply(&mut attr.path_span);
+        for type_arg in &mut attr.type_args {
+            remap_type_annotation(type_arg, transform);
+        }
         for arg in &mut attr.args {
             transform.apply(&mut arg.span);
             if let Some(name_span) = &mut arg.name_span {
