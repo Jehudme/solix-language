@@ -2,6 +2,16 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [3.12.0] - 2026-12-24
+
+### Bug Fixes
+
+- *(parser)* Box LambdaBody::Block to prevent stack overflow on deeply nested expressions
+
+### Features
+
+- *(attributes)* Add block-level attributes with exact post-opt PC ranges and .slxb v1.5
+
 ## [3.11.0] - 2026-12-24
 
 ### Bug Fixes
