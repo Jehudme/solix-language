@@ -826,6 +826,20 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
 
         let compile_result = pipeline.execute(&mut compilation_context);
 
+        if compilation_context
+            .options
+            .log_level
+            .allows(solix_common::LogLevel::Warn)
+            && compilation_context.options.log_output == solix_common::LogOutput::Console
+            && !compilation_context.warnings.is_empty()
+        {
+            crate::diagnostics::render_warnings(
+                &compilation_context.source_names,
+                &compilation_context.sources,
+                &compilation_context.warnings,
+            );
+        }
+
         if let Err(diagnostics) = compile_result {
             render_diagnostics(
                 &compilation_context.source_names,
