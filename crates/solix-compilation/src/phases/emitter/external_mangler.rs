@@ -84,6 +84,13 @@ fn is_builtin_prelude_symbol(normalized: &str) -> bool {
         "ReadLock",
         "WriteLock",
         "ConditionVariable",
+        "Attribute",
+        "RetentionPolicy",
+        "AttributeTarget",
+        "Retention",
+        "Target",
+        "Repeatable",
+        "Inherited",
     ]
     .iter()
     .any(|name| {

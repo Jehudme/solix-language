@@ -307,6 +307,13 @@ impl RuntimeContext {
                     "solix::core::ReadLock",
                     "solix::core::WriteLock",
                     "solix::core::ConditionVariable",
+                    "solix::core::Attribute",
+                    "solix::core::RetentionPolicy",
+                    "solix::core::AttributeTarget",
+                    "solix::core::Retention",
+                    "solix::core::Target",
+                    "solix::core::Repeatable",
+                    "solix::core::Inherited",
                 ]
                 .iter()
                 .any(|prefix| {
