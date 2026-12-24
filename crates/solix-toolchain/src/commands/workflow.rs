@@ -39,6 +39,7 @@ pub fn execute_check(args: CheckArgs) -> Result<i32> {
         disasm: false,
         log_level: args.log_level,
         log_file: args.log_file,
+        log_format: args.log_format,
         deny_warnings: args.deny_warnings,
     };
     execute_compile_package(compile_args)?;
@@ -102,6 +103,7 @@ pub fn execute_test(args: TestArgs) -> Result<i32> {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })?;
 

@@ -497,6 +497,7 @@ pub fn execute_install_package(args: InstallPackageArgs) -> Result<()> {
             disasm: false,
             log_level: None,
             log_file: None,
+            log_format: None,
             deny_warnings: false,
         })?;
 
@@ -715,6 +716,7 @@ pub fn execute_install(args: InstallArgs) -> Result<()> {
             disasm: false,
             log_level: None,
             log_file: None,
+            log_format: None,
             deny_warnings: false,
         })?;
 
@@ -1409,6 +1411,7 @@ pub fn execute_update(args: UpdateArgs) -> Result<()> {
                 disasm: false,
                 log_level: None,
                 log_file: None,
+                log_format: None,
                 deny_warnings: false,
             })?;
             let built_slxp = dep_root

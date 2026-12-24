@@ -131,6 +131,7 @@ fn test_path_dependency_builds_and_writes_solix_lock() {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })
     .expect("app with path dependency should build cleanly");
@@ -189,6 +190,7 @@ fn test_negative_dependency_name_mismatch_rejected() {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })
     .expect_err("mismatched configuration.name must be rejected");
@@ -232,6 +234,7 @@ fn test_github_prebuilt_install_lock_verification_and_update() {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })
     .expect("build prebuilt gh_lib");
@@ -293,6 +296,7 @@ fn test_github_prebuilt_install_lock_verification_and_update() {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })
     .expect("app with github dep should build");
@@ -336,6 +340,7 @@ fn test_github_prebuilt_install_lock_verification_and_update() {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })
     .expect_err("SHA-256 mismatch in solix.lock must fail build");

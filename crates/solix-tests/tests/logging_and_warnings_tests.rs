@@ -3,7 +3,7 @@
 //! and attribute-specific warnings).
 
 use solix_common::project::ProjectManifest;
-use solix_common::{LogLevel, LogOutput};
+use solix_common::{LogFormat, LogLevel, LogOutput};
 use solix_compilation::BuildProfile;
 use solix_compilation::CompilationContext::{CompilationContext, CompilationOptions};
 use solix_compilation::pipeline::CompilationPipeline;
@@ -340,12 +340,13 @@ public int32 main() {
 
     let run_with_log = |level: LogLevel, path: &std::path::Path| {
         let output = LogOutput::File(path.to_path_buf());
-        with_log_sink(level, &output, || {
+        with_log_sink(level, &output, LogFormat::Text, || {
             let options = CompilationOptions::new()
                 .with_source("main.slx", source)
                 .with_profile(BuildProfile::Debug)
                 .with_log_level(level)
-                .with_log_output(output.clone());
+                .with_log_output(output.clone())
+                .with_log_format(LogFormat::Text);
             let mut context = CompilationContext::new(options);
             CompilationPipeline::for_profile(BuildProfile::Debug)
                 .execute(&mut context)
@@ -398,6 +399,49 @@ public int32 main() {
         !err_text.contains("[INFO]") && !err_text.contains("[DEBUG]"),
         "error level must suppress info/debug logs, got:\n{err_text}"
     );
+
+    // JSON log export produces a valid structured comparison report with build, summary, phases, and events.
+    let json_log = temp.path().join("logs").join("debug.json");
+    let json_output = LogOutput::File(json_log.clone());
+    with_log_sink(LogLevel::Debug, &json_output, LogFormat::Json, || {
+        let options = CompilationOptions::new()
+            .with_source("main.slx", source)
+            .with_profile(BuildProfile::Debug)
+            .with_log_level(LogLevel::Debug)
+            .with_log_output(json_output.clone())
+            .with_log_format(LogFormat::Json);
+        let mut context = CompilationContext::new(options);
+        CompilationPipeline::for_profile(BuildProfile::Debug)
+            .execute(&mut context)
+            .expect("should compile");
+    })
+    .expect("json log sink");
+    let json_text = fs::read_to_string(&json_log).expect("read json log");
+    assert!(
+        json_text.trim_start().starts_with('{') && json_text.trim_end().ends_with('}'),
+        "expected JSON object in:\n{json_text}"
+    );
+    assert!(
+        json_text.contains("\"log_level\": \"debug\""),
+        "missing log_level in:\n{json_text}"
+    );
+    assert!(
+        json_text.contains("\"build\": {"),
+        "missing build object in:\n{json_text}"
+    );
+    assert!(
+        json_text.contains("\"summary\": {"),
+        "missing summary object in:\n{json_text}"
+    );
+    assert!(
+        json_text.contains("\"name\": \"Lexical Analysis\"")
+            && json_text.contains("\"duration_us\":"),
+        "expected full phase name and duration_us in:\n{json_text}"
+    );
+    assert!(
+        json_text.contains("\"events\": ["),
+        "expected events array in:\n{json_text}"
+    );
 }
 
 #[test]
@@ -434,13 +478,37 @@ profiles:
     assert_eq!(debug.log_output, LogOutput::Console);
 
     // CLI override takes precedence over manifest settings.
-    let (lvl, out) = resolve_log_config(
+    let (lvl, out, fmt) = resolve_log_config(
         Some("trace"),
-        Some(std::path::Path::new("cli.log")),
+        Some(std::path::Path::new("cli.json")),
+        None,
         Some(release.log_level),
         Some(&release.log_output),
+        Some(release.log_format),
     )
     .expect("resolve config");
     assert_eq!(lvl, LogLevel::Trace);
-    assert_eq!(out, LogOutput::File(std::path::PathBuf::from("cli.log")));
+    assert_eq!(out, LogOutput::File(std::path::PathBuf::from("cli.json")));
+    // Explicit manifest log_format takes precedence unless CLI overrides it; verify CLI json override:
+    let (_, _, cli_fmt) = resolve_log_config(
+        Some("info"),
+        Some(std::path::Path::new("cli.log")),
+        Some("json"),
+        Some(release.log_level),
+        Some(&release.log_output),
+        None,
+    )
+    .expect("resolve cli format");
+    assert_eq!(fmt, LogFormat::Json);
+    assert_eq!(cli_fmt, LogFormat::Json);
+    let (_, _, inferred_fmt) = resolve_log_config(
+        Some("info"),
+        Some(std::path::Path::new("compare.json")),
+        None,
+        Some(release.log_level),
+        Some(&release.log_output),
+        None,
+    )
+    .expect("resolve inferred format");
+    assert_eq!(inferred_fmt, LogFormat::Json);
 }

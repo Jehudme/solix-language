@@ -391,6 +391,7 @@ pub fn install_from_github(
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })?;
 

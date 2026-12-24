@@ -61,6 +61,7 @@ fn execute_export_package(args: ExportPackageArgs) -> Result<()> {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })?;
 

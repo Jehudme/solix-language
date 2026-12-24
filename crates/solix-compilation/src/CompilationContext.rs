@@ -122,8 +122,10 @@ pub struct CompilationOptions {
     pub implicit_link_dependency_binaries: bool,
     /// Verbosity level for compiler logging (`off`, `error`, `warn`, `info`, `debug`, `trace`).
     pub log_level: solix_common::LogLevel,
-    /// Destination for compiler log output (`Console` by default, or `File(path)`).
+    /// Optional file path for exporting compiler logs (console logging remains active).
     pub log_output: solix_common::LogOutput,
+    /// Format used when exporting compiler logs to a file (`text` or `json`).
+    pub log_format: solix_common::LogFormat,
     /// Treat emitted warning diagnostics as fatal build errors.
     pub deny_warnings: bool,
 }
@@ -163,6 +165,7 @@ impl CompilationOptions {
             implicit_link_dependency_binaries: true,
             log_level: solix_common::LogLevel::Warn,
             log_output: solix_common::LogOutput::Console,
+            log_format: solix_common::LogFormat::Text,
             deny_warnings: false,
         }
     }
@@ -178,6 +181,13 @@ impl CompilationOptions {
     #[must_use]
     pub fn with_log_output(mut self, log_output: solix_common::LogOutput) -> Self {
         self.log_output = log_output;
+        self
+    }
+
+    /// Sets the format used when exporting compiler logs to a file (`Text` or `Json`).
+    #[must_use]
+    pub fn with_log_format(mut self, log_format: solix_common::LogFormat) -> Self {
+        self.log_format = log_format;
         self
     }
 

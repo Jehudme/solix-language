@@ -159,6 +159,7 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         disasm: args.disasm,
         log_level: args.log_level,
         log_file: args.log_file,
+        log_format: args.log_format,
         deny_warnings: args.deny_warnings,
     };
 
@@ -170,12 +171,13 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
 /// # Errors
 /// Returns an error if reading sources, resolving dependencies, or compilation fails.
 pub fn execute_compile_source(args: CompileSourceArgs) -> Result<()> {
-    execute_compile_source_with_resolved(args, None)
+    execute_compile_source_with_resolved(args, None, false)
 }
 
 pub(crate) fn execute_compile_source_with_resolved(
     args: CompileSourceArgs,
     explicit_resolved_profile: Option<&solix_common::project::ResolvedProfile>,
+    for_project_build: bool,
 ) -> Result<()> {
     let start_total = Instant::now();
 
@@ -309,18 +311,26 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_jit_mode(resolved_prof.jit_mode);
     }
 
-    let (resolved_log_level, resolved_log_output) = crate::logging::resolve_log_config(
-        args.log_level.as_deref(),
-        args.log_file.as_deref(),
-        effective_resolved_profile.map(|resolved| resolved.log_level),
-        effective_resolved_profile.map(|resolved| &resolved.log_output),
+    let (resolved_log_level, resolved_log_output, resolved_log_format) =
+        crate::logging::resolve_log_config(
+            args.log_level.as_deref(),
+            args.log_file.as_deref(),
+            args.log_format.as_deref(),
+            effective_resolved_profile.map(|resolved| resolved.log_level),
+            effective_resolved_profile.map(|resolved| &resolved.log_output),
+            effective_resolved_profile.map(|resolved| resolved.log_format),
+        )?;
+    crate::logging::install_global_logger(
+        resolved_log_level,
+        &resolved_log_output,
+        resolved_log_format,
     )?;
-    crate::logging::install_global_logger(resolved_log_level, &resolved_log_output)?;
     let effective_deny_warnings = args.deny_warnings
         || effective_resolved_profile.is_some_and(|resolved| resolved.deny_warnings);
     options = options
         .with_log_level(resolved_log_level)
         .with_log_output(resolved_log_output)
+        .with_log_format(resolved_log_format)
         .with_deny_warnings(effective_deny_warnings);
 
     let effective_target_kind_hint =
@@ -612,7 +622,6 @@ pub(crate) fn execute_compile_source_with_resolved(
         .options
         .log_level
         .allows(solix_common::LogLevel::Warn)
-        && context.options.log_output == solix_common::LogOutput::Console
         && !context.warnings.is_empty()
     {
         crate::diagnostics::render_warnings(
@@ -624,11 +633,14 @@ pub(crate) fn execute_compile_source_with_resolved(
 
     if let Err(diagnostics) = compile_result {
         render_diagnostics(&context.source_names, &context.sources, &diagnostics);
+        println!();
         crate::logging::flush_console_report();
         bail!("Compilation aborted due to previous error(s)");
     }
 
-    crate::logging::flush_console_report();
+    if !for_project_build {
+        crate::logging::flush_console_report();
+    }
 
     let elapsed = start_total.elapsed();
 
@@ -655,7 +667,7 @@ pub(crate) fn execute_compile_source_with_resolved(
             println!("{json_output}");
         } else if is_text_metrics {
             let telemetry = context.telemetry.unwrap_or_default();
-            println!("=== Solix Compiler Metrics ===");
+            println!("{}", crate::logging::stdout_section_header("Metrics"));
             println!("Package:      {package_name}");
             println!("Status:       check passed");
             println!(
@@ -759,7 +771,7 @@ pub(crate) fn execute_compile_source_with_resolved(
         println!("{json_output}");
     } else if is_text_metrics {
         let telemetry = context.telemetry.unwrap_or_default();
-        println!("=== Solix Compiler Metrics ===");
+        println!("{}", crate::logging::stdout_section_header("Metrics"));
         println!("Package:      {package_name}");
         println!("Status:       success");
         println!(
@@ -783,7 +795,7 @@ pub(crate) fn execute_compile_source_with_resolved(
             output_path.display(),
             elapsed.as_secs_f64() * 1000.0
         );
-    } else {
+    } else if !for_project_build {
         if resolved_log_level == solix_common::LogLevel::Off
             || resolved_log_level == solix_common::LogLevel::Error
             || resolved_log_level == solix_common::LogLevel::Warn
@@ -831,13 +843,20 @@ pub fn execute_compile_package(args: CompilePackageArgs) -> Result<()> {
         None => project_root.join("binaries.slxb"),
     };
 
-    let (resolved_log_level, resolved_log_output) = crate::logging::resolve_log_config(
-        args.log_level.as_deref(),
-        args.log_file.as_deref(),
-        None,
-        None,
+    let (resolved_log_level, resolved_log_output, resolved_log_format) =
+        crate::logging::resolve_log_config(
+            args.log_level.as_deref(),
+            args.log_file.as_deref(),
+            args.log_format.as_deref(),
+            None,
+            None,
+            None,
+        )?;
+    crate::logging::install_global_logger(
+        resolved_log_level,
+        &resolved_log_output,
+        resolved_log_format,
     )?;
-    crate::logging::install_global_logger(resolved_log_level, &resolved_log_output)?;
 
     execute_compile_package_to_output_with_overrides(
         &project_root,
@@ -1044,9 +1063,11 @@ fn execute_compile_package_to_output_with_overrides(
             disasm: disasm_override,
             log_level: None,
             log_file: None,
+            log_format: None,
             deny_warnings: resolved_profile.deny_warnings,
         },
         Some(&resolved_profile),
+        false,
     )
 }
 
@@ -1098,6 +1119,7 @@ mod tests {
             disasm: false,
             log_level: None,
             log_file: None,
+            log_format: None,
             deny_warnings: false,
         }
     }

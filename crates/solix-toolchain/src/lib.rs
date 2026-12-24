@@ -39,7 +39,7 @@ pub use commands::{
 pub use diagnostics::{render_diagnostics, render_warnings};
 pub use logging::{
     SolixLogSubscriber, flush_console_report, install_global_logger, resolve_log_config,
-    with_log_sink,
+    section_header, stdout_section_header, with_log_sink,
 };
 pub use process::{
     create_process_command, find_executable_in_path, find_executable_in_search_paths,

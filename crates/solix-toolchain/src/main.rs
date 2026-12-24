@@ -48,6 +48,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         no_signal_handlers: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     };
 

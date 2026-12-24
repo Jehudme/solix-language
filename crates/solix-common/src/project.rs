@@ -360,9 +360,12 @@ pub struct ProfileConfig {
     /// Compiler and runtime log verbosity (`off`, `error`, `warn`, `info`, `debug`, `trace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_level: Option<crate::logging::LogLevel>,
-    /// Compiler and runtime log destination (`"console"` or a file path).
+    /// Optional compiler and runtime log file path (console logging remains active).
     #[serde(default, alias = "log_file", skip_serializing_if = "Option::is_none")]
     pub log_output: Option<String>,
+    /// Format for exported log files (`text` or `json`). Defaults to `text`, or inferred from `.json` extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_format: Option<crate::logging::LogFormat>,
     /// Fail the build if any warning diagnostic is emitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deny_warnings: Option<bool>,
@@ -434,8 +437,10 @@ pub struct ResolvedProfile {
     pub verify_checksum: bool,
     /// Compiler and runtime log verbosity (`off`, `error`, `warn`, `info`, `debug`, `trace`).
     pub log_level: crate::logging::LogLevel,
-    /// Compiler and runtime log destination (`Console` by default, or `File(path)`).
+    /// Optional compiler and runtime log file path (`Console` means console-only; `File(path)` also writes to `path`).
     pub log_output: crate::logging::LogOutput,
+    /// Format for exported log files (`Text` or `Json`).
+    pub log_format: crate::logging::LogFormat,
     /// Whether warnings fail the build.
     pub deny_warnings: bool,
     /// Recursive source directories to compile.
@@ -513,6 +518,7 @@ impl ResolvedProfile {
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
             log_output: crate::logging::LogOutput::Console,
+            log_format: crate::logging::LogFormat::Text,
             deny_warnings: false,
             sources: vec!["src".to_string()],
             platforms: vec!["universal".to_string()],
@@ -547,6 +553,7 @@ impl ResolvedProfile {
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
             log_output: crate::logging::LogOutput::Console,
+            log_format: crate::logging::LogFormat::Text,
             deny_warnings: false,
             sources: vec!["src".to_string()],
             platforms: vec!["host".to_string()],
@@ -1313,6 +1320,11 @@ impl ProjectManifest {
             }
             if let Some(ref log_output) = user_config.log_output {
                 resolved.log_output = crate::logging::LogOutput::parse_setting(log_output);
+            }
+            if let Some(log_format) = user_config.log_format {
+                resolved.log_format = log_format;
+            } else if let Some(path) = resolved.log_output.file_path() {
+                resolved.log_format = crate::logging::LogFormat::infer_from_path(path);
             }
             if let Some(deny_warnings) = user_config.deny_warnings {
                 resolved.deny_warnings = deny_warnings;

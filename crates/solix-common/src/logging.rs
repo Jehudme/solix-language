@@ -71,14 +71,70 @@ impl std::str::FromStr for LogLevel {
     }
 }
 
-/// Output destination for compiler and runtime logs.
+/// Output format for compiler and runtime log files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    /// Human-readable plain text log lines (default).
+    #[default]
+    Text,
+    /// Structured JSON report with build metadata, phase timings, summary, and events.
+    Json,
+}
+
+impl LogFormat {
+    /// Returns the canonical lowercase string label for this format.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+
+    /// Infers log format from a file path extension (`.json` → [`Self::Json`], otherwise [`Self::Text`]).
+    #[must_use]
+    pub fn infer_from_path(path: &std::path::Path) -> Self {
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext_str| ext_str.eq_ignore_ascii_case("json"))
+        {
+            Self::Json
+        } else {
+            Self::Text
+        }
+    }
+}
+
+impl std::fmt::Display for LogFormat {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for LogFormat {
+    type Err = String;
+
+    fn from_str(input_str: &str) -> Result<Self, Self::Err> {
+        match input_str.trim().to_ascii_lowercase().as_str() {
+            "text" | "txt" | "plain" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            other => Err(format!(
+                "Invalid log format '{other}', expected one of: text, json"
+            )),
+        }
+    }
+}
+
+/// Optional file export destination for compiler and runtime logs (console logging is always active unless [`LogLevel::Off`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogOutput {
-    /// Write logs to the console (`stderr`, default).
+    /// Log only to the console (`stderr`, default).
     #[default]
     Console,
-    /// Write logs to the specified file path (parent directories created if needed).
+    /// Also write logs to the specified file path (parent directories created if needed).
     File(PathBuf),
 }
 
@@ -154,5 +210,24 @@ mod tests {
             LogOutput::File(PathBuf::from("logs/build.log")).to_string(),
             "logs/build.log"
         );
+    }
+
+    #[test]
+    fn test_log_format_parse_and_infer() {
+        assert_eq!(LogFormat::default(), LogFormat::Text);
+        assert_eq!("text".parse::<LogFormat>().ok(), Some(LogFormat::Text));
+        assert_eq!("txt".parse::<LogFormat>().ok(), Some(LogFormat::Text));
+        assert_eq!("JSON".parse::<LogFormat>().ok(), Some(LogFormat::Json));
+        assert!("yaml".parse::<LogFormat>().is_err());
+        assert_eq!(
+            LogFormat::infer_from_path(std::path::Path::new("logs/build.json")),
+            LogFormat::Json
+        );
+        assert_eq!(
+            LogFormat::infer_from_path(std::path::Path::new("logs/build.txt")),
+            LogFormat::Text
+        );
+        assert_eq!(LogFormat::Json.to_string(), "json");
+        assert_eq!(LogFormat::Text.to_string(), "text");
     }
 }

@@ -151,6 +151,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 disasm: false,
                 log_level: None,
                 log_file: None,
+                log_format: None,
                 deny_warnings: false,
             })?;
             if slxp_candidate.exists() {
@@ -207,6 +208,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         no_signal_handlers: args.no_signal_handlers,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })
 }
@@ -247,6 +249,7 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         no_signal_handlers: args.no_signal_handlers,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     })
 }
@@ -722,16 +725,24 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
                     .with_jit_mode(resolved_profile.jit_mode);
             }
-            let (resolved_log_level, resolved_log_output) = crate::logging::resolve_log_config(
-                args.log_level.as_deref(),
-                args.log_file.as_deref(),
-                resolved_profile_config.as_ref().map(|cfg| cfg.log_level),
-                resolved_profile_config.as_ref().map(|cfg| &cfg.log_output),
+            let (resolved_log_level, resolved_log_output, resolved_log_format) =
+                crate::logging::resolve_log_config(
+                    args.log_level.as_deref(),
+                    args.log_file.as_deref(),
+                    args.log_format.as_deref(),
+                    resolved_profile_config.as_ref().map(|cfg| cfg.log_level),
+                    resolved_profile_config.as_ref().map(|cfg| &cfg.log_output),
+                    resolved_profile_config.as_ref().map(|cfg| cfg.log_format),
+                )?;
+            crate::logging::install_global_logger(
+                resolved_log_level,
+                &resolved_log_output,
+                resolved_log_format,
             )?;
-            crate::logging::install_global_logger(resolved_log_level, &resolved_log_output)?;
             compilation_options = compilation_options
                 .with_log_level(resolved_log_level)
                 .with_log_output(resolved_log_output)
+                .with_log_format(resolved_log_format)
                 .with_deny_warnings(
                     args.deny_warnings
                         || resolved_profile_config
@@ -767,7 +778,25 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             _ => solix_compilation::CompilationContext::BuildProfile::Release,
         };
         if parent_manifest.is_none() {
+            let (resolved_log_level, resolved_log_output, resolved_log_format) =
+                crate::logging::resolve_log_config(
+                    args.log_level.as_deref(),
+                    args.log_file.as_deref(),
+                    args.log_format.as_deref(),
+                    None,
+                    None,
+                    None,
+                )?;
+            crate::logging::install_global_logger(
+                resolved_log_level,
+                &resolved_log_output,
+                resolved_log_format,
+            )?;
             compilation_options = compilation_options
+                .with_log_level(resolved_log_level)
+                .with_log_output(resolved_log_output)
+                .with_log_format(resolved_log_format)
+                .with_deny_warnings(args.deny_warnings)
                 .with_debug_symbols(!matches!(
                     selected_build_profile,
                     solix_compilation::CompilationContext::BuildProfile::Release
@@ -830,7 +859,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             .options
             .log_level
             .allows(solix_common::LogLevel::Warn)
-            && compilation_context.options.log_output == solix_common::LogOutput::Console
             && !compilation_context.warnings.is_empty()
         {
             crate::diagnostics::render_warnings(
@@ -990,7 +1018,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 .context("Failed to serialize run metrics to JSON")?;
             println!("{json_output}");
         } else {
-            println!("=== Solix VM Telemetry ===");
+            println!("{}", crate::logging::stdout_section_header("Telemetry"));
             println!("Workload:       {workload_name}");
             println!("Status:         {status_str} (exit code: {exit_code})");
             println!("Timings:");
@@ -1096,7 +1124,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
     }
 
     if args.verbose {
-        println!("\n--- Solix Execution Summary ---");
+        println!("\n{}", crate::logging::stdout_section_header("Execution"));
         println!("Exit Code:    {exit_code}");
         println!("Return Value: {:?}", vm.last_return_value);
         if let Err(leak) = vm.verify_clean_memory() {

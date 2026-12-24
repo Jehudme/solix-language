@@ -255,9 +255,13 @@ pub struct BuildArgs {
     #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
     pub log_level: Option<String>,
 
-    /// Write compiler and runtime logs to a file instead of console (`stderr`)
+    /// Also write compiler and runtime logs to a file (console logging remains active)
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
 
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
@@ -424,9 +428,13 @@ pub struct CompileSourceArgs {
     #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
     pub log_level: Option<String>,
 
-    /// Write compiler logs to a file instead of console (`stderr`)
+    /// Also write compiler logs to a file (console logging remains active)
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
 
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
@@ -512,9 +520,13 @@ pub struct CompilePackageArgs {
     #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
     pub log_level: Option<String>,
 
-    /// Write compiler logs to a file instead of console (`stderr`)
+    /// Also write compiler logs to a file (console logging remains active)
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
 
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
@@ -657,9 +669,13 @@ pub struct CompileArgs {
     #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
     pub log_level: Option<String>,
 
-    /// Write compiler logs to a file instead of console (`stderr`)
+    /// Also write compiler logs to a file (console logging remains active)
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
 
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
@@ -1056,9 +1072,13 @@ pub struct RunArgs {
     #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
     pub log_level: Option<String>,
 
-    /// Write compiler and runtime logs to a file instead of console (`stderr`)
+    /// Also write compiler and runtime logs to a file (console logging remains active)
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
 
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]
@@ -1635,9 +1655,13 @@ pub struct CheckArgs {
     #[arg(long, value_parser = ["off", "error", "warn", "info", "debug", "trace"])]
     pub log_level: Option<String>,
 
-    /// Write compiler logs to a file instead of console (`stderr`)
+    /// Also write compiler logs to a file (console logging remains active)
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Format for exported log files (`text` or `json`; inferred from `.json` extension when omitted)
+    #[arg(long, value_parser = ["text", "txt", "json"])]
+    pub log_format: Option<String>,
 
     /// Treat emitted warning diagnostics as fatal build errors
     #[arg(long)]

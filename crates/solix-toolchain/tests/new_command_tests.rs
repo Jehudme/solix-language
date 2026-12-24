@@ -160,6 +160,7 @@ fn test_solix_new_default_application() {
             no_verify: true,
             log_level: None,
             log_file: None,
+            log_format: None,
             deny_warnings: false,
         })
         .expect("execute_check on freestanding project"),
@@ -207,6 +208,7 @@ fn test_solix_new_default_application() {
         disasm: false,
         log_level: None,
         log_file: None,
+        log_format: None,
         deny_warnings: false,
     };
     let build_result = execute_build(build_arguments);
