@@ -1813,6 +1813,50 @@ impl RuntimeContext {
                 }
             }
 
+            // Exact stripped/simple-name parameter match (e.g. `solix::core::String` -> `String`)
+            // before considering widening conversions so distinct overloads never cross-bind.
+            for (func_idx, func) in self.all_functions.iter().enumerate() {
+                if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
+                    continue;
+                }
+                let func_sym = func.symbol.replace('.', "::");
+                let Some((cand_base, cand_sig_rest)) = func_sym.split_once('(') else {
+                    continue;
+                };
+                if !cand_base_matches(cand_base, &normalized_base) {
+                    continue;
+                }
+                let cand_inner = cand_sig_rest
+                    .strip_suffix(')')
+                    .unwrap_or(cand_sig_rest)
+                    .trim();
+                let cand_params = solix_common::split_signature_parameters(cand_inner);
+                if cand_params.len() == param_list.len()
+                    && param_list
+                        .iter()
+                        .zip(cand_params.iter())
+                        .all(|(arg_ty, param_ty)| {
+                            let arg_clean = solix_common::strip_hashed_symbol_prefixes(arg_ty)
+                                .replace('.', "::");
+                            let param_clean = solix_common::strip_hashed_symbol_prefixes(param_ty)
+                                .replace('.', "::");
+                            let arg_simple = arg_clean
+                                .rsplit(['.', ':'])
+                                .next()
+                                .unwrap_or(&arg_clean)
+                                .trim();
+                            let param_simple = param_clean
+                                .rsplit(['.', ':'])
+                                .next()
+                                .unwrap_or(&param_clean)
+                                .trim();
+                            arg_clean.trim() == param_clean.trim() || arg_simple == param_simple
+                        })
+                {
+                    return Some(func_idx as u32);
+                }
+            }
+
             // Numeric-widening / compatible signature match for matching arity.
             for (func_idx, func) in self.all_functions.iter().enumerate() {
                 if !self.function_matches_hashed_scope(func_idx, hashed_scope) {
@@ -2011,8 +2055,6 @@ impl RuntimeContext {
             ) | ("int64" | "i64", "float64" | "f64")
                 | ("float32" | "f32", "float64" | "f64")
                 | ("float64" | "f64", "float32" | "f32")
-                | ("string", "String")
-                | ("String", "string")
         )
     }
 

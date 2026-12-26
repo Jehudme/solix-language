@@ -3153,5 +3153,32 @@ mod tests {
         assert_ne!(fn_v4, fn_v5);
         assert_eq!(vm.context.function_meta[fn_v4 as usize].binary_id, 0);
         assert_eq!(vm.context.function_meta[fn_v5 as usize].binary_id, 1);
+
+        // `solix::core::String` (boxed object) must resolve to `(String)`, never `(string)` (UTF-8 primitive).
+        let mut overload_bin = BinaryProgram::new();
+        overload_bin.package_name = "solix".to_string();
+        overload_bin.functions.push(CompiledFunction::new(
+            "solix::io::Resource::get_path(string)",
+            1,
+            0,
+            2,
+        ));
+        overload_bin.functions.push(CompiledFunction::new(
+            "solix::io::Resource::get_path(String)",
+            1,
+            0,
+            2,
+        ));
+        let overload_ctx = RuntimeContext::new(RuntimeOptions::new().with_binary(overload_bin))
+            .expect("overload context");
+        assert_eq!(
+            overload_ctx
+                .resolve_function_symbol("solix::io::Resource::get_path(solix::core::String)"),
+            Some(1)
+        );
+        assert_eq!(
+            overload_ctx.resolve_function_symbol("solix::io::Resource::get_path(string)"),
+            Some(0)
+        );
     }
 }
