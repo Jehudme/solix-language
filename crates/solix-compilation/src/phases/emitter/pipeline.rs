@@ -1436,9 +1436,11 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     program.static_symbols_map = static_layout.static_symbols_map;
     program.constant_pool = constant_pool;
     program.dynamic_libraries = context.options.dynamic_libraries.clone();
-    // Resolve @EntryPoint candidates (+ manifest/CLI entrypoint treated as virtual @EntryPoint(0)).
-    let mut entry_candidates: Vec<(u32, String, i32)> = Vec::new();
+    // Resolve @EntryPoint candidates from local functions, linked dependencies, and manifest/CLI
+    // entrypoint (treated as virtual @EntryPoint(0)).
+    let mut entry_candidates: Vec<(Option<u32>, String, i32)> = Vec::new();
     let mut seen_entry_indices: HashSet<usize> = HashSet::new();
+    let mut seen_entry_symbols: HashSet<String> = HashSet::new();
     for (function_index, function) in program.functions.iter().enumerate() {
         let func_base = function
             .symbol
@@ -1452,11 +1454,24 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
             .and_then(|recs| crate::phases::binder::attributes::extract_entry_point_priority(recs));
         if let Some(priority) = attr_priority {
             seen_entry_indices.insert(function_index);
-            entry_candidates.push((function_index as u32, function.symbol.clone(), priority));
+            seen_entry_symbols.insert(function.symbol.clone());
+            entry_candidates.push((
+                Some(function_index as u32),
+                function.symbol.clone(),
+                priority,
+            ));
+        }
+    }
+    for (dep_symbol, dep_priority) in
+        super::ast_dce::collect_dependency_entry_points(&context.options.dependency_binaries)
+    {
+        if seen_entry_symbols.insert(dep_symbol.clone()) {
+            entry_candidates.push((None, dep_symbol, dep_priority));
         }
     }
     if let Some(target_entry) = &context.options.entry_point {
         let target_base = target_entry.split('(').next().unwrap_or(target_entry);
+        let mut matched_local = false;
         for (function_index, function) in program.functions.iter().enumerate() {
             let func_base = function
                 .symbol
@@ -1469,9 +1484,34 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
                 || target_base.ends_with(&format!("::{func_base}"))
             {
                 if seen_entry_indices.insert(function_index) {
-                    entry_candidates.push((function_index as u32, function.symbol.clone(), 0));
+                    seen_entry_symbols.insert(function.symbol.clone());
+                    entry_candidates.push((
+                        Some(function_index as u32),
+                        function.symbol.clone(),
+                        0,
+                    ));
                 }
+                matched_local = true;
                 break;
+            }
+        }
+        if !matched_local && seen_entry_symbols.insert(target_entry.clone()) {
+            'dep_search: for dep_program in &context.options.dependency_binaries {
+                for function in &dep_program.functions {
+                    let func_base = function
+                        .symbol
+                        .split('(')
+                        .next()
+                        .unwrap_or(&function.symbol);
+                    if function.symbol == *target_entry
+                        || func_base == target_base
+                        || func_base.ends_with(&format!("::{target_base}"))
+                        || target_base.ends_with(&format!("::{func_base}"))
+                    {
+                        entry_candidates.push((None, function.symbol.clone(), 0));
+                        break 'dep_search;
+                    }
+                }
             }
         }
     }
@@ -1483,12 +1523,12 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
             .map(|(_, _, priority)| *priority)
             .max()
             .unwrap_or(0);
-        let winners: Vec<&(u32, String, i32)> = entry_candidates
+        let winners: Vec<&(Option<u32>, String, i32)> = entry_candidates
             .iter()
             .filter(|(_, _, priority)| *priority == max_priority)
             .collect();
         if winners.len() == 1 {
-            program.entry_point_id = Some(winners[0].0);
+            program.entry_point_id = winners[0].0;
             program.entry_point_symbol = Some(winners[0].1.clone());
         } else {
             // Tie at highest priority: leave entry_point unset so runtime specifies --entry.
@@ -1515,6 +1555,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
     if (context.options.target_kind == solix_common::TargetKind::Executable
         || context.options.strip_dead_code)
         && program.entry_point_id.is_none()
+        && program.entry_point_symbol.is_none()
         && !tied_entry_points
     {
         return Err(EmissionError::MissingEntryPoint {

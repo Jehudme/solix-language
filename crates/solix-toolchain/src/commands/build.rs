@@ -456,9 +456,15 @@ fn execute_declarative_build(
 
     // Emit a minimal packaged manifest containing only configuration, active profile runtime fields,
     // supported_platforms, and native_library_checksums.
+    // Only record `entrypoint` when explicitly declared in the source manifest so that baked
+    // `@EntryPoint` symbols (including those contributed by dependencies) are not shadowed by defaults.
+    let explicit_manifest_entry = manifest_data
+        .profiles
+        .get(&resolved_profile.name)
+        .and_then(|profile_cfg| profile_cfg.entrypoint.clone());
     let mut minimal_profiles = std::collections::BTreeMap::new();
     let packaged_profile = solix_common::project::ProfileConfig {
-        entrypoint: resolved_profile.entrypoint.clone(),
+        entrypoint: explicit_manifest_entry,
         kind: Some(resolved_profile.kind),
         dependencies: resolved_profile.dependencies.clone(),
         dynamic_libraries: resolved_profile.dynamic_libraries.clone(),
