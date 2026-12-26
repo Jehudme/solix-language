@@ -436,7 +436,10 @@ fn build_class_item(
                     continue;
                 }
                 let is_const = field_decl.modifiers.contains(&Modifier::Const);
-                let const_literal = if is_const {
+                // Preserve default constant initializers on abstract classes (including Attribute
+                // subclasses, whose field defaults are required when consumers omit arguments).
+                let is_abstract_class = class_decl.modifiers.contains(&Modifier::Abstract);
+                let const_literal = if is_const || is_abstract_class {
                     field_decl
                         .initializer
                         .as_ref()
