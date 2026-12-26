@@ -454,15 +454,14 @@ impl LightAstBuilder {
             sub_offset: body_ast.base_offset,
             add_offset: arena_offset,
         };
-        let block = bincode::deserialize::<BlockStatement>(&body_ast.serialized_block)
+        let needs_super_args = !body_ast.serialized_super_args.is_empty();
+        let bincode_block = bincode::deserialize::<BlockStatement>(&body_ast.serialized_block)
             .ok()
             .map(|mut parsed_block| {
                 remap_block_spans(&mut parsed_block, transform);
                 parsed_block
             });
-        let super_args = if body_ast.serialized_super_args.is_empty() {
-            None
-        } else {
+        let bincode_super_args = if needs_super_args {
             bincode::deserialize::<Vec<Expression>>(&body_ast.serialized_super_args)
                 .ok()
                 .map(|mut parsed_args| {
@@ -471,8 +470,39 @@ impl LightAstBuilder {
                     }
                     parsed_args
                 })
+        } else {
+            None
         };
-        (block, super_args)
+
+        if bincode_block.is_some() && (!needs_super_args || bincode_super_args.is_some()) {
+            return (bincode_block, bincode_super_args);
+        }
+
+        // Backward-compatibility fallback: older `.slxp` archives embed non-self-describing
+        // `bincode` AST bytes that fail to decode when AST structs gain `#[serde(default)]` fields.
+        // Re-parse the exact preserved `source_slice` so legacy packages keep working verbatim.
+        if let Some((reparsed_block, reparsed_super)) = reparse_body_from_source_slice(
+            &body_ast.source_slice,
+            needs_super_args,
+            self.source_id,
+            arena_offset,
+        ) {
+            return (
+                bincode_block.or(Some(reparsed_block)),
+                if needs_super_args {
+                    bincode_super_args.or(reparsed_super)
+                } else {
+                    None
+                },
+            );
+        }
+
+        tracing::warn!(
+            source_id = self.source_id,
+            base_offset = body_ast.base_offset,
+            "Failed to deserialize PublicBodyAst via both bincode and source_slice fallback"
+        );
+        (bincode_block, bincode_super_args)
     }
 
     fn build_alias(&mut self, alias_decl: &PublicTypeAliasDecl) -> AliasStatement {
@@ -799,5 +829,96 @@ impl LightAstBuilder {
             resolved_symbol_id: None,
             attributes: Vec::new(),
         }
+    }
+}
+
+fn reparse_body_from_source_slice(
+    source_slice: &str,
+    needs_super_args: bool,
+    target_source_id: u16,
+    arena_offset: u32,
+) -> Option<(BlockStatement, Option<Vec<Expression>>)> {
+    let trimmed = source_slice.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if needs_super_args && !trimmed.starts_with('{') {
+        let prefix = "class __SolixReparse { public __SolixReparse() : super(";
+        let prefix_len = u32::try_from(prefix.len()).ok()?;
+        let synthetic = format!("{prefix}{source_slice} }}");
+        let tokens = crate::phases::lexing::lex_source(target_source_id, &synthetic).ok()?;
+        let ast =
+            crate::phases::parser::parse_source(target_source_id, &tokens, &synthetic).ok()?;
+        let Declaration::Class(cls) = ast.declarations.into_iter().next()? else {
+            return None;
+        };
+        let ClassMember::Constructor(mut ctor) = cls.members.into_iter().next()? else {
+            return None;
+        };
+        let transform = SpanTransform {
+            target_source_id,
+            sub_offset: prefix_len,
+            add_offset: arena_offset,
+        };
+        remap_block_spans(&mut ctor.body, transform);
+        if let Some(args) = &mut ctor.super_call_args {
+            for arg in args {
+                remap_expression_spans(arg, transform);
+            }
+        }
+        return Some((ctor.body, ctor.super_call_args));
+    }
+
+    let prefix = "void __solix_reparse() ";
+    let prefix_len = u32::try_from(prefix.len()).ok()?;
+    let synthetic = format!("{prefix}{source_slice}");
+    let tokens = crate::phases::lexing::lex_source(target_source_id, &synthetic).ok()?;
+    let ast = crate::phases::parser::parse_source(target_source_id, &tokens, &synthetic).ok()?;
+    let Declaration::Method(method) = ast.declarations.into_iter().next()? else {
+        return None;
+    };
+    let mut block = method.body?;
+    let transform = SpanTransform {
+        target_source_id,
+        sub_offset: prefix_len,
+        add_offset: arena_offset,
+    };
+    remap_block_spans(&mut block, transform);
+    Some((block, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_body_ast_falls_back_to_source_slice_on_stale_bincode() {
+        let mut builder = LightAstBuilder {
+            source_id: 0,
+            arena: String::new(),
+        };
+        let body = PublicBodyAst {
+            base_offset: 100,
+            source_slice: "{ return this.count; }".to_string(),
+            serialized_block: vec![0xFF, 0x00, 0x01],
+            serialized_super_args: Vec::new(),
+        };
+        let (block_opt, super_opt) = builder.decode_body_ast(&body);
+        assert!(super_opt.is_none());
+        let block = block_opt.expect("fallback should reparse method block");
+        assert_eq!(block.statements.len(), 1);
+
+        let ctor_body = PublicBodyAst {
+            base_offset: 200,
+            source_slice: "message) { this.code = 1; }".to_string(),
+            serialized_block: vec![0xFF],
+            serialized_super_args: vec![0xFF],
+        };
+        let (ctor_block_opt, ctor_super_opt) = builder.decode_body_ast(&ctor_body);
+        let ctor_block = ctor_block_opt.expect("fallback should reparse ctor block");
+        let ctor_super = ctor_super_opt.expect("fallback should reparse super args");
+        assert_eq!(ctor_block.statements.len(), 1);
+        assert_eq!(ctor_super.len(), 1);
     }
 }

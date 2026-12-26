@@ -45,6 +45,8 @@ Conversely, `collect_transitive_public_dependencies` scans all `PublicTypeRef` e
 
 When `exported_ast_bytes` is empty (for example in synthetic test manifests), `ExportManifest::resolve_public_api_ast` constructs a `PublicApiAst` directly in memory via `PublicApiAst::from_export_manifest`. Human-readable API previews for `solix info --api` are rendered via `PublicApiAst::render_api_signature_summary`.
 
+When `light_ast_loader.rs::decode_body_ast` encounters a `PublicBodyAst` whose non-self-describing `bincode` `serialized_block` or `serialized_super_args` payload fails to decode (for example older `.slxp` libraries built prior to AST field additions such as `BlockStatement::attributes` or `Parameter::attributes`), it transparently falls back to re-lexing and re-parsing `PublicBodyAst::source_slice` and remapping spans into the backing arena so older packages remain fully executable without silent stubbing.
+
 ---
 
 ## References
