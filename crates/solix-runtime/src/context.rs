@@ -1108,11 +1108,13 @@ impl RuntimeContext {
         }
 
         let mut shared_libraries = Vec::new();
+        let mut shared_library_owners: Vec<Option<usize>> = Vec::new();
         for library_path in &options.native_libraries {
             let file_name = library_path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("");
+            let owner_binary_id = options.native_library_owners.get(library_path).copied();
 
             // Filter out unlisted transitive support libraries placed in target directories:
             let is_in_target_dir = library_path
@@ -1138,14 +1140,25 @@ impl RuntimeContext {
             }
 
             if options.verify_checksums {
-                let expected_checksum = options.binaries.iter().find_map(|binary_program| {
-                    solix_common::project::resolve_expected_native_checksum(
-                        &binary_program.native_library_checksums,
-                        file_name,
-                        None,
-                    )
-                    .map(str::to_string)
-                });
+                let expected_checksum = if let Some(owner_id) = owner_binary_id {
+                    options.binaries.get(owner_id).and_then(|binary_program| {
+                        solix_common::project::resolve_expected_native_checksum(
+                            &binary_program.native_library_checksums,
+                            file_name,
+                            None,
+                        )
+                        .map(str::to_string)
+                    })
+                } else {
+                    options.binaries.iter().find_map(|binary_program| {
+                        solix_common::project::resolve_expected_native_checksum(
+                            &binary_program.native_library_checksums,
+                            file_name,
+                            None,
+                        )
+                        .map(str::to_string)
+                    })
+                };
 
                 if options.verify_checksums
                     && let Some(expected) = expected_checksum
@@ -1171,19 +1184,37 @@ impl RuntimeContext {
             loader.load_library(library_path)?;
             for (symbol, c_abi_shim, unboxed_ptr, unboxed_sig) in loader.registered_natives {
                 if let Some(shim_ptr) = c_abi_shim {
-                    native_registry.register_c(symbol.clone(), shim_ptr);
+                    if let Some(owner_id) = owner_binary_id {
+                        native_registry.register_c_for_binary(owner_id, symbol.clone(), shim_ptr);
+                    } else {
+                        native_registry.register_c(symbol.clone(), shim_ptr);
+                    }
                 }
                 if !unboxed_ptr.is_null()
                     && let Some(sig) = unboxed_sig
                 {
-                    native_registry.register_unboxed_c(symbol, unboxed_ptr, sig);
+                    if let Some(owner_id) = owner_binary_id {
+                        native_registry.register_unboxed_c_for_binary(
+                            owner_id,
+                            symbol,
+                            unboxed_ptr,
+                            sig,
+                        );
+                    } else {
+                        native_registry.register_unboxed_c(symbol, unboxed_ptr, sig);
+                    }
                 }
             }
             for (symbol, intrinsic) in loader.registered_intrinsics {
-                native_registry.register_jit_intrinsic(symbol, intrinsic);
+                if let Some(owner_id) = owner_binary_id {
+                    native_registry.register_jit_intrinsic_for_binary(owner_id, symbol, intrinsic);
+                } else {
+                    native_registry.register_jit_intrinsic(symbol, intrinsic);
+                }
             }
             for library in loader.loaded_libraries {
                 shared_libraries.push(LoadedSharedLibrary(std::sync::Arc::new(library)));
+                shared_library_owners.push(owner_binary_id);
             }
         }
 
@@ -1201,7 +1232,8 @@ impl RuntimeContext {
                 .get(binary_id)
                 .map_or(0, |binary_unit| binary_unit.function_id_offset);
 
-            let mut native_fn = native_registry.resolve_symbol(&func.symbol, false);
+            let mut native_fn =
+                native_registry.resolve_symbol_for_binary(binary_id, &func.symbol, false);
             if options.sandboxed
                 && native_fn.is_some()
                 && is_sandbox_restricted_symbol(&func.symbol)
@@ -1211,12 +1243,20 @@ impl RuntimeContext {
                 });
             }
 
-            // If not found in native_registry, probe loaded shared libraries directly for fallback symbols
+            // If not found in native_registry, probe owning/unowned shared libraries directly
             if native_fn.is_none() && !shared_libraries.is_empty() {
-                for loaded_library in &shared_libraries {
+                for (lib_idx, loaded_library) in shared_libraries.iter().enumerate() {
+                    let lib_owner = shared_library_owners.get(lib_idx).copied().flatten();
+                    if lib_owner.is_some() && lib_owner != Some(binary_id) {
+                        continue;
+                    }
                     if let Some(c_func) = loaded_library.get_symbol(&func.symbol) {
                         native_fn = Some(NativeCallback::CAbi(c_func));
-                        native_registry.register_c(&func.symbol, c_func);
+                        if lib_owner.is_some() {
+                            native_registry.register_c_for_binary(binary_id, &func.symbol, c_func);
+                        } else {
+                            native_registry.register_c(&func.symbol, c_func);
+                        }
                         break;
                     }
                 }
@@ -1290,7 +1330,13 @@ impl RuntimeContext {
         let symbol_intrinsics = native_registry.jit_intrinsics.clone();
         let func_intrinsics: Vec<Option<JitIntrinsic>> = all_functions
             .iter()
-            .map(|func| native_registry.resolve_jit_intrinsic(&func.symbol))
+            .enumerate()
+            .map(|(global_id, func)| {
+                let binary_id = function_meta
+                    .get(global_id)
+                    .map_or(0, |meta| meta.binary_id);
+                native_registry.resolve_jit_intrinsic_for_binary(binary_id, &func.symbol)
+            })
             .collect();
 
         Ok(Self {
@@ -1657,6 +1703,52 @@ impl RuntimeContext {
                 .any(|prefix| prefix == req_hash16)
     }
 
+    /// Returns the loaded binary index matching a `<pkg>#<sha256_16>::...` hashed symbol prefix.
+    #[must_use]
+    pub fn resolve_binary_id_for_hashed_symbol(&self, symbol: &str) -> Option<usize> {
+        let (req_pkg, req_hash16, _) = solix_common::parse_hashed_symbol_prefix(symbol)?;
+        self.loaded_binaries.iter().position(|binary| {
+            binary.package_name == req_pkg
+                && binary
+                    .accepted_hash16_prefixes
+                    .iter()
+                    .any(|prefix| prefix == req_hash16)
+        })
+    }
+
+    /// Resolves a function's global function ID, preferring `caller_binary_id`'s own functions
+    /// for unhashed symbols so side-by-side package versions never cross-bind.
+    #[must_use]
+    pub fn resolve_function_symbol_for_binary(
+        &self,
+        caller_binary_id: usize,
+        symbol: &str,
+    ) -> Option<u32> {
+        if solix_common::parse_hashed_symbol_prefix(symbol).is_none()
+            && let Some(binary) = self.loaded_binaries.get(caller_binary_id)
+        {
+            let start = binary.function_id_offset as usize;
+            let end = start.saturating_add(binary.function_count);
+            if let Some(local_funcs) = self.all_functions.get(start..end) {
+                let clean_req = symbol.split('(').next().unwrap_or(symbol);
+                for (offset, func) in local_funcs.iter().enumerate() {
+                    if func.symbol == symbol {
+                        return Some((start + offset) as u32);
+                    }
+                }
+                if clean_req == symbol {
+                    for (offset, func) in local_funcs.iter().enumerate() {
+                        let func_clean = func.symbol.split('(').next().unwrap_or(&func.symbol);
+                        if func_clean == clean_req {
+                            return Some((start + offset) as u32);
+                        }
+                    }
+                }
+            }
+        }
+        self.resolve_function_symbol(symbol)
+    }
+
     /// Resolves a function's global function ID by its fully qualified or simple symbol name.
     #[must_use]
     pub fn resolve_function_symbol(&self, symbol: &str) -> Option<u32> {
@@ -1924,6 +2016,31 @@ impl RuntimeContext {
         )
     }
 
+    /// Resolves class virtual table ID and instance size, preferring `caller_binary_id`'s own
+    /// classes for unhashed symbols and refusing cross-binary fallback for hashed symbols.
+    #[must_use]
+    pub fn resolve_vtable_info_for_binary(
+        &self,
+        caller_binary_id: usize,
+        symbol: &str,
+    ) -> Option<(u32, usize)> {
+        if solix_common::parse_hashed_symbol_prefix(symbol).is_some() {
+            return self.resolve_vtable_info(symbol);
+        }
+        if let Some(binary) = self.loaded_binaries.get(caller_binary_id) {
+            if let Some(cls) = binary.classes.iter().find(|cls| cls.symbol == symbol) {
+                return Some((cls.vtable_id, cls.instance_size));
+            }
+            let simple = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
+            if let Some(cls) = binary.classes.iter().find(|cls| {
+                has_symbol_suffix(&cls.symbol, symbol) || has_symbol_suffix(&cls.symbol, simple)
+            }) {
+                return Some((cls.vtable_id, cls.instance_size));
+            }
+        }
+        self.resolve_vtable_info(symbol)
+    }
+
     /// Resolves class virtual table ID and instance size in bytes by class symbol name.
     #[must_use]
     pub fn resolve_vtable_info(&self, symbol: &str) -> Option<(u32, usize)> {
@@ -1931,8 +2048,7 @@ impl RuntimeContext {
             return Some(info);
         }
         if solix_common::parse_hashed_symbol_prefix(symbol).is_some() {
-            let unhashed_fqn = solix_common::strip_hashed_symbol_prefixes(symbol);
-            return self.symbol_to_vtable_id.get(&unhashed_fqn).copied();
+            return None;
         }
         let simple = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
         if let Some(&info) = self.symbol_to_vtable_id.get(simple) {
@@ -2289,6 +2405,26 @@ fn verify_and_resolve_runtime_dependencies(
                         options.binaries.push(secondary_program);
                     }
                     for native_library_path in native_libraries {
+                        let lib_file_name = native_library_path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("");
+                        let owner_binary_id = (new_index..options.binaries.len())
+                            .find(|&candidate_idx| {
+                                options.binaries.get(candidate_idx).is_some_and(|bin| {
+                                    solix_common::project::resolve_expected_native_checksum(
+                                        &bin.native_library_checksums,
+                                        lib_file_name,
+                                        None,
+                                    )
+                                    .is_some()
+                                })
+                            })
+                            .unwrap_or(new_index);
+                        options
+                            .native_library_owners
+                            .entry(native_library_path.clone())
+                            .or_insert(owner_binary_id);
                         if !options.native_libraries.contains(&native_library_path) {
                             options.native_libraries.push(native_library_path);
                         }

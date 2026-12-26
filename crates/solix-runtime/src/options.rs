@@ -30,6 +30,10 @@ pub struct RuntimeOptions {
     pub binary_paths: Vec<PathBuf>,
     /// File paths of native dynamic shared libraries (`.so`, `.dll`, `.dylib`) to load upon context creation.
     pub native_libraries: Vec<PathBuf>,
+    /// Optional ownership map linking a native shared library path to the `binaries` index that owns it.
+    /// Owned libraries have their checksums verified against their owning binary and their native
+    /// symbols scoped to that `binary_id` so multiple package versions can coexist cleanly.
+    pub native_library_owners: std::collections::HashMap<PathBuf, usize>,
     /// Dynamic heap memory capacity in bytes.
     pub heap_size: usize,
     /// Maximum allowable call frame recursion depth before triggering a stack overflow.
@@ -107,6 +111,7 @@ impl PartialEq for RuntimeOptions {
             && self.binaries == other.binaries
             && self.binary_paths == other.binary_paths
             && self.native_libraries == other.native_libraries
+            && self.native_library_owners == other.native_library_owners
             && self.heap_size == other.heap_size
             && self.max_call_stack_depth == other.max_call_stack_depth
             && self.args == other.args
@@ -135,6 +140,7 @@ impl Default for RuntimeOptions {
             binaries: Vec::new(),
             binary_paths: Vec::new(),
             native_libraries: Vec::new(),
+            native_library_owners: std::collections::HashMap::new(),
             heap_size: DEFAULT_HEAP_SIZE,
             max_call_stack_depth: DEFAULT_MAX_CALL_STACK_DEPTH,
             args: Vec::new(),

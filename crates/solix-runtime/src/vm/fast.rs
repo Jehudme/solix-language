@@ -3047,7 +3047,13 @@ impl VirtualMachine {
         let caller_func_id = caller_frame.function_id;
         let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
 
-        let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
+        let target_binary_id = self
+            .context
+            .resolve_binary_id_for_hashed_symbol(&sym_str)
+            .unwrap_or(binary_id);
+        let native_candidate =
+            self.native_registry
+                .resolve_symbol_for_binary(target_binary_id, &sym_str, true);
 
         if let Some(native_fn) = native_candidate {
             if self.context.options.sandboxed
@@ -3082,9 +3088,7 @@ impl VirtualMachine {
 
         let global_id = self
             .context
-            .symbol_to_function_id
-            .get(&sym_str)
-            .copied()
+            .resolve_function_symbol_for_binary(binary_id, &sym_str)
             .ok_or_else(|| {
                 if sym_str.contains("::") || sym_str.contains('_') {
                     let mangled_unresolved = sym_str.replace("::", "_");
@@ -3151,7 +3155,14 @@ impl VirtualMachine {
         let caller_func_id = caller_frame.function_id;
         let caller_arg_start = caller_frame.register_base as usize + arg_base as usize;
 
-        if let Some(native_fn) = self.native_registry.resolve_symbol(&sym_str, false) {
+        let target_binary_id = self
+            .context
+            .resolve_binary_id_for_hashed_symbol(&sym_str)
+            .unwrap_or(binary_id);
+        if let Some(native_fn) =
+            self.native_registry
+                .resolve_symbol_for_binary(target_binary_id, &sym_str, false)
+        {
             if self.context.options.sandboxed
                 && crate::context::is_sandbox_restricted_symbol(&sym_str)
             {
@@ -3170,7 +3181,7 @@ impl VirtualMachine {
 
         let global_id = self
             .context
-            .resolve_function_symbol(&sym_str)
+            .resolve_function_symbol_for_binary(binary_id, &sym_str)
             .ok_or_else(|| RuntimeError::FunctionNotFound {
                 symbol_or_id: sym_str.clone(),
             })?;
@@ -3185,7 +3196,10 @@ impl VirtualMachine {
         self.patch_instruction(caller_func_id, caller_pc, quickened);
 
         if let Some(func) = self.context.get_function(global_id)
-            && let Some(native_fn) = self.native_registry.resolve_symbol(&func.symbol, false)
+            && let Some(meta) = self.context.function_meta.get(global_id as usize)
+            && let Some(native_fn) =
+                self.native_registry
+                    .resolve_symbol_for_binary(meta.binary_id, &func.symbol, false)
         {
             let call_result =
                 self.invoke_native_callback_fast(native_fn, caller_arg_start, arg_count)?;
@@ -3218,11 +3232,13 @@ impl VirtualMachine {
         let pool_idx = inst.imm32() as usize;
         let (vtable_id, size) = {
             let sym_str = self.resolve_constant_pool_symbol(binary_id, pool_idx)?;
-            self.context.resolve_vtable_info(sym_str).ok_or_else(|| {
-                VmTrap::from_error(RuntimeError::FunctionNotFound {
-                    symbol_or_id: format!("class {sym_str}"),
-                })
-            })?
+            self.context
+                .resolve_vtable_info_for_binary(binary_id, sym_str)
+                .ok_or_else(|| {
+                    VmTrap::from_error(RuntimeError::FunctionNotFound {
+                        symbol_or_id: format!("class {sym_str}"),
+                    })
+                })?
         };
         let alloc_size = size.max(8);
         let is_pod = self
@@ -4681,7 +4697,13 @@ impl VirtualMachine {
         let sym_str = self
             .resolve_constant_pool_symbol(binary_id, sym_idx)?
             .to_owned();
-        let native_candidate = self.native_registry.resolve_symbol(&sym_str, true);
+        let target_binary_id = self
+            .context
+            .resolve_binary_id_for_hashed_symbol(&sym_str)
+            .unwrap_or(binary_id);
+        let native_candidate =
+            self.native_registry
+                .resolve_symbol_for_binary(target_binary_id, &sym_str, true);
 
         if let Some(native_fn) = native_candidate {
             if self.context.options.sandboxed
@@ -4698,9 +4720,7 @@ impl VirtualMachine {
 
         let global_id = self
             .context
-            .symbol_to_function_id
-            .get(&sym_str)
-            .copied()
+            .resolve_function_symbol_for_binary(binary_id, &sym_str)
             .ok_or_else(|| {
                 let msg = if sym_str.contains("::") || sym_str.contains('_') {
                     let mangled = sym_str.replace("::", "_");

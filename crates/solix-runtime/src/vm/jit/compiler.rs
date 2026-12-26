@@ -7475,10 +7475,15 @@ fn translate_function(
                             .all_functions
                             .get(target_id as usize)
                             .map_or("", |func| func.symbol.as_str());
+                        let target_binary_id = context
+                            .function_meta
+                            .get(target_id as usize)
+                            .map_or(binary_id as usize, |meta| meta.binary_id);
                         if try_emit_direct_native_call(
                             &mut builder,
                             engine.module.isa().default_call_conv(),
                             context,
+                            target_binary_id,
                             target_sym,
                             rt_prepare_cabi_call_ref,
                             ctx_ptr,
@@ -7552,10 +7557,15 @@ fn translate_function(
                     .all_functions
                     .get(target_id as usize)
                     .map_or("", |func| func.symbol.as_str());
+                let target_binary_id = context
+                    .function_meta
+                    .get(target_id as usize)
+                    .map_or(binary_id as usize, |meta| meta.binary_id);
                 if try_emit_direct_native_call(
                     &mut builder,
                     engine.module.isa().default_call_conv(),
                     context,
+                    target_binary_id,
                     target_sym,
                     rt_prepare_cabi_call_ref,
                     ctx_ptr,
@@ -7613,11 +7623,19 @@ fn translate_function(
                     rt_acquire_spin_lock_slow,
                     rt_call_symbol_slow_ref,
                 ) {
-                    let native_cb = context.native_registry.resolve_symbol(sym_name, false);
+                    let target_binary_id = context
+                        .resolve_binary_id_for_hashed_symbol(sym_name)
+                        .unwrap_or(binary_id as usize);
+                    let native_cb = context.native_registry.resolve_symbol_for_binary(
+                        target_binary_id,
+                        sym_name,
+                        false,
+                    );
                     if try_emit_direct_native_call(
                         &mut builder,
                         engine.module.isa().default_call_conv(),
                         context,
+                        target_binary_id,
                         sym_name,
                         rt_prepare_cabi_call_ref,
                         ctx_ptr,
@@ -10541,6 +10559,7 @@ fn try_emit_direct_native_call(
     builder: &mut FunctionBuilder<'_>,
     call_conv: cranelift_codegen::isa::CallConv,
     context: &crate::context::RuntimeContext,
+    target_binary_id: usize,
     sym_name: &str,
     rt_prepare_cabi_call_ref: cranelift_codegen::ir::FuncRef,
     ctx_ptr: ClifVal,
@@ -10554,10 +10573,11 @@ fn try_emit_direct_native_call(
     unwind_blk: cranelift_codegen::ir::Block,
 ) -> bool {
     // 3B. Unboxed scalar/void/Ref C-ABI fast path (zero SolixCValue boxing)
-    if let Some((fn_ptr_addr, unboxed_sig)) = context
-        .native_registry
-        .resolve_unboxed_c(sym_name, !sym_name.is_empty())
-        && arg_count <= crate::vm::jit::MAX_JIT_CALL_ARGS
+    if let Some((fn_ptr_addr, unboxed_sig)) = context.native_registry.resolve_unboxed_c_for_binary(
+        target_binary_id,
+        sym_name,
+        !sym_name.is_empty(),
+    ) && arg_count <= crate::vm::jit::MAX_JIT_CALL_ARGS
     {
         use crate::native::UnboxedAbiType;
         use crate::vm::jit::JitContext;

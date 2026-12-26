@@ -100,12 +100,18 @@ impl UnboxedNativeSignature {
 /// Central repository of host native callbacks and core language builtins.
 #[derive(Default, Clone, Debug)]
 pub struct NativeRegistry {
-    /// Maps canonical native symbol name to its dynamic C-ABI callback.
+    /// Maps canonical native symbol name to its dynamic C-ABI callback (builtins & unowned host libs).
     pub functions: HashMap<String, NativeCallback>,
     /// Optional unboxed C-ABI entry points (`(fn_ptr_addr, signature)`) for zero-boxing JIT calls.
     pub unboxed_c_functions: HashMap<String, (usize, UnboxedNativeSignature)>,
     /// Optional JIT intrinsics registered by native libraries (e.g., `solix-standart`).
     pub jit_intrinsics: HashMap<String, crate::context::JitIntrinsic>,
+    /// Per-binary scoped dynamic C-ABI callbacks so multiple versions of the same package never collide.
+    pub scoped_functions: HashMap<usize, HashMap<String, NativeCallback>>,
+    /// Per-binary scoped unboxed C-ABI entry points.
+    pub scoped_unboxed_c: HashMap<usize, HashMap<String, (usize, UnboxedNativeSignature)>>,
+    /// Per-binary scoped JIT intrinsics.
+    pub scoped_jit_intrinsics: HashMap<usize, HashMap<String, crate::context::JitIntrinsic>>,
 }
 
 impl NativeRegistry {
@@ -116,6 +122,9 @@ impl NativeRegistry {
             functions: HashMap::new(),
             unboxed_c_functions: HashMap::new(),
             jit_intrinsics: HashMap::new(),
+            scoped_functions: HashMap::new(),
+            scoped_unboxed_c: HashMap::new(),
+            scoped_jit_intrinsics: HashMap::new(),
         }
     }
 
@@ -181,6 +190,95 @@ impl NativeRegistry {
     #[must_use]
     pub fn get(&self, symbol: &str) -> Option<&NativeCallback> {
         self.functions.get(symbol)
+    }
+
+    /// Registers a dynamic C-ABI callback scoped to `binary_id`.
+    pub fn register_c_for_binary(
+        &mut self,
+        binary_id: usize,
+        symbol: impl Into<String>,
+        callback: NativeCFunctionPtr,
+    ) {
+        self.scoped_functions
+            .entry(binary_id)
+            .or_default()
+            .insert(symbol.into(), NativeCallback::CAbi(callback));
+    }
+
+    /// Registers an unboxed scalar/void C-ABI entry point scoped to `binary_id`.
+    pub fn register_unboxed_c_for_binary(
+        &mut self,
+        binary_id: usize,
+        symbol: impl Into<String>,
+        function_ptr: *const u8,
+        signature: UnboxedNativeSignature,
+    ) {
+        self.scoped_unboxed_c
+            .entry(binary_id)
+            .or_default()
+            .insert(symbol.into(), (function_ptr as usize, signature));
+    }
+
+    /// Registers a JIT intrinsic mapping scoped to `binary_id`.
+    pub fn register_jit_intrinsic_for_binary(
+        &mut self,
+        binary_id: usize,
+        symbol: impl Into<String>,
+        intrinsic: crate::context::JitIntrinsic,
+    ) {
+        self.scoped_jit_intrinsics
+            .entry(binary_id)
+            .or_default()
+            .insert(symbol.into(), intrinsic);
+    }
+
+    /// Resolves an unboxed C-ABI entry point preferring `binary_id`'s scoped registry.
+    #[must_use]
+    pub fn resolve_unboxed_c_for_binary(
+        &self,
+        binary_id: usize,
+        symbol: &str,
+        allow_unqualified_fallback: bool,
+    ) -> Option<(usize, &UnboxedNativeSignature)> {
+        if let Some(scoped) = self.scoped_unboxed_c.get(&binary_id)
+            && let Some((ptr_addr, sig)) =
+                resolve_map_symbol(scoped, symbol, allow_unqualified_fallback)
+        {
+            return Some((*ptr_addr, sig));
+        }
+        self.resolve_unboxed_c(symbol, allow_unqualified_fallback)
+    }
+
+    /// Resolves a JIT intrinsic preferring `binary_id`'s scoped registry.
+    #[must_use]
+    pub fn resolve_jit_intrinsic_for_binary(
+        &self,
+        binary_id: usize,
+        symbol: &str,
+    ) -> Option<crate::context::JitIntrinsic> {
+        let base_name = symbol.split('(').next().unwrap_or(symbol);
+        if let Some(scoped) = self.scoped_jit_intrinsics.get(&binary_id)
+            && let Some(intrinsic) = resolve_map_symbol(scoped, base_name, false)
+        {
+            return Some(*intrinsic);
+        }
+        self.resolve_jit_intrinsic(symbol)
+    }
+
+    /// Resolves a registered host or C callback preferring `binary_id`'s scoped registry.
+    #[must_use]
+    pub fn resolve_symbol_for_binary(
+        &self,
+        binary_id: usize,
+        symbol: &str,
+        allow_unqualified_fallback: bool,
+    ) -> Option<NativeCallback> {
+        if let Some(scoped) = self.scoped_functions.get(&binary_id)
+            && let Some(callback) = resolve_map_symbol(scoped, symbol, allow_unqualified_fallback)
+        {
+            return Some(*callback);
+        }
+        self.resolve_symbol(symbol, allow_unqualified_fallback)
     }
 
     /// Resolves a registered host or C callback using exact, unhashed,
