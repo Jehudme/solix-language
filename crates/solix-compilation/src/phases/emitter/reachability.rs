@@ -174,6 +174,9 @@ impl<'program> StaticLinker<'program> {
     }
 
     fn has_executable_entry(&self) -> bool {
+        if self.program.target_kind() == solix_common::TargetKind::Library {
+            return false;
+        }
         if self.program.entry_point_id.is_some() {
             return true;
         }

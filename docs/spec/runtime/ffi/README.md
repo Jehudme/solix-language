@@ -35,7 +35,7 @@ At load time, the runtime discovers platform-matched shared libraries packaged u
 ### Uses / Redirects To
 - [ABI Contract](abi_contract.md) — Specifies the 16-byte `SolixCValue` tagged union, `SOLIX_VM_CONTEXT_MAGIC` validation, and `SolixVmContext` vtable layout shared by C and Rust.
 - [Native Library Loader](native_loader.md) — Details dynamic `.so`/`.dylib`/`.dll` discovery, SHA-256 tamper verification, and `solix_register_natives` symbol binding.
-- [Host Callbacks](host_callbacks.md) — Explains `invoke_c_native`, `std::panic::catch_unwind` unwinding guards, `out_error` propagation, `Value::FnPtr` marshaling (with `sync_builtins` `FieldRepr::Bool` accepting JIT `Value::I32`/`Value::I64` booleans), and `reflect_builtins` (`__solix_reflect_*` attribute queries).
+- [Host Callbacks](host_callbacks.md) — Explains `invoke_c_native`, `std::panic::catch_unwind` unwinding guards, `out_error` propagation, `Value::FnPtr` marshaling (with `sync_builtins` `FieldRepr::Bool` accepting JIT `Value::I32`/`Value::I64` booleans), and `reflect_builtins` (`__solix_reflect_*` attribute queries and exception propagation from `__solix_reflect_invoke_static` via `pending_jit_exception`).
 - [C/C++ FFI SDK](c_sdk.md) — Documents `solix_ffi.h` constructors, registration macros, CMake integration, and all 29 exported `solix_vm_*` runtime bridge helpers.
 - [Rust FFI SDK](rust_sdk.md) — Covers the `solix-ffi` crate's safe wrappers, `SolixVmContext::validate`, `invoke_caught`, and `solix_export!` trampoline generation.
 - [C/C++ Embedding Library](c_embedding.md) — Documents `solix_embed.h`, opaque `SolixCompiler*`/`SolixVm*` handles, and panic-safe C/C++ embedding.

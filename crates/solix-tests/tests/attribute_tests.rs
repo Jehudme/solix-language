@@ -1735,3 +1735,185 @@ public class Main {
     let (exit_code, stdout) = run_source(source, JitMode::Off);
     assert_eq!(exit_code, 0, "stdout={stdout:?}");
 }
+
+#[test]
+fn test_dependency_entry_point_resolves_and_beats_default_test_entry() {
+    let dep_source = r#"
+package test_fw;
+public class FrameworkHelper {
+    public static int32 uncalled_api() {
+        return 99;
+    }
+}
+public class FrameworkRunner {
+    @EntryPoint(priority = 100)
+    public static int32 run(string[] args) {
+        return 77;
+    }
+}
+"#;
+    let dep_opts = CompilationOptions::new()
+        .with_source("framework.slx", dep_source)
+        .with_package_metadata("test_fw", "0.1.0", "test framework")
+        .with_target_kind(solix_common::TargetKind::Library)
+        .with_strip_dead_code(false)
+        .with_link_mode(solix_compilation::CompilationContext::LinkMode::Static)
+        .with_profile(BuildProfile::Release);
+    let mut dep_ctx = CompilationContext::new(dep_opts);
+    CompilationPipeline::for_profile(BuildProfile::Release)
+        .execute(&mut dep_ctx)
+        .expect("framework library should compile");
+    let dep_program = dep_ctx
+        .emission_artifacts
+        .as_ref()
+        .expect("dep emission artifacts")
+        .program
+        .clone();
+    assert!(
+        dep_program
+            .functions
+            .iter()
+            .any(|func| func.symbol.contains("FrameworkHelper::uncalled_api")),
+        "library with @EntryPoint must retain uncalled public API even in static release builds"
+    );
+
+    // Consumer with no local entrypoint and default `TestRunner::test` entry configured.
+    let consumer_source = r#"
+package app_tests;
+public class MathTests {
+    public static int32 helper() {
+        return 42;
+    }
+}
+"#;
+    let consumer_opts = CompilationOptions::new()
+        .with_source("math_tests.slx", consumer_source)
+        .with_package_metadata("app_tests", "0.1.0", "consumer tests")
+        .with_target_kind(solix_common::TargetKind::Executable)
+        .with_strip_dead_code(false)
+        .with_entry_point(Some("TestRunner::test".to_string()))
+        .with_dependency_binary(dep_program.clone())
+        .with_profile(BuildProfile::Debug);
+    let mut consumer_ctx = CompilationContext::new(consumer_opts);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut consumer_ctx)
+        .expect("consumer should resolve @EntryPoint from dependency");
+    let consumer_program = consumer_ctx
+        .emission_artifacts
+        .as_ref()
+        .expect("consumer emission artifacts")
+        .program
+        .clone();
+    let entry_sym = consumer_program
+        .entry_point_symbol
+        .as_deref()
+        .expect("entry_point_symbol must be set from dependency @EntryPoint");
+    assert!(
+        entry_sym.contains("FrameworkRunner::run"),
+        "expected FrameworkRunner::run, got {entry_sym}"
+    );
+    assert_eq!(
+        consumer_program.entry_point,
+        consumer_program.entry_point_symbol
+    );
+
+    // Consumer with a local TestRunner::test (virtual priority 0) still loses to dep priority 100.
+    let consumer_with_local = r#"
+package app_tests;
+public class TestRunner {
+    public static int32 test() {
+        return 1;
+    }
+}
+"#;
+    let local_opts = CompilationOptions::new()
+        .with_source("local_runner.slx", consumer_with_local)
+        .with_package_metadata("app_tests", "0.1.0", "consumer tests")
+        .with_target_kind(solix_common::TargetKind::Executable)
+        .with_strip_dead_code(false)
+        .with_entry_point(Some("TestRunner::test".to_string()))
+        .with_dependency_binary(dep_program)
+        .with_profile(BuildProfile::Debug);
+    let mut local_ctx = CompilationContext::new(local_opts);
+    CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut local_ctx)
+        .expect("consumer with local fallback should still pick higher-priority dep @EntryPoint");
+    let local_entry = local_ctx
+        .emission_artifacts
+        .as_ref()
+        .expect("local emission artifacts")
+        .program
+        .entry_point_symbol
+        .clone()
+        .expect("entry_point_symbol must be set");
+    assert!(
+        local_entry.contains("FrameworkRunner::run"),
+        "expected priority 100 dep entry to beat priority 0 local entry, got {local_entry}"
+    );
+
+    // Negative: without the dependency binary and without a local entrypoint, emission must fail.
+    let orphan_opts = CompilationOptions::new()
+        .with_source("math_tests.slx", consumer_source)
+        .with_package_metadata("app_tests", "0.1.0", "consumer tests")
+        .with_target_kind(solix_common::TargetKind::Executable)
+        .with_strip_dead_code(false)
+        .with_entry_point(Some("TestRunner::test".to_string()))
+        .with_profile(BuildProfile::Debug);
+    let mut orphan_ctx = CompilationContext::new(orphan_opts);
+    let orphan_err = CompilationPipeline::for_profile(BuildProfile::Debug)
+        .execute(&mut orphan_ctx)
+        .expect_err("consumer with neither local nor dependency entrypoint must fail");
+    assert!(
+        orphan_err.iter().any(|diag| diag.error_code() == "E0341"
+            || diag.to_string().contains("MissingEntryPoint")
+            || diag.to_string().contains("could not be resolved")),
+        "expected missing entry point error, got {orphan_err:?}"
+    );
+}
+
+#[test]
+fn test_reflect_invoke_static_propagates_guest_exception_to_catch() {
+    let source = r#"
+package demo;
+
+native int64[] __solix_reflect_find_methods_with_attr(string attr_name);
+native void __solix_reflect_invoke_static(int64 func_id);
+native string __solix_reflect_get_exception_type_name(Exception err);
+
+@Keep
+@Retention(RetentionPolicy::RUNTIME)
+@Target(AttributeTarget::METHOD)
+public abstract class FailingTest extends Attribute {}
+
+public class Suite {
+    @FailingTest
+    public static void boom() {
+        throw new NullPointerException("reflect boom");
+    }
+}
+
+public class Main {
+    public static int32 main() {
+        int64[] methods = __solix_reflect_find_methods_with_attr("FailingTest");
+        if (methods.length != 1) { return 1; }
+        bool caught = false;
+        try {
+            __solix_reflect_invoke_static(methods[0]);
+        } catch (Exception err) {
+            string exc_name = __solix_reflect_get_exception_type_name(err);
+            if (exc_name == "solix::core::NullPointerException" || exc_name == "NullPointerException") {
+                caught = true;
+            } else {
+                return 2;
+            }
+        }
+        if (!caught) { return 3; }
+        return 0;
+    }
+}
+"#;
+    let (exit_off, stdout_off) = run_source(source, JitMode::Off);
+    assert_eq!(exit_off, 0, "JitMode::Off stdout={stdout_off:?}");
+    let (exit_tiered, stdout_tiered) = run_source(source, JitMode::Tiered);
+    assert_eq!(exit_tiered, 0, "JitMode::Tiered stdout={stdout_tiered:?}");
+}

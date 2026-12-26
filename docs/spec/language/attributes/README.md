@@ -122,7 +122,7 @@ The VM registers low-level native functions in `crates/solix-runtime/src/native/
 - `__solix_reflect_get_class_name(class_id) -> string`
 - `__solix_reflect_get_method_owner_class(func_id) -> int64`
 - `__solix_reflect_get_exception_type_name(err) -> string`
-- `__solix_reflect_invoke_static(func_id) -> void`
+- `__solix_reflect_invoke_static(func_id) -> void` — preserves any uncaught guest exception thrown by the callee in `pending_jit_exception` and rethrows it into the caller's `try`/`catch` handlers (interpreter and JIT modes).
 
 ## Diagnostics (`E0340`–`E0353`)
 

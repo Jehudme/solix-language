@@ -3678,26 +3678,7 @@ impl VirtualMachine {
                     match &handler.catch_type_symbol {
                         None => return true,
                         Some(type_symbol) => {
-                            if let Some((target_vtable_id, _)) =
-                                self.context.resolve_vtable_info(type_symbol)
-                            {
-                                if self.is_instance_of(exc_vtable_id, target_vtable_id) {
-                                    return true;
-                                }
-                            } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
-                                .is_none()
-                                && let Some(target_class) =
-                                    self.context.all_classes.iter().find(|candidate| {
-                                        candidate.symbol == *type_symbol
-                                            || candidate
-                                                .symbol
-                                                .ends_with(&format!(".{type_symbol}"))
-                                            || candidate
-                                                .symbol
-                                                .ends_with(&format!("::{type_symbol}"))
-                                    })
-                                && self.is_instance_of(exc_vtable_id, target_class.vtable_id)
-                            {
+                            if self.is_exception_instance_of(exc_vtable_id, type_symbol) {
                                 return true;
                             }
                         }
@@ -4123,32 +4104,7 @@ impl VirtualMachine {
                                     }) {
                                         let object_vtable_id =
                                             self.heap.read_u32(object_address).unwrap_or(0);
-                                        if let Some((target_vtable_id, _)) =
-                                            self.context.resolve_vtable_info(type_symbol)
-                                        {
-                                            self.is_instance_of(object_vtable_id, target_vtable_id)
-                                        } else if solix_common::parse_hashed_symbol_prefix(
-                                            type_symbol,
-                                        )
-                                        .is_none()
-                                            && let Some(target_class) =
-                                                self.context.all_classes.iter().find(|candidate| {
-                                                    candidate.symbol == *type_symbol
-                                                        || candidate
-                                                            .symbol
-                                                            .ends_with(&format!(".{type_symbol}"))
-                                                        || candidate
-                                                            .symbol
-                                                            .ends_with(&format!("::{type_symbol}"))
-                                                })
-                                        {
-                                            self.is_instance_of(
-                                                object_vtable_id,
-                                                target_class.vtable_id,
-                                            )
-                                        } else {
-                                            false
-                                        }
+                                        self.is_exception_instance_of(object_vtable_id, type_symbol)
                                     } else {
                                         false
                                     }
@@ -4330,7 +4286,10 @@ impl VirtualMachine {
             if self.call_frames.len() <= target_depth {
                 let message = self.format_exception_message(exc_val);
                 self.last_exception_trace = throwing_trace;
-                if target_depth > 0 && self.jit_mode != Some(crate::options::JitMode::Off) {
+                if target_depth > 0
+                    && (self.capture_pending_exception
+                        || self.jit_mode != Some(crate::options::JitMode::Off))
+                {
                     if let Some(Value::Ref(old_addr)) = self.pending_jit_exception.replace(exc_val)
                         && old_addr > 0
                     {
@@ -4399,6 +4358,9 @@ impl VirtualMachine {
     #[cold]
     #[inline(never)]
     fn try_throw_native_error(&mut self, trap: VmTrap, target_depth: usize) -> Result<(), VmTrap> {
+        if let Some(exc_val) = self.pending_jit_exception.take() {
+            return self.execute_throw_with_ownership(exc_val, None, target_depth, true);
+        }
         if matches!(
             *trap.0,
             RuntimeError::ThreadInterrupted { .. }

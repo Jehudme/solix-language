@@ -168,10 +168,9 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         };
         let entry_point = args.entry.or_else(|| {
             manifest
-                .resolve_profile(&effective_profile)
-                .ok()
-                .and_then(|profile_cfg| profile_cfg.entrypoint)
-                .or_else(|| manifest.main_entrypoint())
+                .profiles
+                .get(&effective_profile)
+                .and_then(|profile_cfg| profile_cfg.entrypoint.clone())
         });
         (artifact_to_run, entry_point)
     } else {
@@ -578,40 +577,51 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 runtime_options = runtime_options.with_native_library(native_lib);
             }
             if runtime_options.entry_point.is_none() {
+                let primary_has_baked_entry =
+                    loaded_archive.binaries.first().is_some_and(|binary| {
+                        binary.entry_point_id.is_some()
+                            || binary
+                                .entry_point
+                                .as_deref()
+                                .is_some_and(|entry| !entry.is_empty())
+                    });
                 let explicit_profile = effective_profile_arg
                     .as_deref()
                     .or(resolved_spec_profile.as_deref());
                 if let Some(target_profile) = explicit_profile {
-                    let resolved_profile = archive_manifest
-                        .resolve_profile(target_profile)
-                        .map_err(|error| anyhow::anyhow!("{error}"))?;
-                    if let Some(target_symbol) = resolved_profile.entrypoint {
-                        runtime_options = runtime_options.with_entry_point(target_symbol);
-                    }
-                } else {
-                    let primary_has_baked_entry =
-                        loaded_archive.binaries.first().is_some_and(|binary| {
-                            binary.entry_point_id.is_some()
-                                || binary
-                                    .entry_point
-                                    .as_deref()
-                                    .is_some_and(|entry| !entry.is_empty())
-                        });
-                    if !primary_has_baked_entry {
-                        let fallback_profile = loaded_archive
-                            .binaries
-                            .first()
-                            .map(|binary| binary.build_profile.as_str())
-                            .filter(|profile_name| !profile_name.is_empty())
-                            .unwrap_or("release");
-                        let selected_entry = archive_manifest
-                            .resolve_profile(fallback_profile)
-                            .ok()
-                            .and_then(|profile| profile.entrypoint)
-                            .or_else(|| archive_manifest.main_entrypoint());
-                        if let Some(ref target_symbol) = selected_entry {
+                    if let Some(declared_profile) = archive_manifest.profiles.get(target_profile) {
+                        if let Some(ref target_symbol) = declared_profile.entrypoint {
+                            runtime_options = runtime_options.with_entry_point(target_symbol);
+                        } else if !primary_has_baked_entry {
+                            let resolved_profile = archive_manifest
+                                .resolve_profile(target_profile)
+                                .map_err(|error| anyhow::anyhow!("{error}"))?;
+                            if let Some(target_symbol) = resolved_profile.entrypoint {
+                                runtime_options = runtime_options.with_entry_point(target_symbol);
+                            }
+                        }
+                    } else {
+                        let resolved_profile = archive_manifest
+                            .resolve_profile(target_profile)
+                            .map_err(|error| anyhow::anyhow!("{error}"))?;
+                        if let Some(target_symbol) = resolved_profile.entrypoint {
                             runtime_options = runtime_options.with_entry_point(target_symbol);
                         }
+                    }
+                } else if !primary_has_baked_entry {
+                    let fallback_profile = loaded_archive
+                        .binaries
+                        .first()
+                        .map(|binary| binary.build_profile.as_str())
+                        .filter(|profile_name| !profile_name.is_empty())
+                        .unwrap_or("release");
+                    let selected_entry = archive_manifest
+                        .resolve_profile(fallback_profile)
+                        .ok()
+                        .and_then(|profile| profile.entrypoint)
+                        .or_else(|| archive_manifest.main_entrypoint());
+                    if let Some(ref target_symbol) = selected_entry {
+                        runtime_options = runtime_options.with_entry_point(target_symbol);
                     }
                 }
             }

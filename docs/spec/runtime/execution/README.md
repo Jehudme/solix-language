@@ -29,7 +29,7 @@ When host or standard-library functions are invoked via `CallSymbol` or `CallNat
 | [Objects & VTables](objects_and_vtables.md) | `ObjectInstance`, `ArrayInstance`, `TupleInstance`, `Closure`, `vtable`, and `itable` dispatch |
 | [Interpreter Dispatch](interpreter.md) | `run_fast_trap`, `run_fast_step`, `VmTrap` ABI, leaf inlining, `MOD_MAGIC_TABLE`, and `tracing` startup/shutdown logs |
 | [Inline Quickening](quickening.md) | In-place `CallSymbol`/`CallExtern`/`AllocObjectExtern` quickening and `MonomorphicCallSite` caches |
-| [Built-in Intrinsics](builtins.md) | Built-in VM helpers, runtime intrinsics, and `RUNTIME` attribute reflection queries (`reflect_builtins.rs`) |
+| [Built-in Intrinsics](builtins.md) | Built-in VM helpers, runtime intrinsics, and `RUNTIME` attribute reflection queries (`reflect_builtins.rs`, including guest-exception rethrowing from `__solix_reflect_invoke_static`) |
 | [Native Registry](native_registry.md) | Qualified, hashed, and unhashed native symbol resolution |
 | [Cranelift JIT](jit/README.md) | Tiered and eager native machine-code JIT engine |
 

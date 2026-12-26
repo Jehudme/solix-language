@@ -729,16 +729,79 @@ fn has_local_ast_entrypoint(context: &CompilationContext) -> bool {
     false
 }
 
+pub(super) fn collect_dependency_entry_points(
+    dependency_binaries: &[solix_common::bytecode::BinaryProgram],
+) -> Vec<(String, i32)> {
+    let mut results = Vec::new();
+    let mut seen_symbols = HashSet::new();
+    for dep_program in dependency_binaries {
+        for entry in &dep_program.attributes.entries {
+            if entry.target_kind != solix_common::bytecode::AttributeTargetKind::Function {
+                continue;
+            }
+            if entry.attribute.attr_symbol
+                != crate::phases::binder::attributes::ENTRY_POINT_ATTR_FQN
+            {
+                continue;
+            }
+            let priority = match entry.attribute.field("priority") {
+                Some(solix_common::bytecode::AttributeValue::Int(raw_priority)) => {
+                    i32::try_from(*raw_priority).unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let symbol = if !entry.target_symbol.is_empty() {
+                entry.target_symbol.clone()
+            } else if let Some(func) = dep_program.functions.get(entry.target_id as usize) {
+                func.symbol.clone()
+            } else {
+                continue;
+            };
+            if seen_symbols.insert(symbol.clone()) {
+                results.push((symbol, priority));
+            }
+        }
+    }
+    results
+}
+
+fn has_dependency_entrypoint(context: &CompilationContext) -> bool {
+    if !collect_dependency_entry_points(&context.options.dependency_binaries).is_empty() {
+        return true;
+    }
+    let configured = context.options.entry_point.as_deref();
+    if configured.is_none() {
+        return false;
+    }
+    for dep_program in &context.options.dependency_binaries {
+        for func in &dep_program.functions {
+            let short_name = func
+                .symbol
+                .split('(')
+                .next()
+                .unwrap_or(func.symbol.as_str());
+            let bare_name = short_name.rsplit("::").next().unwrap_or(short_name);
+            if symbol_matches_entrypoint(&func.symbol, short_name, bare_name, configured) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Validates entrypoint presence when required and prunes unreachable local AST
 /// declarations prior to bytecode emission and export-API generation.
 ///
 /// # Errors
 /// Returns `EmissionError::MissingEntryPoint` when `target_kind == TargetKind::Executable`
-/// or `strip_dead_code == true` and no matching local entrypoint declaration exists.
+/// or `strip_dead_code == true` and no matching local or dependency entrypoint declaration exists.
 pub fn enforce_and_prune_ast(context: &mut CompilationContext) -> Result<(), EmissionError> {
     let requires_entrypoint =
         context.options.target_kind == TargetKind::Executable || context.options.strip_dead_code;
-    if requires_entrypoint && !has_local_ast_entrypoint(context) {
+    if requires_entrypoint
+        && !has_local_ast_entrypoint(context)
+        && !has_dependency_entrypoint(context)
+    {
         return Err(EmissionError::MissingEntryPoint {
             entry_symbol: context
                 .options

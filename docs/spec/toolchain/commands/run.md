@@ -35,7 +35,7 @@ When running containers, `solix run` normalizes `container_kind` to `"package"` 
 
 | Flag / Alias | Value | Default | Scope | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `-e`, `--entry` | `<SYMBOL>` | Manifest or `Main::main` | `all` | Override the entry point function symbol (raises `[E0351]` if absent). |
+| `-e`, `--entry` | `<SYMBOL>` | Explicit manifest `entrypoint`, baked binary `@EntryPoint`, or `Main::main` | `all` | Override the entry point function symbol (raises `[E0351]` if absent). Profile defaults such as `TestRunner::test` do not shadow a baked `@EntryPoint` symbol when `entrypoint` is omitted in `manifest.yaml`. |
 | `-p`, `--profile` | `<PROFILE>` | `release` (for packages/dirs) | `all` | Target build profile (`debug`, `release`, `test`, or custom). Takes precedence over shorthand profile flags. |
 | `--debug` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile debug`. Conflicts with `--release` and `--test`. |
 | `--release` | flag (hidden shorthand) | `false` | `all` | Shorthand for `--profile release`. Conflicts with `--debug` and `--test`. |
