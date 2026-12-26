@@ -4330,7 +4330,10 @@ impl VirtualMachine {
             if self.call_frames.len() <= target_depth {
                 let message = self.format_exception_message(exc_val);
                 self.last_exception_trace = throwing_trace;
-                if target_depth > 0 && self.jit_mode != Some(crate::options::JitMode::Off) {
+                if target_depth > 0
+                    && (self.capture_pending_exception
+                        || self.jit_mode != Some(crate::options::JitMode::Off))
+                {
                     if let Some(Value::Ref(old_addr)) = self.pending_jit_exception.replace(exc_val)
                         && old_addr > 0
                     {
@@ -4399,6 +4402,9 @@ impl VirtualMachine {
     #[cold]
     #[inline(never)]
     fn try_throw_native_error(&mut self, trap: VmTrap, target_depth: usize) -> Result<(), VmTrap> {
+        if let Some(exc_val) = self.pending_jit_exception.take() {
+            return self.execute_throw_with_ownership(exc_val, None, target_depth, true);
+        }
         if matches!(
             *trap.0,
             RuntimeError::ThreadInterrupted { .. }

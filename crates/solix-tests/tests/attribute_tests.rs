@@ -1870,3 +1870,50 @@ public class TestRunner {
         "expected missing entry point error, got {orphan_err:?}"
     );
 }
+
+#[test]
+fn test_reflect_invoke_static_propagates_guest_exception_to_catch() {
+    let source = r#"
+package demo;
+
+native int64[] __solix_reflect_find_methods_with_attr(string attr_name);
+native void __solix_reflect_invoke_static(int64 func_id);
+native string __solix_reflect_get_exception_type_name(Exception err);
+
+@Keep
+@Retention(RetentionPolicy::RUNTIME)
+@Target(AttributeTarget::METHOD)
+public abstract class FailingTest extends Attribute {}
+
+public class Suite {
+    @FailingTest
+    public static void boom() {
+        throw new NullPointerException("reflect boom");
+    }
+}
+
+public class Main {
+    public static int32 main() {
+        int64[] methods = __solix_reflect_find_methods_with_attr("FailingTest");
+        if (methods.length != 1) { return 1; }
+        bool caught = false;
+        try {
+            __solix_reflect_invoke_static(methods[0]);
+        } catch (Exception err) {
+            string exc_name = __solix_reflect_get_exception_type_name(err);
+            if (exc_name == "solix::core::NullPointerException" || exc_name == "NullPointerException") {
+                caught = true;
+            } else {
+                return 2;
+            }
+        }
+        if (!caught) { return 3; }
+        return 0;
+    }
+}
+"#;
+    let (exit_off, stdout_off) = run_source(source, JitMode::Off);
+    assert_eq!(exit_off, 0, "JitMode::Off stdout={stdout_off:?}");
+    let (exit_tiered, stdout_tiered) = run_source(source, JitMode::Tiered);
+    assert_eq!(exit_tiered, 0, "JitMode::Tiered stdout={stdout_tiered:?}");
+}

@@ -201,6 +201,9 @@ pub struct VirtualMachine {
     pub jit_strict: bool,
     /// Preserved guest exception value when unwinding out of an interpreted callee into a JIT frame.
     pub(crate) pending_jit_exception: Option<Value>,
+    /// When true, unwinding across a nested `run_loop(target_depth)` preserves the guest exception
+    /// object in `pending_jit_exception` so callers like `__solix_reflect_invoke_static` can rethrow it.
+    pub(crate) capture_pending_exception: bool,
     /// Preserved runtime error from an internal C-ABI builtin callback.
     pub(crate) pending_native_error: Option<RuntimeError>,
     /// Shared VM thread registry and cancellation coordinator.
@@ -435,6 +438,7 @@ impl VirtualMachine {
             jit_mode,
             jit_strict,
             pending_jit_exception: None,
+            capture_pending_exception: false,
             pending_native_error: None,
             thread_manager,
             thread_handle: main_thread_handle,
@@ -516,6 +520,7 @@ impl VirtualMachine {
             jit_mode: self.jit_mode,
             jit_strict: self.jit_strict,
             pending_jit_exception: None,
+            capture_pending_exception: false,
             pending_native_error: None,
             thread_manager: Arc::clone(&self.thread_manager),
             thread_handle,
