@@ -1655,6 +1655,7 @@ pub fn emit_context(context: &mut CompilationContext) -> Result<EmissionArtifact
             }
         }
     }
+    program.set_target_kind(context.options.target_kind);
     super::reachability::apply_reachability_and_static_linking_with_extern_arrays(
         &mut program,
         &context.options.dependency_binaries,

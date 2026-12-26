@@ -22,7 +22,7 @@ In addition to eliminating external `.slxb` runtime dependencies for standalone 
 `StaticLinker::seed_roots` determines the starting set of reachable functions based on whether the target binary has an executable entrypoint (`has_executable_entry`):
 
 - **Executable Targets:** If `entry_point_id` is present and within `local_function_count`, that function index is enqueued; otherwise, local functions matching `entry_point_symbol` are enqueued. In addition, every local function whose symbol satisfies `is_initializer_or_entry_root` (`@init`, `<init`, `<module_init>`, `main`, or `::main`) is enqueued as a root.
-- **Library Targets:** When no executable entrypoint exists, `seed_roots` enqueues all `0..local_function_count` functions so public library exports remain intact while still importing and rewriting any statically linked dependency targets they reference.
+- **Library Targets:** When `program.target_kind()` is `TargetKind::Library` or no executable entrypoint exists, `seed_roots` enqueues all `0..local_function_count` functions so public library exports remain intact (even when the library carries an `@EntryPoint` for downstream consumers) while still importing and rewriting any statically linked dependency targets they reference.
 
 `StaticLinker::discover_reachable` then runs a breadth-first traversal over `work_queue`, inspecting every instruction in each reachable function:
 

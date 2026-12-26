@@ -1740,6 +1740,11 @@ public class Main {
 fn test_dependency_entry_point_resolves_and_beats_default_test_entry() {
     let dep_source = r#"
 package test_fw;
+public class FrameworkHelper {
+    public static int32 uncalled_api() {
+        return 99;
+    }
+}
 public class FrameworkRunner {
     @EntryPoint(priority = 100)
     public static int32 run(string[] args) {
@@ -1752,6 +1757,7 @@ public class FrameworkRunner {
         .with_package_metadata("test_fw", "0.1.0", "test framework")
         .with_target_kind(solix_common::TargetKind::Library)
         .with_strip_dead_code(false)
+        .with_link_mode(solix_compilation::CompilationContext::LinkMode::Static)
         .with_profile(BuildProfile::Release);
     let mut dep_ctx = CompilationContext::new(dep_opts);
     CompilationPipeline::for_profile(BuildProfile::Release)
@@ -1763,6 +1769,13 @@ public class FrameworkRunner {
         .expect("dep emission artifacts")
         .program
         .clone();
+    assert!(
+        dep_program
+            .functions
+            .iter()
+            .any(|func| func.symbol.contains("FrameworkHelper::uncalled_api")),
+        "library with @EntryPoint must retain uncalled public API even in static release builds"
+    );
 
     // Consumer with no local entrypoint and default `TestRunner::test` entry configured.
     let consumer_source = r#"
