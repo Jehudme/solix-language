@@ -60,12 +60,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.solix/bin"
+          HOST_ARCH="$(uname -m)"
+          case "$HOST_ARCH" in
+            x86_64|amd64) TARGET_ARCH="x86_64" ;;
+            aarch64|arm64) TARGET_ARCH="aarch64" ;;
+            *)
+              echo "Unsupported runner architecture '${HOST_ARCH}'" >&2
+              exit 1
+              ;;
+          esac
+          ARCHIVE_PATTERN="https://[^\"]+solix[^\"]*${TARGET_ARCH}-unknown-linux-gnu\.tar\.(xz|gz)"
           if [ "$SOLIX_VERSION" = "latest" ]; then
             ASSET_URL=$(curl -fsSL https://api.github.com/repos/Jehudme/solix-language/releases/latest \
-              | grep -Eo 'https://[^"]+solix[^"]*linux[^"]*gnu\.tar\.(xz|gz)' | head -n1 || true)
+              | grep -Eo "$ARCHIVE_PATTERN" | head -n1 || true)
           else
             ASSET_URL=$(curl -fsSL "https://api.github.com/repos/Jehudme/solix-language/releases/tags/${SOLIX_VERSION}" \
-              | grep -Eo 'https://[^"]+solix[^"]*linux[^"]*gnu\.tar\.(xz|gz)' | head -n1 || true)
+              | grep -Eo "$ARCHIVE_PATTERN" | head -n1 || true)
           fi
           if [ -z "$ASSET_URL" ]; then
             echo "Could not resolve Solix release tarball URL for '${SOLIX_VERSION}'" >&2
