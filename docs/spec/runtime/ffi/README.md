@@ -41,7 +41,7 @@ At load time, the runtime discovers platform-matched shared libraries packaged u
 - [C/C++ Embedding Library](c_embedding.md) — Documents `solix_embed.h`, opaque `SolixCompiler*`/`SolixVm*` handles, and panic-safe C/C++ embedding.
 
 ### Used By / Referenced From
-- [Runtime Index](../README.md) — Parent runtime specification directory organizing loader, execution, memory, FFI, embedding, and error contracts.
+- [Runtime Index](../README.md) — Parent runtime specification directory organizing loader, execution, memory, FFI, embedding, and error contracts (including `__solix_reflect_*` native builtins in `reflect_builtins.rs`).
 - [Native Modifier](../../language/modifiers/native.md) — Language-level `native` method modifier syntax and compile-time binding rules that lower to FFI calls.
 - [Native Builders](../../compilation/bundling/native_builders.md) — Toolchain and bundler rules for compiling and packaging native shared libraries into `.slxp` archives.
 - [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Continuous integration workflow validating C11, C++17, and Rust FFI parity and ABI invariants.

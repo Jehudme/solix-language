@@ -114,8 +114,14 @@ The VM registers low-level native functions in `crates/solix-runtime/src/native/
 - `__solix_reflect_find_methods_with_attr(attr_name) -> int64[]`
 - `__solix_reflect_get_attr_count(target_kind, target_id, attr_name) -> int64`
 - `__solix_reflect_get_attr_field_string(target_kind, target_id, attr_name, field_name) -> string`
+- `__solix_reflect_get_attr_field_string_at(target_kind, target_id, attr_name, field_name, index) -> string`
 - `__solix_reflect_get_attr_field_int(target_kind, target_id, attr_name, field_name) -> int64`
 - `__solix_reflect_get_attr_field_bool(target_kind, target_id, attr_name, field_name) -> bool`
+- `__solix_reflect_get_attr_type_args(target_kind, target_id, attr_name) -> string[]`
+- `__solix_reflect_get_method_name(func_id) -> string`
+- `__solix_reflect_get_class_name(class_id) -> string`
+- `__solix_reflect_get_method_owner_class(func_id) -> int64`
+- `__solix_reflect_get_exception_type_name(err) -> string`
 - `__solix_reflect_invoke_static(func_id) -> void`
 
 ## Diagnostics (`E0340`–`E0353`)

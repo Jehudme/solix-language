@@ -44,7 +44,7 @@ When host or standard-library functions are invoked via `CallSymbol` or `CallNat
 - [Objects & VTables](objects_and_vtables.md) — Heap payload headers, virtual tables, and interface dispatch tables.
 - [Interpreter Dispatch](interpreter.md) — Fast-path and single-step VM dispatch loops.
 - [Inline Quickening](quickening.md) — Dynamic symbol, extern, allocation, and monomorphic call quickening.
-- [Built-in Intrinsics](builtins.md) — VM built-in functions and runtime intrinsics.
+- [Built-in Intrinsics](builtins.md) — VM built-in functions and runtime intrinsics (including `__solix_reflect_*` attribute, name, owner, type-arg, and exception-type queries).
 - [Native Registry](native_registry.md) — FFI symbol registry and host callback resolution rules.
 - [JIT Index](jit/README.md) — Cranelift JIT compilation engine and mode selection.
 - [Runtime Traps](../errors/runtime_traps.md) — Trap codes `R0000`–`R0027` raised during execution.

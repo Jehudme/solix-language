@@ -1649,3 +1649,89 @@ public int32 main() {
         "expected E0139 (ExpectedBlock), got {err_nb:?}"
     );
 }
+
+#[test]
+fn test_positive_extended_reflect_builtins_for_test_runner() {
+    let source = r#"
+package demo;
+
+native int64[] __solix_reflect_find_methods_with_attr(string attr_name);
+native int64 __solix_reflect_get_attr_count(int64 target_kind, int64 target_id, string attr_name);
+native string __solix_reflect_get_attr_field_string_at(int64 target_kind, int64 target_id, string attr_name, string field_name, int64 index);
+native string[] __solix_reflect_get_attr_type_args(int64 target_kind, int64 target_id, string attr_name);
+native string __solix_reflect_get_method_name(int64 func_id);
+native string __solix_reflect_get_class_name(int64 class_id);
+native int64 __solix_reflect_get_method_owner_class(int64 func_id);
+native string __solix_reflect_get_exception_type_name(Exception err);
+
+@Keep
+@Retention(RetentionPolicy::RUNTIME)
+@Target(AttributeTarget::METHOD)
+public abstract class TestCase extends Attribute {}
+
+@Repeatable(max = -1)
+@Retention(RetentionPolicy::RUNTIME)
+@Target(AttributeTarget::METHOD)
+public abstract class Tag extends Attribute {
+    public string name;
+}
+
+@Retention(RetentionPolicy::RUNTIME)
+@Target(AttributeTarget::METHOD)
+public abstract class ExpectErr<T : Exception> extends Attribute {}
+
+public class SampleSuite {
+    @TestCase
+    @Tag("fast")
+    @Tag("unit")
+    @ExpectErr<NullPointerException>
+    public static void check_thing() {}
+}
+
+public class Main {
+    public static int32 main() {
+        int64[] methods = __solix_reflect_find_methods_with_attr("TestCase");
+        if (methods.length != 1) { return 1; }
+        int64 method_id = methods[0];
+
+        string method_name = __solix_reflect_get_method_name(method_id);
+        if (method_name != "demo::SampleSuite::check_thing") {
+            return 2;
+        }
+
+        int64 owner_id = __solix_reflect_get_method_owner_class(method_id);
+        if (owner_id < 0L) { return 3; }
+        string class_name = __solix_reflect_get_class_name(owner_id);
+        if (class_name != "demo::SampleSuite") {
+            return 4;
+        }
+
+        int64 tag_count = __solix_reflect_get_attr_count(1L, method_id, "Tag");
+        if (tag_count != 2L) { return 5; }
+        string tag_zero = __solix_reflect_get_attr_field_string_at(1L, method_id, "Tag", "name", 0L);
+        string tag_one = __solix_reflect_get_attr_field_string_at(1L, method_id, "Tag", "name", 1L);
+        if (tag_zero != "fast" || tag_one != "unit") {
+            return 6;
+        }
+
+        string[] type_args = __solix_reflect_get_attr_type_args(1L, method_id, "ExpectErr");
+        if (type_args.length != 1) { return 7; }
+        if (type_args[0] != "solix::core::NullPointerException" && type_args[0] != "NullPointerException") {
+            return 8;
+        }
+
+        try {
+            throw new NullPointerException("boom");
+        } catch (Exception err) {
+            string exc_name = __solix_reflect_get_exception_type_name(err);
+            if (exc_name != "solix::core::NullPointerException" && exc_name != "NullPointerException") {
+                return 9;
+            }
+        }
+        return 0;
+    }
+}
+"#;
+    let (exit_code, stdout) = run_source(source, JitMode::Off);
+    assert_eq!(exit_code, 0, "stdout={stdout:?}");
+}
