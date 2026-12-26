@@ -1816,6 +1816,52 @@ impl VirtualMachine {
         false
     }
 
+    /// Matches an exception object's `vtable_id` against a `catch` clause `type_symbol`.
+    /// Uses fast numeric `vtable_id` inheritance first, then falls back to canonical unhashed
+    /// `solix::core::*` hierarchy symbol matching across dynamically linked binaries.
+    #[must_use]
+    pub(crate) fn is_exception_instance_of(
+        &self,
+        object_vtable_id: u32,
+        type_symbol: &str,
+    ) -> bool {
+        if let Some((target_vtable_id, _)) = self.context.resolve_vtable_info(type_symbol)
+            && self.is_instance_of(object_vtable_id, target_vtable_id)
+        {
+            return true;
+        }
+        if solix_common::parse_hashed_symbol_prefix(type_symbol).is_some() {
+            return false;
+        }
+        let matches_type_symbol = |candidate_symbol: &str| -> bool {
+            let normalized = solix_common::strip_hashed_symbol_prefixes(candidate_symbol);
+            normalized == type_symbol
+                || normalized.ends_with(&format!(".{type_symbol}"))
+                || normalized.ends_with(&format!("::{type_symbol}"))
+        };
+        if let Some(target_class) = self
+            .context
+            .all_classes
+            .iter()
+            .find(|candidate| matches_type_symbol(&candidate.symbol))
+            && self.is_instance_of(object_vtable_id, target_class.vtable_id)
+        {
+            return true;
+        }
+        let mut current_vtable_id = object_vtable_id;
+        while let Some(class) = self.context.get_class_by_vtable_id(current_vtable_id) {
+            let normalized = solix_common::strip_hashed_symbol_prefixes(&class.symbol);
+            if normalized.starts_with("solix::core::") && matches_type_symbol(&normalized) {
+                return true;
+            }
+            match class.base_vtable_id {
+                Some(base_id) if base_id != current_vtable_id => current_vtable_id = base_id,
+                _ => break,
+            }
+        }
+        false
+    }
+
     /// Returns the current PC of the active call frame, or 0 if no active frame.
     #[must_use]
     pub fn current_pc(&self) -> u32 {
@@ -2936,5 +2982,52 @@ mod tests {
         assert_eq!(Value::from_raw_u64(prev2), Value::I32(123));
         vm.release_reference(obj).expect("release obj");
         vm.verify_clean_memory().expect("clean memory");
+    }
+
+    #[test]
+    fn cross_binary_core_exception_matches_catch_clause() {
+        use solix_common::bytecode::{BinaryProgram, CompiledClass};
+
+        let mut primary = BinaryProgram::new();
+        primary.package_name = "app".to_string();
+        let primary_exc = CompiledClass::new("solix::core::Exception", 1, None, 24);
+        primary.classes.push(primary_exc);
+
+        let mut dep = BinaryProgram::new();
+        dep.package_name = "solix_test".to_string();
+        let dep_exc = CompiledClass::new("solix::core::Exception", 1, None, 24);
+        let dep_runtime_exc = CompiledClass::new("solix::core::RuntimeException", 2, Some(1), 24);
+        let dep_assert_err = CompiledClass::new("solix::core::AssertionError", 3, Some(2), 24);
+        let dep_unrelated = CompiledClass::new("solix_test::Unrelated", 4, None, 16);
+        dep.classes.push(dep_exc);
+        dep.classes.push(dep_runtime_exc);
+        dep.classes.push(dep_assert_err);
+        dep.classes.push(dep_unrelated);
+
+        let options = RuntimeOptions::new().with_binary(primary).with_binary(dep);
+        let context = RuntimeContext::new(options).expect("runtime context");
+        let vm = VirtualMachine::new(context);
+
+        let dep_assert_vt = vm
+            .context
+            .all_classes
+            .iter()
+            .find(|cls| cls.symbol == "solix::core::AssertionError")
+            .expect("dep AssertionError")
+            .vtable_id;
+        let dep_unrelated_vt = vm
+            .context
+            .all_classes
+            .iter()
+            .find(|cls| cls.symbol == "solix_test::Unrelated")
+            .expect("dep Unrelated")
+            .vtable_id;
+
+        assert!(vm.is_exception_instance_of(dep_assert_vt, "Exception"));
+        assert!(vm.is_exception_instance_of(dep_assert_vt, "solix::core::Exception"));
+        assert!(vm.is_exception_instance_of(dep_assert_vt, "RuntimeException"));
+        assert!(vm.is_exception_instance_of(dep_assert_vt, "AssertionError"));
+        assert!(!vm.is_exception_instance_of(dep_unrelated_vt, "Exception"));
+        assert!(!vm.is_exception_instance_of(dep_assert_vt, "NullPointerException"));
     }
 }

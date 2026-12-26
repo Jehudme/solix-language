@@ -3678,26 +3678,7 @@ impl VirtualMachine {
                     match &handler.catch_type_symbol {
                         None => return true,
                         Some(type_symbol) => {
-                            if let Some((target_vtable_id, _)) =
-                                self.context.resolve_vtable_info(type_symbol)
-                            {
-                                if self.is_instance_of(exc_vtable_id, target_vtable_id) {
-                                    return true;
-                                }
-                            } else if solix_common::parse_hashed_symbol_prefix(type_symbol)
-                                .is_none()
-                                && let Some(target_class) =
-                                    self.context.all_classes.iter().find(|candidate| {
-                                        candidate.symbol == *type_symbol
-                                            || candidate
-                                                .symbol
-                                                .ends_with(&format!(".{type_symbol}"))
-                                            || candidate
-                                                .symbol
-                                                .ends_with(&format!("::{type_symbol}"))
-                                    })
-                                && self.is_instance_of(exc_vtable_id, target_class.vtable_id)
-                            {
+                            if self.is_exception_instance_of(exc_vtable_id, type_symbol) {
                                 return true;
                             }
                         }
@@ -4123,32 +4104,7 @@ impl VirtualMachine {
                                     }) {
                                         let object_vtable_id =
                                             self.heap.read_u32(object_address).unwrap_or(0);
-                                        if let Some((target_vtable_id, _)) =
-                                            self.context.resolve_vtable_info(type_symbol)
-                                        {
-                                            self.is_instance_of(object_vtable_id, target_vtable_id)
-                                        } else if solix_common::parse_hashed_symbol_prefix(
-                                            type_symbol,
-                                        )
-                                        .is_none()
-                                            && let Some(target_class) =
-                                                self.context.all_classes.iter().find(|candidate| {
-                                                    candidate.symbol == *type_symbol
-                                                        || candidate
-                                                            .symbol
-                                                            .ends_with(&format!(".{type_symbol}"))
-                                                        || candidate
-                                                            .symbol
-                                                            .ends_with(&format!("::{type_symbol}"))
-                                                })
-                                        {
-                                            self.is_instance_of(
-                                                object_vtable_id,
-                                                target_class.vtable_id,
-                                            )
-                                        } else {
-                                            false
-                                        }
+                                        self.is_exception_instance_of(object_vtable_id, type_symbol)
                                     } else {
                                         false
                                     }
