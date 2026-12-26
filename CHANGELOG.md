@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.13.0] - 2026-12-26
+
+### Bug Fixes
+
+- *(runtime)* Match core exception hierarchy across dynamically linked binaries
+- *(runtime)* Propagate guest exceptions thrown inside __solix_reflect_invoke_static
+- *(emitter)* Preserve all local exports for library targets with @EntryPoint
+- *(emitter)* Resolve @EntryPoint from linked dependencies without default shadowing
+- *(export)* Preserve default field initializers on abstract attribute classes
+- *(compiler)* Fall back to source_slice when bincode PublicBodyAst decoding fails
+
+### Features
+
+- *(runtime)* Add reflection builtins for test runner discovery and exception matching
+
 ## [3.12.0] - 2026-12-24
 
 ### Bug Fixes
