@@ -2249,7 +2249,7 @@ fn infer_signature_and_types_inner(
                             1..=3 | 5..=7 | 11 | 12 => RegType::I32,
                             4 | 8 => RegType::I64,
                             9 | 10 => RegType::F64,
-                            13 => RegType::Ref,
+                            13 | 14 => RegType::Ref,
                             _ => {
                                 infer_next_consumer_type(&compiled_fn.instructions, pc, inst.dst())
                                     .unwrap_or(RegType::Ref)
@@ -3756,7 +3756,7 @@ fn infer_next_consumer_type(
             }
             OpCode::CastCheck if inst.src1() == reg => match inst.flags() {
                 11 => return Some(RegType::I32),
-                0 | 13 => return Some(RegType::Ref),
+                0 | 13 | 14 => return Some(RegType::Ref),
                 _ => return None,
             },
             OpCode::CallCallable if inst.call_target() == reg => return Some(RegType::Ref),
@@ -5238,8 +5238,21 @@ fn translate_function(
             OpCode::CastCheck => {
                 let src_ty = inst_ty.src_ty.unwrap_or(RegType::F64);
                 let dst_ty = inst_ty.dst_ty.unwrap_or(RegType::I32);
-                let tag = inst.flags();
-                let src_is_unsigned = inst.src2() == 1;
+                let (tag, target_vt_u32) = if inst.flags() == 14 {
+                    let sym_str = match const_pool.and_then(|pool| pool.get(inst.src2() as usize)) {
+                        Some(solix_common::bytecode::ConstantPoolValue::String(sym)) => {
+                            sym.as_str()
+                        }
+                        _ => return Err(()),
+                    };
+                    let (resolved_vt, _) = context
+                        .resolve_vtable_info_for_binary(binary_id as usize, sym_str)
+                        .ok_or(())?;
+                    (0u8, resolved_vt)
+                } else {
+                    (inst.flags(), u32::from(inst.src2()))
+                };
+                let src_is_unsigned = inst.flags() != 14 && inst.src2() == 1;
                 let src = vars.use_val(&mut builder, inst.src1(), src_ty);
                 let use_inline = matches!(tag, 1..=12)
                     && matches!(src_ty, RegType::I32 | RegType::I64 | RegType::F64)
@@ -5250,7 +5263,7 @@ fn translate_function(
                         .ins()
                         .iconst(types::I32, i64::from(src_ty.to_code()));
                     let tag_val = builder.ins().iconst(types::I8, i64::from(tag));
-                    let target_vt = builder.ins().iconst(types::I32, i64::from(inst.src2()));
+                    let target_vt = builder.ins().iconst(types::I32, i64::from(target_vt_u32));
                     let dst_ty_code = builder
                         .ins()
                         .iconst(types::I32, i64::from(dst_ty.to_code()));
@@ -8251,8 +8264,25 @@ fn translate_function(
 
                 let src_ty = inst_ty.src_ty.unwrap_or(RegType::Ref);
                 let src_val = vars.use_val(&mut builder, inst.src1(), src_ty);
-                let flags_u8 = inst.flags();
-                let target_vt = u32::from(inst.src2());
+                let (flags_u8, target_vt) = if inst.flags() == 14 {
+                    let sym_str = match const_pool.and_then(|pool| pool.get(inst.src2() as usize)) {
+                        Some(solix_common::bytecode::ConstantPoolValue::String(sym)) => {
+                            sym.as_str()
+                        }
+                        _ => return Err(()),
+                    };
+                    if let Some((resolved_vt, _)) =
+                        context.resolve_vtable_info_for_binary(binary_id as usize, sym_str)
+                    {
+                        (0u8, resolved_vt)
+                    } else {
+                        let zero_i32 = builder.ins().iconst(types::I32, 0);
+                        vars.def(&mut builder, inst.dst(), RegType::I32, zero_i32);
+                        continue;
+                    }
+                } else {
+                    (inst.flags(), u32::from(inst.src2()))
+                };
 
                 if src_ty == RegType::Ref {
                     let non_null_blk = builder.create_block();

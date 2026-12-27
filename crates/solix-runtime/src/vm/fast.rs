@@ -4284,10 +4284,7 @@ impl VirtualMachine {
                 if let Value::Ref(addr) = reg_val
                     && addr > 0
                 {
-                    if is_throwing_frame
-                        && addr == exception_address
-                        && (exc_reg.is_none() || exc_reg == Some(ref_reg))
-                    {
+                    if is_throwing_frame && addr == exception_address {
                         self.register_stack[curr_reg_base + ref_reg as usize] = Value::Null;
                         continue;
                     }
@@ -7352,6 +7349,33 @@ impl VirtualMachine {
                             } else {
                                 false
                             }
+                        } else if inst.flags() == 14 {
+                            let const_idx = inst.src2() as usize;
+                            let sym_str = self
+                                .resolve_constant_pool_symbol(current_binary_id, const_idx)?
+                                .to_owned();
+                            if let Some((target_vt, _)) = self
+                                .context
+                                .resolve_vtable_info_for_binary(current_binary_id, &sym_str)
+                            {
+                                if let Ok(target_vt_u16) = u16::try_from(target_vt) {
+                                    let quickened = Instruction::format_a(
+                                        OpCode::Instanceof,
+                                        0,
+                                        inst.dst(),
+                                        inst.src1(),
+                                        target_vt_u16,
+                                    );
+                                    self.patch_instruction(
+                                        current_func_id as u32,
+                                        pc.saturating_sub(1),
+                                        quickened,
+                                    );
+                                }
+                                self.execute_instanceof(obj_val, target_vt)?
+                            } else {
+                                false
+                            }
                         } else {
                             self.execute_instanceof(obj_val, inst.src2() as u32)?
                         };
@@ -7362,8 +7386,40 @@ impl VirtualMachine {
 
                     OpCode::CastCheck => {
                         let val = unsafe { *reg_base.add(inst.src1() as usize) };
+                        let (cast_flags, cast_target) = if inst.flags() == 14 {
+                            let const_idx = inst.src2() as usize;
+                            let sym_str = self
+                                .resolve_constant_pool_symbol(current_binary_id, const_idx)?
+                                .to_owned();
+                            let (target_vt, _) = self
+                                .context
+                                .resolve_vtable_info_for_binary(current_binary_id, &sym_str)
+                                .ok_or_else(|| {
+                                    VmTrap::from_error(RuntimeError::InvalidCast {
+                                        from: format!("{val:?}"),
+                                        to: sym_str,
+                                    })
+                                })?;
+                            if let Ok(target_vt_u16) = u16::try_from(target_vt) {
+                                let quickened = Instruction::format_a(
+                                    OpCode::CastCheck,
+                                    0,
+                                    inst.dst(),
+                                    inst.src1(),
+                                    target_vt_u16,
+                                );
+                                self.patch_instruction(
+                                    current_func_id as u32,
+                                    pc.saturating_sub(1),
+                                    quickened,
+                                );
+                            }
+                            (0u8, target_vt)
+                        } else {
+                            (inst.flags(), inst.src2() as u32)
+                        };
                         let converted = trap_try!(
-                            self.execute_cast_check(val, inst.flags(), inst.src2() as u32),
+                            self.execute_cast_check(val, cast_flags, cast_target),
                             'dispatch_loop
                         );
                         unsafe {

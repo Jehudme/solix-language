@@ -660,6 +660,11 @@ impl RuntimeContext {
                     symbol_to_function_id
                         .entry(format!("{clean_symbol}/{arity_for_call}"))
                         .or_insert(global_function_id);
+                    if !has_param_sig && arity_for_call <= 1 {
+                        symbol_to_function_id
+                            .entry(format!("{clean_symbol}/0"))
+                            .or_insert(global_function_id);
+                    }
                     if arity_for_call == 0 && !has_param_sig {
                         symbol_to_function_id
                             .entry(format!("{clean_symbol}()"))
@@ -710,13 +715,18 @@ impl RuntimeContext {
                                 .or_insert(global_function_id);
                         }
                         if !is_destructor {
-                            symbol_to_function_id.insert(
-                                format!("{hashed_clean}/{arity_for_call}"),
-                                global_function_id,
-                            );
+                            symbol_to_function_id
+                                .entry(format!("{hashed_clean}/{arity_for_call}"))
+                                .or_insert(global_function_id);
+                            if !has_param_sig && arity_for_call <= 1 {
+                                symbol_to_function_id
+                                    .entry(format!("{hashed_clean}/0"))
+                                    .or_insert(global_function_id);
+                            }
                             if arity_for_call == 0 && !has_param_sig {
                                 symbol_to_function_id
-                                    .insert(format!("{hashed_clean}()"), global_function_id);
+                                    .entry(format!("{hashed_clean}()"))
+                                    .or_insert(global_function_id);
                             }
                         }
                     }
@@ -735,6 +745,14 @@ impl RuntimeContext {
                         symbol_to_function_id
                             .entry(format!("{pkg_dot_clean}/{arity_for_call}"))
                             .or_insert(global_function_id);
+                        if !has_param_sig && arity_for_call <= 1 {
+                            symbol_to_function_id
+                                .entry(format!("{pkg_qualified_clean}/0"))
+                                .or_insert(global_function_id);
+                            symbol_to_function_id
+                                .entry(format!("{pkg_dot_clean}/0"))
+                                .or_insert(global_function_id);
+                        }
                         if arity_for_call == 0 && !has_param_sig {
                             symbol_to_function_id
                                 .entry(format!("{pkg_qualified_clean}()"))
@@ -863,7 +881,9 @@ impl RuntimeContext {
                                     new_vtable_id,
                                     size,
                                 );
-                            } else if inst.raw_opcode() == OpCode::Instanceof as u8 {
+                            } else if inst.raw_opcode() == OpCode::Instanceof as u8
+                                && inst.flags() == 0
+                            {
                                 let old_target = inst.src2();
                                 let new_target = u32::from(old_target)
                                     .checked_add(vtable_offset)
@@ -1682,6 +1702,47 @@ impl RuntimeContext {
             .map(|(_, &slot)| slot)
     }
 
+    fn resolve_inherited_method_symbol(
+        &self,
+        class_prefix: &str,
+        method_name: &str,
+        arity_suffix: &str,
+        hashed_scope: Option<(&str, &str, &str)>,
+    ) -> Option<u32> {
+        let target_binary_id = if let Some((req_pkg, req_hash16, _)) = hashed_scope {
+            self.loaded_binaries.iter().position(|binary| {
+                binary.package_name == req_pkg
+                    && binary
+                        .accepted_hash16_prefixes
+                        .iter()
+                        .any(|prefix| prefix == req_hash16)
+            })?
+        } else {
+            return None;
+        };
+        let binary = self.loaded_binaries.get(target_binary_id)?;
+        let start_class = binary.classes.iter().find(|cls| {
+            cls.symbol == class_prefix || has_symbol_suffix(&cls.symbol, class_prefix)
+        })?;
+        let mut current_vtable_id = start_class.base_vtable_id?;
+        let (req_pkg, req_hash16, _) = hashed_scope?;
+        for _ in 0..32 {
+            let base_class = self.get_class_by_vtable_id(current_vtable_id)?;
+            let mangled_base =
+                solix_common::mangle_external_symbol(req_pkg, req_hash16, &base_class.symbol);
+            let candidate = format!("{mangled_base}::{method_name}{arity_suffix}");
+            if let Some(&found_id) = self.symbol_to_function_id.get(&candidate) {
+                return Some(found_id);
+            }
+            let next_id = base_class.base_vtable_id?;
+            if next_id == current_vtable_id {
+                break;
+            }
+            current_vtable_id = next_id;
+        }
+        None
+    }
+
     fn function_matches_hashed_scope(
         &self,
         func_idx: usize,
@@ -1840,17 +1901,11 @@ impl RuntimeContext {
                                 .replace('.', "::");
                             let param_clean = solix_common::strip_hashed_symbol_prefixes(param_ty)
                                 .replace('.', "::");
-                            let arg_simple = arg_clean
-                                .rsplit(['.', ':'])
-                                .next()
-                                .unwrap_or(&arg_clean)
-                                .trim();
-                            let param_simple = param_clean
-                                .rsplit(['.', ':'])
-                                .next()
-                                .unwrap_or(&param_clean)
-                                .trim();
-                            arg_clean.trim() == param_clean.trim() || arg_simple == param_simple
+                            let arg_simple = simple_type_name(&arg_clean);
+                            let param_simple = simple_type_name(&param_clean);
+                            arg_clean.trim() == param_clean.trim()
+                                || arg_simple == param_simple
+                                || (param_simple == "args" && arg_clean.trim().starts_with('('))
                         })
                 {
                     return Some(func_idx as u32);
@@ -1915,11 +1970,25 @@ impl RuntimeContext {
                 } else {
                     func.param_count as usize
                 };
-                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
+                let arity_matches = fn_arity == call_arity
+                    || (call_arity == 0 && !func_sym.contains('(') && func.param_count <= 1);
+                if arity_matches && cand_base_matches(cand_base, &normalized_base) {
                     return Some(func_idx as u32);
                 }
             }
             if hashed_scope.is_some() {
+                if let Some((class_prefix, method_name)) = normalized_base.rsplit_once("::")
+                    && method_name != solix_common::CTOR_SYMBOL
+                    && method_name != solix_common::DTOR_SYMBOL
+                    && let Some(resolved_inherited) = self.resolve_inherited_method_symbol(
+                        class_prefix,
+                        method_name,
+                        &format!("/{call_arity}"),
+                        hashed_scope,
+                    )
+                {
+                    return Some(resolved_inherited);
+                }
                 return None;
             }
         }
@@ -1943,7 +2012,9 @@ impl RuntimeContext {
                 } else {
                     func.param_count as usize
                 };
-                if fn_arity == call_arity && cand_base_matches(cand_base, &normalized_base) {
+                let arity_matches = fn_arity == call_arity
+                    || (call_arity == 0 && !func_sym.contains('(') && func.param_count <= 1);
+                if arity_matches && cand_base_matches(cand_base, &normalized_base) {
                     return Some(func_idx as u32);
                 }
             }
@@ -1951,6 +2022,18 @@ impl RuntimeContext {
                 return Some(found_id);
             }
             if hashed_scope.is_some() {
+                if let Some((class_prefix, method_name)) = normalized_base.rsplit_once("::")
+                    && method_name != solix_common::CTOR_SYMBOL
+                    && method_name != solix_common::DTOR_SYMBOL
+                    && let Some(resolved_inherited) = self.resolve_inherited_method_symbol(
+                        class_prefix,
+                        method_name,
+                        &format!("/{call_arity}"),
+                        hashed_scope,
+                    )
+                {
+                    return Some(resolved_inherited);
+                }
                 return None;
             }
             let simple_base = base_symbol.rsplit(['.', ':']).next().unwrap_or(base_symbol);
@@ -2256,6 +2339,27 @@ pub fn is_sandbox_restricted_symbol(symbol: &str) -> bool {
             | "getenv"
             | "setenv"
     )
+}
+
+fn simple_type_name(type_text: &str) -> String {
+    let trimmed = type_text.trim();
+    if let Some((head, rest)) = trimmed.split_once('<')
+        && let Some(inner) = rest.strip_suffix('>')
+    {
+        let simple_head = head.trim().rsplit(['.', ':']).next().unwrap_or(head).trim();
+        let simple_args = solix_common::split_signature_parameters(inner)
+            .into_iter()
+            .map(simple_type_name)
+            .collect::<Vec<_>>()
+            .join(",");
+        return format!("{simple_head}<{simple_args}>");
+    }
+    trimmed
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .to_string()
 }
 
 fn cand_base_matches(cand_base: &str, normalized_base: &str) -> bool {

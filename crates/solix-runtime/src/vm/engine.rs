@@ -2230,6 +2230,7 @@ impl VirtualMachine {
                 Ok(()) => self.run_loop(0),
                 Err(err) => Err(err),
             };
+            let entry_return_value = self.last_return_value;
 
             for arg in entry_args {
                 if let Ok(addr) = arg.as_ref()
@@ -2243,10 +2244,11 @@ impl VirtualMachine {
             loop_res?;
             shutdown_res?;
 
+            self.last_return_value = entry_return_value;
             if let Some(code) = self.exit_code {
                 Ok(Value::I32(code))
             } else {
-                match self.last_return_value {
+                match entry_return_value {
                     Value::Null => {
                         self.exit_code = Some(0);
                         Ok(Value::I32(0))
@@ -3180,5 +3182,94 @@ mod tests {
             overload_ctx.resolve_function_symbol("solix::io::Resource::get_path(string)"),
             Some(0)
         );
+
+        // 0-explicit-arg instance method (`/0`), variadic tuple `args`, and generic `<pkg::Type>` params.
+        let mut cross_bin = BinaryProgram::new();
+        cross_bin.package_name = "solix".to_string();
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::StringBuilder::append_line(String)",
+            0,
+            2,
+            2,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::StringBuilder::append_line",
+            0,
+            1,
+            1,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::String::format(string,args)",
+            0,
+            2,
+            2,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::String::format(String,args)",
+            0,
+            2,
+            2,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::system::Process::@ctor(String,List<String>)",
+            0,
+            3,
+            3,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::system::Process::@ctor(string,List<String>)",
+            0,
+            3,
+            3,
+        ));
+        let cross_ctx = RuntimeContext::new(RuntimeOptions::new().with_binary(cross_bin))
+            .expect("cross-bin context");
+        assert_eq!(
+            cross_ctx.resolve_function_symbol("solix::core::StringBuilder::append_line/0"),
+            Some(1)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol("solix::core::String::format(string,(int32))"),
+            Some(2)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol(
+                "solix::core::String::format(solix::core::String,(int32))"
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol(
+                "solix::system::Process::@ctor(solix::core::String,solix::collections::List<solix::core::String>)"
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol(
+                "solix::system::Process::@ctor(string,solix::collections::List<solix::core::String>)"
+            ),
+            Some(5)
+        );
+
+        // Inherited method lookup across hashed external subclass symbol (`NetworkException::get_message/0`).
+        let mut exc_bin = BinaryProgram::new();
+        exc_bin.package_name = "solix".to_string();
+        let mut base_exc = CompiledClass::new("solix::core::Exception", 0, None, 24);
+        base_exc.vtable_id = 0;
+        let mut net_exc = CompiledClass::new("solix::net::NetworkException", 1, Some(0), 24);
+        net_exc.vtable_id = 1;
+        exc_bin.classes.push(base_exc);
+        exc_bin.classes.push(net_exc);
+        exc_bin.functions.push(CompiledFunction::new(
+            "solix::core::Exception::get_message",
+            0,
+            1,
+            2,
+        ));
+        let exc_ctx =
+            RuntimeContext::new(RuntimeOptions::new().with_binary(exc_bin)).expect("exc context");
+        let hash16 = &exc_ctx.loaded_binaries[0].accepted_hash16_prefixes[0];
+        let inherited_req = format!("solix#{hash16}::net::NetworkException::get_message/0");
+        assert_eq!(exc_ctx.resolve_function_symbol(&inherited_req), Some(0));
     }
 }

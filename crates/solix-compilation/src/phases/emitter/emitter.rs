@@ -815,11 +815,69 @@ impl<'ctx> Emitter<'ctx> {
                         false
                     };
 
+                let has_known_result_type =
+                    self.node_types.and_then(|types| types.get(span)).is_some();
                 if self.get_lexeme(target_type.span()) == "string" {
                     self.emit_instruction(
                         Instruction::format_a(OpCode::CastCheck, 13, dst, src, 0),
                         Some(*span),
                     );
+                } else if !has_known_result_type {
+                    let type_lexeme = self.get_lexeme(target_type.span()).trim();
+                    let generic_substitutions = self.get_enclosing_generic_substitutions();
+                    let resolved_name = generic_substitutions
+                        .get(type_lexeme)
+                        .map(|name| name.as_str())
+                        .unwrap_or(type_lexeme);
+                    let base_name = resolved_name.split('<').next().unwrap_or(resolved_name);
+                    let simple = base_name.rsplit(['.', ':']).next().unwrap_or(base_name);
+                    if let Some(extern_sym) = self
+                        .resolve_extern_class_symbol(resolved_name)
+                        .or_else(|| self.resolve_extern_class_symbol(base_name))
+                        .or_else(|| self.resolve_extern_class_symbol(simple))
+                    {
+                        let const_idx = self.pool.add_string(&extern_sym)?;
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::CastCheck, 14, dst, src, const_idx),
+                            Some(*span),
+                        );
+                    } else {
+                        let type_tag = self.resolve_type_tag(resolved_name);
+                        if (type_tag & 0x80) == 0 && type_tag > 0 {
+                            self.emit_instruction(
+                                Instruction::format_a(OpCode::CastCheck, type_tag, dst, src, 0),
+                                Some(*span),
+                            );
+                        } else {
+                            let vtable_id = self
+                                .class_layouts
+                                .and_then(|layouts| {
+                                    layouts
+                                        .get(resolved_name)
+                                        .or_else(|| layouts.get(base_name))
+                                        .or_else(|| layouts.get(simple))
+                                })
+                                .map(|layout| layout.vtable_id as u16)
+                                .unwrap_or(0);
+                            if vtable_id > 0 {
+                                self.emit_instruction(
+                                    Instruction::format_a(
+                                        OpCode::CastCheck,
+                                        0,
+                                        dst,
+                                        src,
+                                        vtable_id,
+                                    ),
+                                    Some(*span),
+                                );
+                            } else if dst != src {
+                                self.emit_instruction(
+                                    Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
+                                    Some(*span),
+                                );
+                            }
+                        }
+                    }
                 } else if has_known_expr_type
                     && !is_dynamic_tuple_access
                     && ((matches!(expr_type.unwrap_alias(), Type::Enum { .. })
@@ -852,26 +910,38 @@ impl<'ctx> Emitter<'ctx> {
                 {
                     let base_name = symbol_name.split('<').next().unwrap_or(symbol_name);
                     let simple = base_name.rsplit(['.', ':']).next().unwrap_or(base_name);
-                    let vtable_id = self
-                        .class_layouts
-                        .and_then(|layouts| {
-                            layouts
-                                .get(symbol_name)
-                                .or_else(|| layouts.get(base_name))
-                                .or_else(|| layouts.get(simple))
-                        })
-                        .map(|layout| layout.vtable_id as u16)
-                        .unwrap_or(0);
-                    if vtable_id > 0 {
+                    let extern_class_symbol = self
+                        .resolve_extern_class_symbol(symbol_name)
+                        .or_else(|| self.resolve_extern_class_symbol(base_name))
+                        .or_else(|| self.resolve_extern_class_symbol(simple));
+                    if let Some(extern_sym) = extern_class_symbol {
+                        let const_idx = self.pool.add_string(&extern_sym)?;
                         self.emit_instruction(
-                            Instruction::format_a(OpCode::CastCheck, 0, dst, src, vtable_id),
+                            Instruction::format_a(OpCode::CastCheck, 14, dst, src, const_idx),
                             Some(*span),
                         );
                     } else {
-                        self.emit_instruction(
-                            Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
-                            Some(*span),
-                        );
+                        let vtable_id = self
+                            .class_layouts
+                            .and_then(|layouts| {
+                                layouts
+                                    .get(symbol_name)
+                                    .or_else(|| layouts.get(base_name))
+                                    .or_else(|| layouts.get(simple))
+                            })
+                            .map(|layout| layout.vtable_id as u16)
+                            .unwrap_or(0);
+                        if vtable_id > 0 {
+                            self.emit_instruction(
+                                Instruction::format_a(OpCode::CastCheck, 0, dst, src, vtable_id),
+                                Some(*span),
+                            );
+                        } else {
+                            self.emit_instruction(
+                                Instruction::format_a(OpCode::Mov, 0, dst, src, 0),
+                                Some(*span),
+                            );
+                        }
                     }
                 } else if matches!(
                     result_type,
@@ -2348,17 +2418,28 @@ impl<'ctx> Emitter<'ctx> {
                 }
 
                 let simple = type_name.rsplit(['.', ':']).next().unwrap_or(&type_name);
-                let vtable_id = self
-                    .class_layouts
-                    .and_then(|layouts| layouts.get(&type_name).or_else(|| layouts.get(simple)))
-                    .map(|layout| layout.vtable_id)
-                    .unwrap_or(0);
-
-                let flags = if vtable_id == 0 {
-                    let type_tag = self.resolve_type_tag(&type_name);
-                    if type_tag == 13 { 13 } else { 0 }
+                let extern_class_symbol = if type_name == "string" || type_name == "std.string" {
+                    None
                 } else {
-                    0
+                    self.resolve_extern_class_symbol(&type_name)
+                        .or_else(|| self.resolve_extern_class_symbol(simple))
+                };
+                let (flags, target_operand) = if let Some(extern_sym) = extern_class_symbol {
+                    let const_idx = self.pool.add_string(&extern_sym)?;
+                    (14u8, const_idx)
+                } else {
+                    let vtable_id = self
+                        .class_layouts
+                        .and_then(|layouts| layouts.get(&type_name).or_else(|| layouts.get(simple)))
+                        .map(|layout| layout.vtable_id)
+                        .unwrap_or(0);
+                    let resolved_flags = if vtable_id == 0 {
+                        let type_tag = self.resolve_type_tag(&type_name);
+                        if type_tag == 13 { 13 } else { 0 }
+                    } else {
+                        0
+                    };
+                    (resolved_flags, vtable_id as u16)
                 };
 
                 let has_known_subject_type = self
@@ -2373,7 +2454,9 @@ impl<'ctx> Emitter<'ctx> {
                             if !matches!(pk, PrimitiveKind::TuplePrimitive)
                     );
                 let r_obj = self.emit_expression(expression, None)?;
-                if is_non_ref_primitive_subject && (vtable_id > 0 || flags == 13) {
+                if is_non_ref_primitive_subject
+                    && (flags == 13 || flags == 14 || target_operand > 0)
+                {
                     self.emit_instruction(
                         Instruction::format_b(OpCode::LoadBool, 0, dst, 0),
                         Some(*span),
@@ -2385,7 +2468,7 @@ impl<'ctx> Emitter<'ctx> {
                             flags,
                             dst,
                             r_obj,
-                            vtable_id as u16,
+                            target_operand,
                         ),
                         Some(*span),
                     );
