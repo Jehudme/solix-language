@@ -1157,7 +1157,10 @@ impl VirtualHeap {
                 total_static: (self.static_size / 8) as u32,
             });
         };
-        if offset.checked_add(8).is_none_or(|end| end > self.static_size) {
+        if offset
+            .checked_add(8)
+            .is_none_or(|end| end > self.static_size)
+        {
             return Err(RuntimeError::InvalidStaticOffset {
                 offset: slot,
                 total_static: (self.static_size / 8) as u32,
@@ -1177,7 +1180,10 @@ impl VirtualHeap {
                 total_static: (self.static_size / 8) as u32,
             });
         };
-        if offset.checked_add(8).is_none_or(|end| end > self.static_size) {
+        if offset
+            .checked_add(8)
+            .is_none_or(|end| end > self.static_size)
+        {
             return Err(RuntimeError::InvalidStaticOffset {
                 offset: slot,
                 total_static: (self.static_size / 8) as u32,

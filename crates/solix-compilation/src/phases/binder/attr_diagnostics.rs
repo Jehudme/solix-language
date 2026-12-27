@@ -972,8 +972,7 @@ fn scan_expr_for_attr_warnings(
                 );
             }
         }
-        Expression::ArrayLiteral { elements, .. }
-        | Expression::TupleCreation { elements, .. } => {
+        Expression::ArrayLiteral { elements, .. } | Expression::TupleCreation { elements, .. } => {
             for elem in elements {
                 scan_expr_for_attr_warnings(
                     elem,
