@@ -1540,16 +1540,38 @@ where
     deserializer.deserialize_map(ProfileMapVisitor)
 }
 
+fn is_block_scalar_header(trimmed: &str) -> bool {
+    let Some((_, rhs)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let val = rhs.trim();
+    val == "|" || val == ">" || val == "|-" || val == ">-" || val == "|+" || val == ">+"
+}
+
 fn find_key_location(yaml_content: &str, target_key: &str) -> (usize, usize) {
     let key_pattern = format!("{target_key}:");
+    let mut block_scalar_indent: Option<usize> = None;
     for (line_index, line_content) in yaml_content.lines().enumerate() {
         let trimmed = line_content.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let line_indent = line_content.len() - line_content.trim_start().len();
+        if let Some(parent_indent) = block_scalar_indent {
+            if line_indent > parent_indent {
+                continue;
+            }
+            block_scalar_indent = None;
+        }
         if trimmed.starts_with(&key_pattern) {
             let column = line_content
                 .find(target_key)
                 .map(|index| index + 1)
                 .unwrap_or(1);
             return (line_index + 1, column);
+        }
+        if is_block_scalar_header(trimmed) {
+            block_scalar_indent = Some(line_indent);
         }
     }
     (1, 1)
@@ -1564,6 +1586,7 @@ fn find_keyword_in_profile(
     let keyword_pattern = format!("{keyword}:");
     let mut in_profile = false;
     let mut profile_indent = 0;
+    let mut block_scalar_indent: Option<usize> = None;
 
     for (line_index, line_content) in yaml_content.lines().enumerate() {
         let trimmed = line_content.trim();
@@ -1571,6 +1594,12 @@ fn find_keyword_in_profile(
             continue;
         }
         let line_indent = line_content.len() - line_content.trim_start().len();
+        if let Some(parent_indent) = block_scalar_indent {
+            if line_indent > parent_indent {
+                continue;
+            }
+            block_scalar_indent = None;
+        }
 
         if in_profile {
             if line_indent <= profile_indent && !trimmed.is_empty() {
@@ -1587,6 +1616,9 @@ fn find_keyword_in_profile(
         if !in_profile && trimmed.starts_with(&profile_pattern) {
             in_profile = true;
             profile_indent = line_indent;
+        }
+        if is_block_scalar_header(trimmed) {
+            block_scalar_indent = Some(line_indent);
         }
     }
 

@@ -515,6 +515,18 @@ impl Type {
             ) if source_name.replace('.', "::") == target_name.replace('.', "::") => {
                 return true;
             }
+            (
+                Self::Interface {
+                    symbol_name: source_name,
+                    type_arguments: source_args,
+                },
+                Self::Interface {
+                    symbol_name: target_name,
+                    type_arguments: target_args,
+                },
+            ) if source_name.replace('.', "::") == target_name.replace('.', "::") => {
+                return source_args == target_args;
+            }
             _ => {}
         }
 

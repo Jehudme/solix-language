@@ -1301,11 +1301,15 @@ fn installed_profile_rank(directory: &Path) -> u8 {
         .or_else(|| directory.parent().and_then(Path::file_name))
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if directory_name.contains("-release@") {
+    let name_before_at = directory_name
+        .split_once('@')
+        .map(|(prefix, _)| prefix)
+        .unwrap_or(&directory_name);
+    if name_before_at.ends_with("-release") {
         3
-    } else if directory_name.contains("-test@") {
+    } else if name_before_at.ends_with("-test") {
         1
-    } else if directory_name.contains("-debug@") {
+    } else if name_before_at.ends_with("-debug") {
         0
     } else {
         2

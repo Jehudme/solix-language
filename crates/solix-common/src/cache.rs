@@ -201,7 +201,14 @@ impl PackageCache for InMemoryPackageCache {
         program: &BinaryProgram,
         raw_binary_bytes: &[u8],
     ) -> Result<(), EmissionError> {
-        let archive_sha256 = sha256_file(source_archive_path).unwrap_or_default();
+        let archive_sha256 = sha256_file(source_archive_path).map_err(|io_error| {
+            EmissionError::ContainerSerializationFailed {
+                reason: format!(
+                    "Failed to hash archive '{}' for in-memory cache: {io_error}",
+                    source_archive_path.display()
+                ),
+            }
+        })?;
 
         let mut write_guard = self.entries.write().map_err(|poison_error| {
             EmissionError::ContainerSerializationFailed {
