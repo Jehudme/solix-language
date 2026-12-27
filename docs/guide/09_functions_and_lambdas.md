@@ -63,6 +63,14 @@ public class Main {
 }
 ```
 
+**Expected Output:**
+```text
+Instance scaled: 8
+Triple: 12
+With bonus: 9
+Clamped bonus: 10
+```
+
 > [!NOTE]
 > Solix requires explicit capture lists (`[bonus]`) rather than implicit environment capture so readers and the compiler agree on every variable crossing the closure boundary. See the [Lambda Specification](../spec/language/expressions/lambda.md) for capture-mode and block-body rules.
 

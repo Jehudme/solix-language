@@ -66,6 +66,11 @@ public class Main {
 }
 ```
 
+**Expected Output:**
+```text
+Welcome, Ada [Admin]
+```
+
 ## How Solix Separates Scope, Inheritance, and Cleanup
 
 Notice how `Role::Admin` and `Console::println(...)` use `::`, while `this.display_name`, `this.role_label()`, and `account.greet()` use `.`. Solix reserves `::` strictly for static members, enum variants, and namespace/type scope resolution, keeping `.` exclusively for instance fields and methods so you can always tell whether an access requires an object instance.

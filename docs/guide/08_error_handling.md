@@ -42,6 +42,12 @@ public class Main {
 }
 ```
 
+**Expected Output:**
+```text
+Caught error: denominator must be non-zero
+Cleanup always runs.
+```
+
 ## Next & Further Reading
 - Next Tutorial: [Functions & Lambdas](09_functions_and_lambdas.md)
 - Deep Reference: [`try` Statement](../spec/language/statements/control_flow/try.md) · [Runtime Unwinding](../spec/runtime/memory/unwinding.md)

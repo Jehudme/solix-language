@@ -45,6 +45,12 @@ public class Main {
 }
 ```
 
+**Expected Output:**
+```text
+Reclaimed node: root
+Reclaimed node: child
+```
+
 > [!NOTE]
 > A `weak` field automatically becomes `null` if the referenced object is reclaimed first, preventing dangling-pointer reads. See the [`weak` Modifier Specification](../spec/language/modifiers/weak.md) for zeroing semantics and cycle-breaking rules.
 

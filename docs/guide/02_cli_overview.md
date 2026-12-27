@@ -17,9 +17,20 @@ A typical Solix workflow moves from scaffolding a project (`new` or `init`) and 
 | Type-check without emitting bytecode | `solix check` | [check](../spec/toolchain/commands/check.md) |
 | Compile sources to `.slxb` | `solix compile source src/main.slx -o app.slxb` | [compile](../spec/toolchain/commands/compile.md) |
 | Build `.slxp` package via `manifest.yaml` | `solix build` | [build](../spec/toolchain/commands/build.md) |
-| Run a `.slxp`, `.slxb`, or `.slx` file | `solix run package build/release/my_app.slxp` | [run](../spec/toolchain/commands/run.md) |
+| Run the current project (or a `.slxp`/`.slxb`/`.slx`) | `solix run` | [run](../spec/toolchain/commands/run.md) |
 | Execute project `test_*` functions | `solix test` | [test](../spec/toolchain/commands/test.md) |
 | Clean generated `build/` outputs | `solix clean` | [clean](../spec/toolchain/commands/clean.md) |
+
+## IDE & Debugging Setup
+
+Solix ships a built-in Language Server (`solix lsp`) and Debug Adapter (`solix dap`) for completions, diagnostics, hover docs, go-to-definition, and breakpoint debugging. Install the bundled editor integration with:
+
+```bash
+solix install --vscode
+```
+
+> [!NOTE]
+> `solix lsp` and `solix dap` are launched automatically by editor extensions over stdio/TCP rather than typed manually in a terminal. Their protocol contracts are documented under [Services Specs](../spec/toolchain/services/README.md).
 
 ## Package Store & Utilities
 

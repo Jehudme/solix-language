@@ -45,6 +45,11 @@ public class Main {
 }
 ```
 
+**Expected Output:**
+```text
+Ada: 100
+```
+
 > [!NOTE]
 > Generic classes also support `static` fields (stored per monomorphized specialization without inflating instance layouts) and `override` virtual methods inherited from non-generic or generic base classes.
 ## Next & Further Reading

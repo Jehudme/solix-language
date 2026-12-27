@@ -57,11 +57,16 @@ Once installation completes, run `solix --version` to confirm the binary is avai
 solix --version
 ```
 
+**Expected Output:**
+```text
+solix 3.13.2
+```
+
 > [!NOTE]
 > For details on how the CLI routes subcommands, see the [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) and the [Install Command Spec](../spec/toolchain/commands/install.md).
 
 ---
 
 ## Next & Further Reading
-- Next Tutorial: [CLI Overview](02_cli_overview.md)
-- Deep Reference: [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) · [Install Command Spec](../spec/toolchain/commands/install.md)
+- Next Tutorial: [Hello World Project](03_hello_world.md)
+- Deep Reference: [CLI Overview](02_cli_overview.md) · [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) · [Install Command Spec](../spec/toolchain/commands/install.md)

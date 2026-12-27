@@ -38,6 +38,12 @@ public class Main {
 }
 ```
 
+**Expected Output:**
+```text
+running
+active branch
+```
+
 ## Loops (`for`, `while`, `do..while`)
 
 Solix provides `for` loops for indexed iteration, `while` loops for pre-tested repetition, and `do..while` loops whenever the body must execute at least once before checking the exit condition. Both `break;` and `continue;` work inside all three loop forms:

@@ -61,19 +61,28 @@ solix build
 
 ## Step 4: Run
 
-Execute the compiled package with `solix run package`, which loads `hello_solix.slxp` into the Solix VM and invokes `Main::main()`:
+Execute your project directly with `solix run`, which locates the compiled package and invokes `Main::main()` (pass `package <path>` when running a specific `.slxp` artifact):
 
 ```bash
-solix run package build/release/hello_solix.slxp
+solix run
 ```
 
-Expected output:
+**Expected Output:**
 ```text
 Hello from Solix!
+```
+
+## Optional: Editor Support
+
+For autocomplete, diagnostics, and debugging while editing `src/main.slx`, install the Solix VS Code extension (powered by `solix lsp` and `solix dap`):
+
+```bash
+solix install --vscode
 ```
 
 ---
 
 ## Next & Further Reading
-- Next Tutorial: [Variables & Types](04_variables_and_types.md)
-- Deep Reference: [CLI Overview](02_cli_overview.md) · [Language Architecture](../architecture/language.md)
+- Next Tutorial: [CLI Overview](02_cli_overview.md) · [Variables & Types](04_variables_and_types.md)
+- Day-1 Workflows: [Projects & `manifest.yaml`](projects_and_manifest.md) · [Testing with `solix test`](testing.md)
+- Deep Reference: [Language Architecture](../architecture/language.md)

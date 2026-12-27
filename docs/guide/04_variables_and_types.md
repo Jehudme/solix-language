@@ -40,6 +40,11 @@ public class Main {
 }
 ```
 
+**Expected Output:**
+```text
+Solix (S) max=100 score0=10 answer=42 ratio=0.75 ts=1700000000
+```
+
 Numeric literals support `_` visual separators for readability and type suffixes such as `L` for `int64`. Strings support `+` concatenation with other strings and primitive values. For the full catalog of signed/unsigned integer widths, floating-point rules, and declaration syntax, consult the [Primitives Index](../spec/language/primitives/README.md) and [Variable Declaration](../spec/language/statements/declarations/variable.md).
 
 ## Explicit Conversion (`cast`)
