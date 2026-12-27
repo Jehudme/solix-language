@@ -1615,11 +1615,10 @@ fn collect_all_idents_in_statement(
 fn collect_all_idents_in_expr(expr: &Expression, sources: &[String], idents: &mut HashSet<String>) {
     match expr {
         Expression::Identifier { span } => {
-            let source_index = span.id as usize;
-            if source_index < sources.len() {
-                idents.insert(
-                    sources[source_index][span.start as usize..span.end as usize].to_string(),
-                );
+            if let Some(source) = sources.get(span.id as usize)
+                && let Some(ident) = source.get(span.start as usize..span.end as usize)
+            {
+                idents.insert(ident.to_string());
             }
         }
         Expression::Binary { left, right, .. } => {
@@ -2113,22 +2112,19 @@ fn transform_expression(
                     } else {
                         (None, None)
                     }
-                } else {
-                    let source_index = id_span.id as usize;
-                    if source_index < context.sources.len() {
-                        let source = &context.sources[source_index];
-                        let name = &source[id_span.start as usize..id_span.end as usize];
-                        if inlinable_functions
-                            .get(name)
-                            .is_some_and(|info| !info.has_this_receiver)
-                        {
-                            (Some(name.to_string()), None)
-                        } else {
-                            (None, None)
-                        }
+                } else if let Some(source) = context.sources.get(id_span.id as usize)
+                    && let Some(name) = source.get(id_span.start as usize..id_span.end as usize)
+                {
+                    if inlinable_functions
+                        .get(name)
+                        .is_some_and(|info| !info.has_this_receiver)
+                    {
+                        (Some(name.to_string()), None)
                     } else {
                         (None, None)
                     }
+                } else {
+                    (None, None)
                 }
             }
             Expression::MemberAccess {

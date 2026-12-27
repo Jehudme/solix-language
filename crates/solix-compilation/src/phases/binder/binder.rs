@@ -654,7 +654,10 @@ pub fn bind_context(
         .options
         .entry_point
         .as_deref()
-        .is_some_and(|ep| !ep.trim().is_empty());
+        .is_some_and(|ep| !ep.trim().is_empty())
+        || resolved_attributes.by_symbol.values().any(|recs| {
+            crate::phases::binder::attributes::extract_entry_point_priority(recs).is_some()
+        });
     if !has_explicit_entry_override && main_methods.len() > 1 {
         let (first_conflict_source_id, first_conflict_span, _, _) = &main_methods[1];
         accumulated_errors.push((

@@ -4666,7 +4666,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 span: node.condition.span().to_source_span(),
             });
         }
-        if statement_definitely_returns(&node.body) {
+        if statement_definitely_returns(&node.body) || statement_may_break(&node.body) {
             self.initialized_locals = before_loop;
         }
     }
@@ -4710,11 +4710,15 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             let case_source_span = case_clause.case_value.span().to_source_span();
             let case_span = case_clause.case_value.span();
 
-            // 1. Check for duplicate case constant representation
-            let case_repr = if (case_span.end as usize) <= self.source_text.len() {
-                self.source_text[case_span.start as usize..case_span.end as usize]
-                    .trim()
-                    .to_string()
+            // 1. Check for duplicate case constant representation (evaluate integer constants first)
+            let case_repr = if let Some(int_val) = evaluate_integer_constant(&case_clause.case_value)
+            {
+                format!("__int:{int_val}")
+            } else if let Some(slice) = self
+                .source_text
+                .get(case_span.start as usize..case_span.end as usize)
+            {
+                slice.trim().to_string()
             } else {
                 match &case_clause.case_value {
                     Expression::Literal { value, .. } => value.to_string(),
