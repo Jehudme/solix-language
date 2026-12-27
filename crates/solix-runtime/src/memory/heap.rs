@@ -705,7 +705,7 @@ impl VirtualHeap {
                 self.bump_cursor = slab_start + required_block_size;
                 self.tlab_limit = slab_start + slab_size;
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
-                self.tlab_is_fresh = true;
+                self.tlab_is_fresh = false;
 
                 let block_abs_addr = self.static_size + slab_start;
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
@@ -1202,7 +1202,7 @@ impl VirtualHeap {
     #[inline(always)]
     pub fn write_u16(&mut self, addr: u32, word_val: u16) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + 2 > self.buffer.len() {
+        if pos.checked_add(2).is_none_or(|end| end > self.buffer.len()) {
             return Err(Self::null_reference_error());
         }
         self.buffer.write_at(pos, &word_val.to_le_bytes())
@@ -1218,7 +1218,7 @@ impl VirtualHeap {
     #[inline(always)]
     pub fn write_u32(&mut self, addr: u32, val: u32) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + 4 > self.buffer.len() {
+        if pos.checked_add(4).is_none_or(|end| end > self.buffer.len()) {
             return Err(Self::null_reference_error());
         }
         self.buffer.write_at(pos, &val.to_le_bytes())
@@ -1234,7 +1234,7 @@ impl VirtualHeap {
     #[inline(always)]
     pub fn write_u64(&mut self, addr: u32, val: u64) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + 8 > self.buffer.len() {
+        if pos.checked_add(8).is_none_or(|end| end > self.buffer.len()) {
             return Err(Self::null_reference_error());
         }
         self.buffer.write_at(pos, &val.to_le_bytes())
@@ -1243,16 +1243,22 @@ impl VirtualHeap {
     /// Reads a contiguous byte slice from virtual byte address `addr`.
     pub fn read_bytes(&self, addr: u32, len: usize) -> Result<&[u8], RuntimeError> {
         let pos = addr as usize;
-        if pos + len > self.buffer.len() {
+        let Some(end) = pos.checked_add(len) else {
+            return Err(RuntimeError::NullReferenceAccess);
+        };
+        if end > self.buffer.len() {
             return Err(RuntimeError::NullReferenceAccess);
         }
-        Ok(&self.buffer[pos..pos + len])
+        Ok(&self.buffer[pos..end])
     }
 
     /// Writes a contiguous byte slice to virtual byte address `addr`.
     pub fn write_bytes(&mut self, addr: u32, bytes: &[u8]) -> Result<(), RuntimeError> {
         let pos = addr as usize;
-        if pos + bytes.len() > self.buffer.len() {
+        if pos
+            .checked_add(bytes.len())
+            .is_none_or(|end| end > self.buffer.len())
+        {
             return Err(RuntimeError::NullReferenceAccess);
         }
         self.buffer.write_at(pos, bytes)

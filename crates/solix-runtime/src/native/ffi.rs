@@ -1254,12 +1254,12 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
         let array_offset = source_address as usize;
         let element_size = array_offset
             .checked_add(4)
-            .and_then(|meta_offset| vm_instance.heap.buffer.get(meta_offset).copied())
+            .and_then(|meta_offset| vm_instance.heap.buffer.read_u8_at(meta_offset).ok())
             .unwrap_or(8)
             .max(1) as usize;
         let type_tag = array_offset
             .checked_add(7)
-            .and_then(|tag_offset| vm_instance.heap.buffer.get(tag_offset).copied())
+            .and_then(|tag_offset| vm_instance.heap.buffer.read_u8_at(tag_offset).ok())
             .unwrap_or(0);
         let Some(data_start) = array_offset.checked_add(8) else {
             return 0;
@@ -1290,17 +1290,19 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
                     break;
                 }
                 let raw_word = if element_size >= 8 {
-                    let bytes: [u8; 8] = vm_instance.heap.buffer
-                        [element_offset..element_offset + 8]
-                        .try_into()
-                        .unwrap_or([0; 8]);
-                    u64::from_le_bytes(bytes)
+                    vm_instance
+                        .heap
+                        .buffer
+                        .read_u64_le_at(element_offset)
+                        .unwrap_or(0)
                 } else {
-                    let bytes: [u8; 4] = vm_instance.heap.buffer
-                        [element_offset..element_offset + 4]
-                        .try_into()
-                        .unwrap_or([0; 4]);
-                    u64::from(u32::from_le_bytes(bytes))
+                    u64::from(
+                        vm_instance
+                            .heap
+                            .buffer
+                            .read_u32_le_at(element_offset)
+                            .unwrap_or(0),
+                    )
                 };
                 let code_point = raw_word as u32;
                 if code_point < 0x80 {
@@ -1344,7 +1346,11 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
                     break;
                 };
                 if element_offset < heap_len {
-                    let byte_value = vm_instance.heap.buffer[element_offset];
+                    let byte_value = vm_instance
+                        .heap
+                        .buffer
+                        .read_u8_at(element_offset)
+                        .unwrap_or(0);
                     unsafe {
                         *out_buffer.add(element_index) = byte_value;
                     }
@@ -1460,7 +1466,10 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
             Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
             _ => return 0,
         };
-        let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+        let array_address = match vm_instance
+            .heap
+            .allocate(payload_size, BlockTag::ArrayPrimitive)
+        {
             Ok(allocated_address) => allocated_address,
             Err(_) => return 0,
         };
@@ -1493,7 +1502,10 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
         Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
         _ => return 0,
     };
-    let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+    let array_address = match vm_instance
+        .heap
+        .allocate(payload_size, BlockTag::ArrayPrimitive)
+    {
         Ok(allocated_address) => allocated_address,
         Err(_) => return 0,
     };
@@ -1586,7 +1598,12 @@ pub unsafe extern "C" fn solix_vm_alloc_array(
         Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
         _ => return 0,
     };
-    let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+    let array_tag = if (1..=12).contains(&type_tag) {
+        BlockTag::ArrayPrimitive
+    } else {
+        BlockTag::ArrayRef
+    };
+    let array_address = match vm_instance.heap.allocate(payload_size, array_tag) {
         Ok(allocated_address) => allocated_address,
         Err(_) => return 0,
     };

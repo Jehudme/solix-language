@@ -57,7 +57,11 @@ unsafe extern "C" fn unboxed_str_concat(
     let rhs_val = Value::from_raw_u64(rhs_bits);
     match builtin_str_concat(&mut vm, &[lhs_val, rhs_val]) {
         Ok(Value::Ref(addr)) => addr,
-        _ => 0,
+        Ok(_) => 0,
+        Err(err) => {
+            vm.pending_native_error = Some(err);
+            0
+        }
     }
 }
 
@@ -81,7 +85,11 @@ fn format_vm_value(vm: &VirtualMachine, val: &Value) -> String {
                     || header.tag == crate::memory::BlockTag::ObjectPod)
                     && let Ok(vtable_id) = vm.heap.read_u32(*addr)
                     && let Some(class_def) = vm.context.get_class_by_vtable_id(vtable_id)
-                    && class_def.symbol.ends_with("String")
+                    && (class_def.symbol == "String"
+                        || class_def.symbol == "solix::core::String"
+                        || class_def.symbol == "solix.core.String"
+                        || class_def.symbol == "std::core::String"
+                        || class_def.symbol == "std.core.String")
                     && let Ok(raw_field) = vm.heap.read_u64(*addr + 8)
                 {
                     let inner_val = Value::from_raw_u64(raw_field);

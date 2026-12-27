@@ -400,7 +400,10 @@ impl SharedHeapBuffer {
     /// Atomically swaps an 8-byte aligned `u64` slot in the shared heap buffer, returning the previous value.
     #[inline(always)]
     pub fn atomic_swap_u64(&self, byte_offset: usize, new_val: u64) -> Result<u64, RuntimeError> {
-        if byte_offset + 8 > self.length {
+        if byte_offset
+            .checked_add(8)
+            .is_none_or(|end| end > self.length)
+        {
             return Err(RuntimeError::NullReferenceAccess);
         }
         if !byte_offset.is_multiple_of(8) {

@@ -5834,10 +5834,13 @@ impl VirtualMachine {
                         let right_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
                         if let (Value::I32(lhs), Value::I32(rhs)) = (*left_ref, *right_ref) {
                             if rhs < 0 {
-                                return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
-                                    operation: "bitwise shift left",
-                                    reason: "negative shift count is invalid".to_string(),
-                                }));
+                                trap_err!(
+                                    VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "bitwise shift left",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }),
+                                    'dispatch_loop
+                                );
                             }
                             let shift = (rhs & 31) as u32;
                             unsafe {
@@ -5857,10 +5860,13 @@ impl VirtualMachine {
                         let right_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
                         if let (Value::I32(lhs), Value::I32(rhs)) = (*left_ref, *right_ref) {
                             if rhs < 0 {
-                                return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
-                                    operation: "bitwise shift right",
-                                    reason: "negative shift count is invalid".to_string(),
-                                }));
+                                trap_err!(
+                                    VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "bitwise shift right",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }),
+                                    'dispatch_loop
+                                );
                             }
                             let shift = (rhs & 31) as u32;
                             unsafe {
@@ -5880,10 +5886,13 @@ impl VirtualMachine {
                         let right_ref = unsafe { &*reg_base.add(inst.src2() as usize) };
                         if let (Value::I32(lhs), Value::I32(rhs)) = (*left_ref, *right_ref) {
                             if rhs < 0 {
-                                return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
-                                    operation: "logical right shift",
-                                    reason: "negative shift count is invalid".to_string(),
-                                }));
+                                trap_err!(
+                                    VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "logical right shift",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }),
+                                    'dispatch_loop
+                                );
                             }
                             let shift = (rhs & 31) as u32;
                             unsafe {
@@ -7257,12 +7266,16 @@ impl VirtualMachine {
                                 & solix_common::bytecode::instruction::FLAG_MOVE)
                                 != 0;
                             let val = unsafe { *reg_base.add(val_idx) };
+                            let needs_reload = trap_try!(
+                                self.execute_set_tuple(arr_offset, index_usize, val, is_move),
+                                'dispatch_loop
+                            );
                             if is_move {
                                 unsafe {
                                     *reg_base.add(val_idx) = Value::Null;
                                 }
                             }
-                            if self.execute_set_tuple(arr_offset, index_usize, val, is_move)? {
+                            if needs_reload {
                                 let caller_frame = self.current_frame_mut_fast()?;
                                 caller_frame.pc = pc as u32;
                                 reload_frame!();
@@ -7546,7 +7559,7 @@ impl VirtualMachine {
                                 *reg_base.add(inst.dst() as usize) = Value::I32(rem_val);
                             }
                         } else {
-                            let rem_val = rem_i32_cold(val_a, imm_val)?;
+                            let rem_val = trap_try!(rem_i32_cold(val_a, imm_val), 'dispatch_loop);
                             unsafe {
                                 *reg_base.add(inst.dst() as usize) = Value::I32(rem_val);
                             }
