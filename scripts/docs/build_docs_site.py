@@ -646,9 +646,10 @@ def _render_layered_graph_svg(
             h = max(h + 10, 48)
         box_sizes[nid] = (w, h, lines)
 
-    pad = 28
-    layer_gap = 72 if horizontal else 62
-    item_gap = 28 if horizontal else 30
+    pad = 36
+    has_edge_labels = any(bool(lbl) for _, _, lbl, _ in edges)
+    layer_gap = (152 if has_edge_labels else 78) if horizontal else (96 if has_edge_labels else 62)
+    item_gap = 34 if horizontal else 38
 
     positions: dict[str, tuple[int, int]] = {}
     if horizontal:
@@ -717,16 +718,16 @@ def _render_layered_graph_svg(
         '</defs>',
     ]
 
-    edge_labels_svg: list[str] = []
+    edge_label_items: list[dict[str, object]] = []
     for src_id, dst_id, edge_lbl, bidir in edges:
         if src_id not in positions or dst_id not in positions:
             continue
         x1, y1, x2, y2 = clip_point(src_id, dst_id)
         marker_start = ' marker-start="url(#solix-arrow)"' if bidir else ""
         if src_id == dst_id:
-            loop_x = x1 + 36
+            loop_x = x1 + 42
             path_d = f"M {x1:.1f} {y1:.1f} C {loop_x:.1f} {y1:.1f}, {loop_x:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"
-            lx, ly = loop_x + 4, (y1 + y2) / 2.0
+            lx, ly = loop_x + 10, (y1 + y2) / 2.0
         elif horizontal:
             mid_x = (x1 + x2) / 2.0
             path_d = f"M {x1:.1f} {y1:.1f} C {mid_x:.1f} {y1:.1f}, {mid_x:.1f} {y2:.1f}, {x2:.1f} {y2:.1f}"
@@ -740,13 +741,84 @@ def _render_layered_graph_svg(
             f'stroke-linecap="round"{marker_start} marker-end="url(#solix-arrow)" opacity="0.88"/>'
         )
         if edge_lbl:
-            short_lbl = edge_lbl if len(edge_lbl) <= 34 else edge_lbl[:33] + "…"
-            pw = max(36, len(short_lbl) * 6 + 12)
+            lbl_lines = _wrap_svg_label(edge_lbl, max_chars=22)
+            if len(lbl_lines) > 2:
+                lbl_lines = [lbl_lines[0], lbl_lines[1][:21] + "…"]
+            pw = max(38, max(len(ln) for ln in lbl_lines) * 6.0 + 14)
+            ph = len(lbl_lines) * 13 + 7
+            edge_label_items.append({"x": lx, "y": ly, "w": pw, "h": ph, "lines": lbl_lines})
+
+    # De-overlap edge label pills against each other and against node boxes
+    node_rects = [(px, py, box_sizes[nid][0], box_sizes[nid][1]) for nid, (px, py) in positions.items()]
+    for _ in range(18):
+        moved = False
+        for i in range(len(edge_label_items)):
+            a = edge_label_items[i]
+            ax1, ay1 = a["x"] - a["w"] / 2, a["y"] - a["h"] / 2
+            ax2, ay2 = ax1 + a["w"], ay1 + a["h"]
+            # Push away from overlapping nodes
+            for nx, ny, nw, nh in node_rects:
+                if ax1 < nx + nw + 4 and ax2 > nx - 4 and ay1 < ny + nh + 4 and ay2 > ny - 4:
+                    push_up = ay2 - (ny - 4)
+                    push_dn = (ny + nh + 4) - ay1
+                    if push_up < push_dn:
+                        a["y"] -= min(push_up, 12)
+                    else:
+                        a["y"] += min(push_dn, 12)
+                    moved = True
+            # Push away from other pills
+            for j in range(i + 1, len(edge_label_items)):
+                b = edge_label_items[j]
+                bx1, by1 = b["x"] - b["w"] / 2, b["y"] - b["h"] / 2
+                bx2, by2 = bx1 + b["w"], by1 + b["h"]
+                if ax1 < bx2 + 6 and ax2 > bx1 - 6 and ay1 < by2 + 4 and ay2 > by1 - 4:
+                    overlap_y = min(ay2, by2) - max(ay1, by1) + 5
+                    step = max(overlap_y / 2.0, 4.0)
+                    if a["y"] <= b["y"]:
+                        a["y"] -= step
+                        b["y"] += step
+                    else:
+                        a["y"] += step
+                        b["y"] -= step
+                    moved = True
+        if not moved:
+            break
+
+    # Expand viewBox bounds if any pill nudged near/past the edge
+    min_x, min_y = 0.0, 0.0
+    for item in edge_label_items:
+        min_x = min(min_x, item["x"] - item["w"] / 2 - 12)
+        min_y = min(min_y, item["y"] - item["h"] / 2 - 12)
+        max_x = max(max_x, item["x"] + item["w"] / 2 + 12)
+        max_y = max(max_y, item["y"] + item["h"] / 2 + 12)
+
+    if min_x < 0 or min_y < 0:
+        vx, vy = int(min_x), int(min_y)
+        vw, vh = int(max_x - min_x), int(max_y - min_y)
+        svg_parts[0] = (
+            f'<svg class="mermaid-svg" viewBox="{vx} {vy} {vw} {vh}" '
+            f'width="{vw}" height="{vh}" '
+            f'style="max-width:100%;height:auto;" role="img" aria-label="Mermaid diagram">'
+        )
+    else:
+        svg_parts[0] = (
+            f'<svg class="mermaid-svg" viewBox="0 0 {int(max_x)} {int(max_y)}" '
+            f'width="{int(max_x)}" height="{int(max_y)}" '
+            f'style="max-width:100%;height:auto;" role="img" aria-label="Mermaid diagram">'
+        )
+
+    edge_labels_svg: list[str] = []
+    for item in edge_label_items:
+        lx, ly, pw, ph, lbl_lines = item["x"], item["y"], item["w"], item["h"], item["lines"]
+        edge_labels_svg.append(
+            f'<rect x="{lx - pw / 2:.1f}" y="{ly - ph / 2:.1f}" width="{pw:.1f}" height="{ph:.1f}" rx="4" '
+            f'fill="var(--code-bg)" stroke="var(--border)" stroke-width="0.9"/>'
+        )
+        start_ly = ly - (len(lbl_lines) - 1) * 6.5 + 3.5
+        for idx, line in enumerate(lbl_lines):
             edge_labels_svg.append(
-                f'<rect x="{lx - pw / 2:.1f}" y="{ly - 9:.1f}" width="{pw}" height="18" rx="4" '
-                f'fill="var(--code-bg)" stroke="var(--border)" stroke-width="0.9"/>'
-                f'<text x="{lx:.1f}" y="{ly + 4:.1f}" text-anchor="middle" fill="var(--muted)" '
-                f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(short_lbl)}</text>'
+                f'<text x="{lx:.1f}" y="{start_ly + idx * 13:.1f}" text-anchor="middle" fill="var(--muted)" '
+                f'font-size="10" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
             )
 
     for nid in node_ids:
@@ -818,14 +890,27 @@ def _render_sequence_svg(lines: list[str]) -> str | None:
     if not participants or not events:
         return None
 
-    col_w = 220
-    pad_x = 30
-    header_h = 46
-    row_h = 52
+    col_w = 260
+    pad_x = 40
+    header_h = 52
     top_y = 20
     centers = {pid: pad_x + idx * col_w + col_w // 2 for idx, pid in enumerate(participants)}
+
+    # Pre-wrap every event label and compute dynamic row heights so nothing overflows
+    prepared: list[tuple[str, str, str, list[str], bool, int]] = []
+    for kind, src, dst, text, dashed in events:
+        if kind == "note":
+            wrapped = _wrap_svg_label(text, max_chars=42)
+            rh = max(46, len(wrapped) * 14 + 26)
+        else:
+            span = max(1, abs(participants.index(dst) - participants.index(src)))
+            max_ch = max(28, span * 34)
+            wrapped = _wrap_svg_label(text, max_chars=max_ch)
+            rh = max(48, len(wrapped) * 14 + 32)
+        prepared.append((kind, src, dst, wrapped, dashed, rh))
+
     max_x = pad_x * 2 + len(participants) * col_w
-    max_y = top_y + header_h + 24 + len(events) * row_h + 24
+    max_y = top_y + header_h + 24 + sum(item[5] for item in prepared) + 28
 
     svg_parts = [
         f'<svg class="mermaid-svg" viewBox="0 0 {max_x} {max_y}" width="{max_x}" height="{max_y}" '
@@ -838,9 +923,9 @@ def _render_sequence_svg(lines: list[str]) -> str | None:
 
     for pid in participants:
         cx = centers[pid]
-        lines_lbl = _wrap_svg_label(labels[pid], max_chars=24)
-        bw = max(130, min(col_w - 20, max(len(l) for l in lines_lbl) * 7 + 26))
-        bh = max(36, len(lines_lbl) * 15 + 16)
+        lines_lbl = _wrap_svg_label(labels[pid], max_chars=26)
+        bw = max(136, min(col_w - 22, max(len(ln) for ln in lines_lbl) * 7 + 26))
+        bh = max(38, len(lines_lbl) * 15 + 16)
         svg_parts.append(
             f'<line x1="{cx}" y1="{top_y + bh}" x2="{cx}" y2="{max_y - 16}" '
             f'stroke="var(--border)" stroke-width="1.3" stroke-dasharray="5 4"/>'
@@ -854,36 +939,55 @@ def _render_sequence_svg(lines: list[str]) -> str | None:
                 f'font-size="11.5" font-weight="600" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
             )
 
-    cur_y = top_y + header_h + 36
-    for kind, src, dst, text, dashed in events:
+    cur_y = top_y + header_h + 24
+    for kind, src, dst, wrapped, dashed, rh in prepared:
+        mid_y = cur_y + rh / 2.0
         if kind == "note":
-            x_left = min(centers[src], centers[dst]) - 95
-            x_right = max(centers[src], centers[dst]) + 95
-            nw = max(190, x_right - x_left)
+            longest = max((len(ln) for ln in wrapped), default=8)
+            nw = max(190, min(max_x - 32, longest * 6.5 + 32))
+            nh = len(wrapped) * 14 + 16
+            cx_note = (centers[src] + centers[dst]) / 2.0
+            nx = max(16.0, min(max_x - nw - 16.0, cx_note - nw / 2.0))
+            ny = mid_y - nh / 2.0
             svg_parts.append(
-                f'<rect x="{x_left}" y="{cur_y - 18}" width="{nw}" height="32" rx="6" '
+                f'<rect x="{nx:.1f}" y="{ny:.1f}" width="{nw:.1f}" height="{nh:.1f}" rx="6" '
                 f'fill="var(--surface)" stroke="var(--border)" stroke-width="1.1"/>'
-                f'<text x="{x_left + nw / 2:.1f}" y="{cur_y + 2}" text-anchor="middle" fill="var(--muted)" '
-                f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(text)}</text>'
             )
+            sy = ny + 18
+            for idx, line in enumerate(wrapped):
+                svg_parts.append(
+                    f'<text x="{nx + nw / 2:.1f}" y="{sy + idx * 14:.1f}" text-anchor="middle" fill="var(--muted)" '
+                    f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+                )
         else:
             x1, x2 = centers[src], centers[dst]
             dash_attr = ' stroke-dasharray="5 4"' if dashed else ""
             if src == dst:
+                arrow_y = cur_y + rh - 16
                 svg_parts.append(
-                    f'<path d="M {x1} {cur_y - 8} C {x1 + 55} {cur_y - 8}, {x1 + 55} {cur_y + 12}, {x1} {cur_y + 12}" '
+                    f'<path d="M {x1} {arrow_y - 10} C {x1 + 52} {arrow_y - 10}, {x1 + 52} {arrow_y + 10}, {x1} {arrow_y + 10}" '
                     f'fill="none" stroke="var(--accent)" stroke-width="1.5"{dash_attr} marker-end="url(#solix-seq-arrow)"/>'
-                    f'<text x="{x1 + 48}" y="{cur_y - 12}" text-anchor="start" fill="var(--text)" '
-                    f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(text)}</text>'
                 )
+                sy = arrow_y - 14 - (len(wrapped) - 1) * 13
+                for idx, line in enumerate(wrapped):
+                    svg_parts.append(
+                        f'<text x="{x1 + 8}" y="{sy + idx * 13:.1f}" text-anchor="start" fill="var(--text)" '
+                        f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+                    )
             else:
+                arrow_y = cur_y + rh - 14
+                lbl_x = (x1 + x2) / 2.0
+                sy = arrow_y - 8 - (len(wrapped) - 1) * 13
                 svg_parts.append(
-                    f'<line x1="{x1}" y1="{cur_y}" x2="{x2}" y2="{cur_y}" stroke="var(--accent)" '
+                    f'<line x1="{x1}" y1="{arrow_y}" x2="{x2}" y2="{arrow_y}" stroke="var(--accent)" '
                     f'stroke-width="1.6"{dash_attr} marker-end="url(#solix-seq-arrow)"/>'
-                    f'<text x="{(x1 + x2) / 2:.1f}" y="{cur_y - 8}" text-anchor="middle" fill="var(--text)" '
-                    f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(text)}</text>'
                 )
-        cur_y += row_h
+                for idx, line in enumerate(wrapped):
+                    svg_parts.append(
+                        f'<text x="{lbl_x:.1f}" y="{sy + idx * 13:.1f}" text-anchor="middle" fill="var(--text)" '
+                        f'font-size="10.5" font-family="ui-sans-serif, system-ui, sans-serif">{html.escape(line)}</text>'
+                    )
+        cur_y += rh
 
     svg_parts.append("</svg>")
     return "".join(svg_parts)
