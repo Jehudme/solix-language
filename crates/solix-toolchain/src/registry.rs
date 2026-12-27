@@ -273,9 +273,11 @@ impl PackageRegistry {
 
         static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let temp_id = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temporary_path = self
-            .registry_file_path
-            .with_extension(format!("json.tmp.{}.{}", std::process::id(), temp_id));
+        let temporary_path = self.registry_file_path.with_extension(format!(
+            "json.tmp.{}.{}",
+            std::process::id(),
+            temp_id
+        ));
 
         {
             let mut file_handle = File::create(&temporary_path).with_context(|| {

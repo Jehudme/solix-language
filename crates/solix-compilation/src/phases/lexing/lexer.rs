@@ -664,7 +664,8 @@ pub fn tokenize_source(source_id: u16, source: &str) -> (Vec<Token>, Vec<LexingE
 
             // Unrecognized character (advance full UTF-8 scalar width to keep spans char-aligned)
             _ => {
-                while state.cursor < state.source.len() && !state.source.is_char_boundary(state.cursor)
+                while state.cursor < state.source.len()
+                    && !state.source.is_char_boundary(state.cursor)
                 {
                     state.cursor += 1;
                 }
