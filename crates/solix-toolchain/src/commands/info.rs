@@ -448,6 +448,21 @@ fn format_slxarc_info_summary(
         let _ = writeln!(out, "Manifest:         <none>");
     }
 
+    let docs_files: Vec<_> = inspection
+        .file_entries
+        .iter()
+        .filter(|entry| !entry.is_directory && entry.path.replace('\\', "/").starts_with("docs/"))
+        .collect();
+    if !docs_files.is_empty() {
+        let docs_bytes: u64 = docs_files.iter().map(|entry| entry.uncompressed_size).sum();
+        let _ = writeln!(
+            out,
+            "Bundled Docs:     {} file(s) ({}B uncompressed)",
+            docs_files.len(),
+            docs_bytes
+        );
+    }
+
     let _ = writeln!(
         out,
         "\n--- Contained Files ({}) ---",

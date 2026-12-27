@@ -14,6 +14,40 @@ use std::path::{Path, PathBuf};
 /// # Errors
 /// Returns an error if embedded documentation could not be resolved or exported cleanly.
 pub fn execute_wiki(args: WikiArgs) -> Result<()> {
+    if let Some(pkg_target) = args.pkg.as_deref() {
+        let index_path = crate::commands::wiki_pkg::build_package_wiki_portal(
+            pkg_target,
+            args.pkg_dir.as_deref(),
+            args.include_private,
+            args.output.as_deref(),
+        )?;
+        let canonical_index = std::fs::canonicalize(&index_path).unwrap_or(index_path);
+        let active_query = args
+            .search
+            .as_deref()
+            .or(args.query.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let browser_target = build_browser_launch_target(&canonical_index, active_query)?;
+        if args.path {
+            println!("{}", canonical_index.display());
+        } else if args.no_open {
+            println!(
+                "Package documentation portal ready: {}",
+                canonical_index.display()
+            );
+            if let Some(query) = active_query {
+                println!("Search filter: {query}");
+            }
+            println!("Open in browser: {browser_target}");
+        } else {
+            println!("Opening Solix package docs in your browser...");
+            open_target_in_browser(&browser_target);
+            println!("Local entry point: {}", canonical_index.display());
+        }
+        return Ok(());
+    }
+
     let source_dir = resolve_wiki_docs_dir()?;
     let active_dir = if let Some(export_dir) = args.output {
         let exported_count = export_wiki_docs_to_dir(&source_dir, &export_dir)?;

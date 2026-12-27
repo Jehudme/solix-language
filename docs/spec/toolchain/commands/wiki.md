@@ -32,6 +32,10 @@ Positional arguments:
 | `--no-open` | flag | `false` | Print the resolved `index.html` path (and `Search target:` `file://` URI if queried) without launching a browser. |
 | `-o`, `--output` | `<DIR>` | `None` | Export a standalone copy of the offline HTML documentation portal into `<DIR>` and target it for subsequent flags. |
 | `--path` | flag | `false` | Print only the raw canonical filesystem path to `index.html` with no banner and without opening a browser. |
+| `--pkg` | `<TARGET>` | `None` | Render offline HTML docs from bundled `docs/` for a project folder (`is_dir()`), `.slxp`/`.slxarc` archive (`is_file()`), or installed package `<name>[@<version>]`, transitively including `visibility: public` dependencies. |
+| `--pkg-dir` | `<DIR>` | `None` | Optional package store root directory override when resolving `--pkg` and dependencies. |
+| `--include-private` | flag | `false` | Also include documentation from `visibility: private` dependencies when rendering `--pkg`. |
+| `--with-packages` | flag | `false` | Include installed package documentation alongside the main Solix wiki. |
 
 ## Behavioral Workflow
 

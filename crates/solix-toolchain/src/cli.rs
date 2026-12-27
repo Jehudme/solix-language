@@ -174,6 +174,22 @@ pub struct WikiArgs {
     /// Print only the resolved `index.html` filesystem path
     #[arg(long)]
     pub path: bool,
+
+    /// Render offline HTML docs for a package target (project directory, `.slxp` archive, or installed `<name>[@<version>]`)
+    #[arg(long, value_name = "TARGET")]
+    pub pkg: Option<String>,
+
+    /// Optional package store root directory override when resolving `--pkg` and dependencies
+    #[arg(long, value_name = "DIR")]
+    pub pkg_dir: Option<PathBuf>,
+
+    /// Also include documentation from `visibility: private` dependencies when rendering `--pkg`
+    #[arg(long)]
+    pub include_private: bool,
+
+    /// Include installed package documentation alongside the main Solix wiki
+    #[arg(long)]
+    pub with_packages: bool,
 }
 
 /// Arguments for `solix build`.

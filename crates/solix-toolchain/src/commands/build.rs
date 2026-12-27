@@ -361,6 +361,7 @@ fn execute_declarative_build(
 
     copy_project_tree_filtered(&project_root.join("bin"), &stage_bin_dir, true)?;
     copy_project_tree_filtered(&project_root.join("resources"), &stage_resources_dir, false)?;
+    stage_project_docs(project_root, &manifest_data.configuration, &stage_dir)?;
 
     let mut resolved_profile = resolved_profile.clone();
     for flag in &args.flags {
@@ -2112,6 +2113,113 @@ fn copy_shared_libs_recursive(source_dir: &Path, dest_dir: &Path) -> Result<usiz
         }
     }
     Ok(copied)
+}
+
+/// Maximum total uncompressed size (10 MiB) of bundled `docs/` staged into a `.slxp` package.
+const MAX_PACKAGED_DOCS_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Returns whether a filename has an allowed documentation extension for `.slxp` bundling.
+pub fn is_allowed_doc_asset(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .is_some_and(|ext| {
+            matches!(
+                ext.as_str(),
+                "md" | "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif"
+            )
+        })
+}
+
+/// Stages raw Markdown documentation and safe image assets into `<stage_dir>/docs/`.
+pub fn stage_project_docs(
+    project_root: &Path,
+    configuration: &solix_common::project::ProjectConfiguration,
+    stage_dir: &Path,
+) -> Result<()> {
+    use solix_common::project::DocsConfig;
+
+    let docs_rel = match &configuration.docs {
+        Some(DocsConfig::Enabled(false)) => return Ok(()),
+        Some(DocsConfig::Enabled(true)) | None => "docs",
+        Some(DocsConfig::Path(custom_path)) => custom_path.trim(),
+    };
+    if docs_rel.is_empty() {
+        return Ok(());
+    }
+    let rel_path = Path::new(docs_rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        bail!(
+            "configuration.docs path '{}' must be a safe relative path without '..'",
+            docs_rel
+        );
+    }
+
+    let docs_src = project_root.join(rel_path);
+    let root_readme = project_root.join("README.md");
+    let has_docs_dir = docs_src.is_dir();
+    let has_root_readme = root_readme.is_file()
+        && !fs::symlink_metadata(&root_readme)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(true);
+    if !has_docs_dir && !has_root_readme {
+        return Ok(());
+    }
+
+    let stage_docs_dir = stage_dir.join("docs");
+    let mut total_bytes: u64 = 0;
+    if has_docs_dir {
+        copy_docs_tree_safe(&docs_src, &stage_docs_dir, &mut total_bytes)?;
+    }
+
+    let staged_readme = stage_docs_dir.join("README.md");
+    if has_root_readme && !staged_readme.exists() {
+        let readme_size = fs::metadata(&root_readme)?.len();
+        if total_bytes.saturating_add(readme_size) <= MAX_PACKAGED_DOCS_BYTES {
+            fs::create_dir_all(&stage_docs_dir)?;
+            fs::copy(&root_readme, &staged_readme)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_docs_tree_safe(source_dir: &Path, dest_dir: &Path, total_bytes: &mut u64) -> Result<()> {
+    let entries = fs::read_dir(source_dir)?;
+    for entry_result in entries {
+        let entry = entry_result?;
+        let src_path = entry.path();
+        let Some(name_str) = src_path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&src_path)?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let dst_path = dest_dir.join(name_str);
+        if metadata.is_dir() {
+            copy_docs_tree_safe(&src_path, &dst_path, total_bytes)?;
+        } else if metadata.is_file() && is_allowed_doc_asset(&src_path) {
+            let file_size = metadata.len();
+            if total_bytes.saturating_add(file_size) > MAX_PACKAGED_DOCS_BYTES {
+                bail!(
+                    "Bundled docs/ exceeds the {} MiB limit at '{}'",
+                    MAX_PACKAGED_DOCS_BYTES / (1024 * 1024),
+                    src_path.display()
+                );
+            }
+            fs::create_dir_all(dest_dir)?;
+            fs::copy(&src_path, &dst_path)?;
+            *total_bytes = total_bytes.saturating_add(file_size);
+        }
+    }
+    Ok(())
 }
 
 fn copy_project_tree_filtered(source_dir: &Path, dest_dir: &Path, only_libs: bool) -> Result<()> {

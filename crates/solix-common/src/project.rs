@@ -270,6 +270,16 @@ pub fn validate_archive_host_compatibility(
     Ok(())
 }
 
+/// Optional documentation directory setting inside `configuration.docs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DocsConfig {
+    /// Set `docs: false` to disable bundling `docs/`, or `docs: true` to explicitly enable default `docs/`.
+    Enabled(bool),
+    /// Custom relative path to a Markdown documentation directory (e.g. `"docs"` or `"manual"`).
+    Path(String),
+}
+
 /// User-editable project identity metadata declared in the `[configuration]` table of `manifest.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -288,6 +298,9 @@ pub struct ProjectConfiguration {
     /// List of project authors and contributors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
+    /// Optional documentation bundling configuration (defaults to auto-bundling `docs/` if present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<DocsConfig>,
     /// Optional legacy entrypoint retained for backwards compatibility.
     #[serde(default, skip_serializing)]
     pub entrypoint: Option<String>,
