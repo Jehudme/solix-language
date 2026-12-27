@@ -69,11 +69,11 @@ pub fn strip_hashed_symbol_prefixes(input: &str) -> String {
         let Some(end_hash) = after_hash.checked_add(EXTERNAL_HASH_PREFIX_LEN) else {
             break;
         };
-        if end_hash + 2 <= input.len()
-            && input[after_hash..end_hash]
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
-            && &input[end_hash..end_hash + 2] == "::"
+        if input
+            .as_bytes()
+            .get(after_hash..end_hash)
+            .is_some_and(|hex| hex.iter().all(|byte| byte.is_ascii_hexdigit()))
+            && input.as_bytes().get(end_hash..end_hash + 2) == Some(b"::")
         {
             output.push_str(&input[cursor..hash_pos]);
             cursor = end_hash;

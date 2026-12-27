@@ -1288,21 +1288,32 @@ fn simple_glob_matches(pattern: &str, candidate: &str) -> bool {
         let ch = pat_chars[pat_idx];
         if ch == '*' {
             let is_globstar = pat_chars.get(pat_idx + 1) == Some(&'*');
-            let step = if is_globstar {
-                if pat_chars.get(pat_idx + 2) == Some(&'/') {
-                    3
-                } else {
-                    2
-                }
+            let is_globstar_dir = is_globstar && pat_chars.get(pat_idx + 2) == Some(&'/');
+            let step = if is_globstar_dir {
+                3
+            } else if is_globstar {
+                2
             } else {
                 1
             };
-            for cand_idx in 0..=cand_len {
-                let mut ok = prev[cand_idx];
-                if !ok && cand_idx > 0 && (is_globstar || cand_chars[cand_idx - 1] != '/') {
-                    ok = curr[cand_idx - 1];
+            if is_globstar_dir {
+                // `**/` matches zero path segments or any number of segments ending at `'/'`.
+                for cand_idx in 0..=cand_len {
+                    if prev[cand_idx] {
+                        curr[cand_idx] = true;
+                    } else if cand_idx > 0 && cand_chars[cand_idx - 1] == '/' {
+                        curr[cand_idx] =
+                            curr[cand_idx - 1] || (0..cand_idx).any(|prev_idx| prev[prev_idx]);
+                    }
                 }
-                curr[cand_idx] = ok;
+            } else {
+                for cand_idx in 0..=cand_len {
+                    let mut ok = prev[cand_idx];
+                    if !ok && cand_idx > 0 && (is_globstar || cand_chars[cand_idx - 1] != '/') {
+                        ok = curr[cand_idx - 1];
+                    }
+                    curr[cand_idx] = ok;
+                }
             }
             pat_idx += step;
         } else if ch == '?' {

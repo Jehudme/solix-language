@@ -265,9 +265,9 @@ impl LanguageServer for SolixLanguageServer {
                             if dep_uri == target_uri {
                                 continue;
                             }
-                            if ws_for_deps
+                            if !ws_for_deps
                                 .get_document(&target_uri)
-                                .is_some_and(|doc| doc.version != version)
+                                .is_some_and(|doc| doc.version == version)
                             {
                                 return;
                             }
@@ -278,6 +278,18 @@ impl LanguageServer for SolixLanguageServer {
                             })
                             .await
                             {
+                                if !ws_for_deps
+                                    .get_document(&target_uri)
+                                    .is_some_and(|doc| doc.version == version)
+                                {
+                                    return;
+                                }
+                                if !ws_for_deps
+                                    .get_document(&dep_uri)
+                                    .is_some_and(|doc| doc.version == dep_snap.version)
+                                {
+                                    continue;
+                                }
                                 dep_client
                                     .publish_diagnostics(
                                         dep_uri,

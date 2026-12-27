@@ -1529,12 +1529,14 @@ fn read_next_dap_request<ReaderType: io::BufRead>(
         if bytes_read == 0 {
             return Ok(None);
         }
-        if bytes_read > MAX_DAP_HEADER_LINE_BYTES {
+        if bytes_read > MAX_DAP_HEADER_LINE_BYTES
+            || (bytes_read == MAX_DAP_HEADER_LINE_BYTES && !header_bytes.ends_with(b"\n"))
+        {
             anyhow::bail!(
                 "DAP header line exceeds maximum length of {MAX_DAP_HEADER_LINE_BYTES} bytes"
             );
         }
-        let header_line = String::from_utf8(header_bytes.clone())
+        let header_line = std::str::from_utf8(&header_bytes)
             .map_err(|err| anyhow::anyhow!("Invalid UTF-8 in DAP header: {err}"))?;
         let trimmed = header_line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {

@@ -157,8 +157,15 @@ impl PackageRegistry {
             }
         };
 
-        // Automatic self-healing: scan store directory for unlisted packages
+        // Automatic self-healing: prune missing entries and scan store directory for unlisted packages
         let mut modified = false;
+        let prev_len = registry.packages.len();
+        registry
+            .packages
+            .retain(|record| record.artifact_path.exists());
+        if registry.packages.len() != prev_len {
+            modified = true;
+        }
         if store_directory.exists()
             && store_directory.is_dir()
             && let Ok(store_entries) = fs::read_dir(store_directory)
