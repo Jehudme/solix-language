@@ -586,8 +586,12 @@ impl CompilationContext {
     /// Resolves the exact string slice from the source code corresponding to a token span.
     #[must_use]
     pub fn get_lexeme(&self, span: Span) -> &str {
-        let source = &self.sources[span.id as usize];
-        &source[span.start as usize..span.end as usize]
+        let Some(source) = self.sources.get(span.id as usize) else {
+            return "";
+        };
+        let start = span.start as usize;
+        let end = span.end as usize;
+        source.get(start..end).unwrap_or("")
     }
 
     /// Returns the source file name/path associated with a given `source_id`.
@@ -624,6 +628,9 @@ impl CompilationContext {
             self.ast[index] = None;
             self.binding_artifacts = None;
             self.emission_artifacts = None;
+            self.warnings.retain(|item| item.source_id != source_id);
+            self.binding_errors.retain(|(id, _)| *id != source_id);
+            self.clear_dependencies_for(source_id);
         }
     }
 
@@ -728,7 +735,9 @@ impl CompilationContext {
     /// Returns lexing errors if unrecognized tokens were encountered in the specified source file.
     pub fn lex_source(&mut self, source_id: u16) -> Result<(), Vec<LexingError>> {
         let index = source_id as usize;
-        let source_text = &self.sources[index];
+        let Some(source_text) = self.sources.get(index) else {
+            return Err(Vec::new());
+        };
         match crate::phases::lexing::lex_source(source_id, source_text) {
             Ok(tokens) => {
                 self.tokens[index] = tokens;
@@ -747,8 +756,10 @@ impl CompilationContext {
     /// Returns parsing errors if syntax violations were encountered in the specified source file.
     pub fn parse_source(&mut self, source_id: u16) -> Result<(), Vec<ParsingError>> {
         let index = source_id as usize;
-        let source_text = &self.sources[index];
-        let tokens = &self.tokens[index];
+        let (Some(source_text), Some(tokens)) = (self.sources.get(index), self.tokens.get(index))
+        else {
+            return Err(Vec::new());
+        };
         match crate::phases::parser::parse_source(source_id, tokens, source_text) {
             Ok(program_ast) => {
                 self.ast[index] = Some(program_ast);

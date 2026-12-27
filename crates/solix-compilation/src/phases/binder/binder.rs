@@ -276,15 +276,34 @@ pub fn bind_context(
             .sources
             .iter()
             .enumerate()
-            .any(|(source_index, source_text)| {
+            .any(|(source_index, _source_text)| {
                 let is_external = u16::try_from(source_index)
                     .is_ok_and(|source_id| context.is_external_source(source_id));
-                !is_external
-                    && context
+                if is_external
+                    || context
                         .source_names
                         .get(source_index)
-                        .is_none_or(|name| name != crate::phases::standard::BUILTIN_PRELUDE_NAME)
-                    && source_text.contains("class Exception")
+                        .is_some_and(|name| name == crate::phases::standard::BUILTIN_PRELUDE_NAME)
+                {
+                    return false;
+                }
+                context
+                    .ast
+                    .get(source_index)
+                    .and_then(|ast_opt| ast_opt.as_ref())
+                    .is_some_and(|program_ast| {
+                        let source_text = &context.sources[source_index];
+                        program_ast.declarations.iter().any(|decl| {
+                            if let crate::phases::parser::Declaration::Class(class_decl) = decl {
+                                let name_span = class_decl.name_span;
+                                source_text
+                                    .get(name_span.start as usize..name_span.end as usize)
+                                    .is_some_and(|name| name == "Exception")
+                            } else {
+                                false
+                            }
+                        })
+                    })
             });
     if has_user_source_exception {
         for (source_index, source_name) in context.source_names.iter().enumerate() {
@@ -631,7 +650,12 @@ pub fn bind_context(
         }
     }
 
-    if main_methods.len() > 1 {
+    let has_explicit_entry_override = context
+        .options
+        .entry_point
+        .as_deref()
+        .is_some_and(|ep| !ep.trim().is_empty());
+    if !has_explicit_entry_override && main_methods.len() > 1 {
         let (first_conflict_source_id, first_conflict_span, _, _) = &main_methods[1];
         accumulated_errors.push((
             *first_conflict_source_id,

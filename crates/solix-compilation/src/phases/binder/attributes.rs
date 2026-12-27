@@ -489,7 +489,7 @@ fn is_float_primitive(kind: PrimitiveKind) -> bool {
 }
 
 fn is_valid_attribute_scalar_type(ty: &Type, symbol_table: &SymbolTable) -> bool {
-    match ty {
+    match ty.unwrap_alias() {
         Type::Primitive(kind) => {
             *kind == PrimitiveKind::Bool
                 || *kind == PrimitiveKind::Char
@@ -508,7 +508,7 @@ fn is_valid_attribute_scalar_type(ty: &Type, symbol_table: &SymbolTable) -> bool
 }
 
 fn is_valid_attribute_field_type(ty: &Type, symbol_table: &SymbolTable) -> bool {
-    match ty {
+    match ty.unwrap_alias() {
         Type::Array {
             element_type,
             depth,
@@ -542,12 +542,26 @@ fn normalize_enum_name(name: &str) -> String {
     name.replace('.', "::")
 }
 
+fn int_fits_primitive(val: i64, kind: PrimitiveKind) -> bool {
+    match kind {
+        PrimitiveKind::Int8 => i8::try_from(val).is_ok(),
+        PrimitiveKind::Int16 => i16::try_from(val).is_ok(),
+        PrimitiveKind::Int32 => i32::try_from(val).is_ok(),
+        PrimitiveKind::Int64 => true,
+        PrimitiveKind::UInt8 => u8::try_from(val).is_ok(),
+        PrimitiveKind::UInt16 => u16::try_from(val).is_ok(),
+        PrimitiveKind::UInt32 => u32::try_from(val).is_ok(),
+        PrimitiveKind::UInt64 => val >= 0,
+        _ => false,
+    }
+}
+
 fn value_matches_type(value: &AttributeValue, expected: &Type) -> bool {
-    match (value, expected) {
+    match (value, expected.unwrap_alias()) {
         (AttributeValue::Bool(_), Type::Primitive(PrimitiveKind::Bool)) => true,
         (AttributeValue::Char(_), Type::Primitive(PrimitiveKind::Char)) => true,
-        (AttributeValue::Int(_), Type::Primitive(kind)) => {
-            is_int_primitive(*kind) || is_float_primitive(*kind)
+        (AttributeValue::Int(val), Type::Primitive(kind)) => {
+            int_fits_primitive(*val, *kind) || is_float_primitive(*kind)
         }
         (AttributeValue::FloatBits(_), Type::Primitive(kind)) => is_float_primitive(*kind),
         (AttributeValue::String(_), Type::Class { symbol_name, .. }) => {

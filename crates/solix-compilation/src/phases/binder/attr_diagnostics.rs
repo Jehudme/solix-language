@@ -551,7 +551,66 @@ fn scan_statement_for_attr_warnings(
                 warnings,
             );
         }
+        Statement::DoWhile(do_while) => {
+            scan_statement_for_attr_warnings(
+                &do_while.body,
+                source_id,
+                source_text,
+                symbol_table,
+                node_types,
+                return_type,
+                deprecated_map,
+                experimental_map,
+                must_use_map,
+                warnings,
+            );
+            scan_expr_for_attr_warnings(
+                &do_while.condition,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+        }
         Statement::For(for_stmt) => {
+            if let Some(init_stmt) = &for_stmt.initializer {
+                scan_statement_for_attr_warnings(
+                    init_stmt,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                    node_types,
+                    return_type,
+                    deprecated_map,
+                    experimental_map,
+                    must_use_map,
+                    warnings,
+                );
+            }
+            if let Some(cond_expr) = &for_stmt.condition {
+                scan_expr_for_attr_warnings(
+                    cond_expr,
+                    source_id,
+                    source_text,
+                    node_types,
+                    deprecated_map,
+                    experimental_map,
+                    warnings,
+                );
+            }
+            if let Some(update_expr) = &for_stmt.update {
+                scan_expr_for_attr_warnings(
+                    update_expr,
+                    source_id,
+                    source_text,
+                    node_types,
+                    deprecated_map,
+                    experimental_map,
+                    warnings,
+                );
+            }
             scan_statement_for_attr_warnings(
                 &for_stmt.body,
                 source_id,
@@ -565,7 +624,21 @@ fn scan_statement_for_attr_warnings(
                 warnings,
             );
         }
-        Statement::Switch(SwitchStatement { cases, .. }) => {
+        Statement::Switch(SwitchStatement {
+            discriminant,
+            cases,
+            default_case,
+            ..
+        }) => {
+            scan_expr_for_attr_warnings(
+                discriminant,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
             for case in cases {
                 for inner in &case.statements {
                     scan_statement_for_attr_warnings(
@@ -582,6 +655,108 @@ fn scan_statement_for_attr_warnings(
                     );
                 }
             }
+            if let Some(default_stmts) = default_case {
+                for inner in default_stmts {
+                    scan_statement_for_attr_warnings(
+                        inner,
+                        source_id,
+                        source_text,
+                        symbol_table,
+                        node_types,
+                        return_type,
+                        deprecated_map,
+                        experimental_map,
+                        must_use_map,
+                        warnings,
+                    );
+                }
+            }
+        }
+        Statement::Try(try_stmt) => {
+            scan_block_for_attr_warnings(
+                &try_stmt.try_block,
+                source_id,
+                source_text,
+                symbol_table,
+                node_types,
+                return_type,
+                deprecated_map,
+                experimental_map,
+                must_use_map,
+                warnings,
+            );
+            for clause in &try_stmt.catch_clauses {
+                scan_block_for_attr_warnings(
+                    &clause.block,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                    node_types,
+                    return_type,
+                    deprecated_map,
+                    experimental_map,
+                    must_use_map,
+                    warnings,
+                );
+            }
+            if let Some(finally_block) = &try_stmt.finally_block {
+                scan_block_for_attr_warnings(
+                    finally_block,
+                    source_id,
+                    source_text,
+                    symbol_table,
+                    node_types,
+                    return_type,
+                    deprecated_map,
+                    experimental_map,
+                    must_use_map,
+                    warnings,
+                );
+            }
+        }
+        Statement::Throw(throw_stmt) => {
+            scan_expr_for_attr_warnings(
+                &throw_stmt.expression,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+        }
+        Statement::Assert(assert_stmt) => {
+            scan_expr_for_attr_warnings(
+                &assert_stmt.condition,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+            if let Some(msg_expr) = &assert_stmt.message {
+                scan_expr_for_attr_warnings(
+                    msg_expr,
+                    source_id,
+                    source_text,
+                    node_types,
+                    deprecated_map,
+                    experimental_map,
+                    warnings,
+                );
+            }
+        }
+        Statement::Exit(exit_stmt) => {
+            scan_expr_for_attr_warnings(
+                &exit_stmt.code,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
         }
         Statement::Block(inner) => {
             scan_block_for_attr_warnings(
