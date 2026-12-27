@@ -67,6 +67,7 @@ fn is_unused_warning(code: &str) -> bool {
 /// Emits `@Deprecated` (`W0500`), `@MustUse` (`W0501`), `@Experimental` (`W0502`), and
 /// implicit narrowing conversion (`W0503`) warnings, and applies `@Suppress`, `@Generated`,
 /// and `@Keep` filters across `warnings`.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_attribute_diagnostics_and_filters(
     asts: &[Option<ProgramAst>],
     sources: &[String],

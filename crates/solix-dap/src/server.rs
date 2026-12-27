@@ -54,17 +54,16 @@ pub fn run_dap_server_blocking(
         tracing::info!("Solix DAP listening on 127.0.0.1:{}", port);
         for stream_result in listener.incoming() {
             let socket_stream = stream_result?;
-            let mut reader = BufReader::new(socket_stream.try_clone()?);
+            let reader = BufReader::new(socket_stream.try_clone()?);
             let writer = BufWriter::new(socket_stream);
             let mut dap_server = Server::new(BufReader::new(io::empty()), writer);
-            handle_client_session(&mut reader, &mut dap_server, is_tcp_terminal_mode)?;
+            handle_client_session(reader, &mut dap_server, is_tcp_terminal_mode)?;
         }
     } else {
-        let stdin_stream = io::stdin();
-        let mut reader = BufReader::new(stdin_stream.lock());
+        let reader = BufReader::new(io::stdin());
         let writer = BufWriter::new(io::stdout());
         let mut dap_server = Server::new(BufReader::new(io::empty()), writer);
-        handle_client_session(&mut reader, &mut dap_server, is_tcp_terminal_mode)?;
+        handle_client_session(reader, &mut dap_server, is_tcp_terminal_mode)?;
     }
 
     Ok(())
@@ -947,21 +946,34 @@ impl DapServer {
                                         }
                                     }
                                     VariableScopeType::ObjectFields(object_addr) => {
-                                        if let Ok(vtable_id) = vm_ref.heap.read_u32(object_addr)
-                                            && let Some(compiled_class) = vm_ref
-                                                .context
-                                                .vtable_lookup
-                                                .get(vtable_id as usize)
-                                                .and_then(|class_opt| class_opt.as_ref())
-                                        {
-                                            for (field_offset, field_name, field_type) in
-                                                &compiled_class.field_names
-                                            {
-                                                if field_name == &set_variable_arguments.name {
-                                                    let field_addr =
-                                                        object_addr + (*field_offset as u32);
-                                                    let write_res =
-                                                        match (field_type.as_str(), parsed_value) {
+                                        let target_field = vm_ref
+                                            .heap
+                                            .read_u32(object_addr)
+                                            .ok()
+                                            .and_then(|vtable_id| {
+                                                vm_ref
+                                                    .context
+                                                    .vtable_lookup
+                                                    .get(vtable_id as usize)
+                                                    .and_then(|class_opt| class_opt.as_ref())
+                                            })
+                                            .map(|compiled_class| {
+                                                compiled_class
+                                                    .field_names
+                                                    .iter()
+                                                    .find(|(_, name, _)| {
+                                                        name == &set_variable_arguments.name
+                                                    })
+                                                    .map(|(offset, name, ftype)| {
+                                                        (*offset, name.clone(), ftype.clone())
+                                                    })
+                                            });
+                                        match target_field {
+                                            Some(Some((field_offset, field_name, field_type))) => {
+                                                let field_addr =
+                                                    object_addr + (field_offset as u32);
+                                                let write_res =
+                                                    match (field_type.as_str(), parsed_value) {
                                                             (
                                                                 "bool" | "int8" | "uint8" | "char",
                                                                 Value::Bool(flag),
@@ -1011,26 +1023,127 @@ impl DapServer {
                                                                     f64::from(val).to_bits(),
                                                                 )
                                                             }
-                                                            (_, Value::I64(val)) => vm_ref
-                                                                .heap
-                                                                .write_u64(field_addr, val as u64),
-                                                            (_, Value::I32(val)) => vm_ref
-                                                                .heap
-                                                                .write_u32(field_addr, val as u32),
-                                                            (_, Value::Bool(flag)) => {
-                                                                vm_ref.heap.write_u8(
-                                                                    field_addr,
-                                                                    u8::from(flag),
-                                                                )
-                                                            }
-                                                            (_, Value::Null) => {
-                                                                vm_ref.heap.write_u64(field_addr, 0)
-                                                            }
-                                                            (_, Value::Ref(heap_addr)) => {
+                                                            ("int64" | "uint64", Value::I32(val)) => {
                                                                 vm_ref.heap.write_u64(
                                                                     field_addr,
-                                                                    u64::from(heap_addr),
+                                                                    i64::from(val) as u64,
                                                                 )
+                                                            }
+                                                            ("int64" | "uint64", Value::I64(val)) => {
+                                                                vm_ref
+                                                                    .heap
+                                                                    .write_u64(field_addr, val as u64)
+                                                            }
+                                                            (
+                                                                "bool" | "int8" | "uint8" | "char",
+                                                                Value::I64(val),
+                                                            ) => vm_ref
+                                                                .heap
+                                                                .write_u8(field_addr, val as u8),
+                                                            (
+                                                                "int16" | "uint16",
+                                                                Value::I64(val),
+                                                            ) => vm_ref
+                                                                .heap
+                                                                .write_u16(field_addr, val as u16),
+                                                            (
+                                                                "int32" | "uint32",
+                                                                Value::I64(val),
+                                                            ) => vm_ref
+                                                                .heap
+                                                                .write_u32(field_addr, val as u32),
+                                                            ("float32", Value::I64(val)) => {
+                                                                vm_ref.heap.write_u32(
+                                                                    field_addr,
+                                                                    (val as f32).to_bits(),
+                                                                )
+                                                            }
+                                                            ("float64", Value::I64(val)) => {
+                                                                vm_ref.heap.write_u64(
+                                                                    field_addr,
+                                                                    (val as f64).to_bits(),
+                                                                )
+                                                            }
+                                                            (ty, Value::Null)
+                                                                if !matches!(
+                                                                    ty,
+                                                                    "bool"
+                                                                        | "int8"
+                                                                        | "uint8"
+                                                                        | "int16"
+                                                                        | "uint16"
+                                                                        | "int32"
+                                                                        | "uint32"
+                                                                        | "int64"
+                                                                        | "uint64"
+                                                                        | "float32"
+                                                                        | "float64"
+                                                                        | "char"
+                                                                ) =>
+                                                            {
+                                                                let old_raw = vm_ref
+                                                                    .heap
+                                                                    .read_u64(field_addr)
+                                                                    .unwrap_or(0);
+                                                                let res = vm_ref.heap.write_u64(
+                                                                    field_addr,
+                                                                    Value::Null.to_raw_u64(),
+                                                                );
+                                                                if res.is_ok()
+                                                                    && let Value::Ref(old_addr) =
+                                                                        Value::from_raw_u64(old_raw)
+                                                                    && old_addr > 0
+                                                                {
+                                                                    let _ = vm_ref
+                                                                        .release_reference(old_addr);
+                                                                }
+                                                                res
+                                                            }
+                                                            (ty, Value::Ref(heap_addr))
+                                                                if !matches!(
+                                                                    ty,
+                                                                    "bool"
+                                                                        | "int8"
+                                                                        | "uint8"
+                                                                        | "int16"
+                                                                        | "uint16"
+                                                                        | "int32"
+                                                                        | "uint32"
+                                                                        | "int64"
+                                                                        | "uint64"
+                                                                        | "float32"
+                                                                        | "float64"
+                                                                        | "char"
+                                                                ) =>
+                                                            {
+                                                                let old_raw = vm_ref
+                                                                    .heap
+                                                                    .read_u64(field_addr)
+                                                                    .unwrap_or(0);
+                                                                let new_word = if heap_addr == 0 {
+                                                                    Value::Null.to_raw_u64()
+                                                                } else {
+                                                                    Value::Ref(heap_addr)
+                                                                        .to_raw_u64()
+                                                                };
+                                                                if heap_addr > 0 {
+                                                                    let _ = solix_runtime::memory::arc::inc_ref(
+                                                                        &mut vm_ref.heap,
+                                                                        heap_addr,
+                                                                    );
+                                                                }
+                                                                let res = vm_ref
+                                                                    .heap
+                                                                    .write_u64(field_addr, new_word);
+                                                                if res.is_ok()
+                                                                    && let Value::Ref(old_addr) =
+                                                                        Value::from_raw_u64(old_raw)
+                                                                    && old_addr > 0
+                                                                {
+                                                                    let _ = vm_ref
+                                                                        .release_reference(old_addr);
+                                                                }
+                                                                res
                                                             }
                                                             _ => Err(
                                                                 solix_runtime::RuntimeError::InvalidOperand {
@@ -1041,25 +1154,24 @@ impl DapServer {
                                                                 },
                                                             ),
                                                         };
-                                                    if write_res.is_ok() {
-                                                        mutated_ok = true;
-                                                    } else {
-                                                        error_msg = Some(format!(
-                                                            "Failed to write field '{field_name}'"
-                                                        ));
-                                                    }
-                                                    break;
+                                                if write_res.is_ok() {
+                                                    mutated_ok = true;
+                                                } else {
+                                                    error_msg = Some(format!(
+                                                        "Failed to write field '{field_name}'"
+                                                    ));
                                                 }
                                             }
-                                            if !mutated_ok && error_msg.is_none() {
+                                            Some(None) => {
                                                 error_msg = Some(format!(
                                                     "Field '{}' not found",
                                                     set_variable_arguments.name
                                                 ));
                                             }
-                                        } else {
-                                            error_msg =
-                                                Some("Invalid object reference".to_string());
+                                            None => {
+                                                error_msg =
+                                                    Some("Invalid object reference".to_string());
+                                            }
                                         }
                                     }
                                     _ => {
@@ -1433,18 +1545,54 @@ fn read_next_dap_request<ReaderType: io::BufRead>(
     Ok(Some(parsed_request))
 }
 
-/// Handles a complete DAP client session.
+/// Handles a complete DAP client session using a background reader thread so `pause`,
+/// `disconnect`, and `terminate` requests can interrupt a running VM immediately.
 fn handle_client_session<
-    InputReaderType: io::BufRead,
+    InputReaderType: io::BufRead + Send + 'static,
     DummyReaderType: io::Read,
     WriterType: io::Write,
 >(
-    input_reader: &mut InputReaderType,
+    mut input_reader: InputReaderType,
     server: &mut Server<DummyReaderType, WriterType>,
     is_tcp_terminal_mode: bool,
 ) -> anyhow::Result<()> {
     let mut dap_server = DapServer::new(is_tcp_terminal_mode);
-    while let Some(request) = read_next_dap_request(input_reader)? {
+    let pause_flag = dap_server.async_pause_requested.clone();
+    let (request_tx, request_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            match read_next_dap_request(&mut input_reader) {
+                Ok(Some(request)) => {
+                    let is_stop_cmd = matches!(
+                        request.command,
+                        Command::Pause(_) | Command::Disconnect(_) | Command::Terminate(_)
+                    );
+                    let is_exit_cmd = matches!(
+                        request.command,
+                        Command::Disconnect(_) | Command::Terminate(_)
+                    );
+                    if is_stop_cmd {
+                        pause_flag.store(true, Ordering::SeqCst);
+                    }
+                    if request_tx.send(Ok(Some(request))).is_err() || is_exit_cmd {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let _ = request_tx.send(Ok(None));
+                    break;
+                }
+                Err(err) => {
+                    let _ = request_tx.send(Err(err));
+                    break;
+                }
+            }
+        }
+    });
+    while let Ok(item) = request_rx.recv() {
+        let Some(request) = item? else {
+            break;
+        };
         if !dap_server.handle_request(request, server)? {
             break;
         }
@@ -1626,6 +1774,9 @@ pub fn setup_runtime_for_target_with_profile(
             .unwrap_or("app");
 
         let mut collected_sources = vec![(target_path.display().to_string(), source_content)];
+        let mut seen_canonical_paths = std::collections::HashSet::new();
+        seen_canonical_paths
+            .insert(fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf()));
         let project_root = find_enclosing_project_root(target_path);
         // If part of an enclosing project, recursively add sibling source files from src/
         if let Some(ref root_dir) = project_root {
@@ -1635,7 +1786,9 @@ pub fn setup_runtime_for_target_with_profile(
                 collect_slx_files_recursive(&src_directory, &mut sibling_paths);
                 sibling_paths.sort();
                 for sibling_path in sibling_paths {
-                    if sibling_path != target_path
+                    let canonical =
+                        fs::canonicalize(&sibling_path).unwrap_or_else(|_| sibling_path.clone());
+                    if seen_canonical_paths.insert(canonical)
                         && let Ok(sibling_content) = fs::read_to_string(&sibling_path)
                     {
                         collected_sources
@@ -1695,10 +1848,9 @@ pub fn setup_runtime_for_target_with_profile(
                     collect_slx_files_recursive(&extra_dir, &mut extra_paths);
                     extra_paths.sort();
                     for extra_path in extra_paths {
-                        if extra_path != target_path
-                            && !collected_sources
-                                .iter()
-                                .any(|(name, _)| name == &extra_path.display().to_string())
+                        let canonical =
+                            fs::canonicalize(&extra_path).unwrap_or_else(|_| extra_path.clone());
+                        if seen_canonical_paths.insert(canonical)
                             && let Ok(extra_content) = fs::read_to_string(&extra_path)
                         {
                             collected_sources
@@ -1878,7 +2030,6 @@ fn resolve_breakpoint_location(
                         }
                     }
                 }
-                break;
             }
         }
     }

@@ -1186,9 +1186,8 @@ impl ProjectManifest {
             }
         })?;
 
-        if let Some(toml::Value::Table(profiles_table)) = raw_toml
-            .get("profiles")
-            .filter(|value| value.is_table())
+        if let Some(toml::Value::Table(profiles_table)) =
+            raw_toml.get("profiles").filter(|value| value.is_table())
         {
             for (profile_name, profile_val) in profiles_table {
                 if let Some(profile_table) = profile_val.as_table()

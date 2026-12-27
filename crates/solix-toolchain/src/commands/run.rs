@@ -1197,9 +1197,162 @@ fn is_package_artifact_stale(
         .map(|prof| prof.sources)
         .unwrap_or_else(|| vec!["src".to_string()]);
     for source_rel in source_roots {
-        let candidate = project_root.join(source_rel);
-        if path_contains_newer_file(&candidate, artifact_mtime) {
-            return true;
+        if source_rel.contains('*') || source_rel.contains('?') || source_rel.contains('[') {
+            let normalized_pattern = source_rel.replace('\\', "/");
+            let base_prefix = normalized_pattern
+                .split(['*', '?', '['])
+                .next()
+                .unwrap_or("");
+            let walk_root = if base_prefix.is_empty() {
+                project_root.to_path_buf()
+            } else {
+                let prefix_path = std::path::Path::new(base_prefix);
+                let dir_part = if base_prefix.ends_with('/') {
+                    prefix_path
+                } else {
+                    prefix_path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new(""))
+                };
+                if dir_part.as_os_str().is_empty() {
+                    project_root.to_path_buf()
+                } else {
+                    project_root.join(dir_part)
+                }
+            };
+            if glob_root_contains_newer_file(
+                project_root,
+                &walk_root,
+                &normalized_pattern,
+                artifact_mtime,
+            ) {
+                return true;
+            }
+        } else {
+            let candidate = project_root.join(source_rel);
+            if path_contains_newer_file(&candidate, artifact_mtime) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn simple_glob_matches(pattern: &str, candidate: &str) -> bool {
+    let pat_chars: Vec<char> = pattern.chars().collect();
+    let cand_chars: Vec<char> = candidate.chars().collect();
+    let pat_len = pat_chars.len();
+    let cand_len = cand_chars.len();
+    let mut memo = vec![0u8; (pat_len + 1) * (cand_len + 1)];
+
+    fn match_char_class(pat: &[char], target: char) -> Option<(bool, usize)> {
+        if pat.first() != Some(&'[') || target == '/' {
+            return None;
+        }
+        let mut cursor = 1usize;
+        let negated = matches!(pat.get(cursor), Some('!') | Some('^'));
+        if negated {
+            cursor += 1;
+        }
+        let mut matched = false;
+        while cursor < pat.len() {
+            let current = pat[cursor];
+            if current == ']' && cursor > usize::from(negated) + 1 {
+                return Some((matched != negated, cursor + 1));
+            }
+            if pat.get(cursor + 1) == Some(&'-')
+                && let Some(&range_end) = pat.get(cursor + 2)
+                && range_end != ']'
+            {
+                if (current..=range_end).contains(&target) {
+                    matched = true;
+                }
+                cursor += 3;
+                continue;
+            }
+            if current == target {
+                matched = true;
+            }
+            cursor += 1;
+        }
+        None
+    }
+
+    fn match_at(
+        pat: &[char],
+        cand: &[char],
+        pat_idx: usize,
+        cand_idx: usize,
+        cand_len: usize,
+        memo: &mut [u8],
+    ) -> bool {
+        let cell = pat_idx * (cand_len + 1) + cand_idx;
+        if memo[cell] != 0 {
+            return memo[cell] == 2;
+        }
+        let result = if pat_idx == pat.len() {
+            cand_idx == cand.len()
+        } else if pat[pat_idx] == '*' {
+            if pat.get(pat_idx + 1) == Some(&'*') {
+                let next_pat = if pat.get(pat_idx + 2) == Some(&'/') {
+                    pat_idx + 3
+                } else {
+                    pat_idx + 2
+                };
+                match_at(pat, cand, next_pat, cand_idx, cand_len, memo)
+                    || (cand_idx < cand.len()
+                        && match_at(pat, cand, pat_idx, cand_idx + 1, cand_len, memo))
+            } else {
+                match_at(pat, cand, pat_idx + 1, cand_idx, cand_len, memo)
+                    || (cand_idx < cand.len()
+                        && cand[cand_idx] != '/'
+                        && match_at(pat, cand, pat_idx, cand_idx + 1, cand_len, memo))
+            }
+        } else if let Some(&ch) = cand.get(cand_idx) {
+            if pat[pat_idx] == '?' && ch != '/' {
+                match_at(pat, cand, pat_idx + 1, cand_idx + 1, cand_len, memo)
+            } else if let Some((class_ok, consumed)) = match_char_class(&pat[pat_idx..], ch) {
+                class_ok && match_at(pat, cand, pat_idx + consumed, cand_idx + 1, cand_len, memo)
+            } else {
+                pat[pat_idx] == ch && match_at(pat, cand, pat_idx + 1, cand_idx + 1, cand_len, memo)
+            }
+        } else {
+            false
+        };
+        memo[cell] = if result { 2 } else { 1 };
+        result
+    }
+
+    match_at(&pat_chars, &cand_chars, 0, 0, cand_len, &mut memo)
+}
+
+fn glob_root_contains_newer_file(
+    project_root: &std::path::Path,
+    current_path: &std::path::Path,
+    pattern: &str,
+    threshold: std::time::SystemTime,
+) -> bool {
+    let Ok(meta) = fs::symlink_metadata(current_path) else {
+        return false;
+    };
+    if meta.is_file() {
+        let rel = current_path
+            .strip_prefix(project_root)
+            .unwrap_or(current_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if simple_glob_matches(pattern, &rel) {
+            return meta.modified().is_ok_and(|mtime| mtime > threshold);
+        }
+        return false;
+    }
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(current_path)
+    {
+        for entry in entries.flatten() {
+            if glob_root_contains_newer_file(project_root, &entry.path(), pattern, threshold) {
+                return true;
+            }
         }
     }
     false

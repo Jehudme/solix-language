@@ -1439,7 +1439,6 @@ authors = ["Tester <tester@example.com>"]
 entrypoint = "Main::main"
 
 [profiles.test]
-inherits = "release"
 entrypoint = "TestRunner::main"
 "#;
     std::fs::write(stage_directory.join("manifest.toml"), manifest_toml).expect("write manifest");
