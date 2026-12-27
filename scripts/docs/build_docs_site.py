@@ -572,16 +572,48 @@ def highlight_code(raw_code: str, lang: str) -> str:
     return "".join(out)
 
 
+def _break_long_token(token: str, max_chars: int) -> list[str]:
+    """Split an unbroken path/symbol token at natural delimiters so it never overflows a box."""
+    if len(token) <= max_chars:
+        return [token]
+    parts = re.split(r"(?<=[/:\-.,_])", token)
+    chunks: list[str] = []
+    current = ""
+    for part in parts:
+        if not part:
+            continue
+        if len(current) + len(part) <= max_chars:
+            current += part
+        else:
+            if current:
+                chunks.append(current)
+            if len(part) <= max_chars:
+                current = part
+            else:
+                for start in range(0, len(part), max_chars):
+                    piece = part[start : start + max_chars]
+                    if start + max_chars < len(part):
+                        chunks.append(piece)
+                    else:
+                        current = piece
+    if current:
+        chunks.append(current)
+    return chunks or [token]
+
+
 def _wrap_svg_label(text: str, max_chars: int = 24) -> list[str]:
-    """Wrap a Mermaid node/edge label cleanly at word boundaries without truncation."""
+    """Wrap a Mermaid node/edge label cleanly at word boundaries or delimiters without overflow."""
     normalized = text.replace("\\n", "\n").replace("<br/>", "\n").replace("<br>", "\n")
     wrapped: list[str] = []
     for paragraph in normalized.splitlines():
         words = paragraph.split()
         if not words:
             continue
-        current = words[0]
-        for word in words[1:]:
+        expanded: list[str] = []
+        for word in words:
+            expanded.extend(_break_long_token(word, max_chars))
+        current = expanded[0]
+        for word in expanded[1:]:
             if len(current) + 1 + len(word) <= max_chars:
                 current = f"{current} {word}"
             else:
@@ -630,6 +662,18 @@ def _render_layered_graph_svg(
         layers.setdefault(layer[nid], []).append(nid)
     sorted_layer_keys = sorted(layers.keys())
 
+    pad = 36
+    has_edge_labels = any(bool(lbl) for _, _, lbl, _ in edges)
+    layer_gap = (152 if has_edge_labels else 78) if horizontal else (96 if has_edge_labels else 62)
+    item_gap = 34 if horizontal else 38
+
+    # Auto-flip wide horizontal flowcharts to vertical layout so they never scroll or shrink tiny
+    if horizontal:
+        est_layers = max(layer.values(), default=0) + 1
+        est_w = est_layers * (180 + layer_gap) + pad * 2
+        if est_w > 940:
+            return _render_layered_graph_svg(nodes, edges, horizontal=False)
+
     # Size each node from its wrapped label
     box_sizes: dict[str, tuple[int, int, list[str]]] = {}
     for nid in node_ids:
@@ -639,17 +683,12 @@ def _render_layered_graph_svg(
             continue
         lines = _wrap_svg_label(raw_label, max_chars=24)
         longest = max((len(ln) for ln in lines), default=4)
-        w = max(120, min(250, longest * 7 + 30))
+        w = max(124, min(260, int(longest * 7.2) + 34))
         h = max(38, len(lines) * 16 + 18)
         if shape == "diamond":
             w = max(w + 18, 136)
             h = max(h + 10, 48)
         box_sizes[nid] = (w, h, lines)
-
-    pad = 36
-    has_edge_labels = any(bool(lbl) for _, _, lbl, _ in edges)
-    layer_gap = (152 if has_edge_labels else 78) if horizontal else (96 if has_edge_labels else 62)
-    item_gap = 34 if horizontal else 38
 
     positions: dict[str, tuple[int, int]] = {}
     if horizontal:
@@ -811,13 +850,8 @@ def _render_layered_graph_svg(
     else:
         vx, vy = 0, 0
         vw, vh = int(max_x), int(max_y)
-    # Keep text at a consistent readable 1:1 size: wide diagrams scroll horizontally instead of shrinking tiny,
-    # and narrow vertical diagrams never inflate past natural dimensions.
-    svg_style = (
-        f"width:{vw}px;min-width:{vw}px;max-width:none;height:auto;"
-        if vw > 920
-        else f"width:100%;max-width:{vw}px;height:auto;"
-    )
+    # Always fit inside the reading column with no horizontal scrollbar
+    svg_style = f"width:100%;max-width:{vw}px;height:auto;"
     svg_parts[0] = (
         f'<svg class="mermaid-svg" viewBox="{vx} {vy} {vw} {vh}" '
         f'style="{svg_style}" role="img" aria-label="Mermaid diagram">'
@@ -928,11 +962,7 @@ def _render_sequence_svg(lines: list[str]) -> str | None:
     max_x = pad_x * 2 + len(participants) * col_w
     max_y = top_y + header_h + 24 + sum(item[5] for item in prepared) + 28
 
-    seq_style = (
-        f"width:{max_x}px;min-width:{max_x}px;max-width:none;height:auto;"
-        if max_x > 920
-        else f"width:100%;max-width:{max_x}px;height:auto;"
-    )
+    seq_style = f"width:100%;max-width:{max_x}px;height:auto;"
     svg_parts = [
         f'<svg class="mermaid-svg" viewBox="0 0 {max_x} {max_y}" '
         f'style="{seq_style}" role="img" aria-label="Mermaid sequence diagram">',
