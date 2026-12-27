@@ -3,11 +3,11 @@
 > [!TIP]
 > Install the `solix` toolchain using one of the methods below, then verify your setup with `solix --version`.
 
-Solix ships as a single `solix` CLI binary that bundles the compiler, virtual machine, package manager, formatter, and offline documentation portal. Choose the installation method that best matches your operating system and workflow.
+Solix ships as a single `solix` CLI binary that bundles the compiler, virtual machine, package manager, formatter, API doc generator, language server (`lsp`), debug adapter (`dap`), and offline wiki portal. Choose the installation method that matches your operating system and workflow.
 
 ## 1. Official Release Installers
 
-Prebuilt release installers download the latest stable `solix` binary and add it to your shell `PATH` automatically, making them the fastest way to get started.
+Prebuilt release installers download the latest stable `solix` binary and add it to your shell `PATH` automatically.
 
 ### Linux & macOS (bash / zsh)
 ```bash
@@ -23,7 +23,7 @@ irm https://github.com/Jehudme/solix-language/releases/latest/download/solix-too
 
 ## 2. Rolling Dev (Nightly) Channel
 
-If you want to test unreleased compiler diagnostics, language features, or runtime improvements, you can install from the rolling `dev` channel on Linux or macOS. Keep in mind that `dev` builds track active development and may change between releases.
+To test unreleased compiler diagnostics, language features, or runtime improvements on Linux or macOS, install from the rolling `dev` channel:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Jehudme/solix-language/releases/download/dev/solix-toolchain-installer.sh | sh
@@ -33,13 +33,13 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Jehudme/solix-language/
 
 ## 3. Install via Cargo (From Source)
 
-If you already have a Rust toolchain installed or want to build `solix` directly from source, install the `solix-toolchain` crate via Cargo:
+If you have a Rust toolchain installed or want to build `solix` from source, install the `solix-toolchain` crate via Cargo:
 
 ```bash
 cargo install --git https://github.com/Jehudme/solix-language.git solix-toolchain
 ```
 
-Alternatively, clone the repository locally to inspect the workspace or build a release binary yourself:
+Or clone the repository and build the release binary (`target/release/solix`):
 
 ```bash
 git clone https://github.com/Jehudme/solix-language.git
@@ -49,9 +49,9 @@ cargo build --release -p solix-toolchain
 
 ---
 
-## 4. Verify Installation & Bundled Standard Library
+## 4. Verify Installation & Editor Support
 
-Once installation completes, run `solix --version` to confirm the binary is available on your `PATH`. On first run, Solix automatically bootstraps the bundled `solixlib` standard library into `~/.solix/packages/` so standard imports such as `solix.io.Console` resolve immediately without network access. If you ever need to reinstall or repair those bundled packages, pass `--bundled --force` to `solix install`:
+Confirm `solix` is available on your `PATH`:
 
 ```bash
 solix --version
@@ -62,11 +62,17 @@ solix --version
 solix 3.13.2
 ```
 
+To install the bundled VS Code extension (syntax highlighting, `solix lsp`, and `solix dap`):
+
+```bash
+solix install --vscode
+```
+
 > [!NOTE]
-> For details on how the CLI routes subcommands, see the [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) and the [Install Command Spec](../spec/toolchain/commands/install.md).
+> The Solix standard library ([`solix-standart`](https://github.com/Jehudme/solix-standart)) is distributed as an external package declared under `profiles.<name>.dependencies:` in `manifest.yaml`. See [Hello World Project](02_hello_world.md) and [Standard Library Essentials](13_stdlib_essentials.md) for setup details.
 
 ---
 
 ## Next & Further Reading
-- Next Tutorial: [Hello World Project](03_hello_world.md)
-- Deep Reference: [CLI Overview](02_cli_overview.md) · [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) · [Install Command Spec](../spec/toolchain/commands/install.md)
+- Next Tutorial: [02. Hello World Project](02_hello_world.md)
+- Deep Reference: [03. CLI Overview](03_cli_overview.md) · [CLI Dispatcher Spec](../spec/toolchain/cli/dispatcher.md) · [Install Command Spec](../spec/toolchain/commands/install.md)

@@ -123,4 +123,4 @@ Installed package 'mathkit@1.0.0' into ~/.solix/packages/
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Lists `solix compile` as the direct `.slxb` bytecode compilation command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Demonstrates standalone `.slx` compilation with `solix compile`.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates standalone `.slx` compilation with `solix compile`.

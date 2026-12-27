@@ -165,4 +165,4 @@ Each violation fails deterministically before bytecode generation, ensuring abst
 - [Modifiers Index](README.md) — Indexes `abstract` as the Inheritance Contract modifier across classes and class methods.
 - [Class Declaration](../statements/declarations/class.md) — References `abstract` as an allowed class declaration modifier.
 - [Method Declaration](../statements/declarations/method.md) — References `abstract` for bodyless abstract class method signatures.
-- [Classes & OOP Guide](../../../guide/06_classes_and_oop.md) — Introduces Solix inheritance and polymorphism patterns built on base classes and interfaces.
+- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md) — Introduces Solix inheritance and polymorphism patterns built on base classes and interfaces.

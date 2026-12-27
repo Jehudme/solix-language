@@ -113,4 +113,4 @@ solix build ./my_native_lib --profile release --platform linux --check-env
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Lists `solix build` as the declarative project and native packaging command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Demonstrates building and installing projects with `solix build`.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates building and installing projects with `solix build`.

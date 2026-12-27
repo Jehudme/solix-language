@@ -15,7 +15,7 @@ The `solix-ffi` crate (`version = "3.4.0"`, `edition = "2024"`, zero external Ca
 Inside the crate, `crates/solix-ffi/src/value.rs` enforces `#![forbid(unsafe_code)]`, while `crates/solix-ffi/src/context.rs` and `crates/solix-ffi/src/registry.rs` isolate all raw pointer dereferences behind documented `# Safety` contracts. When a Rust plugin exports symbols with `solix_export!`, the macro generates `solix_register_natives` and wraps every registered callback in an `extern "C-unwind"` trampoline calling `invoke_caught`, ensuring that any Rust panic is caught cleanly and marshaled into `*out_error` as a guest `String` rather than unwinding across C frames.
 
 > [!NOTE]
-> For a step-by-step walkthrough of configuring a Cargo `cdylib` crate with `solix-ffi` and packaging it into a `.slxp` bundle, see the [Native Rust Guide](../../../guide/11_native_rust.md).
+> For a step-by-step walkthrough of configuring a Cargo `cdylib` crate with `solix-ffi` and packaging it into a `.slxp` bundle, see the [Native Rust Guide](../../../guide/17_native_rust.md).
 
 ## `SolixCValue` & Safe Value Marshaling (`crates/solix-ffi/src/value.rs`)
 
@@ -82,4 +82,4 @@ solix_export! {
 
 ### Used By / Referenced From
 - [FFI Index](README.md) — Parent FFI group indexing the Rust SDK.
-- [Native Rust Guide](../../../guide/11_native_rust.md) — Developer tutorial for building Rust `cdylib` plugins with `solix-ffi`.
+- [Native Rust Guide](../../../guide/17_native_rust.md) — Developer tutorial for building Rust `cdylib` plugins with `solix-ffi`.

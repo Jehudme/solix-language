@@ -134,5 +134,5 @@ Every invalid `native` declaration is caught during parsing or binder type hiera
 ### Used By / Referenced From
 - [Modifiers Index](README.md) — Indexes `native` under FFI Bridge for free functions and bodyless class methods.
 - [Method Declaration](../statements/declarations/method.md) — Documents `native` method declarations for host FFI calls.
-- [Native Rust Guide](../../../guide/11_native_rust.md) — Tutorial demonstrating `native` bindings backed by Rust `cdylib` crates.
-- [Native C Guide](../../../guide/12_native_c.md) — Tutorial demonstrating `native` bindings backed by C shared libraries.
+- [Native Rust Guide](../../../guide/17_native_rust.md) — Tutorial demonstrating `native` bindings backed by Rust `cdylib` crates.
+- [Native C Guide](../../../guide/18_native_c.md) — Tutorial demonstrating `native` bindings backed by C shared libraries.

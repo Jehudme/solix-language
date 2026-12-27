@@ -70,5 +70,5 @@ Every subcommand shares a consistent operational model: project-oriented command
 
 ### Used By / Referenced From
 - [Toolchain Index](../README.md) — Parent toolchain specification directory linking to the command reference.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introductory user guide introducing the core CLI workflow.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introductory user guide introducing the core CLI workflow.
 - [CLI Lifecycle Runner](../../cicd/verification/cli_lifecycle_runner.md) — End-to-end CI verification harness exercising these subcommands.

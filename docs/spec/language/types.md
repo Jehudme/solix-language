@@ -224,4 +224,4 @@ public class Main {
 - [Cast Expression](expressions/cast.md) — Depends on numeric narrowing and class hierarchy rules defined here.
 - [Instanceof Expression](expressions/instanceof.md) — Depends on reference-type and nominal subtyping predicates defined here.
 - [Binder Type Checking](../compilation/pipeline/binder/type_checking.md) — Implements assignment, call, and operator compatibility over this type model.
-- [Variables & Types Guide](../../guide/04_variables_and_types.md) — Introduces scalar primitives, generics, and `::` path rules to new Solix developers.
+- [Variables & Types Guide](../../guide/05_variables_and_types.md) — Introduces scalar primitives, generics, and `::` path rules to new Solix developers.

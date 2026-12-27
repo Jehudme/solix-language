@@ -170,4 +170,4 @@ Each counter-example triggers an exact compiler rejection: `E0217` blocks abstra
 - [Expressions Index](README.md) — Indexes `new Class(args)` instantiation among primary value-producing expressions.
 - [Expression Statement](../statements/expression_statement.md) — Permits discarded `new Class(args)` statements with immediate temporary `DecRef` cleanup.
 - [Function & Method Call Expression](call.md) — Contrasts `Expression::MethodCall` against `Expression::NewInstance` constructor dispatch.
-- [Variables & Types Guide](../../../guide/04_variables_and_types.md) — Introduces `new` object creation to Solix developers.
+- [Variables & Types Guide](../../../guide/05_variables_and_types.md) — Introduces `new` object creation to Solix developers.

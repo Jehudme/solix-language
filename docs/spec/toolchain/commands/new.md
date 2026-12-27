@@ -106,4 +106,4 @@ Registered 'crypto_hash' in './hello_world/manifest.yaml' (profiles: release, de
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Lists `solix new` as the primary project and native scaffolding command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix new` in the getting-started developer workflow.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix new` in the getting-started developer workflow.

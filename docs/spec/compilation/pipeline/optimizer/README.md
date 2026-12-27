@@ -47,4 +47,4 @@ Pass activation and aggressiveness are governed by `CompilationOptions::optimiza
 ### Used By / Referenced From
 - [Pipeline Index](../README.md) — Places `AstInlinerPhase` and `BytecodeOptimizerPhase` within the end-to-end compilation phase sequence.
 - [Emitter Index](../emitter/README.md) — Documents `ast_dce.rs` and `reachability.rs` alongside bytecode emission and static linking.
-- [Generics Guide](../../../../guide/10_generics.md) — Provides user-facing `.slx` examples of generic classes instantiated by the monomorphizer.
+- [Generics Guide](../../../../guide/09_generics.md) — Provides user-facing `.slx` examples of generic classes instantiated by the monomorphizer.

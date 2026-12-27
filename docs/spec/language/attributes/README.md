@@ -14,7 +14,7 @@ Solix supports declarative **attribute annotations** (`@AttributeName(...)`) mod
 
 Attribute classes cannot be instantiated with `new` because every subclass of `Attribute` must be declared `abstract` (`E0341`, `E0217`). Their instance fields carry compile-time constant values (`bool`, integer/unsigned primitives, `float32`/`float64`, `char`, `string`, enums, or 1D arrays of those types) and optional constant defaults.
 
-For the normative specification of every built-in enum, meta-attribute, compiler hint, and diagnostic attribute, see [Built-in Attributes](builtins.md). For hands-on examples and patterns, see the [Attributes Guide](../../../guide/attributes.md).
+For the normative specification of every built-in enum, meta-attribute, compiler hint, and diagnostic attribute, see [Built-in Attributes](builtins.md). For hands-on examples and patterns, see the [Attributes Guide](../../../guide/12_attributes.md).
 
 ## Syntax
 
@@ -151,7 +151,7 @@ Attempting `new MyAttr()` is rejected by the existing abstract-instantiation che
 
 ### Uses / Redirects To
 - [Built-in Attributes](builtins.md) — Normative reference for every built-in meta-attribute, hint, conditional, and diagnostic attribute.
-- [Attributes User Guide](../../../guide/attributes.md) — Practical tutorial covering built-ins, custom attributes, templates, `@Conditional`, and reflection.
+- [Attributes User Guide](../../../guide/12_attributes.md) — Practical tutorial covering built-ins, custom attributes, templates, `@Conditional`, and reflection.
 - [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md) — Defines Section 8 (`AttributeMetadataTable`) and `attr_flags` in `.slxb` v1.5.
 - [Backward Compatibility & Versioning Policy](../../compatibility.md) — Tracks `.slxb` v1.5 backward acceptance of v1.0–v1.4 containers.
 - [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md) — Catalogs `W0500`–`W0503` emitted by built-in diagnostic attributes and narrowing.

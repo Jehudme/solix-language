@@ -87,4 +87,4 @@ solix wiki --path
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix wiki` as the offline documentation portal command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix wiki` in the user-facing CLI walkthrough.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix wiki` in the user-facing CLI walkthrough.

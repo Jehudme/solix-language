@@ -64,16 +64,16 @@ Every non-exempted file in `substantive_files` is matched against the sixteen ru
 
 | Subsystem Rule | Code Path Pattern | Required Documentation Paths (At Least One) |
 | :--- | :--- | :--- |
-| `CLI Subsystem` | `^crates/solix-toolchain/src/(cli\|commands)/` | `docs/spec/toolchain/cli/`, `docs/spec/toolchain/commands/`, `docs/guide/02_cli_overview.md` |
+| `CLI Subsystem` | `^crates/solix-toolchain/src/(cli\|commands)/` | `docs/spec/toolchain/cli/`, `docs/spec/toolchain/commands/`, `docs/guide/03_cli_overview.md` |
 | `Lexer & Tokens` | `^crates/solix-compilation/src/phases/lexing/` | `docs/spec/compilation/pipeline/lexer.md`, `docs/spec/language/primitives/`, `docs/spec/compilation/diagnostics/` |
 | `Parser & AST` | `^crates/solix-compilation/src/phases/parser/` | `docs/spec/compilation/pipeline/parser.md`, `docs/spec/language/statements/`, `docs/spec/language/expressions/`, `docs/spec/compilation/diagnostics/` |
 | `Type Binder` | `^crates/solix-compilation/src/phases/binder/` | `docs/spec/compilation/pipeline/binder/`, `docs/spec/language/modifiers/`, `docs/spec/compilation/diagnostics/` |
 | `Bytecode Optimizer & Escape Analysis` | `^crates/solix-compilation/src/phases/optimizer/` | `docs/spec/compilation/pipeline/optimizer/`, `docs/spec/runtime/memory/arc.md`, `docs/spec/runtime/execution/isa.md` |
 | `Bytecode Emitter` | `^crates/solix-compilation/src/phases/emitter/` | `docs/spec/compilation/pipeline/emitter/`, `docs/spec/runtime/execution/isa.md` |
 | `Register VM & Bytecode Opcodes` | `^(crates/solix-runtime/src/vm/\|crates/solix-common/src/bytecode/)` | `docs/spec/runtime/execution/`, `docs/spec/runtime/memory/`, `docs/spec/runtime/errors/` |
-| `Native Interop & FFI` | `^(crates/solix-runtime/src/native/\|ffi/)` | `docs/spec/runtime/ffi/`, `docs/guide/11_native_rust.md`, `docs/guide/12_native_c.md` |
+| `Native Interop & FFI` | `^(crates/solix-runtime/src/native/\|ffi/)` | `docs/spec/runtime/ffi/`, `docs/guide/17_native_rust.md`, `docs/guide/18_native_c.md` |
 | `Standard Library` | `^libraries/solixlib/src/` | `docs/spec/solixlib/` |
-| `Project Manifest & Scaffolding` | `^(crates/solix-toolchain/assets/scripts/(solix_scaffold\|solix_build)\.py\|crates/solix-toolchain/src/commands/new\.rs\|crates/solix-common/src/project\.rs)$` | `docs/spec/toolchain/commands/new.md`, `docs/spec/compilation/project_config/`, `docs/guide/03_hello_world.md` |
+| `Project Manifest & Scaffolding` | `^(crates/solix-toolchain/assets/scripts/(solix_scaffold\|solix_build)\.py\|crates/solix-toolchain/src/commands/new\.rs\|crates/solix-common/src/project\.rs)$` | `docs/spec/toolchain/commands/new.md`, `docs/spec/compilation/project_config/`, `docs/guide/02_hello_world.md` |
 | `Diagnostics & Error Codes` | `^crates/(solix-common\|solix-compilation\|solix-runtime)/src/(diagnostics/\|exceptions/errors\.rs)` | `docs/spec/compilation/diagnostics/`, `docs/spec/runtime/errors/`, `docs/spec/solixlib/errors/` |
 | `VS Code Extension & Grammars` | `^editors/vscode/(src/\|syntaxes/\|package\.json\|README\.md)` | `docs/spec/toolchain/services/vscode/`, `editors/vscode/README.md` |
 | `LSP & Formatting Subsystem` | `^(crates/solix-lsp/src/\|crates/solix-toolchain/src/commands/(lsp\|fmt)\.rs)` | `docs/spec/toolchain/commands/lsp.md`, `docs/spec/toolchain/commands/fmt.md`, `docs/spec/toolchain/services/lsp/protocol.md` |

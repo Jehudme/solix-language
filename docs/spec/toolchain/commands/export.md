@@ -79,4 +79,4 @@ Exported binary 'worker' to '/tmp/worker-debug.slxb'
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix export` as the package and standalone binary export command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix export` in the beginner CLI workflow guide.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix export` in the beginner CLI workflow guide.

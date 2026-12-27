@@ -85,4 +85,4 @@ Test result: ok. 2 passed; 0 failed.
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix test` as the project test suite execution command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix test` in the beginner CLI workflow guide.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix test` in the beginner CLI workflow guide.

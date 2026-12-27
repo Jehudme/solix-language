@@ -127,4 +127,4 @@ solix run build/release/sim.slxb --heap-size 128MB --max-stack 4096 --jit eager 
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix run` as the primary VM and JIT execution command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix run` in the user-facing CLI walkthrough.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix run` in the user-facing CLI walkthrough.

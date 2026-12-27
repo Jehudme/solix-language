@@ -107,4 +107,4 @@ public class Main {
 ### Used By / Referenced From
 - [Control Flow Index](README.md) — Lists `do..while` as Solix's post-condition loop construct.
 - [Statements Index](../README.md) — Parent statement taxonomy in the language specification.
-- [Control Flow Guide](../../../../guide/05_control_flow.md) — Demonstrates loop constructs in practical Solix code.
+- [Control Flow Guide](../../../../guide/06_control_flow.md) — Demonstrates loop constructs in practical Solix code.

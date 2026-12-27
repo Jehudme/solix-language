@@ -71,4 +71,4 @@ Would format: src/utils.slx
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix fmt` as the official source code formatter.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix fmt` in the user-facing CLI walkthrough.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix fmt` in the user-facing CLI walkthrough.

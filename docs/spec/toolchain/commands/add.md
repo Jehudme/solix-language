@@ -77,4 +77,4 @@ Added dependency 'mathkit@^1.2.0' (profile: debug, visibility: public) to ./my_l
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Lists `solix add` as the dependency manifest registration command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Demonstrates adding dependencies in the getting-started CLI workflow.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates adding dependencies in the getting-started CLI workflow.

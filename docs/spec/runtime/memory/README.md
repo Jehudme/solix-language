@@ -45,5 +45,5 @@ When cyclic object graphs prevent strong reference counts from reaching zero nat
 ### Used By / Referenced From
 - [Runtime Index](../README.md) — Indexes the memory subsystem alongside loader, execution, FFI, embedding, and error specifications.
 - [Runtime VM Architecture](../../../architecture/runtime.md) — Integrates `VirtualHeap`, ARC, cycle collection, and unwinding into the overall virtual machine execution model.
-- [Memory & ARC Guide](../../../guide/07_memory_and_arc.md) — Introduces user-facing Solix ownership, `weak` fields, and deterministic destructors backed by these runtime contracts.
-- [Error Handling Guide](../../../guide/08_error_handling.md) — Demonstrates `try`, `catch`, and `finally` control flow powered by the table-driven unwinder.
+- [Memory & ARC Guide](../../../guide/11_memory_and_arc.md) — Introduces user-facing Solix ownership, `weak` fields, and deterministic destructors backed by these runtime contracts.
+- [Error Handling Guide](../../../guide/10_error_handling.md) — Demonstrates `try`, `catch`, and `finally` control flow powered by the table-driven unwinder.

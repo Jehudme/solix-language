@@ -81,4 +81,4 @@ Cleaned '/path/to/services/worker/build': Reclaimed 6.40 MB across 34 file(s).
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix clean` as the build artifact and cache cleanup command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix clean` in the beginner CLI workflow guide.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix clean` in the beginner CLI workflow guide.

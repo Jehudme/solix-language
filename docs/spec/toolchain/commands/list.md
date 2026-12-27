@@ -80,4 +80,4 @@ Wrote package list to 'inventory.json'
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix list` as the local store inventory and inspection command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix list` in the beginner CLI workflow guide.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix list` in the beginner CLI workflow guide.

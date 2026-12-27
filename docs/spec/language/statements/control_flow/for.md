@@ -105,4 +105,4 @@ public class Main {
 ### Used By / Referenced From
 - [Control Flow Index](README.md) — Indexes `for` among Solix's iteration constructs.
 - [Statements Index](../README.md) — Parent statements reference hierarchy.
-- [Control Flow Guide](../../../../guide/05_control_flow.md) — Walks through idiomatic counted `for` loops.
+- [Control Flow Guide](../../../../guide/06_control_flow.md) — Walks through idiomatic counted `for` loops.

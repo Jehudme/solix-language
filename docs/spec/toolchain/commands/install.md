@@ -77,4 +77,4 @@ Installed binary 'formatter.slxb' into ~/.solix/bin/
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix install` as the local store and binary installation command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix install` in the beginner CLI workflow guide.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix install` in the beginner CLI workflow guide.

@@ -109,4 +109,4 @@ public class Main {
 ### Used By / Referenced From
 - [Control Flow Index](README.md) — Categorizes `while` among imperative iteration statements.
 - [Statements Index](../README.md) — Indexes all statement categories within the language specification.
-- [Control Flow Guide](../../../../guide/05_control_flow.md) — Introduces `while` loops in a tutorial walkthrough.
+- [Control Flow Guide](../../../../guide/06_control_flow.md) — Introduces `while` loops in a tutorial walkthrough.

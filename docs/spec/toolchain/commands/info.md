@@ -110,4 +110,4 @@ Info written to app.slxasm
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix info` as the primary artifact and package inspection command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix info` in the user-facing CLI walkthrough.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix info` in the user-facing CLI walkthrough.

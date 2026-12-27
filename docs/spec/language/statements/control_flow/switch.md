@@ -204,4 +204,4 @@ public class Main {
 - [Control Flow Index](README.md) — Indexes `SwitchStatement` among Solix's multi-way branching statements.
 - [Tuple Primitive](../../primitives/tuple.md) — Cross-references tuple `case` pattern matching and `E0296` diagnostics.
 - [String Primitive](../../primitives/string.md) — Documents `OpCode::EqString` comparison bypass for `string` switch discriminants.
-- [Control Flow Guide](../../../../guide/05_control_flow.md) — Introduces basic `switch` syntax in user-facing examples.
+- [Control Flow Guide](../../../../guide/06_control_flow.md) — Introduces basic `switch` syntax in user-facing examples.

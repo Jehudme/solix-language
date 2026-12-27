@@ -70,4 +70,4 @@ Initialized 'manifest.yaml' for project 'legacy_cli' in '/path/to/legacy_tool'
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Lists `solix init` as the existing-directory manifest initializer.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Demonstrates `solix init` in the introductory CLI walkthrough.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates `solix init` in the introductory CLI walkthrough.

@@ -60,4 +60,4 @@ Across compilation, declarations drive symbol discovery, type checking, library 
 - [Statements Index](../README.md) — Organizes declarations as one of Solix's three core statement families.
 - [Modifiers Index](../../modifiers/README.md) — Maps the `14` visibility, storage, dispatch, and FFI modifiers onto the declarations listed here.
 - [Language Architecture](../../../../architecture/language.md) — References this index for the complete catalog of `14` Solix declaration constructs.
-- [Classes & OOP Guide](../../../../guide/06_classes_and_oop.md) — Directs readers to this index for normative declaration rules.
+- [Classes & OOP Guide](../../../../guide/08_classes_and_oop.md) — Directs readers to this index for normative declaration rules.

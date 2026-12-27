@@ -122,4 +122,4 @@ public class Main {
 ### Used By / Referenced From
 - [Control Flow Index](README.md) — Lists `try` as the root structured exception-handling statement.
 - [Statements Index](../README.md) — Parent statement taxonomy in the language specification.
-- [Error Handling Guide](../../../../guide/08_error_handling.md) — Demonstrates idiomatic `try`/`catch`/`finally` usage.
+- [Error Handling Guide](../../../../guide/10_error_handling.md) — Demonstrates idiomatic `try`/`catch`/`finally` usage.

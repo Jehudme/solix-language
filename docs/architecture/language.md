@@ -41,7 +41,7 @@ flowchart LR
 
 Every AST node produced by [`crates/solix-compilation/src/phases/parser/`](../../crates/solix-compilation/src/phases/parser/) carries a zero-copy `Span` recording its `source_id`, byte start offset, and byte end offset, allowing the parser and binder to slice identifier lexemes directly from `source_text` without allocating per-token heap strings.
 
-For readers seeking focused formal contracts on individual syntactic rules, bit widths, or operator precedence tables, the [Language Specifications Index](../spec/language/README.md) partitions the language surface into six normative specification trees covering lexical tokens, static typing, built-in primitives, declaration modifiers, statement forms, and expressions. Companion hands-on walkthroughs beginning with the [Hello World Tutorial](../guide/03_hello_world.md) demonstrate these rules on runnable project templates.
+For readers seeking focused formal contracts on individual syntactic rules, bit widths, or operator precedence tables, the [Language Specifications Index](../spec/language/README.md) partitions the language surface into six normative specification trees covering lexical tokens, static typing, built-in primitives, declaration modifiers, statement forms, and expressions. Companion hands-on walkthroughs beginning with the [Hello World Tutorial](../guide/02_hello_world.md) demonstrate these rules on runnable project templates.
 
 ---
 
@@ -93,7 +93,7 @@ Nominal user-defined types consist of classes, interfaces, and enums, whereas st
 > [!IMPORTANT]
 > Implicit numeric widening in `Type::is_widening_convertible_to` follows strictly lossless paths: signed `int8 -> int16 -> int32 -> int64`, unsigned `uint8 -> uint16 -> uint32 -> uint64`, unsigned-to-wider-signed (`uint8 -> int16|int32|int64`, `uint16 -> int32|int64`, `uint32 -> int64`), integer-to-float (`int8|uint8|int16|uint16 -> float32|float64`, `int32|uint32 -> float64`), and `float32 -> float64`. Notice that `int64` and `uint64` never implicitly widen to `float64` because 64-bit integers exceed 53-bit IEEE-754 significand precision; all narrowing conversions require `cast(expr, TargetType)`, while `pass3_type_checking.rs` narrows numeric literals contextually only when constant values fit cleanly within the target scalar bounds.
 
-Detailed type-resolution algorithms, subtyping predicates, and tagged runtime encodings are documented in [Static Type System](../spec/language/types.md), the [Binder Type Resolver](../spec/compilation/pipeline/binder/type_resolver.md), the [Runtime Value Model](../spec/runtime/execution/value_model.md), and the [Variables & Types Tutorial](../guide/04_variables_and_types.md).
+Detailed type-resolution algorithms, subtyping predicates, and tagged runtime encodings are documented in [Static Type System](../spec/language/types.md), the [Binder Type Resolver](../spec/compilation/pipeline/binder/type_resolver.md), the [Runtime Value Model](../spec/runtime/execution/value_model.md), and the [Variables & Types Tutorial](../guide/05_variables_and_types.md).
 
 ---
 
@@ -298,7 +298,7 @@ public class Main {
 ```
 
 > [!TIP]
-> Lambdas that capture zero outer variables—and direct references to static or package functions—encode as allocation-free `Value::FnPtr(func_id)` values via `PackClosure` without allocating on `VirtualHeap`. Only lambdas capturing outer locals allocate closure objects and insert `IncRef` guards on reassigned reference captures. Consult [Closures Emission Spec](../spec/compilation/pipeline/emitter/closures.md) and the [Functions & Lambdas Tutorial](../guide/09_functions_and_lambdas.md).
+> Lambdas that capture zero outer variables—and direct references to static or package functions—encode as allocation-free `Value::FnPtr(func_id)` values via `PackClosure` without allocating on `VirtualHeap`. Only lambdas capturing outer locals allocate closure objects and insert `IncRef` guards on reassigned reference captures. Consult [Closures Emission Spec](../spec/compilation/pipeline/emitter/closures.md) and the [Functions & Lambdas Tutorial](../guide/07_functions_and_lambdas.md).
 
 ---
 
@@ -344,14 +344,14 @@ Within the [Runtime VM Architecture](runtime.md), the binary loader validates de
 - [Compilation Architecture](compilation.md) — Describes the multi-pass compiler pipeline, generic monomorphization, ARC lowering, `.slxb` binary layout, and `.slxp` packaging.
 - [Runtime VM Architecture](runtime.md) — Specifies bytecode verification, 64-bit register dispatch, Cranelift JIT execution, deterministic ARC heap collection, unwinding, and native FFI bridges.
 - [Toolchain Architecture](toolchain.md) — Details the CLI subcommands (`check`, `compile`, `build`, `run`, `fmt`), LSP server, and DAP debugger consuming front-end compiler artifacts.
-- [Hello World Tutorial](../guide/03_hello_world.md) — Introduces Solix `package` headers, `import` directives, `Main` entrypoints, and CLI execution step by step.
-- [Variables & Types Tutorial](../guide/04_variables_and_types.md) — Demonstrates primitive scalars, homogeneous arrays, tuples, `const` immutability, and explicit `cast` conversions.
-- [Control Flow Tutorial](../guide/05_control_flow.md) — Demonstrates structured `if`/`else` branching, `switch` dispatch, `for` loops, `while` loops, and `do..while` loops.
-- [Classes & OOP Tutorial](../guide/06_classes_and_oop.md) — Demonstrates classes, interfaces, enums, constructors, destructors, virtual overrides, and `::` versus `.` access.
-- [Memory & ARC Tutorial](../guide/07_memory_and_arc.md) — Demonstrates deterministic RAII destructors (`~ClassName()`) and `weak` cycle-breaking fields on reference graphs.
-- [Error Handling Tutorial](../guide/08_error_handling.md) — Demonstrates `Exception` subclasses, `throw`, `try`/`catch`/`finally` unwinding, and `assert` checks.
-- [Functions & Lambdas Tutorial](../guide/09_functions_and_lambdas.md) — Demonstrates static methods, `Ret(*)(Params)` function pointers, and lexical capture closures.
-- [Generics Tutorial](../guide/10_generics.md) — Demonstrates parameterized classes, type constraints, and compile-time monomorphization.
+- [Hello World Tutorial](../guide/02_hello_world.md) — Introduces Solix `package` headers, `import` directives, `Main` entrypoints, and CLI execution step by step.
+- [Variables & Types Tutorial](../guide/05_variables_and_types.md) — Demonstrates primitive scalars, homogeneous arrays, tuples, `const` immutability, and explicit `cast` conversions.
+- [Control Flow Tutorial](../guide/06_control_flow.md) — Demonstrates structured `if`/`else` branching, `switch` dispatch, `for` loops, `while` loops, and `do..while` loops.
+- [Classes & OOP Tutorial](../guide/08_classes_and_oop.md) — Demonstrates classes, interfaces, enums, constructors, destructors, virtual overrides, and `::` versus `.` access.
+- [Memory & ARC Tutorial](../guide/11_memory_and_arc.md) — Demonstrates deterministic RAII destructors (`~ClassName()`) and `weak` cycle-breaking fields on reference graphs.
+- [Error Handling Tutorial](../guide/10_error_handling.md) — Demonstrates `Exception` subclasses, `throw`, `try`/`catch`/`finally` unwinding, and `assert` checks.
+- [Functions & Lambdas Tutorial](../guide/07_functions_and_lambdas.md) — Demonstrates static methods, `Ret(*)(Params)` function pointers, and lexical capture closures.
+- [Generics Tutorial](../guide/09_generics.md) — Demonstrates parameterized classes, type constraints, and compile-time monomorphization.
 
 ### Used By / Referenced From
 - [Architectures Index](README.md) — Aggregates all six domain architecture monographs into a unified systems overview.
@@ -361,5 +361,5 @@ Within the [Runtime VM Architecture](runtime.md), the binary loader validates de
 - [Language Specifications Index](../spec/language/README.md) — Roots its six child language specification trees directly in this architecture document.
 - [Source Mapping Input Specification](../spec/compilation/inputs/source_mapping.md) — Maps `.slx` compilation units formatted by these grammar rules into indexed compiler input buffers.
 - [Toolchain Tools Index](../spec/toolchain/tools/README.md) — Catalogs formatter and documentation tools that inspect and link this language reference.
-- [Hello World Tutorial](../guide/03_hello_world.md) — Connects learners from their first `.slx` program directly to this language architecture reference.
+- [Hello World Tutorial](../guide/02_hello_world.md) — Connects learners from their first `.slx` program directly to this language architecture reference.
 - [Repository Root README](../../README.md) — Links repository readers directly from the project overview to the Language Architecture monograph.

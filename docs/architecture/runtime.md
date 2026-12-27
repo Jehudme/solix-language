@@ -293,7 +293,7 @@ public class Main {
 ```
 
 > [!TIP]
-> For additional user-facing patterns covering deterministic ARC lifetimes, `weak` fields, and structured `try`/`catch`/`finally` error handling, consult the [Memory & ARC Guide](../guide/07_memory_and_arc.md) and [Error Handling Guide](../guide/08_error_handling.md).
+> For additional user-facing patterns covering deterministic ARC lifetimes, `weak` fields, and structured `try`/`catch`/`finally` error handling, consult the [Memory & ARC Guide](../guide/11_memory_and_arc.md) and [Error Handling Guide](../guide/10_error_handling.md).
 
 ---
 
@@ -360,7 +360,7 @@ Stop-the-world (STW) cycle collection coordinates with running, blocked, and det
 - [Toolchain Run Command](../spec/toolchain/commands/run.md) — Configures heap, JIT mode, `--no-verify`, and cycle collector parameters for VM execution.
 - [DAP Launch Controller](../spec/toolchain/services/dap/session_and_launch.md) — Attaches `VmDebugHook` and forces interpreted debugging mode on `VirtualMachine`.
 - [Benchmarks Index](../spec/cicd/benchmarks/README.md) — Measures VM interpreter and Cranelift JIT throughput across benchmark suites.
-- [Memory & ARC Guide](../guide/07_memory_and_arc.md) — Developer tutorial demonstrating deterministic ARC destructors and `weak` fields.
-- [Error Handling Guide](../guide/08_error_handling.md) — Developer tutorial demonstrating typed exception catching and `finally` unwinding.
-- [Native Rust Guide](../guide/11_native_rust.md) — Developer tutorial authoring `solix-ffi` native Rust plugins.
-- [Native C Guide](../guide/12_native_c.md) — Developer tutorial authoring `solix::ffi` (`solix_ffi.h`) native C plugins.
+- [Memory & ARC Guide](../guide/11_memory_and_arc.md) — Developer tutorial demonstrating deterministic ARC destructors and `weak` fields.
+- [Error Handling Guide](../guide/10_error_handling.md) — Developer tutorial demonstrating typed exception catching and `finally` unwinding.
+- [Native Rust Guide](../guide/17_native_rust.md) — Developer tutorial authoring `solix-ffi` native Rust plugins.
+- [Native C Guide](../guide/18_native_c.md) — Developer tutorial authoring `solix::ffi` (`solix_ffi.h`) native C plugins.

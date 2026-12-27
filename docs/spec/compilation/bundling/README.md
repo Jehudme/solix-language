@@ -42,5 +42,5 @@ Once native compilation, resource staging, and Solix bytecode emission finish, t
 ### Used By / Referenced From
 - [Compilation Index](../README.md) — Routes compilation readers to the bundling subsystem for packaging, native builds, and cross-compilation contracts.
 - [Toolchain Build Command](../../toolchain/commands/build.md) — Delegates CLI build execution semantics, container orchestration, and `.slxp` packaging details to this subsystem.
-- [Native Rust Guide](../../../guide/11_native_rust.md) — Provides a developer-facing walkthrough of Cargo native plugins built by this subsystem.
-- [Native C Guide](../../../guide/12_native_c.md) — Provides a developer-facing walkthrough of CMake native plugins built by this subsystem.
+- [Native Rust Guide](../../../guide/17_native_rust.md) — Provides a developer-facing walkthrough of Cargo native plugins built by this subsystem.
+- [Native C Guide](../../../guide/18_native_c.md) — Provides a developer-facing walkthrough of CMake native plugins built by this subsystem.

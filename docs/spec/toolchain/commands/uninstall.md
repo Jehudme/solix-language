@@ -88,4 +88,4 @@ Uninstalled 2 matching entry(s) for 'mathkit' from /opt/solix-store
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Indexes `solix uninstall` as the local store package and binary removal command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Introduces `solix uninstall` in the beginner CLI workflow guide.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Introduces `solix uninstall` in the beginner CLI workflow guide.

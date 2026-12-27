@@ -139,4 +139,4 @@ Marks code produced by a generator tool (`generator` label). Suppresses style/un
 
 ### Used By / Referenced From
 - [Attribute Annotations Overview](README.md) — Links here as the normative built-in attribute reference.
-- [Attributes User Guide](../../../guide/attributes.md) — Walks through practical usage of these built-ins.
+- [Attributes User Guide](../../../guide/12_attributes.md) — Walks through practical usage of these built-ins.

@@ -50,7 +50,7 @@ Process execution begins inside [`main`](../../crates/solix-toolchain/src/main.r
 
 This zero-`clap` bypass prevents argument-parser construction and automatic bootstrap overhead on tight execution loops, benchmarks, shell scripts, and IDE debug launches. Any unrecognized option, ambiguous target layout, help query, or subcommand token immediately returns `None` from `try_parse_fast_run_args` so execution falls back safely to full validation in [`Cli::parse`](../../crates/solix-toolchain/src/cli.rs). Within `cli.rs`, `clap` constructs the authoritative root `Cli` parser covering all 19 top-level `Commands` variants and nested subcommand enums (`NewSubcommand`, `CompileSubcommand`, `RunSubcommand`, `InstallSubcommand`, `UninstallSubcommand`, and `ExportSubcommand`).
 
-Before [`run`](../../crates/solix-toolchain/src/lib.rs) executes any parsed subcommand, startup coordinates bundled standard library provisioning cleanly. Unless the user invoked read-only version/help output or defined `SOLIX_NO_AUTO_BOOTSTRAP`, the toolchain ensures bundled archives exist under `$SOLIX_HOME/packages/` before module resolution starts. Full flag matrices, option conflict groups, and subcommand contracts live in the [CLI Argument Dispatcher Spec](../spec/toolchain/cli/dispatcher.md), with beginner workflows showcased in the [CLI Overview Guide](../guide/02_cli_overview.md).
+Before [`run`](../../crates/solix-toolchain/src/lib.rs) executes any parsed subcommand, startup coordinates bundled standard library provisioning cleanly. Unless the user invoked read-only version/help output or defined `SOLIX_NO_AUTO_BOOTSTRAP`, the toolchain ensures bundled archives exist under `$SOLIX_HOME/packages/` before module resolution starts. Full flag matrices, option conflict groups, and subcommand contracts live in the [CLI Argument Dispatcher Spec](../spec/toolchain/cli/dispatcher.md), with beginner workflows showcased in the [CLI Overview Guide](../guide/03_cli_overview.md).
 
 ### Compile-Time Asset Embedding and Lazy Materialization
 
@@ -300,15 +300,15 @@ Watch and Debug Console queries execute inside [`evaluate_expression_in_frame`](
 - [Runtime VM Architecture](runtime.md) — 64-bit register VM, Cranelift JIT modes, deterministic ARC heap, and [`VmDebugHook`](../../crates/solix-runtime/src/vm/debug.rs) driven directly by `run`, `test`, and `dap`.
 - [CICD Architecture](cicd.md) — Automated CI verification gates and release train workflows publishing CLI installers, `.vsix` artifacts, and offline `solix wiki` bundles.
 - [Installation Guide](../guide/01_installation.md) — End-user release installer instructions, `--bundled --force` verification, and `--vscode` extension installation.
-- [CLI Overview Guide](../guide/02_cli_overview.md) — Practical starter showcase covering everyday `solix` project and store workflows.
-- [Hello World Tutorial](../guide/03_hello_world.md) — Step-by-step introductory walkthrough scaffolding, checking, building, and running a package project.
+- [CLI Overview Guide](../guide/03_cli_overview.md) — Practical starter showcase covering everyday `solix` project and store workflows.
+- [Hello World Tutorial](../guide/02_hello_world.md) — Step-by-step introductory walkthrough scaffolding, checking, building, and running a package project.
 
 ### Used By / Referenced From
 - [Architectures Index](README.md) — Top-level repository architecture hub summarizing all six Solix domains.
 - [Repository Root README](../../README.md) — Project landing overview linking directly to the unified `solix` toolchain documentation.
 - [Toolchain Specifications Index](../spec/toolchain/README.md) — Parent architecture link for all toolchain specification indexes and leaf docs.
 - [Specifications Hub](../spec/README.md) — Cross-domain specification tree linking `spec/toolchain/` back to this domain architecture.
-- [CLI Overview Guide](../guide/02_cli_overview.md) — Introductory CLI workflow guide redirecting readers here for end-to-end architectural internals.
+- [CLI Overview Guide](../guide/03_cli_overview.md) — Introductory CLI workflow guide redirecting readers here for end-to-end architectural internals.
 - [Compilation Architecture](compilation.md) — Companion compiler architecture referencing CLI callers driving checking, compilation, and bundling.
 - [Runtime VM Architecture](runtime.md) — Companion VM architecture documenting runtime consumers invoked by `solix run`, `solix test`, and `solix dap`.
 - [CICD Architecture](cicd.md) — Companion automation architecture referencing offline wiki site builds and VS Code extension artifacts.

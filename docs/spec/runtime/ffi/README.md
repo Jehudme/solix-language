@@ -45,5 +45,5 @@ At load time, the runtime discovers platform-matched shared libraries packaged u
 - [Native Modifier](../../language/modifiers/native.md) — Language-level `native` method modifier syntax and compile-time binding rules that lower to FFI calls.
 - [Native Builders](../../compilation/bundling/native_builders.md) — Toolchain and bundler rules for compiling and packaging native shared libraries into `.slxp` archives.
 - [FFI CI Runner](../../cicd/verification/ffi_runner.md) — Continuous integration workflow validating C11, C++17, and Rust FFI parity and ABI invariants.
-- [Native Rust Guide](../../../guide/11_native_rust.md) — Step-by-step developer tutorial for authoring a Rust `cdylib` plugin with `solix-ffi`.
-- [Native C Guide](../../../guide/12_native_c.md) — Step-by-step developer tutorial for authoring a C11/C++17 plugin with `solix_ffi.h`.
+- [Native Rust Guide](../../../guide/17_native_rust.md) — Step-by-step developer tutorial for authoring a Rust `cdylib` plugin with `solix-ffi`.
+- [Native C Guide](../../../guide/18_native_c.md) — Step-by-step developer tutorial for authoring a C11/C++17 plugin with `solix_ffi.h`.

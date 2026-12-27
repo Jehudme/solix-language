@@ -149,4 +149,4 @@ All four mistakes are rejected during parsing or type hierarchy binding before b
 - [Modifiers Index](README.md) — Indexes `weak` under ARC Ownership for class instance fields.
 - [Field Declaration](../statements/declarations/field.md) — Documents `weak` on reference-typed class fields.
 - [ARC Memory Model](../../runtime/memory/arc.md) — Links to `weak` syntax for breaking strong reference cycles.
-- [Memory & ARC Guide](../../../guide/07_memory_and_arc.md) — Showcases `weak` parent back-references in tree structures.
+- [Memory & ARC Guide](../../../guide/11_memory_and_arc.md) — Showcases `weak` parent back-references in tree structures.

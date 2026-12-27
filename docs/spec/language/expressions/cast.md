@@ -167,4 +167,4 @@ Uncommenting the commented lines raises `E0269` for cross-hierarchy class casts,
 - [Expressions Index](README.md) — Indexes explicit cast conversions within the expressions reference.
 - [Expression Statement](../statements/expression_statement.md) — Rejects standalone cast statements (`E0324`) because casting produces no side effect.
 - [Static Type System](../types.md) — Delegates narrowing numeric conversions and checked downcasts to `cast(...)`.
-- [Variables & Types Guide](../../../guide/04_variables_and_types.md) — Demonstrates scalar narrowing and explicit type conversions in tutorials.
+- [Variables & Types Guide](../../../guide/05_variables_and_types.md) — Demonstrates scalar narrowing and explicit type conversions in tutorials.

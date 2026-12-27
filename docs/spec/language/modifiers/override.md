@@ -142,4 +142,4 @@ Each invalid `override` declaration is rejected during type hierarchy binding wi
 ### Used By / Referenced From
 - [Modifiers Index](README.md) — Indexes `override` under Dynamic Dispatch for instance methods.
 - [Method Declaration](../statements/declarations/method.md) — Documents `override` on class methods replacing inherited slots.
-- [Classes & OOP Guide](../../../guide/06_classes_and_oop.md) — Shows idiomatic `override` implementation syntax on subclasses and interfaces.
+- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md) — Shows idiomatic `override` implementation syntax on subclasses and interfaces.

@@ -24,7 +24,7 @@ TRIGGER_MATRIX = [
         "required_docs": [
             "docs/spec/toolchain/cli/",
             "docs/spec/toolchain/commands/",
-            "docs/guide/02_cli_overview.md",
+            "docs/guide/03_cli_overview.md",
         ],
     },
     {
@@ -86,8 +86,8 @@ TRIGGER_MATRIX = [
         "pattern": r"^(crates/solix-runtime/src/native/|ffi/)",
         "required_docs": [
             "docs/spec/runtime/ffi/",
-            "docs/guide/11_native_rust.md",
-            "docs/guide/12_native_c.md",
+            "docs/guide/17_native_rust.md",
+            "docs/guide/18_native_c.md",
         ],
     },
     {
@@ -96,7 +96,7 @@ TRIGGER_MATRIX = [
         "required_docs": [
             "docs/spec/toolchain/commands/new.md",
             "docs/spec/compilation/project_config/",
-            "docs/guide/03_hello_world.md",
+            "docs/guide/02_hello_world.md",
         ],
     },
     {

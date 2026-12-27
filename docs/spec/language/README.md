@@ -18,7 +18,7 @@ Solix designs its surface grammar around explicit compilation-unit boundaries, u
 > **Compiler & Runtime Lowering:** Every specification in `docs/spec/language/` defines strictly the observable Solix language contract (grammar, static typing, evaluation order, diagnostics, and ARC lifetime guarantees). For compiler front-end passes, AST lowering, monomorphization, and bytecode generation, see the [Compilation Pipeline Index](../compilation/pipeline/README.md); for register value encoding, vtable dispatch, ARC heap management, and VM traps, see the [Runtime Specification Index](../runtime/README.md).
 
 > [!TIP]
-> Readers learning Solix idioms before consulting formal contracts can start with the [Hello World Tutorial](../../guide/03_hello_world.md) and [Variables & Types Guide](../../guide/04_variables_and_types.md).
+> Readers learning Solix idioms before consulting formal contracts can start with the [Hello World Tutorial](../../guide/02_hello_world.md) and [Variables & Types Guide](../../guide/05_variables_and_types.md).
 
 > [!NOTE]
 > **Audience Boundary:** Language specifications govern surface syntax, typing, and runtime-observable semantics. `Source Scope` metadata links and compiler/VM lowering details (such as bytecode opcodes or pass order) are non-normative implementation notes; formal internals live in [Compilation Specs](../compilation/README.md) and [Runtime Specs](../runtime/README.md).

@@ -89,4 +89,4 @@ binary_lit       ::= "0" ( "b" | "B" ) ( "0" | "1" ) { "0" | "1" | "_" } [ "L" |
 - [Language Architecture](../../../architecture/language.md) — Summarizes the scalar-versus-reference primitive partition within the overall language pipeline.
 - [Static Type System](../types.md) — Delegates concrete scalar bit widths, literal ranges, and type semantics to the primitives subtree.
 - [Lexical Grammar](../lexical.md) — Connects reserved primitive keywords and literal tokenization to each primitive type's semantics.
-- [Variables & Types Guide](../../../guide/04_variables_and_types.md) — Directs tutorial readers here for exhaustive type ranges and storage semantics.
+- [Variables & Types Guide](../../../guide/05_variables_and_types.md) — Directs tutorial readers here for exhaustive type ranges and storage semantics.

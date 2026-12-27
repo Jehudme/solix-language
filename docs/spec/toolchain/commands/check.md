@@ -76,4 +76,4 @@ Check passed (0 errors)
 
 ### Used By / Referenced From
 - [Commands Index](README.md) — Lists `solix check` as the project semantic verification command.
-- [CLI Overview Guide](../../../guide/02_cli_overview.md) — Demonstrates `solix check` in the everyday edit-check-build loop.
+- [CLI Overview Guide](../../../guide/03_cli_overview.md) — Demonstrates `solix check` in the everyday edit-check-build loop.

@@ -128,4 +128,4 @@ public class Main {
 ### Used By / Referenced From
 - [Control Flow Index](README.md) — Indexes `IfStatement` among Solix's conditional branching statements.
 - [Else Branch Clause](else.md) — Attaches strictly as the optional fallback arm of an `IfStatement`.
-- [Control Flow Guide](../../../../guide/05_control_flow.md) — Introduces `if` / `else if` / `else` syntax in user-facing tutorials.
+- [Control Flow Guide](../../../../guide/06_control_flow.md) — Introduces `if` / `else if` / `else` syntax in user-facing tutorials.

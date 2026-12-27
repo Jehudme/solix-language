@@ -149,4 +149,4 @@ Every error above is caught deterministically during binder hierarchy and type-c
 - [Modifiers Index](README.md) — Indexes `virtual` under Dynamic Dispatch for instance methods.
 - [Method Declaration](../statements/declarations/method.md) — Details `virtual` among allowed class method modifiers.
 - [Destructor Declaration](../statements/declarations/destructor.md) — References `E0320` prohibition against calling `virtual` methods on `this` during teardown.
-- [Classes & OOP Guide](../../../guide/06_classes_and_oop.md) — Demonstrates inheritance hierarchies and polymorphic dispatch.
+- [Classes & OOP Guide](../../../guide/08_classes_and_oop.md) — Demonstrates inheritance hierarchies and polymorphic dispatch.

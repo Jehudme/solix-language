@@ -59,5 +59,5 @@ For standalone script-driven workflows, `crates/solix-toolchain/assets/scripts/s
 
 ### Used By / Referenced From
 - [Bundling Index](README.md) — Lists this specification as the authoritative Cargo and CMake native build contract.
-- [Native Rust Guide](../../../guide/11_native_rust.md) — Guides users through authoring `solix-ffi` Cargo plugins compiled by this subsystem.
-- [Native C Guide](../../../guide/12_native_c.md) — Guides users through authoring `solix::ffi` CMake plugins compiled by this subsystem.
+- [Native Rust Guide](../../../guide/17_native_rust.md) — Guides users through authoring `solix-ffi` Cargo plugins compiled by this subsystem.
+- [Native C Guide](../../../guide/18_native_c.md) — Guides users through authoring `solix::ffi` CMake plugins compiled by this subsystem.

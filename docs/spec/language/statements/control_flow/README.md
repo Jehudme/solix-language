@@ -20,7 +20,7 @@ Solix designs its control-flow semantics around static type safety, syntactic cl
 Across the compiler and runtime pipeline, these sixteen constructs progress through four coordinated stages. During parsing in [`parser.rs`](../../../../../crates/solix-compilation/src/phases/parser/parser.rs), `ParserState::parse_statement_in_block` constructs each control-flow AST node, guards against invalid context placement (`E0122`, `E0124`, `E0192`), detects misspelled control-flow keywords via Levenshtein recovery (`E0158`), and synchronizes at balanced braces or semicolons via `synchronize_in_block`. During Pass 3 semantic analysis ([Binder Type Checking](../../../compilation/pipeline/binder/type_checking.md)), `TypeCheckingVisitor` verifies predicate types, loop/switch nesting (`E0316` for misplaced `break`, `E0317` for misplaced `continue` or non-string `assert` messages), definite local initialization (`initialized_locals`), and return completeness (`E0211`–`E0213`). Finally, the [Control Flow Emitter](../../../compilation/pipeline/emitter/control_flow.md) and [Bytecode Optimizer](../../../compilation/pipeline/optimizer/bytecode_optimizer.md) lower statements into backpatched jump sequences, `LoopContext` break/continue targets, lexical `OpCode::DecRef` cleanup, exception handler tables, and fused compare-and-branch instructions (`JumpIfLtI32`–`JumpIfNeqI32`, `JumpIfI32Imm`, `ForLoopI32`) executed by the register VM ([Runtime VM ISA](../../../runtime/execution/isa.md)).
 
 > [!NOTE]
-> For end-to-end language rules spanning expressions, lexical tokens, and statement grammars, review [Language Architecture](../../../../architecture/language.md). Readers seeking hands-on examples can start with the [Control Flow Guide](../../../../guide/05_control_flow.md) and [Error Handling Guide](../../../../guide/08_error_handling.md).
+> For end-to-end language rules spanning expressions, lexical tokens, and statement grammars, review [Language Architecture](../../../../architecture/language.md). Readers seeking hands-on examples can start with the [Control Flow Guide](../../../../guide/06_control_flow.md) and [Error Handling Guide](../../../../guide/10_error_handling.md).
 
 ## Control Flow Constructs
 
@@ -71,5 +71,5 @@ Across the compiler and runtime pipeline, these sixteen constructs progress thro
 ### Used By / Referenced From
 - [Statements Index](../README.md) — Indexes control flow as one of Solix's three core statement families alongside declarations and expression statements.
 - [Language Architecture](../../../../architecture/language.md) — Summarizes Solix's imperative control-flow model and links into this specification directory.
-- [Control Flow Guide](../../../../guide/05_control_flow.md) — Teaches idiomatic branching and loops using examples aligned with these normative specifications.
-- [Error Handling Guide](../../../../guide/08_error_handling.md) — Demonstrates `try`, `catch`, `finally`, and `throw` usage grounded in these specifications.
+- [Control Flow Guide](../../../../guide/06_control_flow.md) — Teaches idiomatic branching and loops using examples aligned with these normative specifications.
+- [Error Handling Guide](../../../../guide/10_error_handling.md) — Demonstrates `try`, `catch`, `finally`, and `throw` usage grounded in these specifications.

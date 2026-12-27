@@ -129,4 +129,4 @@ public class Main {
 ### Used By / Referenced From
 - [Control Flow Index](README.md) — Indexes `throw` as Solix's exception-raising statement.
 - [Statements Index](../README.md) — Top-level statement specification hierarchy.
-- [Error Handling Guide](../../../../guide/08_error_handling.md) — Introduces `throw` alongside `try`/`catch`/`finally`.
+- [Error Handling Guide](../../../../guide/10_error_handling.md) — Introduces `throw` alongside `try`/`catch`/`finally`.
