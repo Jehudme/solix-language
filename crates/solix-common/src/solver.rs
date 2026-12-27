@@ -1362,22 +1362,68 @@ impl ClientModuleSolver {
     }
 
     /// Resolves the `.slxarc` or `.slxb` container path for a compatible installed package.
-    pub fn resolve_container_path(
+    /// Resolves the `.slxarc` or `.slxb` container path matching `exact_version` literally,
+    /// without upgrading to a higher compatible version.
+    pub fn resolve_exact_container_path(
         &self,
         package_name: &str,
-        min_version: PackageVersion,
-    ) -> Result<PathBuf, SolverError> {
-        let (base_name, _, winning_dir) =
-            self.resolve_compatible_entry(package_name, min_version)?;
+        exact_version: PackageVersion,
+    ) -> Result<(PackageVersion, PathBuf), SolverError> {
+        let (base_name, req_profile) = if let Some(stripped) = package_name.strip_suffix("-debug") {
+            (stripped, Some("debug"))
+        } else if let Some(stripped) = package_name.strip_suffix("-release") {
+            (stripped, Some("release"))
+        } else if let Some(stripped) = package_name.strip_suffix("-test") {
+            (stripped, Some("test"))
+        } else {
+            (package_name, None)
+        };
+        let mut exact_dirs: Vec<PathBuf> = self
+            .scan_installed_versions(base_name, req_profile)?
+            .into_iter()
+            .filter(|(version, _)| *version == exact_version)
+            .map(|(_, dir)| dir)
+            .collect();
+        if exact_dirs.is_empty() {
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: exact_version,
+                available: self
+                    .scan_installed_versions(base_name, req_profile)?
+                    .into_iter()
+                    .map(|(version, _)| version)
+                    .collect(),
+            });
+        }
+        exact_dirs.sort_by(|dir_a, dir_b| {
+            installed_profile_rank(dir_a)
+                .cmp(&installed_profile_rank(dir_b))
+                .then_with(|| dir_a.cmp(dir_b))
+        });
+        let Some(winning_dir) = exact_dirs.last() else {
+            return Err(SolverError::PackageNotFound {
+                name: package_name.to_string(),
+            });
+        };
+        let container_path =
+            Self::find_container_in_dir(base_name, winning_dir).ok_or_else(|| {
+                SolverError::PackageNotFound {
+                    name: package_name.to_string(),
+                }
+            })?;
+        Ok((exact_version, container_path))
+    }
+
+    fn find_container_in_dir(base_name: &str, winning_dir: &Path) -> Option<PathBuf> {
         let exact_arc = winning_dir.join(format!("{base_name}.slxarc"));
         if exact_arc.exists() {
-            return Ok(exact_arc);
+            return Some(exact_arc);
         }
         let exact_slxb = winning_dir.join(format!("{base_name}.slxb"));
         if exact_slxb.exists() {
-            return Ok(exact_slxb);
+            return Some(exact_slxb);
         }
-        if let Ok(entries) = fs::read_dir(&winning_dir) {
+        if let Ok(entries) = fs::read_dir(winning_dir) {
             for entry in entries.flatten() {
                 let candidate = entry.path();
                 if candidate.is_file()
@@ -1389,12 +1435,24 @@ impl ClientModuleSolver {
                                 || ext_str.eq_ignore_ascii_case("slxb")
                         })
                 {
-                    return Ok(candidate);
+                    return Some(candidate);
                 }
             }
         }
-        Err(SolverError::PackageNotFound {
-            name: package_name.to_string(),
+        None
+    }
+
+    pub fn resolve_container_path(
+        &self,
+        package_name: &str,
+        min_version: PackageVersion,
+    ) -> Result<PathBuf, SolverError> {
+        let (base_name, _, winning_dir) =
+            self.resolve_compatible_entry(package_name, min_version)?;
+        Self::find_container_in_dir(&base_name, &winning_dir).ok_or_else(|| {
+            SolverError::PackageNotFound {
+                name: package_name.to_string(),
+            }
         })
     }
 }
