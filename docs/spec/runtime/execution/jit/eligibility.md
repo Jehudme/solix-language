@@ -69,4 +69,4 @@ Before building Cranelift IR for `func_id`, `ensure_compiled` scans the function
 ### Used By / Referenced From
 - [JIT Index](README.md) — Overview of the Cranelift JIT subsystem.
 - [Execution Index](../README.md) — Routes eligible calls from the VM execution loop into JIT compilation.
-- [DAP Launch](../../../toolchain/services/dap/launch.md) — Overrides `JitMode` to `Off` during source debugging.
+- [DAP Launch](../../../toolchain/services/dap/session_and_launch.md) — Overrides `JitMode` to `Off` during source debugging.

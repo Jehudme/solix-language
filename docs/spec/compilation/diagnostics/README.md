@@ -12,7 +12,7 @@
 
 The Solix compiler diagnostic subsystem provides a unified, source-mapped error reporting architecture spanning every phase of compilation from lexical scanning through bytecode emission and custom pipeline plugins. Rather than allowing individual compiler passes to emit unstructured strings or raw debug representations, every stage constructs a strongly typed `thiserror::Error` and `miette::Diagnostic` enum variant—`LexingError`, `ParsingError`, `BindingError`, or `EmissionError`—wrapped uniformly inside [`CompilationDiagnostic`](diagnostic_format.md). Each diagnostic carries a standardized machine-readable error code (`E0000`–`E0328`, `E9001`), a `solix::*` diagnostic identifier, a labeled `SourceSpan` anchored to a specific `source_id`, and an actionable remediation hint.
 
-Because the compilation pipeline is modular and supports both standard builds and editor-driven modes such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md), diagnostics are accumulated as structured values inside `CompilationContext` rather than printed directly to standard error. Each `CompilationPhase` inspects failures through its `on_failure` lifecycle hook and returns `PhaseDecision::Continue` or `PhaseDecision::Halt`, allowing non-fatal phases to collect multiple diagnostics in a single pass while halting compilation before downstream stages operate on invalid artifacts.
+Because the compilation pipeline is modular and supports both standard builds and editor-driven modes such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md), diagnostics are accumulated as structured values inside `CompilationContext` rather than printed directly to standard error. Each `CompilationPhase` inspects failures through its `on_failure` lifecycle hook and returns `PhaseDecision::Continue` or `PhaseDecision::Halt`, allowing non-fatal phases to collect multiple diagnostics in a single pass while halting compilation before downstream stages operate on invalid artifacts.
 
 > [!NOTE]
 > Manifest validation errors (`E0401`–`E0405`) are defined in `solix-common` and wrapped transparently by `EmissionError::Manifest`, while standard library (`E0330`–`E0334`) and runtime VM trap (`R0000`–`R0027`) diagnostics live in their respective domain specifications.
@@ -44,4 +44,4 @@ Because the compilation pipeline is modular and supports both standard builds an
 
 ### Used By / Referenced From
 - [Compilation Index](../README.md) — Integrates compiler diagnostics into the overall compilation pipeline architecture.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Maps standardized `E0xxx` error codes to IDE diagnostic entries and documentation links.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps standardized `E0xxx` error codes to IDE diagnostic entries and documentation links.

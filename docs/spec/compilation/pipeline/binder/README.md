@@ -70,4 +70,4 @@ flowchart TD
 - [Pipeline Index](../README.md) — Positions the Semantic Binder as Phase 4 of the Solix compilation pipeline.
 - [Optimizer Index](../optimizer/README.md) — Consumes `BindingArtifacts` produced by the semantic binder to optimize typed ASTs.
 - [Emitter Index](../emitter/README.md) — Consumes `ClassLayout`, `SymbolTable`, and resolved symbols to emit `.slxb` bytecode.
-- [LSP Intelligence](../../../toolchain/services/lsp/completion.md) — Queries `BindingArtifacts::node_types` and `BindingArtifacts::resolved_symbols` for hover and navigation.
+- [LSP Intelligence](../../../toolchain/services/lsp/intelligence.md) — Queries `BindingArtifacts::node_types` and `BindingArtifacts::resolved_symbols` for hover and navigation.

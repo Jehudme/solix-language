@@ -43,4 +43,4 @@ Custom and standard phases implement the `CompilationPhase` trait in `crates/sol
 
 ### Used By / Referenced From
 - [Diagnostics Index](README.md) — References this specification as the foundational diagnostic representation contract.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Consumes `CompilationDiagnostic::error_code()`, `source_id()`, and `source_span()` to publish IDE diagnostics.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Consumes `CompilationDiagnostic::error_code()`, `source_id()`, and `source_span()` to publish IDE diagnostics.

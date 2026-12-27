@@ -50,4 +50,4 @@ Immediately after `TypeCheckingVisitor` finishes all local files, `bind_context`
 
 ### Used By / Referenced From
 - [Binder Index](README.md) — Executes `TypeCheckingVisitor` as Pass 3 inside `bind_context`.
-- [LSP Intelligence](../../../toolchain/services/lsp/completion.md) — Consumes `node_types` and `resolved_symbols` populated by Pass 3.
+- [LSP Intelligence](../../../toolchain/services/lsp/intelligence.md) — Consumes `node_types` and `resolved_symbols` populated by Pass 3.

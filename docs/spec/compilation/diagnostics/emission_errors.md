@@ -101,4 +101,4 @@ Custom compilation phases—such as lint passes, policy gates, or instrumentatio
 
 ### Used By / Referenced From
 - [Diagnostics Index](README.md) — Indexes `E0301`–`E0314` and `E9001` under bytecode emission and custom phases.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Maps `E0301`–`E0314` and `E9001` codes to IDE diagnostic entries and documentation links.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0301`–`E0314` and `E9001` codes to IDE diagnostic entries and documentation links.

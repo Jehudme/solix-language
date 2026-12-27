@@ -71,4 +71,4 @@ Every `LexingError` variant stores both a `token: Token` and a `span: SourceSpan
 
 ### Used By / Referenced From
 - [Diagnostics Index](README.md) — Indexes `E0000` and `E0011`–`E0018` under the lexer subsystem.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Maps `E0000`–`E0018` codes to IDE diagnostic entries and documentation links.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0000`–`E0018` codes to IDE diagnostic entries and documentation links.

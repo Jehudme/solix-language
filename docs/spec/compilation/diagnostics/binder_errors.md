@@ -19,7 +19,7 @@ Unlike syntax errors, semantic errors frequently span relationships between two 
 
 ## Binder Error Architecture
 
-`BindingError` enforces `#![forbid(unsafe_code)]` and exposes `error_code(&self) -> &'static str` and `source_span(&self) -> SourceSpan`, along with convenience constructors `undefined_symbol(name, span)` and `type_mismatch(expected, found, span)`. All 113 variants (`E0201`–`E0299` and `E0315`–`E0328`) carry a `SourceSpan` so IDE clients such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) can underline the exact declaration, expression, or import site.
+`BindingError` enforces `#![forbid(unsafe_code)]` and exposes `error_code(&self) -> &'static str` and `source_span(&self) -> SourceSpan`, along with convenience constructors `undefined_symbol(name, span)` and `type_mismatch(expected, found, span)`. All 113 variants (`E0201`–`E0299` and `E0315`–`E0328`) carry a `SourceSpan` so IDE clients such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) can underline the exact declaration, expression, or import site.
 
 ## Thematic Lookup Tables
 
@@ -333,4 +333,4 @@ See [Attribute Annotations](../../language/attributes/README.md) and [Built-in A
 ### Used By / Referenced From
 - [Diagnostics Index](README.md) — Indexes `E0201`–`E0299` and `E0315`–`E0328` under the semantic binder subsystem.
 - [Visibility Rules](../project_config/visibility_rules.md) — References `E0327` and `E0328` for transitive package visibility enforcement.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Maps `E0201`–`E0328` codes to IDE diagnostic entries and documentation links.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0201`–`E0328` codes to IDE diagnostic entries and documentation links.

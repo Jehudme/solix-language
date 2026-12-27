@@ -39,4 +39,4 @@ A host application begins by building a `RuntimeOptions` struct specifying heap 
 ### Used By / Referenced From
 - [Runtime Index](../README.md) — Parent runtime architecture index linking embedding, loader, execution, memory, FFI, and error specifications.
 - [Toolchain Run Command](../../toolchain/commands/run.md) — Documents how `solix run` translates CLI flags into `RuntimeOptions` and drives `VirtualMachine::execute()`.
-- [DAP Launch](../../toolchain/services/dap/launch.md) — Documents how the debug adapter attaches `VmDebugHook` and `OutputSink` to a `VirtualMachine` instance.
+- [DAP Launch](../../toolchain/services/dap/session_and_launch.md) — Documents how the debug adapter attaches `VmDebugHook` and `OutputSink` to a `VirtualMachine` instance.

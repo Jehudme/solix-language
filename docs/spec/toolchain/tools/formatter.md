@@ -15,7 +15,7 @@ The Source Formatter Engine (`crates/solix-lsp/src/formatter.rs`, `#![forbid(uns
 Rather than parsing into an AST and pretty-printing from scratch—which would strip comments or fail on incomplete code during active editing—the formatter uses a comment-preserving, lexically aware line scanner. It tracks multi-line block comment boundaries, counts brace nesting while ignoring string literals, character literals, and comments, normalizes indentation to 4 spaces (`INDENT_SPACES`), and standardizes punctuation and operator spacing per line.
 
 > [!NOTE]
-> CLI argument handling (`[FILES...]`, `--check`) and process exit codes are specified in [`solix fmt`](../commands/fmt.md). Editor-side LSP capability registration and request dispatch are documented in [LSP Formatting Integration](../services/lsp/formatter_integration.md).
+> CLI argument handling (`[FILES...]`, `--check`) and process exit codes are specified in [`solix fmt`](../commands/fmt.md). Editor-side LSP capability registration and request dispatch are documented in [LSP Formatting Integration](../services/lsp/editing_and_highlighting.md).
 
 Because `format_source` always normalizes trailing newlines and returns an unmodified string when a file already conforms, both the CLI wrapper and the LSP handlers (`format_document` and `format_range`) avoid redundant disk writes or editor buffer churn on already-formatted code.
 
@@ -57,7 +57,7 @@ During directory traversal, `collect_slx_files` collects regular files with the 
 ### Uses / Redirects To
 - [Tools Index](README.md) — Parent Developer Tools specification group indexing the formatter alongside documentation generators.
 - [`solix fmt`](../commands/fmt.md) — Documents CLI flags (`[FILES...]`, `--check`), console output, and exit codes for `execute_fmt`.
-- [LSP Formatting Integration](../services/lsp/formatter_integration.md) — Documents how the Language Server exposes `format_document` and `format_range` to editors.
+- [LSP Formatting Integration](../services/lsp/editing_and_highlighting.md) — Documents how the Language Server exposes `format_document` and `format_range` to editors.
 - [Lexical Structure](../../language/lexical.md) — Defines the Solix string, character, comment, and operator tokens respected by the formatter scanner.
 
 ### Used By / Referenced From

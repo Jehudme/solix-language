@@ -10,7 +10,7 @@
 
 ## Summary
 
-The Solix lexical grammar defines how UTF-8 `.slx` source files are segmented into terminal tokens—identifiers, `58` reserved keywords, numeric, character, and string literals, operators, and punctuation—after stripping optional UTF-8 Byte Order Marks (`0xEF 0xBB 0xBF`), ASCII whitespace, and comments. Separating lexical scanning from literal value decoding keeps tokenization single-pass and deterministic across batch builds (`solix build`), static checks (`solix check`), formatting ([Formatter Tool](../toolchain/tools/formatter.md)), and editor highlighting ([LSP Semantic Tokens](../toolchain/services/lsp/semantic_tokens.md)).
+The Solix lexical grammar defines how UTF-8 `.slx` source files are segmented into terminal tokens—identifiers, `58` reserved keywords, numeric, character, and string literals, operators, and punctuation—after stripping optional UTF-8 Byte Order Marks (`0xEF 0xBB 0xBF`), ASCII whitespace, and comments. Separating lexical scanning from literal value decoding keeps tokenization single-pass and deterministic across batch builds (`solix build`), static checks (`solix check`), formatting ([Formatter Tool](../toolchain/tools/formatter.md)), and editor highlighting ([LSP Semantic Tokens](../toolchain/services/lsp/editing_and_highlighting.md)).
 
 > [!IMPORTANT]
 > Lexical scanning reports codes `E0000` and `E0011`–`E0018` in [Lexer Errors](../compilation/diagnostics/lexer_errors.md), whereas literal magnitude overflow (`E0150`), invalid escape sequences (`E0151`), and empty or multi-character `char` literals (`E0152`, `E0153`) are reported during literal decoding in [Parser Errors](../compilation/diagnostics/parser_errors.md).
@@ -189,4 +189,4 @@ public class Main {
 - [Literal Expression](expressions/literal.md) — Defines expression-level typing for numeric, `char`, `string`, `bool`, and `null` tokens.
 - [Declarations Index](statements/declarations/README.md) — Relies on identifier, keyword, and modifier token classifications for all declaration grammars.
 - [Lexer Pipeline Stage](../compilation/pipeline/lexer.md) — Implements the compiler scanner conforming to this lexical grammar.
-- [LSP Semantic Tokens](../toolchain/services/lsp/semantic_tokens.md) — Maps token classifications into editor syntax-highlighting categories.
+- [LSP Semantic Tokens](../toolchain/services/lsp/editing_and_highlighting.md) — Maps token classifications into editor syntax-highlighting categories.

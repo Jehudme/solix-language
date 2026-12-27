@@ -358,7 +358,7 @@ Stop-the-world (STW) cycle collection coordinates with running, blocked, and det
 - [Language Architecture](language.md) — Relies on the runtime for `Value` semantics, virtual dispatch, `~ClassName()` destruction, `weak` references, and `throw` unwinding.
 - [Toolchain Architecture](toolchain.md) — Invokes `RuntimeOptions`, `RuntimeContext`, `VirtualMachine`, and `VmDebugHook` through `run`, `test`, and `dap`.
 - [Toolchain Run Command](../spec/toolchain/commands/run.md) — Configures heap, JIT mode, `--no-verify`, and cycle collector parameters for VM execution.
-- [DAP Launch Controller](../spec/toolchain/services/dap/launch.md) — Attaches `VmDebugHook` and forces interpreted debugging mode on `VirtualMachine`.
+- [DAP Launch Controller](../spec/toolchain/services/dap/session_and_launch.md) — Attaches `VmDebugHook` and forces interpreted debugging mode on `VirtualMachine`.
 - [Benchmarks Index](../spec/cicd/benchmarks/README.md) — Measures VM interpreter and Cranelift JIT throughput across benchmark suites.
 - [Memory & ARC Guide](../guide/07_memory_and_arc.md) — Developer tutorial demonstrating deterministic ARC destructors and `weak` fields.
 - [Error Handling Guide](../guide/08_error_handling.md) — Developer tutorial demonstrating typed exception catching and `finally` unwinding.

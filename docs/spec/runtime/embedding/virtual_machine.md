@@ -99,4 +99,4 @@ Execution metrics are exposed via `telemetry() -> VmTelemetry` (`pure_execution_
 ### Used By / Referenced From
 - [Embedding Index](README.md) — Parent embedding group.
 - [Toolchain Run Command](../../toolchain/commands/run.md) — Invokes `VirtualMachine::new_initialized` and `VirtualMachine::execute()`.
-- [DAP Launch](../../toolchain/services/dap/launch.md) — Drives `VirtualMachine::step()` and `current_pc()` under debugger control.
+- [DAP Launch](../../toolchain/services/dap/session_and_launch.md) — Drives `VirtualMachine::step()` and `current_pc()` under debugger control.

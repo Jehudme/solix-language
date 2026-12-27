@@ -47,4 +47,4 @@ After `RuntimeContext` construction completes, [Topological `@init` Static Initi
 - [Runtime Context](../embedding/runtime_context.md) — Describes the host-facing `RuntimeContext` struct whose `new` constructor orchestrates the loader pipeline.
 - [Toolchain Run Command](../../toolchain/commands/run.md) — Invokes the loader pipeline when executing compiled `.slxb` or `.slxp` artifacts from the CLI.
 - [Toolchain Test Command](../../toolchain/commands/test.md) — Invokes the loader pipeline with `TestRunner::test` entrypoint resolution.
-- [DAP Launch](../../toolchain/services/dap/launch.md) — Configures debugged target loading, verification, and entrypoint attachment through the loader pipeline.
+- [DAP Launch](../../toolchain/services/dap/session_and_launch.md) — Configures debugged target loading, verification, and entrypoint attachment through the loader pipeline.

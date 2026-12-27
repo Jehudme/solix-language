@@ -113,7 +113,7 @@ TRIGGER_MATRIX = [
         "required_docs": [
             "docs/spec/toolchain/commands/lsp.md",
             "docs/spec/toolchain/commands/fmt.md",
-            "docs/spec/toolchain/services/lsp/protocol.md",
+            "docs/spec/toolchain/services/lsp/protocol_and_workspace.md",
         ],
     },
     {

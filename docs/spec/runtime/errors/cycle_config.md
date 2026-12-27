@@ -43,4 +43,4 @@ To resolve `E0341`, supply a strictly positive integer to `--cycle-threshold` (f
 ### Used By / Referenced From
 - [Runtime Errors Index](README.md) — Parent runtime errors group.
 - [Toolchain Run Command](../../toolchain/commands/run.md) — Validates `--cycle-threshold` before building `RuntimeOptions`.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Maps `E0341` to this specification anchor.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0341` to this specification anchor.

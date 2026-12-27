@@ -46,5 +46,5 @@ Every build configuration in Solix is organized around self-contained named prof
 - [Import Statement](../../language/statements/declarations/import.md) — Relies on manifest dependency visibility rules to enforce import accessibility.
 - [Toolchain Build Command](../../toolchain/commands/build.md) — Reads `manifest.yaml` and resolves the target profile to orchestrate `.slxp` builds.
 - [Toolchain Init Command](../../toolchain/commands/init.md) — Scaffolds a starter `manifest.yaml` conforming to this schema.
-- [LSP Workspace](../../toolchain/services/lsp/workspace.md) — Loads workspace `manifest.yaml` profiles to configure background diagnostics and dependency resolution.
-- [DAP Launch](../../toolchain/services/dap/launch.md) — Resolves launch profiles and entrypoints from `manifest.yaml` when starting debug sessions.
+- [LSP Workspace](../../toolchain/services/lsp/protocol_and_workspace.md) — Loads workspace `manifest.yaml` profiles to configure background diagnostics and dependency resolution.
+- [DAP Launch](../../toolchain/services/dap/session_and_launch.md) — Resolves launch profiles and entrypoints from `manifest.yaml` when starting debug sessions.

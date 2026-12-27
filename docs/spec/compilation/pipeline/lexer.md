@@ -71,4 +71,4 @@ Numeric, string, and character literals perform structural validation during sca
 ### Used By / Referenced From
 - [Pipeline Index](README.md) — Lists `LexerPhase` as the token producer for all downstream compiler profiles.
 - [Parser Phase](parser.md) — Consumes `context.tokens[source_id]` produced by `LexerPhase`.
-- [LSP Semantic Tokens](../../toolchain/services/lsp/semantic_tokens.md) — Maps `Token` streams and `Span` offsets to IDE syntax highlighting.
+- [LSP Semantic Tokens](../../toolchain/services/lsp/editing_and_highlighting.md) — Maps `Token` streams and `Span` offsets to IDE syntax highlighting.

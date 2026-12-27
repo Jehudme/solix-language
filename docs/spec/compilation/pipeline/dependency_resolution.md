@@ -77,4 +77,4 @@ The phase reserves an external source slot in `CompilationContext` via `add_sour
 ### Used By / Referenced From
 - [Pipeline Index](README.md) — Lists `DependencyResolutionPhase` as Phase 0 of standard, profile, and check pipelines.
 - [Parser Phase](parser.md) — Invokes `resolve_import_package` when top-level parsing encounters non-local `import` declarations.
-- [LSP Workspace](../../toolchain/services/lsp/workspace.md) — Relies on resolved dependency ASTs for cross-package completion and diagnostics.
+- [LSP Workspace](../../toolchain/services/lsp/protocol_and_workspace.md) — Relies on resolved dependency ASTs for cross-package completion and diagnostics.

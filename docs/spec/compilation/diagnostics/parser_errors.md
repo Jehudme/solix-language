@@ -15,7 +15,7 @@ Parser diagnostics (`E0101`–`E0200`) are emitted by `ParsingError` in `crates/
 Emitting fine-grained `ParsingError` variants rather than a single generic syntax error lets the compiler pinpoint exact recovery sites, suggest misspelled control-flow keywords via Levenshtein distance (`E0158`), and guide developers toward Solix-specific rules such as `::` scope resolution in type paths (`E0157`). Every variant implements `miette::Diagnostic` with a `solix::parser::*` code, a labeled `SourceSpan`, and a remediation hint. For the unified wrapper contract, see [Diagnostic Format](diagnostic_format.md); for upstream lexical errors, see [Lexer Errors](lexer_errors.md).
 
 > [!NOTE]
-> Errors `E0160`–`E0200` provide granular per-delimiter, per-clause, and per-declaration-kind diagnostics so IDE integrations such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) can highlight exact missing tokens.
+> Errors `E0160`–`E0200` provide granular per-delimiter, per-clause, and per-declaration-kind diagnostics so IDE integrations such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) can highlight exact missing tokens.
 
 ## Parser Error Architecture
 
@@ -233,4 +233,4 @@ int32 total = base bonus;   // E0193: MissingOperatorInExpression (missing '+' o
 ### Used By / Referenced From
 - [Diagnostics Index](README.md) — Indexes `E0101`–`E0200` under the parser subsystem.
 - [Syntax Parsing & Recovery Phase](../pipeline/parser.md) — Links to this catalog for all `E0101`–`E0200` parser errors.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Maps `E0101`–`E0200` codes to IDE diagnostic entries and documentation links.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0101`–`E0200` codes to IDE diagnostic entries and documentation links.

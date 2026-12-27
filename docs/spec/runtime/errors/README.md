@@ -37,4 +37,4 @@ Alongside execution traps (`R0000`–`R0027`), this category documents `E0341`, 
 ### Used By / Referenced From
 - [Runtime Index](../README.md) — Parent runtime architecture index.
 - [Diagnostics Index](../../compilation/diagnostics/README.md) — Repository-wide diagnostic catalog linking compile-time `E0xxx` codes and runtime `R00xx` traps.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics.md) — Routes `E0341` and runtime error codes to documentation anchors.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Routes `E0341` and runtime error codes to documentation anchors.
