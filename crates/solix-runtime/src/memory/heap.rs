@@ -705,7 +705,7 @@ impl VirtualHeap {
                 self.bump_cursor = slab_start + required_block_size;
                 self.tlab_limit = slab_start + slab_size;
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
-                self.tlab_is_fresh = false;
+                self.tlab_is_fresh = true;
 
                 let block_abs_addr = self.static_size + slab_start;
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
@@ -1282,6 +1282,13 @@ impl VirtualHeap {
         let mut closure_count = 0;
         let mut current_offset = 0;
         while current_offset < meta.global_bump_cursor {
+            if self.tlab_limit > self.bump_cursor
+                && current_offset >= self.bump_cursor
+                && current_offset < self.tlab_limit
+            {
+                current_offset = self.tlab_limit;
+                continue;
+            }
             if let Some(&free_size) = meta.free_list.free_by_offset.get(&current_offset) {
                 if free_size == 0 {
                     break;
@@ -1292,6 +1299,10 @@ impl VirtualHeap {
             let block_abs_addr = self.static_size + current_offset;
             let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
             if let Ok(header) = self.read_header(payload_addr) {
+                if header.size == 0 && header.ref_count == 0 {
+                    current_offset += ALIGNMENT;
+                    continue;
+                }
                 let total_block_size = meta
                     .unsplit_block_sizes
                     .get(&payload_addr)

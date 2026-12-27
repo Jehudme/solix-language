@@ -1041,7 +1041,8 @@ impl RuntimeContext {
                     let mut relocated = entry.clone();
                     match relocated.target_kind {
                         solix_common::bytecode::AttributeTargetKind::Class
-                        | solix_common::bytecode::AttributeTargetKind::Field => {
+                        | solix_common::bytecode::AttributeTargetKind::Field
+                        | solix_common::bytecode::AttributeTargetKind::Interface => {
                             relocated.target_id = relocated.target_id.saturating_add(vtable_offset);
                         }
                         solix_common::bytecode::AttributeTargetKind::Function
@@ -1049,8 +1050,7 @@ impl RuntimeContext {
                         | solix_common::bytecode::AttributeTargetKind::Block => {
                             relocated.target_id = relocated.target_id.saturating_add(func_offset);
                         }
-                        solix_common::bytecode::AttributeTargetKind::Interface
-                        | solix_common::bytecode::AttributeTargetKind::Enum
+                        solix_common::bytecode::AttributeTargetKind::Enum
                         | solix_common::bytecode::AttributeTargetKind::EnumVariant => {}
                     }
                     runtime_attributes.entries.push(relocated);

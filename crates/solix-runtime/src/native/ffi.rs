@@ -1241,7 +1241,7 @@ pub unsafe extern "C" fn solix_vm_read_bytes(
             {
                 unsafe {
                     std::ptr::copy_nonoverlapping(
-                        vm_instance.heap.buffer[start_offset..end_offset].as_ptr(),
+                        vm_instance.heap.buffer.as_ptr().add(start_offset),
                         out_buffer,
                         copy_length,
                     );
@@ -1416,7 +1416,10 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
                 Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
                 _ => return 0,
             };
-            let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+            let array_address = match vm_instance
+                .heap
+                .allocate(payload_size, BlockTag::ArrayPrimitive)
+            {
                 Ok(allocated_address) => allocated_address,
                 Err(_) => return 0,
             };
@@ -1527,7 +1530,10 @@ pub unsafe extern "C" fn solix_vm_alloc_byte_array(
         Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
         _ => return 0,
     };
-    let array_address = match vm_instance.heap.allocate(payload_size, BlockTag::ArrayRef) {
+    let array_address = match vm_instance
+        .heap
+        .allocate(payload_size, BlockTag::ArrayPrimitive)
+    {
         Ok(allocated_address) => allocated_address,
         Err(_) => return 0,
     };

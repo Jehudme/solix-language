@@ -480,10 +480,10 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
             && collection_start_time.elapsed().as_micros() as u64 >= budget_limit
         {
             deferred_roots.extend_from_slice(&scratch.valid_roots[root_index..]);
-            eprintln!(
-                "[W0340] Cycle collector exceeded time slice budget of {} us; deferred {} roots to next cycle.",
-                budget_limit,
-                deferred_roots.len()
+            tracing::warn!(
+                budget_us = budget_limit,
+                deferred_roots = deferred_roots.len(),
+                "[W0340] Cycle collector exceeded time slice budget; deferred roots to next cycle."
             );
             break;
         }
@@ -500,10 +500,10 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
             && collection_start_time.elapsed().as_micros() as u64 >= budget_limit
         {
             deferred_roots.extend_from_slice(&scratch.roots_to_process[idx..]);
-            eprintln!(
-                "[W0340] Cycle collector exceeded time slice budget of {} us during traversal; deferred {} roots to next cycle.",
-                budget_limit,
-                deferred_roots.len()
+            tracing::warn!(
+                budget_us = budget_limit,
+                deferred_roots = deferred_roots.len(),
+                "[W0340] Cycle collector exceeded time slice budget during traversal; deferred roots to next cycle."
             );
             break;
         }
