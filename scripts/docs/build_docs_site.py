@@ -1165,6 +1165,36 @@ def render_mermaid_block(raw_mermaid: str) -> str:
     )
 
 
+def shorten_sidebar_title(raw_title: str) -> str:
+    """Produce a short, single-line sidebar label from a full page H1 title."""
+    cleaned = raw_title.replace("`", "").strip()
+    # Remove trailing parentheticals like "(CompilationOptions)" or "(github.rs)"
+    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+    # Remove redundant leading "Solix "
+    if cleaned.startswith("Solix ") and len(cleaned) > 10:
+        cleaned = cleaned[len("Solix "):].strip()
+    # Remove redundant trailing qualifiers when another noun remains
+    for suffix in (
+        " Specification",
+        " Specifications",
+        " Reference",
+        " Workflow",
+        " Architecture",
+        " Subcommand",
+        " Subscriber",
+        " Diagnostics",
+        " Verifiers",
+        " Verifier",
+        " Guide",
+        " Index",
+    ):
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix) + 3:
+            cleaned = cleaned[: -len(suffix)].strip()
+    # Strip trailing punctuation left over
+    cleaned = cleaned.rstrip(" :-–—").strip()
+    return cleaned or raw_title.strip()
+
+
 def compute_backlinks(
     pages: list[DocPage],
     user_page_map: dict[Path, str],
@@ -1506,6 +1536,9 @@ a:hover { text-decoration: underline; }
   border-radius: 5px;
   font-size: 0.86rem;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .nav-link:hover { background: var(--surface-alt); color: var(--text); text-decoration: none; }
 .nav-link.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -1891,9 +1924,10 @@ SITE_JS = """\
       var item = treeNode.leaves[leafIdx];
       var leafActive = item.path === currentPath;
       var leafCls = leafActive ? "nav-link active" : "nav-link";
+      var navLabel = item.navTitle || item.title;
       bodyParts.push(
-        '<li><a class="' + leafCls + '" href="' + escapeHtml(rootPrefix + item.path) + '">' +
-        escapeHtml(item.title) + '</a></li>'
+        '<li><a class="' + leafCls + '" title="' + escapeHtml(item.title) + '" href="' + escapeHtml(rootPrefix + item.path) + '">' +
+        escapeHtml(navLabel) + '</a></li>'
       );
     }
 
@@ -2102,6 +2136,7 @@ def build_site(
     index_payload = [
         {
             "title": page.title,
+            "navTitle": shorten_sidebar_title(page.title),
             "path": page.out_rel_path,
             "section": page.section,
             "sectionLabel": SECTION_TITLES.get(page.section, page.section.title()),
