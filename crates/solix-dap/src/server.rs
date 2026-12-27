@@ -1986,7 +1986,10 @@ fn parse_literal_to_value(
     } else if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
         let inner = &trimmed[1..trimmed.len() - 1];
         allocate_heap_string(virtual_machine, inner).map(Value::Ref)
-    } else if trimmed.len() == 3 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+    } else if trimmed.starts_with('\'')
+        && trimmed.ends_with('\'')
+        && trimmed.chars().count() == 3
+    {
         let ch = trimmed.chars().nth(1).unwrap_or('\0');
         Ok(Value::I32(ch as i32))
     } else if let Ok(int_val) = trimmed.parse::<i32>() {

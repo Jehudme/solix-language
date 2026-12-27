@@ -351,14 +351,20 @@ impl LanguageServer for SolixLanguageServer {
                 self.client
                     .publish_diagnostics(change.uri.clone(), Vec::new(), None)
                     .await;
-            } else if let Some(snapshot) = self.workspace.recompile_document(&change.uri) {
-                self.client
-                    .publish_diagnostics(
-                        change.uri.clone(),
-                        snapshot.diagnostics,
-                        Some(snapshot.version),
-                    )
-                    .await;
+            } else {
+                let workspace = self.workspace.clone();
+                let uri = change.uri.clone();
+                if let Ok(Some(snapshot)) =
+                    tokio::task::spawn_blocking(move || workspace.recompile_document(&uri)).await
+                {
+                    self.client
+                        .publish_diagnostics(
+                            change.uri.clone(),
+                            snapshot.diagnostics,
+                            Some(snapshot.version),
+                        )
+                        .await;
+                }
             }
             self.republish_open_dependents(&change.uri).await;
         }

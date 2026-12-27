@@ -575,6 +575,7 @@ pub fn execute_install_binaries(args: InstallBinariesArgs) -> Result<()> {
             .unwrap_or("binary")
             .to_string()
     };
+    validate_safe_store_segment(&binary_name, "binary name")?;
 
     let bin_store_dir = resolve_bin_store_dir(args.pkg_dir.as_deref());
     fs::create_dir_all(&bin_store_dir).with_context(|| {
