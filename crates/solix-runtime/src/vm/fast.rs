@@ -5848,7 +5848,7 @@ impl VirtualMachine {
                                     Value::I32(lhs.wrapping_shl(shift));
                             }
                         } else {
-                            let result = shl_slow(left_ref, right_ref)?;
+                            let result = trap_try!(shl_slow(left_ref, right_ref), 'dispatch_loop);
                             unsafe {
                                 *reg_base.add(inst.dst() as usize) = result;
                             }
@@ -5874,7 +5874,7 @@ impl VirtualMachine {
                                     Value::I32(lhs.wrapping_shr(shift));
                             }
                         } else {
-                            let result = shr_slow(left_ref, right_ref)?;
+                            let result = trap_try!(shr_slow(left_ref, right_ref), 'dispatch_loop);
                             unsafe {
                                 *reg_base.add(inst.dst() as usize) = result;
                             }
@@ -5902,10 +5902,13 @@ impl VirtualMachine {
                         } else {
                             let right_signed = read_i64_fast(right_ref)?;
                             if right_signed < 0 {
-                                return Err(VmTrap::from_error(RuntimeError::InvalidOperand {
-                                    operation: "logical right shift",
-                                    reason: "negative shift count is invalid".to_string(),
-                                }));
+                                trap_err!(
+                                    VmTrap::from_error(RuntimeError::InvalidOperand {
+                                        operation: "logical right shift",
+                                        reason: "negative shift count is invalid".to_string(),
+                                    }),
+                                    'dispatch_loop
+                                );
                             }
                             let val_a = read_u64_fast(left_ref)?;
                             let shift = (right_signed & 63) as u32;

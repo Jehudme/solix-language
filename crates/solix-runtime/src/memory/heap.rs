@@ -700,8 +700,6 @@ impl VirtualHeap {
                 .or_else(|| meta.free_list.allocate_bounded(required_block_size, 2));
             if let Some((slab_start, slab_size)) = carved_slab {
                 drop(meta);
-                self.buffer
-                    .fill_at(self.static_size + slab_start, slab_size, 0)?;
                 self.bump_cursor = slab_start + required_block_size;
                 self.tlab_limit = slab_start + slab_size;
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
@@ -711,6 +709,8 @@ impl VirtualHeap {
                 let payload_addr = (block_abs_addr + HEADER_SIZE) as u32;
                 let header = BlockHeader::new(payload_size as u32, tag, 1);
                 self.buffer.write_at(block_abs_addr, &header.to_bytes())?;
+                self.buffer
+                    .fill_at(payload_addr as usize, required_block_size - HEADER_SIZE, 0)?;
                 self.clear_freed_addr(payload_addr);
                 return Ok((payload_addr, required_block_size));
             }
@@ -1135,7 +1135,10 @@ impl VirtualHeap {
         }
         let header_start = addr - HEADER_SIZE;
         let bytes = header.to_bytes();
-        self.buffer.write_at(header_start, &bytes)?;
+        self.buffer.write_at(header_start, &bytes[0..4])?;
+        let tag_and_ref = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let tag_word = self.buffer.atomic_u32_ref(header_start + 4)?;
+        tag_word.store(tag_and_ref, Ordering::Release);
         Ok(())
     }
 
@@ -1148,8 +1151,13 @@ impl VirtualHeap {
     /// # Errors
     /// Returns `RuntimeError::InvalidStaticOffset` if the slot exceeds reserved static memory.
     pub fn read_static_u64(&self, slot: u32) -> Result<u64, RuntimeError> {
-        let offset = slot as usize * 8;
-        if offset + 8 > self.static_size {
+        let Some(offset) = (slot as usize).checked_mul(8) else {
+            return Err(RuntimeError::InvalidStaticOffset {
+                offset: slot,
+                total_static: (self.static_size / 8) as u32,
+            });
+        };
+        if offset.checked_add(8).is_none_or(|end| end > self.static_size) {
             return Err(RuntimeError::InvalidStaticOffset {
                 offset: slot,
                 total_static: (self.static_size / 8) as u32,
@@ -1163,8 +1171,13 @@ impl VirtualHeap {
     /// # Errors
     /// Returns `RuntimeError::InvalidStaticOffset` if the slot exceeds reserved static memory.
     pub fn write_static_u64(&mut self, slot: u32, val: u64) -> Result<(), RuntimeError> {
-        let offset = slot as usize * 8;
-        if offset + 8 > self.static_size {
+        let Some(offset) = (slot as usize).checked_mul(8) else {
+            return Err(RuntimeError::InvalidStaticOffset {
+                offset: slot,
+                total_static: (self.static_size / 8) as u32,
+            });
+        };
+        if offset.checked_add(8).is_none_or(|end| end > self.static_size) {
             return Err(RuntimeError::InvalidStaticOffset {
                 offset: slot,
                 total_static: (self.static_size / 8) as u32,

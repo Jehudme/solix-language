@@ -1519,7 +1519,7 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
     array_address
 }
 
-/// Allocates a new `int8[]` (`BlockTag::ArrayRef`, elem_size=8, type_tag=1) from bytes `(source_pointer, byte_count)`
+/// Allocates a new `int8[]` (`BlockTag::ArrayPrimitive`, elem_size=8, type_tag=1) from bytes `(source_pointer, byte_count)`
 /// so each byte is stored in an 8-byte array slot, returning its `u32` address.
 ///
 /// # Safety
