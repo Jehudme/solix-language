@@ -235,7 +235,11 @@ public class Main {
         if (active > prev_max) {
             Main::max_concurrent_readers.compare_exchange(prev_max, active);
         }
-        Thread::sleep(150L);
+        int32 wait_ticks = 0;
+        while (Main::max_concurrent_readers.load() < 2 && wait_ticks < 400) {
+            Thread::sleep(5L);
+            wait_ticks = wait_ticks + 1;
+        }
         int32 val = rguard.get();
         Main::concurrent_readers.fetch_sub(1);
         rguard.unlock();

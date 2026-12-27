@@ -763,6 +763,52 @@ impl ModuleSolver for InMemoryModuleSolver {
         Ok(winning_entry.clone())
     }
 
+    fn resolve_constraint(
+        &self,
+        package_name: &str,
+        required_version: PackageVersion,
+        constraint_kind: VersionConstraintKind,
+    ) -> Result<SolvedPackage, SolverError> {
+        if constraint_kind == VersionConstraintKind::Any {
+            return self.resolve_latest(package_name);
+        }
+        let package_entries =
+            self.packages
+                .get(package_name)
+                .ok_or_else(|| SolverError::PackageNotFound {
+                    name: package_name.to_string(),
+                })?;
+
+        let mut matching_entries: Vec<&SolvedPackage> = package_entries
+            .iter()
+            .filter(|candidate| {
+                candidate
+                    .version
+                    .satisfies_constraint(&required_version, constraint_kind)
+            })
+            .collect();
+
+        if matching_entries.is_empty() {
+            let available_versions: Vec<PackageVersion> =
+                package_entries.iter().map(|entry| entry.version).collect();
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: available_versions,
+            });
+        }
+
+        matching_entries.sort_by_key(|entry| entry.version);
+        let Some(winning_entry) = matching_entries.last() else {
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: Vec::new(),
+            });
+        };
+        Ok((*winning_entry).clone())
+    }
+
     fn resolve_by_sha256(
         &self,
         package_name: &str,
@@ -1545,6 +1591,62 @@ impl ModuleSolver for ClientModuleSolver {
         let Some((winning_version, winning_dir)) = discovered_versions.last() else {
             return Err(SolverError::PackageNotFound {
                 name: package_name.to_string(),
+            });
+        };
+
+        self.load_package_from_dir(base_name, *winning_version, winning_dir)
+    }
+
+    fn resolve_constraint(
+        &self,
+        package_name: &str,
+        required_version: PackageVersion,
+        constraint_kind: VersionConstraintKind,
+    ) -> Result<SolvedPackage, SolverError> {
+        if constraint_kind == VersionConstraintKind::Any {
+            return self.resolve_latest(package_name);
+        }
+        let (base_name, req_profile) = if let Some(stripped) = package_name.strip_suffix("-debug") {
+            (stripped, Some("debug"))
+        } else if let Some(stripped) = package_name.strip_suffix("-release") {
+            (stripped, Some("release"))
+        } else if let Some(stripped) = package_name.strip_suffix("-test") {
+            (stripped, Some("test"))
+        } else {
+            (package_name, None)
+        };
+
+        let discovered_versions = self.scan_installed_versions(base_name, req_profile)?;
+        let mut matching_versions: Vec<(PackageVersion, PathBuf)> = discovered_versions
+            .iter()
+            .filter(|(version, _)| version.satisfies_constraint(&required_version, constraint_kind))
+            .cloned()
+            .collect();
+
+        if matching_versions.is_empty() {
+            let available_versions: Vec<PackageVersion> = discovered_versions
+                .into_iter()
+                .map(|(ver, _)| ver)
+                .collect();
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: available_versions,
+            });
+        }
+
+        matching_versions.sort_by(|(version_a, dir_a), (version_b, dir_b)| {
+            version_a
+                .cmp(version_b)
+                .then_with(|| installed_profile_rank(dir_a).cmp(&installed_profile_rank(dir_b)))
+                .then_with(|| dir_a.cmp(dir_b))
+        });
+
+        let Some((winning_version, winning_dir)) = matching_versions.last() else {
+            return Err(SolverError::NoCompatibleVersion {
+                name: package_name.to_string(),
+                required: required_version,
+                available: Vec::new(),
             });
         };
 

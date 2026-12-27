@@ -942,9 +942,9 @@ fn write_field_i32_resolved(
 }
 
 /// Legacy helper reading a 32-bit integer field using field index `< 8` or byte offset `>= 8`.
+/// Reads a 32-bit signed integer field from an object instance by 0-based `field_index`.
 ///
-/// Prefer `solix_vm_get_field_i32_by_index` or `solix_vm_get_field_i32_by_offset` to avoid
-/// collisions on classes with small offsets or >= 8 fields.
+/// Delegates to `solix_vm_get_field_i32_by_index` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` is either null or points to a valid `VirtualMachine`
@@ -953,29 +953,14 @@ fn write_field_i32_resolved(
 pub unsafe extern "C" fn solix_vm_get_field_i32(
     vm_context: *mut c_void,
     object_address: u32,
-    offset: u32,
+    field_index: u32,
 ) -> i32 {
-    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
-        return 0;
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return 0;
-    }
-    let Some((actual_offset, field_tag)) = (if offset < 8 {
-        resolve_field_by_index(vm_instance, object_address, offset, 4)
-    } else {
-        Some(resolve_field_by_offset(vm_instance, object_address, offset))
-    }) else {
-        return 0;
-    };
-    read_field_i32_resolved(vm_instance, object_address, actual_offset, field_tag)
+    unsafe { solix_vm_get_field_i32_by_index(vm_context, object_address, field_index) }
 }
 
-/// Legacy helper writing a 32-bit integer field using field index `< 8` or byte offset `>= 8`.
+/// Writes a 32-bit signed integer field to an object instance by 0-based `field_index`.
 ///
-/// Prefer `solix_vm_set_field_i32_by_index` or `solix_vm_set_field_i32_by_offset` to avoid
-/// collisions on classes with small offsets or >= 8 fields.
+/// Delegates to `solix_vm_set_field_i32_by_index` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` is either null or points to a valid `VirtualMachine`
@@ -984,24 +969,10 @@ pub unsafe extern "C" fn solix_vm_get_field_i32(
 pub unsafe extern "C" fn solix_vm_set_field_i32(
     vm_context: *mut c_void,
     object_address: u32,
-    offset: u32,
+    field_index: u32,
     value: i32,
 ) {
-    let Some(mut vm_guard) = (unsafe { resolve_vm(vm_context) }) else {
-        return;
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return;
-    }
-    let Some((actual_offset, field_tag)) = (if offset < 8 {
-        resolve_field_by_index(vm_instance, object_address, offset, 4)
-    } else {
-        Some(resolve_field_by_offset(vm_instance, object_address, offset))
-    }) else {
-        return;
-    };
-    write_field_i32_resolved(vm_instance, object_address, actual_offset, field_tag, value);
+    unsafe { solix_vm_set_field_i32_by_index(vm_context, object_address, field_index, value) }
 }
 
 /// Reads a 32-bit signed integer field from an object instance using its explicit 0-based `field_index`.

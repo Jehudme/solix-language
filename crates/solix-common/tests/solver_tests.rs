@@ -760,6 +760,76 @@ fn test_version_constraint_parsing_and_invalid_operator_diagnostics() {
 }
 
 #[test]
+fn test_in_memory_solver_resolve_constraint_filters_before_selecting() {
+    use solix_common::solver::VersionConstraintKind;
+    let mut solver = InMemoryModuleSolver::new();
+    for version in [
+        PackageVersion::new(1, 2, 0),
+        PackageVersion::new(1, 2, 4),
+        PackageVersion::new(1, 3, 0),
+        PackageVersion::new(2, 0, 0),
+    ] {
+        solver = solver.with_package(SolvedPackage::new("demo", version, BinaryProgram::new()));
+    }
+
+    assert_eq!(
+        solver
+            .resolve_constraint(
+                "demo",
+                PackageVersion::new(1, 2, 0),
+                VersionConstraintKind::Exact
+            )
+            .expect("exact 1.2.0")
+            .version,
+        PackageVersion::new(1, 2, 0)
+    );
+    assert_eq!(
+        solver
+            .resolve_constraint(
+                "demo",
+                PackageVersion::new(1, 2, 0),
+                VersionConstraintKind::Tilde
+            )
+            .expect("tilde 1.2.0")
+            .version,
+        PackageVersion::new(1, 2, 4)
+    );
+    assert_eq!(
+        solver
+            .resolve_constraint(
+                "demo",
+                PackageVersion::new(1, 2, 0),
+                VersionConstraintKind::Caret
+            )
+            .expect("caret 1.2.0")
+            .version,
+        PackageVersion::new(1, 3, 0)
+    );
+    assert_eq!(
+        solver
+            .resolve_constraint(
+                "demo",
+                PackageVersion::new(1, 2, 0),
+                VersionConstraintKind::GreaterOrEqual
+            )
+            .expect(">= 1.2.0")
+            .version,
+        PackageVersion::new(2, 0, 0)
+    );
+    assert_eq!(
+        solver
+            .resolve_constraint(
+                "demo",
+                PackageVersion::new(0, 0, 0),
+                VersionConstraintKind::Any
+            )
+            .expect("any")
+            .version,
+        PackageVersion::new(2, 0, 0)
+    );
+}
+
+#[test]
 fn test_manifest_only_decoding_and_cache_mtime_fast_path() {
     use solix_common::bytecode::{
         CompiledFunction, DeclarationModifier, Instruction, OpCode, PUBLIC_API_AST_VERSION,

@@ -2327,7 +2327,7 @@ fn resolve_and_lock_project_dependencies(
             (resolved_ver, record.artifact_path)
         } else {
             match (
-                solver.resolve_compatible(&req.name, req.version),
+                solver.resolve_constraint(&req.name, req.version, req.constraint_kind),
                 solver.resolve_container_path(&lookup_name, req.version),
             ) {
                 (Ok(solved), Ok(container_path)) => (solved.version.to_string(), container_path),

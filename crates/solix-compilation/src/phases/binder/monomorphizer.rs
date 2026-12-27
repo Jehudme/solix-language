@@ -579,12 +579,12 @@ impl GenericBlueprintRegistry {
                     field_decl.resolved_symbol_id = Some(field_id.0);
                 }
                 ClassMember::Method(method_decl) => {
-                    let method_name = if method_decl.name_span.end as usize <= source_text.len() {
-                        &source_text[method_decl.name_span.start as usize
-                            ..method_decl.name_span.end as usize]
-                    } else {
-                        "method"
-                    };
+                    let method_name = source_text
+                        .get(
+                            method_decl.name_span.start as usize
+                                ..method_decl.name_span.end as usize,
+                        )
+                        .unwrap_or("method");
 
                     let return_type = resolve_type_annotation_with_subs(
                         blueprint.source_id,

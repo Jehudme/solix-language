@@ -44,8 +44,8 @@ Every native invocation begins by validating the opaque `vm_context` pointer wit
 
 To instantiate and mutate Solix class instances from C or C++, plugins resolve the runtime class VTable via `solix_vm_get_class_vtable_id(ctx, class_name)` (which searches the active frame's `binary_id` first before falling back to `all_classes`) and allocate the instance with `solix_vm_alloc_object(ctx, class_vtable_id, field_count)`. Object fields can then be read or written using explicit index, explicit byte-offset, or legacy polymorphic helpers.
 
-> [!WARNING]
-> Legacy helpers `solix_vm_get_field_i32` and `solix_vm_set_field_i32` disambiguate field index versus byte offset using a numeric threshold (`< 8`). `solix_vm_read_field_u64` and `solix_vm_write_field_u64` strictly interpret their parameter as a payload byte offset (delegating to `*_by_offset`). Always prefer the explicit `*_by_index` and `*_by_offset` variants on classes with 8 or more fields or small byte offsets.
+> [!TIP]
+> `solix_vm_get_field_i32` and `solix_vm_set_field_i32` strictly interpret their parameter as a 0-based `field_index` (delegating to `*_by_index`). `solix_vm_read_field_u64` and `solix_vm_write_field_u64` strictly interpret their parameter as a payload byte offset (delegating to `*_by_offset`). Prefer the explicit `*_by_index` and `*_by_offset` variants for clarity.
 
 ```c
 /* Prefer explicit index vs. byte-offset helpers (fields start at +8 after the vtable_id header): */
@@ -124,8 +124,8 @@ All 29 `static inline` helpers declared in `ffi/c/include/solix_ffi.h` follow ex
 | `void solix_vm_array_set_u64(const SolixVmContext* ctx, uint32_t array_address, uint32_t element_index, uint64_t raw_value)` | Exported + Inline | Writes 64-bit bits into an array element at `element_index`. |
 | `uint32_t solix_vm_get_class_vtable_id(const SolixVmContext* ctx, const char* class_name)` | Exported + Inline | Resolves class `vtable_id` by qualified or simple name (active binary first). |
 | `uint32_t solix_vm_alloc_object(const SolixVmContext* ctx, uint32_t class_vtable_id, uint32_t field_count)` | Exported + Inline | Allocates a `BlockTag::Object` with `class_vtable_id` and `field_count` slots. |
-| `int32_t solix_vm_get_field_i32(const SolixVmContext* ctx, uint32_t object_address, uint32_t field_index)` | Exported + Inline | Legacy 32-bit signed field read (index `< 8` or byte offset `>= 8`). |
-| `void solix_vm_set_field_i32(const SolixVmContext* ctx, uint32_t object_address, uint32_t field_index, int32_t field_value)` | Exported + Inline | Legacy 32-bit signed field write (index `< 8` or byte offset `>= 8`). |
+| `int32_t solix_vm_get_field_i32(const SolixVmContext* ctx, uint32_t object_address, uint32_t field_index)` | Exported + Inline | 32-bit signed field read by explicit 0-based `field_index` (delegates to `*_by_index`). |
+| `void solix_vm_set_field_i32(const SolixVmContext* ctx, uint32_t object_address, uint32_t field_index, int32_t field_value)` | Exported + Inline | 32-bit signed field write by explicit 0-based `field_index` (delegates to `*_by_index`). |
 | `uint64_t solix_vm_read_field_u64(const SolixVmContext* ctx, uint32_t object_address, uint32_t field_offset)` | Exported + Inline | 64-bit normalized field read by explicit `field_offset` (delegates to `*_by_offset`). |
 | `void solix_vm_write_field_u64(const SolixVmContext* ctx, uint32_t object_address, uint32_t field_offset, uint64_t raw_value)` | Exported + Inline | 64-bit normalized field write by explicit `field_offset` (delegates to `*_by_offset`). |
 | `int32_t solix_vm_get_field_i32_by_index(const SolixVmContext* ctx, uint32_t object_address, uint32_t field_index)` | Exported + Inline | Reads a 32-bit signed field by explicit 0-based `field_index`. |

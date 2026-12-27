@@ -931,8 +931,15 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
         }
         if let Ok(mut remaining) = fs::read_dir(&legacy_package_folder)
             && remaining.next().is_none()
+            && let Err(err) = fs::remove_dir(&legacy_package_folder)
+            && err.kind() != std::io::ErrorKind::NotFound
         {
-            let _ = fs::remove_dir(&legacy_package_folder);
+            return Err(err).with_context(|| {
+                format!(
+                    "Failed to remove empty legacy package directory '{}'",
+                    legacy_package_folder.display()
+                )
+            });
         }
     }
 
@@ -1113,8 +1120,15 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
         }
         if let Ok(mut remaining) = fs::read_dir(&legacy_package_folder)
             && remaining.next().is_none()
+            && let Err(err) = fs::remove_dir(&legacy_package_folder)
+            && err.kind() != std::io::ErrorKind::NotFound
         {
-            let _ = fs::remove_dir(&legacy_package_folder);
+            return Err(err).with_context(|| {
+                format!(
+                    "Failed to remove empty legacy package directory '{}'",
+                    legacy_package_folder.display()
+                )
+            });
         }
     }
 
@@ -1494,7 +1508,7 @@ pub fn execute_update(args: UpdateArgs) -> Result<()> {
             let req =
                 DependencyRequirement::parse(&spec_str).map_err(|err| anyhow::anyhow!("{err}"))?;
             let solved = solver
-                .resolve_compatible(&req.name, req.version)
+                .resolve_constraint(&req.name, req.version, req.constraint_kind)
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
             let lookup_name = if dep_spec.profile.is_empty() {
                 dep_name.clone()

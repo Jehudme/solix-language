@@ -1163,11 +1163,9 @@ impl WorkspaceManager {
                     {
                         let span = *first_seg_span;
                         let text = &context.sources[ast_cursor];
-                        if (span.end as usize) <= text.len() {
-                            text[span.start as usize..span.end as usize].to_string()
-                        } else {
-                            String::new()
-                        }
+                        text.get(span.start as usize..span.end as usize)
+                            .unwrap_or("")
+                            .to_string()
                     } else {
                         String::new()
                     };
