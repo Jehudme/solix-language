@@ -311,32 +311,26 @@ impl PackageCache for FilesystemPackageCache {
             return Ok(None);
         }
 
-        // Fast-path: if both size and modification timestamp match, skip re-hashing
-        // multi-MB archives and cached binaries on every compile.
-        let current_mtime_ns = file_mtime_ns(&source_metadata);
-        let fast_path_hit = cached_meta.source_archive_mtime_ns.is_some()
-            && current_mtime_ns == cached_meta.source_archive_mtime_ns;
+        // Always verify source archive cryptographic hash to prevent stale/corrupt hits
+        // on filesystems with coarse mtime resolution or same-size in-place edits.
+        let _ = file_mtime_ns(&source_metadata);
+        let actual_archive_sha256 = match sha256_file(source_archive_path) {
+            Ok(digest) => digest,
+            Err(_) => return Ok(None),
+        };
 
-        if !fast_path_hit {
-            // 3. Validate source archive cryptographic hash
-            let actual_archive_sha256 = match sha256_file(source_archive_path) {
-                Ok(digest) => digest,
-                Err(_) => return Ok(None),
-            };
-
-            if actual_archive_sha256 != cached_meta.source_archive_sha256 {
-                let _ = fs::remove_dir_all(&entry_dir);
-                return Ok(None);
-            }
+        if actual_archive_sha256 != cached_meta.source_archive_sha256 {
+            let _ = fs::remove_dir_all(&entry_dir);
+            return Ok(None);
         }
 
-        // 4. Read cached binary and verify its integrity when not on mtime fast-path
+        // 4. Read cached binary and verify its integrity
         let binary_bytes = match fs::read(&binary_file) {
             Ok(bytes) => bytes,
             Err(_) => return Ok(None),
         };
 
-        if !fast_path_hit {
+        {
             let actual_binary_sha256 = sha256_bytes(&binary_bytes);
             let formatted_actual_sha256 = crate::hash::format_hex_digest(&actual_binary_sha256);
             if formatted_actual_sha256 != cached_meta.cached_binary_sha256 {

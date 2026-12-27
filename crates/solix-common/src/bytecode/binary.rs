@@ -343,7 +343,13 @@ impl BinaryProgram {
     /// Serializes the binary program into raw bytes in the `SLXB` format.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.try_to_bytes().unwrap_or_default()
+        let result = self.try_to_bytes();
+        debug_assert!(
+            result.is_ok(),
+            "BinaryProgram::to_bytes serialization failed: {:?}",
+            result.as_ref().err()
+        );
+        result.unwrap_or_default()
     }
 
     /// Serializes the binary program into raw bytes in the `SLXB` format with overflow checks.
@@ -360,7 +366,7 @@ impl BinaryProgram {
         let effective_flags = if !self.attributes.is_empty() {
             self.flags | FLAG_HAS_ATTRIBUTES
         } else {
-            self.flags
+            self.flags & !FLAG_HAS_ATTRIBUTES
         };
         buffer.extend_from_slice(&effective_flags.to_le_bytes());
         if self.version_minor >= 2 {

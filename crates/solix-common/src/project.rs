@@ -1164,7 +1164,7 @@ impl ProjectManifest {
     /// Parses a legacy `manifest.toml` string into a strongly-typed `ProjectManifest`
     /// for backwards compatibility with previously built `.slxarc` archives.
     pub fn from_toml_str(toml_content: &str) -> Result<Self, EmissionError> {
-        let mut raw_toml: toml::Value = toml::from_str(toml_content).map_err(|parse_error| {
+        let raw_toml: toml::Value = toml::from_str(toml_content).map_err(|parse_error| {
             let message = if toml_content.contains("[info]")
                 || toml_content.contains("[entrypoints]")
                 || toml_content.contains("[build]")
@@ -1187,12 +1187,21 @@ impl ProjectManifest {
         })?;
 
         if let Some(toml::Value::Table(profiles_table)) = raw_toml
-            .get_mut("profiles")
+            .get("profiles")
             .filter(|value| value.is_table())
         {
-            for (_, profile_val) in profiles_table.iter_mut() {
-                if let Some(profile_table) = profile_val.as_table_mut() {
-                    profile_table.remove("inherits");
+            for (profile_name, profile_val) in profiles_table {
+                if let Some(profile_table) = profile_val.as_table()
+                    && profile_table.contains_key("inherits")
+                {
+                    return Err(ManifestError::DeprecatedInherits {
+                        filename: "manifest.toml".to_string(),
+                        line: None,
+                        column: None,
+                        profile_name: profile_name.clone(),
+                        snippet: String::new(),
+                    }
+                    .into());
                 }
             }
         }
@@ -1951,28 +1960,39 @@ impl SlxpPackage {
             if !is_directory {
                 if entry_name == "manifest.yaml" || entry_name == "manifest.yml" {
                     let mut manifest_bytes = Vec::new();
-                    if file_entry.read_to_end(&mut manifest_bytes).is_ok()
-                        && let Ok(manifest_text) = std::str::from_utf8(&manifest_bytes)
-                        && let Ok(parsed_manifest) =
-                            ProjectManifest::from_packaged_yaml_str(manifest_text)
-                    {
-                        manifest_option = Some(parsed_manifest);
-                    }
+                    file_entry.read_to_end(&mut manifest_bytes).map_err(|err| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!("Failed to read '{entry_name}' in archive: {err}"),
+                        }
+                    })?;
+                    let manifest_text = std::str::from_utf8(&manifest_bytes).map_err(|err| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!("Invalid UTF-8 in '{entry_name}': {err}"),
+                        }
+                    })?;
+                    manifest_option = Some(ProjectManifest::from_packaged_yaml_str(manifest_text)?);
                 } else if entry_name == "manifest.toml" && manifest_option.is_none() {
                     let mut manifest_bytes = Vec::new();
-                    if file_entry.read_to_end(&mut manifest_bytes).is_ok()
-                        && let Ok(manifest_text) = std::str::from_utf8(&manifest_bytes)
-                        && let Ok(parsed_manifest) = ProjectManifest::from_toml_str(manifest_text)
-                    {
-                        manifest_option = Some(parsed_manifest);
-                    }
+                    file_entry.read_to_end(&mut manifest_bytes).map_err(|err| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!("Failed to read 'manifest.toml' in archive: {err}"),
+                        }
+                    })?;
+                    let manifest_text = std::str::from_utf8(&manifest_bytes).map_err(|err| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!("Invalid UTF-8 in 'manifest.toml': {err}"),
+                        }
+                    })?;
+                    manifest_option = Some(ProjectManifest::from_toml_str(manifest_text)?);
                 } else if entry_name.ends_with(".slxb") {
                     let mut binary_bytes = Vec::new();
-                    if file_entry.read_to_end(&mut binary_bytes).is_ok()
-                        && let Ok(deserialized_binary) = BinaryProgram::from_bytes(&binary_bytes)
-                    {
-                        binaries.push((entry_name.clone(), deserialized_binary));
-                    }
+                    file_entry.read_to_end(&mut binary_bytes).map_err(|err| {
+                        EmissionError::ContainerSerializationFailed {
+                            reason: format!("Failed to read '{entry_name}' in archive: {err}"),
+                        }
+                    })?;
+                    let deserialized_binary = BinaryProgram::from_bytes(&binary_bytes)?;
+                    binaries.push((entry_name.clone(), deserialized_binary));
                 } else if entry_name.ends_with(".so")
                     || entry_name.ends_with(".dll")
                     || entry_name.ends_with(".dylib")

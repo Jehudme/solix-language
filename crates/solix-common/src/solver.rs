@@ -618,6 +618,37 @@ pub trait ModuleSolver: Send + Sync + fmt::Debug {
     /// Finds and loads the absolute highest installed version of `package_name`.
     fn resolve_latest(&self, package_name: &str) -> Result<SolvedPackage, SolverError>;
 
+    /// Resolves the highest installed version of `package_name` satisfying an explicit
+    /// [`VersionConstraintKind`] constraint (`*`, `^`, `~`, `=`, `>=`).
+    fn resolve_constraint(
+        &self,
+        package_name: &str,
+        required_version: PackageVersion,
+        constraint_kind: VersionConstraintKind,
+    ) -> Result<SolvedPackage, SolverError> {
+        match constraint_kind {
+            VersionConstraintKind::Any => self.resolve_latest(package_name),
+            VersionConstraintKind::Caret => self.resolve_compatible(package_name, required_version),
+            VersionConstraintKind::Tilde
+            | VersionConstraintKind::Exact
+            | VersionConstraintKind::GreaterOrEqual => {
+                let candidate = self.resolve_compatible(package_name, required_version)?;
+                if candidate
+                    .version
+                    .satisfies_constraint(&required_version, constraint_kind)
+                {
+                    Ok(candidate)
+                } else {
+                    Err(SolverError::NoCompatibleVersion {
+                        name: package_name.to_string(),
+                        required: required_version,
+                        available: vec![candidate.version],
+                    })
+                }
+            }
+        }
+    }
+
     /// Resolves a compatible package matching an explicit SHA-256 content digest when present.
     ///
     /// Falls back to [`ModuleSolver::resolve_compatible`] when `expected_sha256` is empty or
