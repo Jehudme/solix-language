@@ -530,6 +530,7 @@ fn value_type_label(value: &AttributeValue) -> String {
     match value {
         AttributeValue::Bool(_) => "bool".to_string(),
         AttributeValue::Int(_) => "int64".to_string(),
+        AttributeValue::UInt(_) => "uint64".to_string(),
         AttributeValue::FloatBits(_) => "float64".to_string(),
         AttributeValue::Char(_) => "char".to_string(),
         AttributeValue::String(_) => "string".to_string(),
@@ -556,12 +557,29 @@ fn int_fits_primitive(val: i64, kind: PrimitiveKind) -> bool {
     }
 }
 
+fn uint_fits_primitive(val: u64, kind: PrimitiveKind) -> bool {
+    match kind {
+        PrimitiveKind::Int8 => i8::try_from(val).is_ok(),
+        PrimitiveKind::Int16 => i16::try_from(val).is_ok(),
+        PrimitiveKind::Int32 => i32::try_from(val).is_ok(),
+        PrimitiveKind::Int64 => i64::try_from(val).is_ok(),
+        PrimitiveKind::UInt8 => u8::try_from(val).is_ok(),
+        PrimitiveKind::UInt16 => u16::try_from(val).is_ok(),
+        PrimitiveKind::UInt32 => u32::try_from(val).is_ok(),
+        PrimitiveKind::UInt64 => true,
+        _ => false,
+    }
+}
+
 fn value_matches_type(value: &AttributeValue, expected: &Type) -> bool {
     match (value, expected.unwrap_alias()) {
         (AttributeValue::Bool(_), Type::Primitive(PrimitiveKind::Bool)) => true,
         (AttributeValue::Char(_), Type::Primitive(PrimitiveKind::Char)) => true,
         (AttributeValue::Int(val), Type::Primitive(kind)) => {
             int_fits_primitive(*val, *kind) || is_float_primitive(*kind)
+        }
+        (AttributeValue::UInt(val), Type::Primitive(kind)) => {
+            uint_fits_primitive(*val, *kind) || is_float_primitive(*kind)
         }
         (AttributeValue::FloatBits(_), Type::Primitive(kind)) => is_float_primitive(*kind),
         (AttributeValue::String(_), Type::Class { symbol_name, .. }) => {
@@ -611,7 +629,9 @@ fn eval_const_expr(
         Expression::Literal { value, .. } => match value {
             LiteralValue::Bool(flag) => Some(AttributeValue::Bool(*flag)),
             LiteralValue::Int(num) => Some(AttributeValue::Int(*num)),
-            LiteralValue::UInt(num) => i64::try_from(*num).ok().map(AttributeValue::Int),
+            LiteralValue::UInt(num) => {
+                Some(i64::try_from(*num).map_or(AttributeValue::UInt(*num), AttributeValue::Int))
+            }
             LiteralValue::Float(num) => Some(AttributeValue::float(*num)),
             LiteralValue::Char(ch) => Some(AttributeValue::Char(*ch)),
             LiteralValue::String(text) => Some(AttributeValue::String(text.clone())),
@@ -634,6 +654,9 @@ fn eval_const_expr(
                 (TokenKind::OperatorBitwiseNot, AttributeValue::Int(num)) => {
                     Some(AttributeValue::Int(!num))
                 }
+                (TokenKind::OperatorBitwiseNot, AttributeValue::UInt(num)) => {
+                    Some(AttributeValue::UInt(!num))
+                }
                 _ => None,
             }
         }
@@ -646,6 +669,35 @@ fn eval_const_expr(
             let lhs = eval_const_expr(left, source_text, file_package, enum_index)?;
             let rhs = eval_const_expr(right, source_text, file_package, enum_index)?;
             match (lhs, operator, rhs) {
+                (AttributeValue::UInt(left_u), op, AttributeValue::UInt(right_u)) => match op {
+                    TokenKind::OperatorPlus => {
+                        left_u.checked_add(right_u).map(AttributeValue::UInt)
+                    }
+                    TokenKind::OperatorMinus => {
+                        left_u.checked_sub(right_u).map(AttributeValue::UInt)
+                    }
+                    TokenKind::OperatorMultiply => {
+                        left_u.checked_mul(right_u).map(AttributeValue::UInt)
+                    }
+                    TokenKind::OperatorDivide if right_u != 0 => {
+                        left_u.checked_div(right_u).map(AttributeValue::UInt)
+                    }
+                    TokenKind::OperatorModulo if right_u != 0 => {
+                        left_u.checked_rem(right_u).map(AttributeValue::UInt)
+                    }
+                    TokenKind::PunctuationAmpersand => Some(AttributeValue::UInt(left_u & right_u)),
+                    TokenKind::OperatorBitwiseOr => Some(AttributeValue::UInt(left_u | right_u)),
+                    TokenKind::OperatorBitwiseXor => Some(AttributeValue::UInt(left_u ^ right_u)),
+                    TokenKind::OperatorShiftLeft => u32::try_from(right_u)
+                        .ok()
+                        .and_then(|shift| left_u.checked_shl(shift))
+                        .map(AttributeValue::UInt),
+                    TokenKind::OperatorShiftRight => u32::try_from(right_u)
+                        .ok()
+                        .and_then(|shift| left_u.checked_shr(shift))
+                        .map(AttributeValue::UInt),
+                    _ => None,
+                },
                 (AttributeValue::Int(left_int), op, AttributeValue::Int(right_int)) => match op {
                     TokenKind::OperatorPlus => {
                         left_int.checked_add(right_int).map(AttributeValue::Int)
@@ -1087,6 +1139,7 @@ fn infer_type_from_expr_and_value(
                 Some(Type::Primitive(PrimitiveKind::Int64))
             }
         }
+        AttributeValue::UInt(_) => Some(Type::Primitive(PrimitiveKind::UInt64)),
         AttributeValue::FloatBits(_) => Some(Type::Primitive(PrimitiveKind::Float64)),
         AttributeValue::String(_) => Some(Type::Class {
             symbol_name: "std.string".to_string(),
@@ -1117,6 +1170,7 @@ fn infer_type_from_value(value: &AttributeValue) -> Option<Type> {
                 Some(Type::Primitive(PrimitiveKind::Int64))
             }
         }
+        AttributeValue::UInt(_) => Some(Type::Primitive(PrimitiveKind::UInt64)),
         AttributeValue::FloatBits(_) => Some(Type::Primitive(PrimitiveKind::Float64)),
         AttributeValue::String(_) => Some(Type::Class {
             symbol_name: "std.string".to_string(),
@@ -2562,9 +2616,97 @@ pub fn resolve_and_validate_attributes(
                                     errors,
                                 );
                             }
-                            ClassMember::Class(_)
-                            | ClassMember::Interface(_)
-                            | ClassMember::Enum(_) => {}
+                            ClassMember::Class(nested_class) => {
+                                let n_name = span_text(source_text, nested_class.name_span);
+                                let n_fqn = format!("{cls_fqn}::{n_name}");
+                                let n_sym = nested_class
+                                    .resolved_symbol_id
+                                    .map(SymbolId)
+                                    .or_else(|| symbol_table.global_names.get(&n_fqn).copied());
+                                if !nested_class.attributes.is_empty() {
+                                    let recs = resolve_decl_attributes(
+                                        &nested_class.attributes,
+                                        DeclTargetKind::Class,
+                                        attr_class_set.contains(&n_fqn),
+                                        source_id,
+                                        source_text,
+                                        sources,
+                                        eff_pkg,
+                                        symbol_table,
+                                        layouts,
+                                        &enum_index,
+                                        &classes_by_fqn,
+                                        &classes_by_short,
+                                        &attr_class_set,
+                                        &attr_metas,
+                                        errors,
+                                    );
+                                    if !recs.is_empty() {
+                                        resolved
+                                            .by_decl_span
+                                            .insert((source_id, nested_class.span), recs.clone());
+                                        resolved.by_class_fqn.insert(n_fqn.clone(), recs.clone());
+                                        if let Some(sym_id) = n_sym {
+                                            resolved.by_symbol.insert(sym_id, recs);
+                                        }
+                                    }
+                                }
+                                resolve_nested_class_members(
+                                    nested_class,
+                                    &n_fqn,
+                                    source_id,
+                                    source_text,
+                                    sources,
+                                    eff_pkg,
+                                    symbol_table,
+                                    layouts,
+                                    &enum_index,
+                                    &classes_by_fqn,
+                                    &classes_by_short,
+                                    &attr_class_set,
+                                    &attr_metas,
+                                    &mut resolved,
+                                    errors,
+                                );
+                            }
+                            ClassMember::Interface(nested_iface) => {
+                                resolve_interface_attrs(
+                                    nested_iface,
+                                    &cls_fqn,
+                                    source_id,
+                                    source_text,
+                                    sources,
+                                    eff_pkg,
+                                    symbol_table,
+                                    layouts,
+                                    &enum_index,
+                                    &classes_by_fqn,
+                                    &classes_by_short,
+                                    &attr_class_set,
+                                    &attr_metas,
+                                    &mut resolved,
+                                    errors,
+                                );
+                            }
+                            ClassMember::Enum(nested_enum) => {
+                                resolve_enum_attrs(
+                                    nested_enum,
+                                    &cls_fqn,
+                                    source_id,
+                                    source_text,
+                                    sources,
+                                    eff_pkg,
+                                    symbol_table,
+                                    layouts,
+                                    &enum_index,
+                                    &classes_by_fqn,
+                                    &classes_by_short,
+                                    &attr_class_set,
+                                    &attr_metas,
+                                    &mut resolved,
+                                    errors,
+                                );
+                            }
                         }
                     }
                 }
@@ -2908,6 +3050,609 @@ fn resolve_param_attrs(
                 .insert((callable_fqn.to_string(), param_index), recs.clone());
             if let Some(sym_id) = callable_sym {
                 resolved.by_parameter.insert((sym_id, param_index), recs);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_nested_class_members(
+    class_decl: &ClassDeclaration,
+    cls_fqn: &str,
+    source_id: u16,
+    source_text: &str,
+    sources: &[String],
+    eff_pkg: &str,
+    symbol_table: &SymbolTable,
+    layouts: &HashMap<SymbolId, ClassLayout>,
+    enum_index: &EnumConstIndex,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
+    attr_class_set: &HashSet<String>,
+    attr_metas: &HashMap<String, AttrClassMeta>,
+    resolved: &mut ResolvedAttributeMap,
+    errors: &mut Vec<(u16, BindingError)>,
+) {
+    for member in &class_decl.members {
+        match member {
+            ClassMember::Field(field_decl) => {
+                if !field_decl.attributes.is_empty() {
+                    let field_name = span_text(source_text, field_decl.name_span).to_string();
+                    let recs = resolve_decl_attributes(
+                        &field_decl.attributes,
+                        DeclTargetKind::Field,
+                        false,
+                        source_id,
+                        source_text,
+                        sources,
+                        eff_pkg,
+                        symbol_table,
+                        layouts,
+                        enum_index,
+                        classes_by_fqn,
+                        classes_by_short,
+                        attr_class_set,
+                        attr_metas,
+                        errors,
+                    );
+                    if !recs.is_empty() {
+                        resolved
+                            .by_decl_span
+                            .insert((source_id, field_decl.span), recs.clone());
+                        resolved
+                            .by_field_fqn
+                            .insert((cls_fqn.to_string(), field_name.clone()), recs.clone());
+                        let member_fqn = format!("{cls_fqn}::{field_name}");
+                        if let Some(sym_id) = symbol_table.global_names.get(&member_fqn).copied() {
+                            resolved.by_symbol.insert(sym_id, recs);
+                        }
+                    }
+                }
+            }
+            ClassMember::Method(method_decl) => {
+                let m_name = span_text(source_text, method_decl.name_span);
+                let m_fqn = format!("{cls_fqn}::{m_name}");
+                let m_sym = method_decl
+                    .resolved_symbol_id
+                    .map(SymbolId)
+                    .or_else(|| symbol_table.global_names.get(&m_fqn).copied());
+                if !method_decl.attributes.is_empty() {
+                    let recs = resolve_decl_attributes(
+                        &method_decl.attributes,
+                        DeclTargetKind::Method,
+                        false,
+                        source_id,
+                        source_text,
+                        sources,
+                        eff_pkg,
+                        symbol_table,
+                        layouts,
+                        enum_index,
+                        classes_by_fqn,
+                        classes_by_short,
+                        attr_class_set,
+                        attr_metas,
+                        errors,
+                    );
+                    if !recs.is_empty() {
+                        resolved
+                            .by_decl_span
+                            .insert((source_id, method_decl.span), recs.clone());
+                        resolved.by_method_fqn.insert(m_fqn.clone(), recs.clone());
+                        if let Some(sym_id) = m_sym {
+                            resolved.by_symbol.insert(sym_id, recs);
+                        }
+                    }
+                }
+                resolve_param_attrs(
+                    &method_decl.parameters,
+                    m_sym,
+                    &m_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+                if let Some(body) = &method_decl.body {
+                    let mut next_block_idx = 0u32;
+                    resolve_block_attrs(
+                        body,
+                        &mut next_block_idx,
+                        &m_fqn,
+                        source_id,
+                        source_text,
+                        sources,
+                        eff_pkg,
+                        symbol_table,
+                        layouts,
+                        enum_index,
+                        classes_by_fqn,
+                        classes_by_short,
+                        attr_class_set,
+                        attr_metas,
+                        resolved,
+                        errors,
+                    );
+                }
+            }
+            ClassMember::Constructor(ctor_decl) => {
+                let c_fqn = format!("{cls_fqn}::@ctor/{}", ctor_decl.parameters.len());
+                let c_sym = symbol_table.global_names.get(&c_fqn).copied();
+                if !ctor_decl.attributes.is_empty() {
+                    let recs = resolve_decl_attributes(
+                        &ctor_decl.attributes,
+                        DeclTargetKind::Constructor,
+                        false,
+                        source_id,
+                        source_text,
+                        sources,
+                        eff_pkg,
+                        symbol_table,
+                        layouts,
+                        enum_index,
+                        classes_by_fqn,
+                        classes_by_short,
+                        attr_class_set,
+                        attr_metas,
+                        errors,
+                    );
+                    if !recs.is_empty() {
+                        resolved
+                            .by_decl_span
+                            .insert((source_id, ctor_decl.span), recs.clone());
+                        resolved.by_method_fqn.insert(c_fqn.clone(), recs.clone());
+                        if let Some(sym_id) = c_sym {
+                            resolved.by_symbol.insert(sym_id, recs);
+                        }
+                    }
+                }
+                resolve_param_attrs(
+                    &ctor_decl.parameters,
+                    c_sym,
+                    &c_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+                let mut next_block_idx = 0u32;
+                resolve_block_attrs(
+                    &ctor_decl.body,
+                    &mut next_block_idx,
+                    &c_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+            }
+            ClassMember::Destructor(dtor_decl) => {
+                let dtor_fqn = format!("{cls_fqn}::@dtor");
+                if !dtor_decl.attributes.is_empty() {
+                    let recs = resolve_decl_attributes(
+                        &dtor_decl.attributes,
+                        DeclTargetKind::Destructor,
+                        false,
+                        source_id,
+                        source_text,
+                        sources,
+                        eff_pkg,
+                        symbol_table,
+                        layouts,
+                        enum_index,
+                        classes_by_fqn,
+                        classes_by_short,
+                        attr_class_set,
+                        attr_metas,
+                        errors,
+                    );
+                    if !recs.is_empty() {
+                        resolved
+                            .by_decl_span
+                            .insert((source_id, dtor_decl.span), recs);
+                    }
+                }
+                let mut next_block_idx = 0u32;
+                resolve_block_attrs(
+                    &dtor_decl.body,
+                    &mut next_block_idx,
+                    &dtor_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+            }
+            ClassMember::Operator(op_decl) => {
+                let op_text = span_text(source_text, op_decl.operator_span);
+                let op_fqn = format!("{cls_fqn}::@op_{op_text}/{}", op_decl.parameters.len());
+                let op_sym = symbol_table.global_names.get(&op_fqn).copied();
+                if !op_decl.attributes.is_empty() {
+                    let recs = resolve_decl_attributes(
+                        &op_decl.attributes,
+                        DeclTargetKind::Operator,
+                        false,
+                        source_id,
+                        source_text,
+                        sources,
+                        eff_pkg,
+                        symbol_table,
+                        layouts,
+                        enum_index,
+                        classes_by_fqn,
+                        classes_by_short,
+                        attr_class_set,
+                        attr_metas,
+                        errors,
+                    );
+                    if !recs.is_empty() {
+                        resolved
+                            .by_decl_span
+                            .insert((source_id, op_decl.span), recs.clone());
+                        resolved.by_method_fqn.insert(op_fqn.clone(), recs.clone());
+                        if let Some(sym_id) = op_sym {
+                            resolved.by_symbol.insert(sym_id, recs);
+                        }
+                    }
+                }
+                resolve_param_attrs(
+                    &op_decl.parameters,
+                    op_sym,
+                    &op_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+                let mut next_block_idx = 0u32;
+                resolve_block_attrs(
+                    &op_decl.body,
+                    &mut next_block_idx,
+                    &op_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+            }
+            ClassMember::Class(nested_class) => {
+                let n_name = span_text(source_text, nested_class.name_span);
+                let n_fqn = format!("{cls_fqn}::{n_name}");
+                let n_sym = nested_class
+                    .resolved_symbol_id
+                    .map(SymbolId)
+                    .or_else(|| symbol_table.global_names.get(&n_fqn).copied());
+                if !nested_class.attributes.is_empty() {
+                    let recs = resolve_decl_attributes(
+                        &nested_class.attributes,
+                        DeclTargetKind::Class,
+                        attr_class_set.contains(&n_fqn),
+                        source_id,
+                        source_text,
+                        sources,
+                        eff_pkg,
+                        symbol_table,
+                        layouts,
+                        enum_index,
+                        classes_by_fqn,
+                        classes_by_short,
+                        attr_class_set,
+                        attr_metas,
+                        errors,
+                    );
+                    if !recs.is_empty() {
+                        resolved
+                            .by_decl_span
+                            .insert((source_id, nested_class.span), recs.clone());
+                        resolved.by_class_fqn.insert(n_fqn.clone(), recs.clone());
+                        if let Some(sym_id) = n_sym {
+                            resolved.by_symbol.insert(sym_id, recs);
+                        }
+                    }
+                }
+                resolve_nested_class_members(
+                    nested_class,
+                    &n_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+            }
+            ClassMember::Interface(nested_iface) => {
+                resolve_interface_attrs(
+                    nested_iface,
+                    cls_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+            }
+            ClassMember::Enum(nested_enum) => {
+                resolve_enum_attrs(
+                    nested_enum,
+                    cls_fqn,
+                    source_id,
+                    source_text,
+                    sources,
+                    eff_pkg,
+                    symbol_table,
+                    layouts,
+                    enum_index,
+                    classes_by_fqn,
+                    classes_by_short,
+                    attr_class_set,
+                    attr_metas,
+                    resolved,
+                    errors,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_interface_attrs(
+    iface_decl: &crate::phases::parser::statements::declarations::InterfaceDeclaration,
+    owner_fqn: &str,
+    source_id: u16,
+    source_text: &str,
+    sources: &[String],
+    eff_pkg: &str,
+    symbol_table: &SymbolTable,
+    layouts: &HashMap<SymbolId, ClassLayout>,
+    enum_index: &EnumConstIndex,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
+    attr_class_set: &HashSet<String>,
+    attr_metas: &HashMap<String, AttrClassMeta>,
+    resolved: &mut ResolvedAttributeMap,
+    errors: &mut Vec<(u16, BindingError)>,
+) {
+    let iface_name = span_text(source_text, iface_decl.name_span);
+    let iface_fqn = format!("{owner_fqn}::{iface_name}");
+    let iface_sym = iface_decl
+        .resolved_symbol_id
+        .map(SymbolId)
+        .or_else(|| symbol_table.global_names.get(&iface_fqn).copied());
+    if !iface_decl.attributes.is_empty() {
+        let recs = resolve_decl_attributes(
+            &iface_decl.attributes,
+            DeclTargetKind::Interface,
+            false,
+            source_id,
+            source_text,
+            sources,
+            eff_pkg,
+            symbol_table,
+            layouts,
+            enum_index,
+            classes_by_fqn,
+            classes_by_short,
+            attr_class_set,
+            attr_metas,
+            errors,
+        );
+        if !recs.is_empty() {
+            resolved
+                .by_decl_span
+                .insert((source_id, iface_decl.span), recs.clone());
+            resolved
+                .by_interface_fqn
+                .insert(iface_fqn.clone(), recs.clone());
+            if let Some(sym_id) = iface_sym {
+                resolved.by_symbol.insert(sym_id, recs);
+            }
+        }
+    }
+    for method_decl in &iface_decl.methods {
+        let m_name = span_text(source_text, method_decl.name_span);
+        let m_fqn = format!("{iface_fqn}::{m_name}");
+        let m_sym = method_decl
+            .resolved_symbol_id
+            .map(SymbolId)
+            .or_else(|| symbol_table.global_names.get(&m_fqn).copied());
+        if !method_decl.attributes.is_empty() {
+            let recs = resolve_decl_attributes(
+                &method_decl.attributes,
+                DeclTargetKind::Method,
+                false,
+                source_id,
+                source_text,
+                sources,
+                eff_pkg,
+                symbol_table,
+                layouts,
+                enum_index,
+                classes_by_fqn,
+                classes_by_short,
+                attr_class_set,
+                attr_metas,
+                errors,
+            );
+            if !recs.is_empty() {
+                resolved
+                    .by_decl_span
+                    .insert((source_id, method_decl.span), recs.clone());
+                resolved.by_method_fqn.insert(m_fqn.clone(), recs.clone());
+                if let Some(sym_id) = m_sym {
+                    resolved.by_symbol.insert(sym_id, recs);
+                }
+            }
+        }
+        resolve_param_attrs(
+            &method_decl.parameters,
+            m_sym,
+            &m_fqn,
+            source_id,
+            source_text,
+            sources,
+            eff_pkg,
+            symbol_table,
+            layouts,
+            enum_index,
+            classes_by_fqn,
+            classes_by_short,
+            attr_class_set,
+            attr_metas,
+            resolved,
+            errors,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_enum_attrs(
+    enum_decl: &crate::phases::parser::statements::declarations::EnumDeclaration,
+    owner_fqn: &str,
+    source_id: u16,
+    source_text: &str,
+    sources: &[String],
+    eff_pkg: &str,
+    symbol_table: &SymbolTable,
+    layouts: &HashMap<SymbolId, ClassLayout>,
+    enum_index: &EnumConstIndex,
+    classes_by_fqn: &HashMap<String, AttrClassInfo>,
+    classes_by_short: &HashMap<String, Vec<String>>,
+    attr_class_set: &HashSet<String>,
+    attr_metas: &HashMap<String, AttrClassMeta>,
+    resolved: &mut ResolvedAttributeMap,
+    errors: &mut Vec<(u16, BindingError)>,
+) {
+    let enum_name = span_text(source_text, enum_decl.name_span);
+    let enum_fqn = format!("{owner_fqn}::{enum_name}");
+    let enum_sym = enum_decl
+        .resolved_symbol_id
+        .map(SymbolId)
+        .or_else(|| symbol_table.global_names.get(&enum_fqn).copied());
+    if !enum_decl.attributes.is_empty() {
+        let recs = resolve_decl_attributes(
+            &enum_decl.attributes,
+            DeclTargetKind::Enum,
+            false,
+            source_id,
+            source_text,
+            sources,
+            eff_pkg,
+            symbol_table,
+            layouts,
+            enum_index,
+            classes_by_fqn,
+            classes_by_short,
+            attr_class_set,
+            attr_metas,
+            errors,
+        );
+        if !recs.is_empty() {
+            resolved
+                .by_decl_span
+                .insert((source_id, enum_decl.span), recs.clone());
+            resolved.by_enum_fqn.insert(enum_fqn.clone(), recs.clone());
+            if let Some(sym_id) = enum_sym {
+                resolved.by_symbol.insert(sym_id, recs);
+            }
+        }
+    }
+    for variant in &enum_decl.variants {
+        if !variant.attributes.is_empty() {
+            let v_name = span_text(source_text, variant.name_span).to_string();
+            let recs = resolve_decl_attributes(
+                &variant.attributes,
+                DeclTargetKind::EnumVariant,
+                false,
+                source_id,
+                source_text,
+                sources,
+                eff_pkg,
+                symbol_table,
+                layouts,
+                enum_index,
+                classes_by_fqn,
+                classes_by_short,
+                attr_class_set,
+                attr_metas,
+                errors,
+            );
+            if !recs.is_empty() {
+                resolved
+                    .by_decl_span
+                    .insert((source_id, variant.span), recs.clone());
+                resolved
+                    .by_enum_variant
+                    .insert((enum_fqn.clone(), v_name), recs);
             }
         }
     }

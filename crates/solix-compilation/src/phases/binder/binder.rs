@@ -539,6 +539,7 @@ pub fn bind_context(
         &context.external_source_ids,
         &symbol_table,
         &node_types,
+        &resolved_symbols,
         &resolved_attributes,
         &mut computed_warnings,
     );

@@ -5,7 +5,7 @@
 
 use crate::diagnostics::{CompilationWarning, LocatedWarning};
 use crate::phases::binder::attributes::{KEEP_ATTR_FQN, ResolvedAttributeMap};
-use crate::phases::binder::symbols::SymbolTable;
+use crate::phases::binder::symbols::{SymbolId, SymbolTable};
 use crate::phases::binder::type_resolver::resolve_type_annotation;
 use crate::phases::lexing::Span;
 use crate::phases::parser::statements::control_flow::{
@@ -73,36 +73,43 @@ pub fn apply_attribute_diagnostics_and_filters(
     external_source_ids: &HashSet<u16>,
     symbol_table: &SymbolTable,
     node_types: &HashMap<Span, Type>,
+    resolved_symbols: &HashMap<Span, SymbolId>,
     resolved_attrs: &ResolvedAttributeMap,
     warnings: &mut Vec<LocatedWarning>,
 ) {
-    // 1. Collect annotated target lookup maps by FQN and short name.
+    // 1. Collect annotated target lookup maps by FQN and short name (fallback only when unresolved).
     let mut deprecated_by_name: HashMap<String, String> = HashMap::new();
     let mut experimental_by_name: HashMap<String, String> = HashMap::new();
     let mut must_use_by_name: HashMap<String, String> = HashMap::new();
+    let mut deprecated_by_fqn: HashMap<String, String> = HashMap::new();
+    let mut experimental_by_fqn: HashMap<String, String> = HashMap::new();
+    let mut must_use_by_fqn: HashMap<String, String> = HashMap::new();
 
     let register_records = |symbol_fqn: &str,
                             recs: &[AttributeRecord],
-                            dep_map: &mut HashMap<String, String>,
-                            exp_map: &mut HashMap<String, String>,
-                            must_map: &mut HashMap<String, String>| {
+                            dep_fqn: &mut HashMap<String, String>,
+                            dep_short: &mut HashMap<String, String>,
+                            exp_fqn: &mut HashMap<String, String>,
+                            exp_short: &mut HashMap<String, String>,
+                            must_fqn: &mut HashMap<String, String>,
+                            must_short: &mut HashMap<String, String>| {
         let short = symbol_fqn.rsplit("::").next().unwrap_or(symbol_fqn);
         for rec in recs {
             match rec.attr_symbol.as_str() {
                 DEPRECATED_ATTR_FQN => {
                     let detail = format_attr_detail(rec, "message");
-                    dep_map.insert(symbol_fqn.to_string(), detail.clone());
-                    dep_map.entry(short.to_string()).or_insert(detail);
+                    dep_fqn.insert(symbol_fqn.to_string(), detail.clone());
+                    dep_short.entry(short.to_string()).or_insert(detail);
                 }
                 EXPERIMENTAL_ATTR_FQN => {
                     let detail = format_attr_detail(rec, "message");
-                    exp_map.insert(symbol_fqn.to_string(), detail.clone());
-                    exp_map.entry(short.to_string()).or_insert(detail);
+                    exp_fqn.insert(symbol_fqn.to_string(), detail.clone());
+                    exp_short.entry(short.to_string()).or_insert(detail);
                 }
                 MUST_USE_ATTR_FQN => {
                     let detail = format_attr_detail(rec, "reason");
-                    must_map.insert(symbol_fqn.to_string(), detail.clone());
-                    must_map.entry(short.to_string()).or_insert(detail);
+                    must_fqn.insert(symbol_fqn.to_string(), detail.clone());
+                    must_short.entry(short.to_string()).or_insert(detail);
                 }
                 _ => {}
             }
@@ -113,8 +120,11 @@ pub fn apply_attribute_diagnostics_and_filters(
         register_records(
             fqn,
             recs,
+            &mut deprecated_by_fqn,
             &mut deprecated_by_name,
+            &mut experimental_by_fqn,
             &mut experimental_by_name,
+            &mut must_use_by_fqn,
             &mut must_use_by_name,
         );
     }
@@ -122,8 +132,11 @@ pub fn apply_attribute_diagnostics_and_filters(
         register_records(
             fqn,
             recs,
+            &mut deprecated_by_fqn,
             &mut deprecated_by_name,
+            &mut experimental_by_fqn,
             &mut experimental_by_name,
+            &mut must_use_by_fqn,
             &mut must_use_by_name,
         );
     }
@@ -131,8 +144,11 @@ pub fn apply_attribute_diagnostics_and_filters(
         register_records(
             fqn,
             recs,
+            &mut deprecated_by_fqn,
             &mut deprecated_by_name,
+            &mut experimental_by_fqn,
             &mut experimental_by_name,
+            &mut must_use_by_fqn,
             &mut must_use_by_name,
         );
     }
@@ -140,8 +156,11 @@ pub fn apply_attribute_diagnostics_and_filters(
         register_records(
             fqn,
             recs,
+            &mut deprecated_by_fqn,
             &mut deprecated_by_name,
+            &mut experimental_by_fqn,
             &mut experimental_by_name,
+            &mut must_use_by_fqn,
             &mut must_use_by_name,
         );
     }
@@ -150,11 +169,26 @@ pub fn apply_attribute_diagnostics_and_filters(
         register_records(
             &full,
             recs,
+            &mut deprecated_by_fqn,
             &mut deprecated_by_name,
+            &mut experimental_by_fqn,
             &mut experimental_by_name,
+            &mut must_use_by_fqn,
             &mut must_use_by_name,
         );
     }
+
+    let scan_ctx = AttrWarnCtx {
+        symbol_table,
+        node_types,
+        resolved_symbols,
+        deprecated_by_fqn: &deprecated_by_fqn,
+        deprecated_by_name: &deprecated_by_name,
+        experimental_by_fqn: &experimental_by_fqn,
+        experimental_by_name: &experimental_by_name,
+        must_use_by_fqn: &must_use_by_fqn,
+        must_use_by_name: &must_use_by_name,
+    };
 
     // 2. Scan non-external ASTs for attribute warnings and implicit narrowing (W0503).
     for (source_idx, ast_opt) in asts.iter().enumerate() {
@@ -182,80 +216,34 @@ pub fn apply_attribute_diagnostics_and_filters(
                             body,
                             source_id,
                             source_text,
-                            symbol_table,
-                            node_types,
+                            &scan_ctx,
                             Some(&expected_ret),
-                            &deprecated_by_name,
-                            &experimental_by_name,
-                            &must_use_by_name,
+                            warnings,
+                        );
+                    }
+                }
+                Declaration::Field(field) => {
+                    if let Some(init_expr) = &field.initializer {
+                        let field_ty = resolve_type_annotation(
+                            source_id,
+                            source_text,
+                            &field.field_type,
+                            symbol_table,
+                        );
+                        check_narrowing_warning(
+                            init_expr, &field_ty, source_id, node_types, warnings,
+                        );
+                        scan_expr_for_attr_warnings(
+                            init_expr,
+                            source_id,
+                            source_text,
+                            &scan_ctx,
                             warnings,
                         );
                     }
                 }
                 Declaration::Class(cls) => {
-                    for member in &cls.members {
-                        match member {
-                            ClassMember::Method(method) => {
-                                let expected_ret = resolve_type_annotation(
-                                    source_id,
-                                    source_text,
-                                    &method.return_type,
-                                    symbol_table,
-                                );
-                                if let Some(body) = &method.body {
-                                    scan_block_for_attr_warnings(
-                                        body,
-                                        source_id,
-                                        source_text,
-                                        symbol_table,
-                                        node_types,
-                                        Some(&expected_ret),
-                                        &deprecated_by_name,
-                                        &experimental_by_name,
-                                        &must_use_by_name,
-                                        warnings,
-                                    );
-                                }
-                            }
-                            ClassMember::Constructor(ctor) => {
-                                scan_block_for_attr_warnings(
-                                    &ctor.body,
-                                    source_id,
-                                    source_text,
-                                    symbol_table,
-                                    node_types,
-                                    None,
-                                    &deprecated_by_name,
-                                    &experimental_by_name,
-                                    &must_use_by_name,
-                                    warnings,
-                                );
-                            }
-                            ClassMember::Field(field) => {
-                                if let Some(init_expr) = &field.initializer {
-                                    let field_ty = resolve_type_annotation(
-                                        source_id,
-                                        source_text,
-                                        &field.field_type,
-                                        symbol_table,
-                                    );
-                                    check_narrowing_warning(
-                                        init_expr, &field_ty, source_id, node_types, warnings,
-                                    );
-                                    scan_expr_for_attr_warnings(
-                                        init_expr,
-                                        source_id,
-                                        source_text,
-                                        node_types,
-                                        &deprecated_by_name,
-                                        &experimental_by_name,
-                                        warnings,
-                                    );
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    scan_class_for_attr_warnings(cls, source_id, source_text, &scan_ctx, warnings);
                 }
                 _ => {}
             }
@@ -348,41 +336,202 @@ pub fn apply_attribute_diagnostics_and_filters(
     });
 }
 
-fn callee_name_from_expr(expr: &Expression, source_text: &str) -> Option<String> {
+struct AttrWarnCtx<'ctx> {
+    symbol_table: &'ctx SymbolTable,
+    node_types: &'ctx HashMap<Span, Type>,
+    resolved_symbols: &'ctx HashMap<Span, SymbolId>,
+    deprecated_by_fqn: &'ctx HashMap<String, String>,
+    deprecated_by_name: &'ctx HashMap<String, String>,
+    experimental_by_fqn: &'ctx HashMap<String, String>,
+    experimental_by_name: &'ctx HashMap<String, String>,
+    must_use_by_fqn: &'ctx HashMap<String, String>,
+    must_use_by_name: &'ctx HashMap<String, String>,
+}
+
+fn scan_class_for_attr_warnings(
+    cls: &crate::phases::parser::ClassDeclaration,
+    source_id: u16,
+    source_text: &str,
+    scan_ctx: &AttrWarnCtx<'_>,
+    warnings: &mut Vec<LocatedWarning>,
+) {
+    for member in &cls.members {
+        match member {
+            ClassMember::Method(method) => {
+                let expected_ret = resolve_type_annotation(
+                    source_id,
+                    source_text,
+                    &method.return_type,
+                    scan_ctx.symbol_table,
+                );
+                if let Some(body) = &method.body {
+                    scan_block_for_attr_warnings(
+                        body,
+                        source_id,
+                        source_text,
+                        scan_ctx,
+                        Some(&expected_ret),
+                        warnings,
+                    );
+                }
+            }
+            ClassMember::Constructor(ctor) => {
+                scan_block_for_attr_warnings(
+                    &ctor.body,
+                    source_id,
+                    source_text,
+                    scan_ctx,
+                    None,
+                    warnings,
+                );
+            }
+            ClassMember::Destructor(dtor) => {
+                scan_block_for_attr_warnings(
+                    &dtor.body,
+                    source_id,
+                    source_text,
+                    scan_ctx,
+                    None,
+                    warnings,
+                );
+            }
+            ClassMember::Operator(op) => {
+                let expected_ret = resolve_type_annotation(
+                    source_id,
+                    source_text,
+                    &op.return_type,
+                    scan_ctx.symbol_table,
+                );
+                scan_block_for_attr_warnings(
+                    &op.body,
+                    source_id,
+                    source_text,
+                    scan_ctx,
+                    Some(&expected_ret),
+                    warnings,
+                );
+            }
+            ClassMember::Field(field) => {
+                if let Some(init_expr) = &field.initializer {
+                    let field_ty = resolve_type_annotation(
+                        source_id,
+                        source_text,
+                        &field.field_type,
+                        scan_ctx.symbol_table,
+                    );
+                    check_narrowing_warning(
+                        init_expr,
+                        &field_ty,
+                        source_id,
+                        scan_ctx.node_types,
+                        warnings,
+                    );
+                    scan_expr_for_attr_warnings(
+                        init_expr,
+                        source_id,
+                        source_text,
+                        scan_ctx,
+                        warnings,
+                    );
+                }
+            }
+            ClassMember::Class(nested_cls) => {
+                scan_class_for_attr_warnings(
+                    nested_cls,
+                    source_id,
+                    source_text,
+                    scan_ctx,
+                    warnings,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn callee_info_from_expr(
+    expr: &Expression,
+    source_text: &str,
+    scan_ctx: &AttrWarnCtx<'_>,
+) -> Option<(Option<String>, String)> {
     match expr {
-        Expression::Identifier { span, .. } => Some(span_text(source_text, *span).to_string()),
-        Expression::MemberAccess { member_span, .. } => {
-            Some(span_text(source_text, *member_span).to_string())
+        Expression::Identifier { span, .. } => {
+            let fqn = scan_ctx
+                .resolved_symbols
+                .get(span)
+                .and_then(|sym_id| scan_ctx.symbol_table.get_symbol(*sym_id))
+                .map(|entry| entry.fully_qualified_name.clone());
+            Some((fqn, span_text(source_text, *span).to_string()))
+        }
+        Expression::MemberAccess {
+            span, member_span, ..
+        } => {
+            let fqn = scan_ctx
+                .resolved_symbols
+                .get(span)
+                .or_else(|| scan_ctx.resolved_symbols.get(member_span))
+                .and_then(|sym_id| scan_ctx.symbol_table.get_symbol(*sym_id))
+                .map(|entry| entry.fully_qualified_name.clone());
+            Some((fqn, span_text(source_text, *member_span).to_string()))
         }
         _ => None,
     }
 }
 
+fn lookup_attr_detail<'a>(
+    fqn: Option<&str>,
+    short_name: &str,
+    by_fqn: &'a HashMap<String, String>,
+    by_name: &'a HashMap<String, String>,
+) -> Option<&'a String> {
+    if let Some(resolved_fqn) = fqn {
+        by_fqn.get(resolved_fqn)
+    } else {
+        by_name.get(short_name)
+    }
+}
+
 fn check_symbol_ref(
     name: &str,
-    span: Span,
+    lookup_span: Span,
+    fallback_span: Span,
     source_id: u16,
-    deprecated_map: &HashMap<String, String>,
-    experimental_map: &HashMap<String, String>,
+    scan_ctx: &AttrWarnCtx<'_>,
     warnings: &mut Vec<LocatedWarning>,
 ) {
-    if let Some(detail) = deprecated_map.get(name) {
+    let resolved_fqn = scan_ctx
+        .resolved_symbols
+        .get(&lookup_span)
+        .or_else(|| scan_ctx.resolved_symbols.get(&fallback_span))
+        .and_then(|sym_id| scan_ctx.symbol_table.get_symbol(*sym_id))
+        .map(|entry| entry.fully_qualified_name.as_str());
+    if let Some(detail) = lookup_attr_detail(
+        resolved_fqn,
+        name,
+        scan_ctx.deprecated_by_fqn,
+        scan_ctx.deprecated_by_name,
+    ) {
         warnings.push(LocatedWarning {
             source_id,
             warning: CompilationWarning::DeprecatedUsage {
                 symbol: name.to_string(),
                 detail: detail.clone(),
-                span: span.to_source_span(),
+                span: fallback_span.to_source_span(),
             },
         });
     }
-    if let Some(detail) = experimental_map.get(name) {
+    if let Some(detail) = lookup_attr_detail(
+        resolved_fqn,
+        name,
+        scan_ctx.experimental_by_fqn,
+        scan_ctx.experimental_by_name,
+    ) {
         warnings.push(LocatedWarning {
             source_id,
             warning: CompilationWarning::ExperimentalUsage {
                 symbol: name.to_string(),
                 detail: detail.clone(),
-                span: span.to_source_span(),
+                span: fallback_span.to_source_span(),
             },
         });
     }
@@ -417,19 +566,20 @@ fn scan_statement_for_attr_warnings(
     stmt: &Statement,
     source_id: u16,
     source_text: &str,
-    symbol_table: &SymbolTable,
-    node_types: &HashMap<Span, Type>,
+    scan_ctx: &AttrWarnCtx<'_>,
     return_type: Option<&Type>,
-    deprecated_map: &HashMap<String, String>,
-    experimental_map: &HashMap<String, String>,
-    must_use_map: &HashMap<String, String>,
     warnings: &mut Vec<LocatedWarning>,
 ) {
     match stmt {
         Statement::Expression(expr_stmt) => {
             if let Expression::MethodCall { callee, .. } = &expr_stmt.expression
-                && let Some(name) = callee_name_from_expr(callee, source_text)
-                && let Some(detail) = must_use_map.get(&name)
+                && let Some((fqn, name)) = callee_info_from_expr(callee, source_text, scan_ctx)
+                && let Some(detail) = lookup_attr_detail(
+                    fqn.as_deref(),
+                    &name,
+                    scan_ctx.must_use_by_fqn,
+                    scan_ctx.must_use_by_name,
+                )
             {
                 warnings.push(LocatedWarning {
                     source_id,
@@ -444,9 +594,7 @@ fn scan_statement_for_attr_warnings(
                 &expr_stmt.expression,
                 source_id,
                 source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
+                scan_ctx,
                 warnings,
             );
         }
@@ -456,34 +604,30 @@ fn scan_statement_for_attr_warnings(
                     source_id,
                     source_text,
                     &var_decl.var_type,
-                    symbol_table,
+                    scan_ctx.symbol_table,
                 );
-                check_narrowing_warning(init_expr, &declared_ty, source_id, node_types, warnings);
-                scan_expr_for_attr_warnings(
+                check_narrowing_warning(
                     init_expr,
+                    &declared_ty,
                     source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
+                    scan_ctx.node_types,
                     warnings,
                 );
+                scan_expr_for_attr_warnings(init_expr, source_id, source_text, scan_ctx, warnings);
             }
         }
         Statement::Return(ret_stmt) => {
             if let Some(val) = &ret_stmt.value {
                 if let Some(expected_ret) = return_type {
-                    check_narrowing_warning(val, expected_ret, source_id, node_types, warnings);
+                    check_narrowing_warning(
+                        val,
+                        expected_ret,
+                        source_id,
+                        scan_ctx.node_types,
+                        warnings,
+                    );
                 }
-                scan_expr_for_attr_warnings(
-                    val,
-                    source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                scan_expr_for_attr_warnings(val, source_id, source_text, scan_ctx, warnings);
             }
         }
         Statement::If(IfStatement {
@@ -492,25 +636,13 @@ fn scan_statement_for_attr_warnings(
             else_branch,
             ..
         }) => {
-            scan_expr_for_attr_warnings(
-                condition,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(condition, source_id, source_text, scan_ctx, warnings);
             scan_statement_for_attr_warnings(
                 then_branch,
                 source_id,
                 source_text,
-                symbol_table,
-                node_types,
+                scan_ctx,
                 return_type,
-                deprecated_map,
-                experimental_map,
-                must_use_map,
                 warnings,
             );
             if let Some(else_stmt) = else_branch {
@@ -518,12 +650,8 @@ fn scan_statement_for_attr_warnings(
                     else_stmt,
                     source_id,
                     source_text,
-                    symbol_table,
-                    node_types,
+                    scan_ctx,
                     return_type,
-                    deprecated_map,
-                    experimental_map,
-                    must_use_map,
                     warnings,
                 );
             }
@@ -533,21 +661,15 @@ fn scan_statement_for_attr_warnings(
                 &while_stmt.condition,
                 source_id,
                 source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
+                scan_ctx,
                 warnings,
             );
             scan_statement_for_attr_warnings(
                 &while_stmt.body,
                 source_id,
                 source_text,
-                symbol_table,
-                node_types,
+                scan_ctx,
                 return_type,
-                deprecated_map,
-                experimental_map,
-                must_use_map,
                 warnings,
             );
         }
@@ -556,21 +678,15 @@ fn scan_statement_for_attr_warnings(
                 &do_while.body,
                 source_id,
                 source_text,
-                symbol_table,
-                node_types,
+                scan_ctx,
                 return_type,
-                deprecated_map,
-                experimental_map,
-                must_use_map,
                 warnings,
             );
             scan_expr_for_attr_warnings(
                 &do_while.condition,
                 source_id,
                 source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
+                scan_ctx,
                 warnings,
             );
         }
@@ -580,34 +696,20 @@ fn scan_statement_for_attr_warnings(
                     init_stmt,
                     source_id,
                     source_text,
-                    symbol_table,
-                    node_types,
+                    scan_ctx,
                     return_type,
-                    deprecated_map,
-                    experimental_map,
-                    must_use_map,
                     warnings,
                 );
             }
             if let Some(cond_expr) = &for_stmt.condition {
-                scan_expr_for_attr_warnings(
-                    cond_expr,
-                    source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                scan_expr_for_attr_warnings(cond_expr, source_id, source_text, scan_ctx, warnings);
             }
             if let Some(update_expr) = &for_stmt.update {
                 scan_expr_for_attr_warnings(
                     update_expr,
                     source_id,
                     source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
+                    scan_ctx,
                     warnings,
                 );
             }
@@ -615,12 +717,8 @@ fn scan_statement_for_attr_warnings(
                 &for_stmt.body,
                 source_id,
                 source_text,
-                symbol_table,
-                node_types,
+                scan_ctx,
                 return_type,
-                deprecated_map,
-                experimental_map,
-                must_use_map,
                 warnings,
             );
         }
@@ -630,27 +728,15 @@ fn scan_statement_for_attr_warnings(
             default_case,
             ..
         }) => {
-            scan_expr_for_attr_warnings(
-                discriminant,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(discriminant, source_id, source_text, scan_ctx, warnings);
             for case in cases {
                 for inner in &case.statements {
                     scan_statement_for_attr_warnings(
                         inner,
                         source_id,
                         source_text,
-                        symbol_table,
-                        node_types,
+                        scan_ctx,
                         return_type,
-                        deprecated_map,
-                        experimental_map,
-                        must_use_map,
                         warnings,
                     );
                 }
@@ -661,12 +747,8 @@ fn scan_statement_for_attr_warnings(
                         inner,
                         source_id,
                         source_text,
-                        symbol_table,
-                        node_types,
+                        scan_ctx,
                         return_type,
-                        deprecated_map,
-                        experimental_map,
-                        must_use_map,
                         warnings,
                     );
                 }
@@ -677,12 +759,8 @@ fn scan_statement_for_attr_warnings(
                 &try_stmt.try_block,
                 source_id,
                 source_text,
-                symbol_table,
-                node_types,
+                scan_ctx,
                 return_type,
-                deprecated_map,
-                experimental_map,
-                must_use_map,
                 warnings,
             );
             for clause in &try_stmt.catch_clauses {
@@ -690,12 +768,8 @@ fn scan_statement_for_attr_warnings(
                     &clause.block,
                     source_id,
                     source_text,
-                    symbol_table,
-                    node_types,
+                    scan_ctx,
                     return_type,
-                    deprecated_map,
-                    experimental_map,
-                    must_use_map,
                     warnings,
                 );
             }
@@ -704,12 +778,8 @@ fn scan_statement_for_attr_warnings(
                     finally_block,
                     source_id,
                     source_text,
-                    symbol_table,
-                    node_types,
+                    scan_ctx,
                     return_type,
-                    deprecated_map,
-                    experimental_map,
-                    must_use_map,
                     warnings,
                 );
             }
@@ -719,9 +789,7 @@ fn scan_statement_for_attr_warnings(
                 &throw_stmt.expression,
                 source_id,
                 source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
+                scan_ctx,
                 warnings,
             );
         }
@@ -730,21 +798,11 @@ fn scan_statement_for_attr_warnings(
                 &assert_stmt.condition,
                 source_id,
                 source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
+                scan_ctx,
                 warnings,
             );
             if let Some(msg_expr) = &assert_stmt.message {
-                scan_expr_for_attr_warnings(
-                    msg_expr,
-                    source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                scan_expr_for_attr_warnings(msg_expr, source_id, source_text, scan_ctx, warnings);
             }
         }
         Statement::Exit(exit_stmt) => {
@@ -752,9 +810,7 @@ fn scan_statement_for_attr_warnings(
                 &exit_stmt.code,
                 source_id,
                 source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
+                scan_ctx,
                 warnings,
             );
         }
@@ -763,12 +819,8 @@ fn scan_statement_for_attr_warnings(
                 inner,
                 source_id,
                 source_text,
-                symbol_table,
-                node_types,
+                scan_ctx,
                 return_type,
-                deprecated_map,
-                experimental_map,
-                must_use_map,
                 warnings,
             );
         }
@@ -776,17 +828,12 @@ fn scan_statement_for_attr_warnings(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_block_for_attr_warnings(
     block: &BlockStatement,
     source_id: u16,
     source_text: &str,
-    symbol_table: &SymbolTable,
-    node_types: &HashMap<Span, Type>,
+    scan_ctx: &AttrWarnCtx<'_>,
     return_type: Option<&Type>,
-    deprecated_map: &HashMap<String, String>,
-    experimental_map: &HashMap<String, String>,
-    must_use_map: &HashMap<String, String>,
     warnings: &mut Vec<LocatedWarning>,
 ) {
     for stmt in &block.statements {
@@ -794,12 +841,8 @@ fn scan_block_for_attr_warnings(
             stmt,
             source_id,
             source_text,
-            symbol_table,
-            node_types,
+            scan_ctx,
             return_type,
-            deprecated_map,
-            experimental_map,
-            must_use_map,
             warnings,
         );
     }
@@ -809,137 +852,50 @@ fn scan_expr_for_attr_warnings(
     expr: &Expression,
     source_id: u16,
     source_text: &str,
-    node_types: &HashMap<Span, Type>,
-    deprecated_map: &HashMap<String, String>,
-    experimental_map: &HashMap<String, String>,
+    scan_ctx: &AttrWarnCtx<'_>,
     warnings: &mut Vec<LocatedWarning>,
 ) {
     match expr {
         Expression::Identifier { span, .. } => {
             let name = span_text(source_text, *span);
-            check_symbol_ref(
-                name,
-                *span,
-                source_id,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            check_symbol_ref(name, *span, *span, source_id, scan_ctx, warnings);
         }
         Expression::MemberAccess {
+            span,
             object,
             member_span,
             ..
         } => {
             let name = span_text(source_text, *member_span);
-            check_symbol_ref(
-                name,
-                *member_span,
-                source_id,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
-            scan_expr_for_attr_warnings(
-                object,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            check_symbol_ref(name, *span, *member_span, source_id, scan_ctx, warnings);
+            scan_expr_for_attr_warnings(object, source_id, source_text, scan_ctx, warnings);
         }
         Expression::MethodCall {
             callee, arguments, ..
         } => {
-            scan_expr_for_attr_warnings(
-                callee,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(callee, source_id, source_text, scan_ctx, warnings);
             for arg in arguments {
-                scan_expr_for_attr_warnings(
-                    arg,
-                    source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                scan_expr_for_attr_warnings(arg, source_id, source_text, scan_ctx, warnings);
             }
         }
         Expression::Binary { left, right, .. } => {
-            scan_expr_for_attr_warnings(
-                left,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
-            scan_expr_for_attr_warnings(
-                right,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(left, source_id, source_text, scan_ctx, warnings);
+            scan_expr_for_attr_warnings(right, source_id, source_text, scan_ctx, warnings);
         }
         Expression::Unary { operand, .. } => {
-            scan_expr_for_attr_warnings(
-                operand,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(operand, source_id, source_text, scan_ctx, warnings);
         }
         Expression::Assignment { target, value, .. } => {
-            if let Some(target_ty) = node_types.get(&target.span()) {
-                check_narrowing_warning(value, target_ty, source_id, node_types, warnings);
+            if let Some(target_ty) = scan_ctx.node_types.get(&target.span()) {
+                check_narrowing_warning(value, target_ty, source_id, scan_ctx.node_types, warnings);
             }
-            scan_expr_for_attr_warnings(
-                target,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
-            scan_expr_for_attr_warnings(
-                value,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(target, source_id, source_text, scan_ctx, warnings);
+            scan_expr_for_attr_warnings(value, source_id, source_text, scan_ctx, warnings);
         }
         Expression::Cast {
             expression: inner, ..
         } => {
-            scan_expr_for_attr_warnings(
-                inner,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(inner, source_id, source_text, scan_ctx, warnings);
         }
         Expression::NewInstance {
             instance_type,
@@ -951,70 +907,23 @@ fn scan_expr_for_attr_warnings(
                 && let Some(last) = path.last()
             {
                 let name = span_text(source_text, *last);
-                check_symbol_ref(
-                    name,
-                    *last,
-                    source_id,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                check_symbol_ref(name, *last, *last, source_id, scan_ctx, warnings);
             }
             for arg in arguments {
-                scan_expr_for_attr_warnings(
-                    arg,
-                    source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                scan_expr_for_attr_warnings(arg, source_id, source_text, scan_ctx, warnings);
             }
         }
         Expression::ArrayLiteral { elements, .. } | Expression::TupleCreation { elements, .. } => {
             for elem in elements {
-                scan_expr_for_attr_warnings(
-                    elem,
-                    source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                scan_expr_for_attr_warnings(elem, source_id, source_text, scan_ctx, warnings);
             }
         }
         Expression::ArrayAccess { array, index, .. } => {
-            scan_expr_for_attr_warnings(
-                array,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
-            scan_expr_for_attr_warnings(
-                index,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(array, source_id, source_text, scan_ctx, warnings);
+            scan_expr_for_attr_warnings(index, source_id, source_text, scan_ctx, warnings);
         }
         Expression::ArrayCreation { size, .. } => {
-            scan_expr_for_attr_warnings(
-                size,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(size, source_id, source_text, scan_ctx, warnings);
         }
         Expression::Ternary {
             condition,
@@ -1022,111 +931,43 @@ fn scan_expr_for_attr_warnings(
             else_branch,
             ..
         } => {
-            scan_expr_for_attr_warnings(
-                condition,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
-            scan_expr_for_attr_warnings(
-                then_branch,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
-            scan_expr_for_attr_warnings(
-                else_branch,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(condition, source_id, source_text, scan_ctx, warnings);
+            scan_expr_for_attr_warnings(then_branch, source_id, source_text, scan_ctx, warnings);
+            scan_expr_for_attr_warnings(else_branch, source_id, source_text, scan_ctx, warnings);
         }
         Expression::Instanceof { expression, .. } => {
-            scan_expr_for_attr_warnings(
-                expression,
-                source_id,
-                source_text,
-                node_types,
-                deprecated_map,
-                experimental_map,
-                warnings,
-            );
+            scan_expr_for_attr_warnings(expression, source_id, source_text, scan_ctx, warnings);
         }
         Expression::Lambda { body, .. } => match body {
             crate::phases::parser::LambdaBody::Expression(inner) => {
-                scan_expr_for_attr_warnings(
-                    inner,
-                    source_id,
-                    source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
-                    warnings,
-                );
+                scan_expr_for_attr_warnings(inner, source_id, source_text, scan_ctx, warnings);
             }
             crate::phases::parser::LambdaBody::Block(block) => {
-                for stmt in &block.statements {
-                    if let Statement::Expression(expr_stmt) = stmt {
-                        scan_expr_for_attr_warnings(
-                            &expr_stmt.expression,
-                            source_id,
-                            source_text,
-                            node_types,
-                            deprecated_map,
-                            experimental_map,
-                            warnings,
-                        );
-                    } else if let Statement::Return(ret_stmt) = stmt
-                        && let Some(val) = &ret_stmt.value
-                    {
-                        scan_expr_for_attr_warnings(
-                            val,
-                            source_id,
-                            source_text,
-                            node_types,
-                            deprecated_map,
-                            experimental_map,
-                            warnings,
-                        );
-                    }
-                }
+                scan_block_for_attr_warnings(
+                    block,
+                    source_id,
+                    source_text,
+                    scan_ctx,
+                    None,
+                    warnings,
+                );
             }
         },
         Expression::Block {
             statements, result, ..
         } => {
             for stmt in statements {
-                if let Statement::Expression(expr_stmt) = stmt {
-                    scan_expr_for_attr_warnings(
-                        &expr_stmt.expression,
-                        source_id,
-                        source_text,
-                        node_types,
-                        deprecated_map,
-                        experimental_map,
-                        warnings,
-                    );
-                }
-            }
-            if let Some(res) = result {
-                scan_expr_for_attr_warnings(
-                    res,
+                scan_statement_for_attr_warnings(
+                    stmt,
                     source_id,
                     source_text,
-                    node_types,
-                    deprecated_map,
-                    experimental_map,
+                    scan_ctx,
+                    None,
                     warnings,
                 );
+            }
+            if let Some(res) = result {
+                scan_expr_for_attr_warnings(res, source_id, source_text, scan_ctx, warnings);
             }
         }
         _ => {}

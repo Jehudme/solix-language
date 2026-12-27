@@ -328,6 +328,7 @@ fn reflect_get_attr_field_int(
 ) -> Result<Value, RuntimeError> {
     let num = match lookup_field(vm, args)? {
         Some(AttributeValue::Int(val)) => *val,
+        Some(AttributeValue::UInt(val)) => *val as i64,
         Some(AttributeValue::Enum { value, .. }) => *value,
         Some(AttributeValue::Char(ch)) => i64::from(*ch as u32),
         _ => 0,

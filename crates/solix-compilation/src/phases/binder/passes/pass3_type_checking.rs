@@ -97,24 +97,102 @@ fn evaluate_integer_constant(expression: &Expression) -> Option<i64> {
     }
 }
 
-fn is_constant_expression(expression: &Expression) -> bool {
+fn is_constant_expression_with_context(
+    expression: &Expression,
+    source_text: &str,
+    symbol_table: &SymbolTable,
+    resolved_symbols: &HashMap<Span, SymbolId>,
+    source_id: u16,
+) -> bool {
     match expression {
         Expression::Literal { .. } => true,
-        Expression::Identifier { .. } => true,
+        Expression::Identifier { span } => {
+            if let Some(sym_id) = resolved_symbols.get(span)
+                && let Some(entry) = symbol_table.get_symbol(*sym_id)
+            {
+                return entry.is_const || matches!(entry.symbol_type, Type::Enum { .. });
+            }
+            let Some(name) = source_text.get(span.start as usize..span.end as usize) else {
+                return false;
+            };
+            if let Some(local) = symbol_table
+                .local_symbols
+                .iter()
+                .rev()
+                .find(|loc| loc.source_id == source_id && loc.name == name)
+            {
+                return local.is_const;
+            }
+            symbol_table
+                .resolve_symbol(source_id, name)
+                .and_then(|sym_id| symbol_table.get_symbol(sym_id))
+                .is_some_and(|entry| entry.is_const)
+        }
         Expression::Sizeof { .. } => true,
         Expression::Default { .. } => true,
         Expression::Cast {
             expression: inner_expression,
             ..
-        } => is_constant_expression(inner_expression),
+        } => is_constant_expression_with_context(
+            inner_expression,
+            source_text,
+            symbol_table,
+            resolved_symbols,
+            source_id,
+        ),
         Expression::MemberAccess {
+            span,
             object: inner_object,
+            member_span,
             ..
-        } => is_constant_expression(inner_object),
+        } => {
+            if let Some(sym_id) = resolved_symbols
+                .get(span)
+                .or_else(|| resolved_symbols.get(member_span))
+                && let Some(entry) = symbol_table.get_symbol(*sym_id)
+            {
+                if entry.is_const {
+                    return true;
+                }
+                if let Some(parent_id) = entry.parent_symbol
+                    && let Some(parent) = symbol_table.get_symbol(parent_id)
+                    && matches!(parent.symbol_type, Type::Enum { .. })
+                {
+                    return true;
+                }
+            }
+            if let Some(base_path) = get_qualified_member_path(inner_object, source_text)
+                && let Some(member_name) =
+                    source_text.get(member_span.start as usize..member_span.end as usize)
+                && let Some(owner_id) = symbol_table.resolve_symbol(source_id, &base_path)
+                && let Some(owner) = symbol_table.get_symbol(owner_id)
+            {
+                if matches!(owner.symbol_type, Type::Enum { .. }) {
+                    return true;
+                }
+                if owner.members.iter().any(|&child_id| {
+                    symbol_table.get_symbol(child_id).is_some_and(|child| {
+                        child.name == member_name
+                            && (child.is_const
+                                || child.is_static
+                                    && matches!(child.symbol_type, Type::Enum { .. }))
+                    })
+                }) {
+                    return true;
+                }
+            }
+            false
+        }
         Expression::Unary {
             operand: operand_expression,
             ..
-        } => is_constant_expression(operand_expression),
+        } => is_constant_expression_with_context(
+            operand_expression,
+            source_text,
+            symbol_table,
+            resolved_symbols,
+            source_id,
+        ),
         Expression::Binary {
             left: left_operand,
             right: right_operand,
@@ -129,7 +207,19 @@ fn is_constant_expression(expression: &Expression) -> bool {
             {
                 return false;
             }
-            is_constant_expression(left_operand) && is_constant_expression(right_operand)
+            is_constant_expression_with_context(
+                left_operand,
+                source_text,
+                symbol_table,
+                resolved_symbols,
+                source_id,
+            ) && is_constant_expression_with_context(
+                right_operand,
+                source_text,
+                symbol_table,
+                resolved_symbols,
+                source_id,
+            )
         }
         Expression::Ternary {
             condition: condition_expression,
@@ -137,11 +227,83 @@ fn is_constant_expression(expression: &Expression) -> bool {
             else_branch: else_branch_expression,
             ..
         } => {
-            is_constant_expression(condition_expression)
-                && is_constant_expression(then_branch_expression)
-                && is_constant_expression(else_branch_expression)
+            is_constant_expression_with_context(
+                condition_expression,
+                source_text,
+                symbol_table,
+                resolved_symbols,
+                source_id,
+            ) && is_constant_expression_with_context(
+                then_branch_expression,
+                source_text,
+                symbol_table,
+                resolved_symbols,
+                source_id,
+            ) && is_constant_expression_with_context(
+                else_branch_expression,
+                source_text,
+                symbol_table,
+                resolved_symbols,
+                source_id,
+            )
         }
         _ => false,
+    }
+}
+
+fn evaluate_switch_case_key(
+    expr: &Expression,
+    source_text: &str,
+    resolved_symbols: &HashMap<Span, SymbolId>,
+    symbol_table: &SymbolTable,
+) -> Option<String> {
+    if let Some(int_val) = evaluate_integer_constant(expr) {
+        return Some(format!("__int:{int_val}"));
+    }
+    match expr {
+        Expression::Literal { value, .. } => match value {
+            LiteralValue::UInt(val) => Some(format!("__uint:{val}")),
+            LiteralValue::Bool(flag) => Some(format!("__bool:{flag}")),
+            LiteralValue::Char(ch) => Some(format!("__char:{}", *ch as u32)),
+            LiteralValue::String(text) => Some(format!("__str:{text}")),
+            LiteralValue::Float(num) => {
+                let norm = if *num == 0.0 { 0.0_f64 } else { *num };
+                Some(format!("__flt:{}", norm.to_bits()))
+            }
+            LiteralValue::Null => Some("__null".to_string()),
+            LiteralValue::Int(val) => Some(format!("__int:{val}")),
+        },
+        Expression::Unary {
+            operator: TokenKind::OperatorMinus,
+            operand,
+            ..
+        } => {
+            if let Expression::Literal {
+                value: LiteralValue::Float(num),
+                ..
+            } = operand.as_ref()
+            {
+                let norm = if *num == 0.0 { 0.0_f64 } else { -*num };
+                Some(format!("__flt:{}", norm.to_bits()))
+            } else {
+                None
+            }
+        }
+        Expression::Identifier { span } => resolved_symbols
+            .get(span)
+            .and_then(|sym_id| symbol_table.get_symbol(*sym_id))
+            .map(|entry| format!("__sym:{}", entry.fully_qualified_name)),
+        Expression::MemberAccess {
+            span, member_span, ..
+        } => resolved_symbols
+            .get(span)
+            .or_else(|| resolved_symbols.get(member_span))
+            .and_then(|sym_id| symbol_table.get_symbol(*sym_id))
+            .map(|entry| format!("__sym:{}", entry.fully_qualified_name))
+            .or_else(|| {
+                get_qualified_member_path(expr, source_text).map(|p| format!("__path:{p}"))
+            }),
+        _ => None,
     }
 }
 
@@ -249,24 +411,17 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
 
 fn get_qualified_member_path(expression: &Expression, source_text: &str) -> Option<String> {
     match expression {
-        Expression::Identifier { span } => {
-            if span.end as usize <= source_text.len() {
-                Some(source_text[span.start as usize..span.end as usize].to_string())
-            } else {
-                None
-            }
-        }
+        Expression::Identifier { span } => source_text
+            .get(span.start as usize..span.end as usize)
+            .map(str::to_string),
         Expression::MemberAccess {
             object,
             member_span,
             ..
         } => {
             let base_path = get_qualified_member_path(object, source_text)?;
-            let member_name = if member_span.end as usize <= source_text.len() {
-                &source_text[member_span.start as usize..member_span.end as usize]
-            } else {
-                return None;
-            };
+            let member_name =
+                source_text.get(member_span.start as usize..member_span.end as usize)?;
             Some(format!("{base_path}::{member_name}"))
         }
         _ => None,
@@ -457,11 +612,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 LiteralValue::Null => Type::Null,
             },
             Expression::Identifier { span } => {
-                let identifier_name = if span.end as usize <= self.source_text.len() {
-                    &self.source_text[span.start as usize..span.end as usize]
-                } else {
-                    ""
-                };
+                let identifier_name = self
+                    .source_text
+                    .get(span.start as usize..span.end as usize)
+                    .unwrap_or("");
 
                 // Check "this"
                 if identifier_name == "this" {
@@ -1077,11 +1231,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 member_span,
                 is_scope_resolution,
             } => {
-                let member_name = if member_span.end as usize <= self.source_text.len() {
-                    &self.source_text[member_span.start as usize..member_span.end as usize]
-                } else {
-                    ""
-                };
+                let member_name = self
+                    .source_text
+                    .get(member_span.start as usize..member_span.end as usize)
+                    .unwrap_or("");
 
                 // Check if this MemberAccess chain represents a package-qualified top-level function or variable
                 if let Some(qualified_path) =
@@ -1669,9 +1822,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                                         Expression::Identifier { span } => {
                                             let start = span.start as usize;
                                             let end = span.end as usize;
-                                            start <= end
-                                                && end <= self.source_text.len()
-                                                && &self.source_text[start..end] == "this"
+                                            self.source_text
+                                                .get(start..end)
+                                                .is_some_and(|slice| slice == "this")
                                         }
                                         _ => false,
                                     };
@@ -1892,11 +2045,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
                 }
 
                 if let Expression::Identifier { span } = &**callee {
-                    let function_name = if span.end as usize <= self.source_text.len() {
-                        &self.source_text[span.start as usize..span.end as usize]
-                    } else {
-                        ""
-                    };
+                    let function_name = self
+                        .source_text
+                        .get(span.start as usize..span.end as usize)
+                        .unwrap_or("");
                     if function_name == "super" {
                         self.errors.push(BindingError::SuperConstructorMustBeFirst {
                             span: span.to_source_span(),
@@ -2688,11 +2840,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
 
     fn validate_lambda_captures(&mut self, captures: &[Span]) {
         for cap_span in captures {
-            let cap_name = if cap_span.end as usize <= self.source_text.len() {
-                &self.source_text[cap_span.start as usize..cap_span.end as usize]
-            } else {
-                ""
-            };
+            let cap_name = self
+                .source_text
+                .get(cap_span.start as usize..cap_span.end as usize)
+                .unwrap_or("");
             if cap_name == "this" {
                 if self.is_static_method || self.current_class.is_none() {
                     self.errors.push(BindingError::undefined_symbol(
@@ -2739,12 +2890,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
             .iter()
             .enumerate()
             .map(|(param_index, parameter)| {
-                let param_name = if parameter.name_span.end as usize <= self.source_text.len() {
-                    &self.source_text[parameter.name_span.start as usize
-                        ..parameter.name_span.end as usize]
-                } else {
-                    "param"
-                };
+                let param_name = self
+                    .source_text
+                    .get(parameter.name_span.start as usize..parameter.name_span.end as usize)
+                    .unwrap_or("param");
 
                 let resolved_param = self.resolve_type(&parameter.param_type);
 
@@ -3386,13 +3535,9 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
     }
 
     fn extract_span_text(&self, span: Span) -> &str {
-        let start = span.start as usize;
-        let end = span.end as usize;
-        if start <= end && end <= self.source_text.len() {
-            &self.source_text[start..end]
-        } else {
-            ""
-        }
+        self.source_text
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
     }
 
     fn resolve_class_symbol_id(
@@ -3535,11 +3680,10 @@ impl<'ctx> TypeCheckingVisitor<'ctx> {
 
 impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     fn visit_class_declaration(&mut self, node: &ClassDeclaration) {
-        let class_name = if node.name_span.end as usize <= self.source_text.len() {
-            &self.source_text[node.name_span.start as usize..node.name_span.end as usize]
-        } else {
-            "class"
-        };
+        let class_name = self
+            .source_text
+            .get(node.name_span.start as usize..node.name_span.end as usize)
+            .unwrap_or("class");
 
         let file_package = self
             .symbol_table
@@ -3588,8 +3732,8 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             .iter()
             .filter_map(|param| {
                 let span = param.name_span;
-                if span.end as usize <= self.source_text.len() {
-                    let name = self.source_text[span.start as usize..span.end as usize].to_string();
+                if let Some(slice) = self.source_text.get(span.start as usize..span.end as usize) {
+                    let name = slice.to_string();
                     if !param.bounds.is_empty() {
                         let resolved_bounds: Vec<Type> = param
                             .bounds
@@ -3695,11 +3839,9 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             .iter()
             .filter_map(|param| {
                 let span = param.name_span;
-                if span.end as usize <= self.source_text.len() {
-                    Some(self.source_text[span.start as usize..span.end as usize].to_string())
-                } else {
-                    None
-                }
+                self.source_text
+                    .get(span.start as usize..span.end as usize)
+                    .map(str::to_string)
             })
             .collect();
         if self.current_class_generic_names.is_empty()
@@ -3736,24 +3878,26 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     }
 
     fn visit_field_declaration(&mut self, node: &FieldDeclaration) {
-        let field_name = if node.name_span.end as usize <= self.source_text.len() {
-            &self.source_text[node.name_span.start as usize..node.name_span.end as usize]
-        } else {
-            "field"
-        };
+        let field_name = self
+            .source_text
+            .get(node.name_span.start as usize..node.name_span.end as usize)
+            .unwrap_or("field");
         let field_type = self.resolve_type(&node.field_type);
         self.ensure_type_monomorphized(&field_type);
         if node.modifiers.contains(&Modifier::Const) {
             if let Some(initializer) = &node.initializer {
-                if !is_constant_expression(initializer) {
-                    let expression_text =
-                        if initializer.span().end as usize <= self.source_text.len() {
-                            self.source_text
-                                [initializer.span().start as usize..initializer.span().end as usize]
-                                .to_string()
-                        } else {
-                            "expression".to_string()
-                        };
+                if !is_constant_expression_with_context(
+                    initializer,
+                    self.source_text,
+                    self.symbol_table,
+                    self.resolved_symbols,
+                    self.source_id,
+                ) {
+                    let expression_text = self
+                        .source_text
+                        .get(initializer.span().start as usize..initializer.span().end as usize)
+                        .unwrap_or("expression")
+                        .to_string();
                     self.errors
                         .push(BindingError::InvalidExpressionInConstantContext {
                             reason: expression_text,
@@ -3793,11 +3937,9 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             .iter()
             .filter_map(|param| {
                 let span = param.name_span;
-                if span.end as usize <= self.source_text.len() {
-                    Some(self.source_text[span.start as usize..span.end as usize].to_string())
-                } else {
-                    None
-                }
+                self.source_text
+                    .get(span.start as usize..span.end as usize)
+                    .map(str::to_string)
             })
             .collect();
 
@@ -3939,11 +4081,10 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 && !node.has_syntax_errors
                 && !block_definitely_returns(body)
             {
-                let method_name = if node.name_span.end as usize <= self.source_text.len() {
-                    &self.source_text[node.name_span.start as usize..node.name_span.end as usize]
-                } else {
-                    "method"
-                };
+                let method_name = self
+                    .source_text
+                    .get(node.name_span.start as usize..node.name_span.end as usize)
+                    .unwrap_or("method");
                 self.errors.push(BindingError::MissingReturn {
                     method_name: method_name.to_string(),
                     expected_type: return_type.to_string(),
@@ -4282,11 +4423,10 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     }
 
     fn visit_variable_declaration(&mut self, node: &VariableDeclarationStatement) {
-        let var_name = if node.name_span.end as usize <= self.source_text.len() {
-            &self.source_text[node.name_span.start as usize..node.name_span.end as usize]
-        } else {
-            "var"
-        };
+        let var_name = self
+            .source_text
+            .get(node.name_span.start as usize..node.name_span.end as usize)
+            .unwrap_or("var");
 
         let mut declared_type = self.resolve_type(&node.var_type);
 
@@ -4365,11 +4505,7 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                 .map(|span| {
                     let start = span.start as usize;
                     let end = span.end as usize;
-                    if end <= self.source_text.len() {
-                        &self.source_text[start..end]
-                    } else {
-                        ""
-                    }
+                    self.source_text.get(start..end).unwrap_or("")
                 })
                 .collect();
             let name = segments.join(".");
@@ -4418,15 +4554,18 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
 
         if node.is_const {
             if let Some(initializer) = &node.initializer {
-                if !is_constant_expression(initializer) {
-                    let expression_text =
-                        if initializer.span().end as usize <= self.source_text.len() {
-                            self.source_text
-                                [initializer.span().start as usize..initializer.span().end as usize]
-                                .to_string()
-                        } else {
-                            "expression".to_string()
-                        };
+                if !is_constant_expression_with_context(
+                    initializer,
+                    self.source_text,
+                    self.symbol_table,
+                    self.resolved_symbols,
+                    self.source_id,
+                ) {
+                    let expression_text = self
+                        .source_text
+                        .get(initializer.span().start as usize..initializer.span().end as usize)
+                        .unwrap_or("expression")
+                        .to_string();
                     self.errors
                         .push(BindingError::InvalidExpressionInConstantContext {
                             reason: expression_text,
@@ -4719,12 +4858,13 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
                     Expression::Literal { value, .. } => value.to_string(),
                     _ => String::new(),
                 });
-            let case_key = if let Some(int_val) = evaluate_integer_constant(&case_clause.case_value)
-            {
-                format!("__int:{int_val}")
-            } else {
-                case_display.clone()
-            };
+            let case_key = evaluate_switch_case_key(
+                &case_clause.case_value,
+                self.source_text,
+                self.resolved_symbols,
+                self.symbol_table,
+            )
+            .unwrap_or_else(|| case_display.clone());
 
             if !case_key.is_empty() && !seen_cases.insert(case_key) {
                 self.errors.push(BindingError::DuplicateSwitchCaseConstant {
@@ -5060,11 +5200,10 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
     }
 
     fn visit_catch_clause(&mut self, node: &CatchClause) {
-        let exception_name = if node.variable_name.end as usize <= self.source_text.len() {
-            &self.source_text[node.variable_name.start as usize..node.variable_name.end as usize]
-        } else {
-            "ex"
-        };
+        let exception_name = self
+            .source_text
+            .get(node.variable_name.start as usize..node.variable_name.end as usize)
+            .unwrap_or("ex");
         let exception_type = resolve_type_annotation(
             self.source_id,
             self.source_text,

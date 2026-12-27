@@ -76,8 +76,10 @@ pub enum AttributeTargetKind {
 pub enum AttributeValue {
     /// Boolean constant.
     Bool(bool),
-    /// Signed 64-bit integer constant (covers all integer primitives).
+    /// Signed 64-bit integer constant (covers all signed integer primitives and unsigned values `<= i64::MAX`).
     Int(i64),
+    /// Unsigned 64-bit integer constant for values exceeding `i64::MAX`.
+    UInt(u64),
     /// 64-bit IEEE float constant (raw bits for exact equality & serialization).
     FloatBits(u64),
     /// Unicode scalar character constant.
@@ -119,6 +121,7 @@ impl AttributeValue {
         match self {
             Self::Bool(val) => serde_json::Value::Bool(*val),
             Self::Int(val) => serde_json::Value::Number((*val).into()),
+            Self::UInt(val) => serde_json::Value::Number((*val).into()),
             Self::FloatBits(bits) => serde_json::Number::from_f64(f64::from_bits(*bits))
                 .map_or(serde_json::Value::Null, serde_json::Value::Number),
             Self::Char(ch) => serde_json::Value::String(ch.to_string()),
