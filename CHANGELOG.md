@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.13.1] - 2026-12-27
+
+### Bug Fixes
+
+- *(runtime)* Scope native registry, checksums, and symbol/vtable lookups per binary (#565)
+- *(ci)* Match runner architecture when downloading solix release tarball
+
 ## [3.13.0] - 2026-12-26
 
 ### Bug Fixes
