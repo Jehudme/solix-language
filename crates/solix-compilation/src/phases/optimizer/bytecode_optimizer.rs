@@ -1167,8 +1167,10 @@ fn eliminate_redundant_loads(
                 let base = inst.src1();
                 let offset = inst.src2();
                 let flags = inst.flags();
-                let is_move = op == OpCode::SetField && (flags & 0x01) != 0;
-                let is_weak = op == OpCode::SetField && (flags & 0x02) != 0;
+                let is_weak = op == OpCode::SetField
+                    && (flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0;
+                let is_move = op == OpCode::SetField
+                    && (flags & solix_common::bytecode::instruction::FLAG_MOVE) != 0;
                 // Invalidate all entries matching `offset` to stay alias-safe.
                 field_cache.retain(|entry| entry.1 != offset);
                 evicted_fields.retain(|entry| entry.1 != offset);

@@ -351,13 +351,12 @@ pub fn execute_pass1_symbol_discovery(
         for declaration in &program_ast.declarations {
             match declaration {
                 Declaration::Class(class_declaration) => {
-                    let class_name =
-                        if class_declaration.name_span.end as usize <= source_text.len() {
-                            &source_text[class_declaration.name_span.start as usize
-                                ..class_declaration.name_span.end as usize]
-                        } else {
-                            "class"
-                        };
+                    let class_name = source_text
+                        .get(
+                            class_declaration.name_span.start as usize
+                                ..class_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("class");
 
                     let decl_namespace =
                         extract_namespace_path(&class_declaration.namespace_path, source_text);
@@ -452,13 +451,12 @@ pub fn execute_pass1_symbol_discovery(
 
                     for member in &class_declaration.members {
                         if let ClassMember::Enum(enum_declaration) = member {
-                            let enum_name =
-                                if enum_declaration.name_span.end as usize <= source_text.len() {
-                                    &source_text[enum_declaration.name_span.start as usize
-                                        ..enum_declaration.name_span.end as usize]
-                                } else {
-                                    "enum"
-                                };
+                            let enum_name = source_text
+                                .get(
+                                    enum_declaration.name_span.start as usize
+                                        ..enum_declaration.name_span.end as usize,
+                                )
+                                .unwrap_or("enum");
                             let nested_fqn = format!("{fully_qualified_name}::{enum_name}");
                             let nested_sym = SymbolEntry {
                                 id: SymbolId(0),
@@ -487,13 +485,12 @@ pub fn execute_pass1_symbol_discovery(
                             }
                         }
                         if let ClassMember::Class(nested_class) = member {
-                            let nested_class_name =
-                                if nested_class.name_span.end as usize <= source_text.len() {
-                                    &source_text[nested_class.name_span.start as usize
-                                        ..nested_class.name_span.end as usize]
-                                } else {
-                                    "class"
-                                };
+                            let nested_class_name = source_text
+                                .get(
+                                    nested_class.name_span.start as usize
+                                        ..nested_class.name_span.end as usize,
+                                )
+                                .unwrap_or("class");
                             let nested_fqn = format!("{fully_qualified_name}::{nested_class_name}");
                             let nested_dot = format!("{fully_qualified_name}.{nested_class_name}");
                             let nested_sym = SymbolEntry {
@@ -532,13 +529,12 @@ pub fn execute_pass1_symbol_discovery(
                             }
                         }
                         if let ClassMember::Interface(nested_iface) = member {
-                            let nested_iface_name =
-                                if nested_iface.name_span.end as usize <= source_text.len() {
-                                    &source_text[nested_iface.name_span.start as usize
-                                        ..nested_iface.name_span.end as usize]
-                                } else {
-                                    "interface"
-                                };
+                            let nested_iface_name = source_text
+                                .get(
+                                    nested_iface.name_span.start as usize
+                                        ..nested_iface.name_span.end as usize,
+                                )
+                                .unwrap_or("interface");
                             let nested_fqn = format!("{fully_qualified_name}::{nested_iface_name}");
                             let nested_dot = format!("{fully_qualified_name}.{nested_iface_name}");
                             let nested_sym = SymbolEntry {
@@ -579,13 +575,12 @@ pub fn execute_pass1_symbol_discovery(
                     }
                 }
                 Declaration::Interface(interface_declaration) => {
-                    let interface_name =
-                        if interface_declaration.name_span.end as usize <= source_text.len() {
-                            &source_text[interface_declaration.name_span.start as usize
-                                ..interface_declaration.name_span.end as usize]
-                        } else {
-                            "interface"
-                        };
+                    let interface_name = source_text
+                        .get(
+                            interface_declaration.name_span.start as usize
+                                ..interface_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("interface");
 
                     let decl_namespace =
                         extract_namespace_path(&interface_declaration.namespace_path, source_text);
@@ -664,13 +659,12 @@ pub fn execute_pass1_symbol_discovery(
                     symbol_table.insert_symbol(interface_symbol);
                 }
                 Declaration::Enum(enum_declaration) => {
-                    let enum_name = if enum_declaration.name_span.end as usize <= source_text.len()
-                    {
-                        &source_text[enum_declaration.name_span.start as usize
-                            ..enum_declaration.name_span.end as usize]
-                    } else {
-                        "enum"
-                    };
+                    let enum_name = source_text
+                        .get(
+                            enum_declaration.name_span.start as usize
+                                ..enum_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("enum");
 
                     let decl_namespace =
                         extract_namespace_path(&enum_declaration.namespace_path, source_text);
@@ -776,13 +770,12 @@ pub fn execute_pass1_symbol_discovery(
                     }
                 }
                 Declaration::Method(method_declaration) => {
-                    let method_name =
-                        if method_declaration.name_span.end as usize <= source_text.len() {
-                            &source_text[method_declaration.name_span.start as usize
-                                ..method_declaration.name_span.end as usize]
-                        } else {
-                            "function"
-                        };
+                    let method_name = source_text
+                        .get(
+                            method_declaration.name_span.start as usize
+                                ..method_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("function");
 
                     let decl_namespace =
                         extract_namespace_path(&method_declaration.namespace_path, source_text);
@@ -853,13 +846,12 @@ pub fn execute_pass1_symbol_discovery(
                     symbol_table.insert_symbol(method_symbol);
                 }
                 Declaration::Field(field_declaration) => {
-                    let field_name =
-                        if field_declaration.name_span.end as usize <= source_text.len() {
-                            &source_text[field_declaration.name_span.start as usize
-                                ..field_declaration.name_span.end as usize]
-                        } else {
-                            "global"
-                        };
+                    let field_name = source_text
+                        .get(
+                            field_declaration.name_span.start as usize
+                                ..field_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("global");
 
                     let decl_namespace =
                         extract_namespace_path(&field_declaration.namespace_path, source_text);

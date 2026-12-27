@@ -427,13 +427,9 @@ impl Default for AttrClassMeta {
 }
 
 fn span_text(source: &str, span: Span) -> &str {
-    let start = span.start as usize;
-    let end = span.end as usize;
-    if start <= end && end <= source.len() {
-        &source[start..end]
-    } else {
-        ""
-    }
+    source
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
 }
 
 fn package_prefix(program_ast: &ProgramAst, source_text: &str) -> String {
@@ -727,9 +723,10 @@ fn eval_const_expr(
                         TokenKind::OperatorPlus => {
                             left_u.checked_add(right_u).map(AttributeValue::UInt)
                         }
-                        TokenKind::OperatorMinus => {
-                            left_u.checked_sub(right_u).map(AttributeValue::UInt)
-                        }
+                        TokenKind::OperatorMinus => left_u.checked_sub(right_u).map(|val| {
+                            i64::try_from(val)
+                                .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                        }),
                         TokenKind::OperatorMultiply => {
                             left_u.checked_mul(right_u).map(AttributeValue::UInt)
                         }
@@ -758,6 +755,17 @@ fn eval_const_expr(
                         TokenKind::OperatorBitwiseXor => {
                             Some(AttributeValue::UInt(left_u ^ right_u))
                         }
+                        TokenKind::OperatorShiftLeft => u32::try_from(right_u)
+                            .ok()
+                            .and_then(|shift| left_u.checked_shl(shift))
+                            .map(AttributeValue::UInt),
+                        TokenKind::OperatorShiftRight => u32::try_from(right_u)
+                            .ok()
+                            .and_then(|shift| left_u.checked_shr(shift))
+                            .map(|val| {
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                            }),
                         _ => None,
                     }
                 }

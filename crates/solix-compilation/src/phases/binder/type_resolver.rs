@@ -42,11 +42,7 @@ pub fn resolve_type_annotation(
                 .map(|span| {
                     let start = span.start as usize;
                     let end = span.end as usize;
-                    if end <= source_text.len() {
-                        &source_text[start..end]
-                    } else {
-                        ""
-                    }
+                    source_text.get(start..end).unwrap_or("")
                 })
                 .collect();
             let qualified_name = segments.join(".");

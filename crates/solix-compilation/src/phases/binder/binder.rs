@@ -801,21 +801,13 @@ fn collect_static_field_references(
             member_span,
             ..
         } => {
-            let start_offset = member_span.start as usize;
-            let end_offset = member_span.end as usize;
-            let member_name = if start_offset <= end_offset && end_offset <= source_text.len() {
-                &source_text[start_offset..end_offset]
-            } else {
-                ""
-            };
+            let member_name = source_text
+                .get(member_span.start as usize..member_span.end as usize)
+                .unwrap_or("");
             if let Expression::Identifier { span: target_span } = &**object {
-                let object_start = target_span.start as usize;
-                let object_end = target_span.end as usize;
-                let object_name = if object_start <= object_end && object_end <= source_text.len() {
-                    &source_text[object_start..object_end]
-                } else {
-                    ""
-                };
+                let object_name = source_text
+                    .get(target_span.start as usize..target_span.end as usize)
+                    .unwrap_or("");
                 if !object_name.is_empty() && !member_name.is_empty() {
                     referenced_symbols.push(format!("{object_name}::{member_name}"));
                 }
@@ -924,13 +916,9 @@ fn validate_static_field_dependencies(
                         .path
                         .iter()
                         .map(|span| {
-                            let start = span.start as usize;
-                            let end = span.end as usize;
-                            if start <= end && end <= source_text.len() {
-                                &source_text[start..end]
-                            } else {
-                                ""
-                            }
+                            source_text
+                                .get(span.start as usize..span.end as usize)
+                                .unwrap_or("")
                         })
                         .collect();
                     segments.join("::")
@@ -1518,11 +1506,8 @@ fn inspect_type_annotation_for_private_leak(
 }
 
 fn span_lexeme(source_text: &str, span: Span) -> String {
-    let start_offset = span.start as usize;
-    let end_offset = span.end as usize;
-    if start_offset <= end_offset && end_offset <= source_text.len() {
-        source_text[start_offset..end_offset].to_string()
-    } else {
-        String::new()
-    }
+    source_text
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
+        .to_string()
 }

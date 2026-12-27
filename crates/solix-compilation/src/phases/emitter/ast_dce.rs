@@ -30,11 +30,7 @@ fn extract_span_slice(span: Span, sources: &[String]) -> &str {
     };
     let start_offset = span.start as usize;
     let end_offset = span.end as usize;
-    if start_offset <= end_offset && end_offset <= source_text.len() {
-        &source_text[start_offset..end_offset]
-    } else {
-        ""
-    }
+    source_text.get(start_offset..end_offset).unwrap_or("")
 }
 
 fn format_package_prefix(ast: &ProgramAst, sources: &[String]) -> String {

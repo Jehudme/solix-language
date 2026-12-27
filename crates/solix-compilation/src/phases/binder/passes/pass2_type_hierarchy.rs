@@ -564,13 +564,12 @@ pub fn execute_pass2_type_hierarchy(
             }
 
             if let Declaration::Method(method_declaration) = declaration {
-                let method_name = if method_declaration.name_span.end as usize <= source_text.len()
-                {
-                    &source_text[method_declaration.name_span.start as usize
-                        ..method_declaration.name_span.end as usize]
-                } else {
-                    "function"
-                };
+                let method_name = source_text
+                    .get(
+                        method_declaration.name_span.start as usize
+                            ..method_declaration.name_span.end as usize,
+                    )
+                    .unwrap_or("function");
 
                 let decl_namespace =
                     extract_namespace_path(&method_declaration.namespace_path, source_text);
@@ -590,11 +589,9 @@ pub fn execute_pass2_type_hierarchy(
                     .iter()
                     .filter_map(|param| {
                         let span = param.name_span;
-                        if span.end as usize <= source_text.len() {
-                            Some(source_text[span.start as usize..span.end as usize].to_string())
-                        } else {
-                            None
-                        }
+                        source_text
+                            .get(span.start as usize..span.end as usize)
+                            .map(str::to_string)
                     })
                     .collect();
                 let return_type = resolve_type_annotation(
@@ -679,12 +676,12 @@ pub fn execute_pass2_type_hierarchy(
             }
 
             if let Declaration::Field(field_declaration) = declaration {
-                let field_name = if field_declaration.name_span.end as usize <= source_text.len() {
-                    &source_text[field_declaration.name_span.start as usize
-                        ..field_declaration.name_span.end as usize]
-                } else {
-                    "global"
-                };
+                let field_name = source_text
+                    .get(
+                        field_declaration.name_span.start as usize
+                            ..field_declaration.name_span.end as usize,
+                    )
+                    .unwrap_or("global");
                 let decl_namespace =
                     extract_namespace_path(&field_declaration.namespace_path, source_text);
                 let effective_package = compute_effective_package(&file_package, &decl_namespace);
@@ -745,12 +742,12 @@ pub fn execute_pass2_type_hierarchy(
             }
 
             if let Declaration::Enum(enum_declaration) = declaration {
-                let enum_name = if enum_declaration.name_span.end as usize <= source_text.len() {
-                    &source_text[enum_declaration.name_span.start as usize
-                        ..enum_declaration.name_span.end as usize]
-                } else {
-                    "enum"
-                };
+                let enum_name = source_text
+                    .get(
+                        enum_declaration.name_span.start as usize
+                            ..enum_declaration.name_span.end as usize,
+                    )
+                    .unwrap_or("enum");
 
                 let decl_namespace =
                     extract_namespace_path(&enum_declaration.namespace_path, source_text);
@@ -841,12 +838,12 @@ pub fn execute_pass2_type_hierarchy(
             }
 
             if let Declaration::Class(class_declaration) = declaration {
-                let class_name = if class_declaration.name_span.end as usize <= source_text.len() {
-                    &source_text[class_declaration.name_span.start as usize
-                        ..class_declaration.name_span.end as usize]
-                } else {
-                    "class"
-                };
+                let class_name = source_text
+                    .get(
+                        class_declaration.name_span.start as usize
+                            ..class_declaration.name_span.end as usize,
+                    )
+                    .unwrap_or("class");
 
                 let decl_namespace =
                     extract_namespace_path(&class_declaration.namespace_path, source_text);
@@ -895,13 +892,12 @@ pub fn execute_pass2_type_hierarchy(
 
                 for member in &class_declaration.members {
                     if let ClassMember::Class(nested_class) = member {
-                        let nested_name =
-                            if nested_class.name_span.end as usize <= source_text.len() {
-                                &source_text[nested_class.name_span.start as usize
-                                    ..nested_class.name_span.end as usize]
-                            } else {
-                                "class"
-                            };
+                        let nested_name = source_text
+                            .get(
+                                nested_class.name_span.start as usize
+                                    ..nested_class.name_span.end as usize,
+                            )
+                            .unwrap_or("class");
                         let nested_fqn = format!("{fqn}::{nested_name}");
                         let nested_dot = format!("{fqn}.{nested_name}");
                         if let Some(nested_id) = symbol_table
@@ -919,13 +915,12 @@ pub fn execute_pass2_type_hierarchy(
                         }
                     }
                     if let ClassMember::Interface(nested_iface) = member {
-                        let nested_name =
-                            if nested_iface.name_span.end as usize <= source_text.len() {
-                                &source_text[nested_iface.name_span.start as usize
-                                    ..nested_iface.name_span.end as usize]
-                            } else {
-                                "interface"
-                            };
+                        let nested_name = source_text
+                            .get(
+                                nested_iface.name_span.start as usize
+                                    ..nested_iface.name_span.end as usize,
+                            )
+                            .unwrap_or("interface");
                         let nested_fqn = format!("{fqn}::{nested_name}");
                         let nested_dot = format!("{fqn}.{nested_name}");
                         interface_by_name
@@ -953,13 +948,12 @@ pub fn execute_pass2_type_hierarchy(
                             );
                             let mut iface_child_ids = Vec::new();
                             for (slot, method_node) in nested_iface.methods.iter().enumerate() {
-                                let m_name =
-                                    if method_node.name_span.end as usize <= source_text.len() {
-                                        &source_text[method_node.name_span.start as usize
-                                            ..method_node.name_span.end as usize]
-                                    } else {
-                                        "method"
-                                    };
+                                let m_name = source_text
+                                    .get(
+                                        method_node.name_span.start as usize
+                                            ..method_node.name_span.end as usize,
+                                    )
+                                    .unwrap_or("method");
                                 let m_ret = resolve_type_annotation(
                                     source_id,
                                     source_text,
@@ -1394,24 +1388,21 @@ pub fn execute_pass2_type_hierarchy(
             .iter()
             .filter_map(|param| {
                 let span = param.name_span;
-                if span.end as usize <= source_text.len() {
-                    Some(source_text[span.start as usize..span.end as usize].to_string())
-                } else {
-                    None
-                }
+                source_text
+                    .get(span.start as usize..span.end as usize)
+                    .map(str::to_string)
             })
             .collect();
 
         for member in &class_declaration.members {
             match member {
                 ClassMember::Field(field_declaration) => {
-                    let field_name =
-                        if field_declaration.name_span.end as usize <= source_text.len() {
-                            &source_text[field_declaration.name_span.start as usize
-                                ..field_declaration.name_span.end as usize]
-                        } else {
-                            "field"
-                        };
+                    let field_name = source_text
+                        .get(
+                            field_declaration.name_span.start as usize
+                                ..field_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("field");
 
                     if class_layout.field_offsets.contains_key(field_name) {
                         accumulated_errors.push(BindingError::DuplicateSymbol {
@@ -1558,13 +1549,12 @@ pub fn execute_pass2_type_hierarchy(
                     child_symbol_ids.push(field_id);
                 }
                 ClassMember::Method(method_declaration) => {
-                    let method_name =
-                        if method_declaration.name_span.end as usize <= source_text.len() {
-                            &source_text[method_declaration.name_span.start as usize
-                                ..method_declaration.name_span.end as usize]
-                        } else {
-                            "method"
-                        };
+                    let method_name = source_text
+                        .get(
+                            method_declaration.name_span.start as usize
+                                ..method_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("method");
 
                     let method_generic_names: HashSet<String> = method_declaration
                         .generic_params
@@ -2332,13 +2322,12 @@ pub fn execute_pass2_type_hierarchy(
                     class_layout.method_slots.insert(operator_name, slot_idx);
                 }
                 ClassMember::Enum(enum_declaration) => {
-                    let enum_name = if enum_declaration.name_span.end as usize <= source_text.len()
-                    {
-                        &source_text[enum_declaration.name_span.start as usize
-                            ..enum_declaration.name_span.end as usize]
-                    } else {
-                        "enum"
-                    };
+                    let enum_name = source_text
+                        .get(
+                            enum_declaration.name_span.start as usize
+                                ..enum_declaration.name_span.end as usize,
+                        )
+                        .unwrap_or("enum");
                     let nested_fqn = format!("{class_name}::{enum_name}");
                     let enum_symbol = SymbolEntry {
                         id: SymbolId(0),

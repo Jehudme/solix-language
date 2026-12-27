@@ -4334,6 +4334,12 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::Mov, 0, dst_reg, r_val, 0),
                         Some(span),
                     );
+                    if value_type.is_reference_type() && !self.is_borrowed_reference(value) {
+                        self.emit_instruction(
+                            Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
+                            Some(span),
+                        );
+                    }
                 }
                 self.allocator.free_temp(r_val);
                 self.allocator.free_temp(r_idx);
@@ -4499,7 +4505,8 @@ impl<'ctx> Emitter<'ctx> {
             Some(mem_span),
         );
 
-        if target_type.is_reference_type() && rhs_is_owned {
+        let is_weak_field = (set_flags & solix_common::bytecode::instruction::FLAG_WEAK) != 0;
+        if target_type.is_reference_type() && rhs_is_owned && !is_weak_field {
             self.emit_instruction(
                 Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                 Some(mem_span),

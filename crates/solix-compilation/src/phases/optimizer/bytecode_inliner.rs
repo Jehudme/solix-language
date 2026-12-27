@@ -581,6 +581,8 @@ fn inline_into_caller(
                     if let Some((probe_op, probe_flags, probe_offset)) = null_probe_opt {
                         let null_check_reg = base + callee.num_registers;
                         // Reuse a verified field load from `this` to trap `NullReferenceAccess`.
+                        // `OpCode::GetField` returns a borrowed reference (no `IncRef`), so do NOT
+                        // emit `DecRef` or add `null_check_reg` to `new_ref_regs`.
                         rebuilt.push((
                             Instruction::format_a(
                                 probe_op,
@@ -591,17 +593,6 @@ fn inline_into_caller(
                             ),
                             None,
                         ));
-                        // If the probe loaded a reference field (not a primitive field),
-                        // release it immediately so the null-check probe never leaks.
-                        let is_ref_probe = probe_op == OpCode::GetField
-                            && ((probe_flags >> 1) & 0x0F == 0 || (probe_flags >> 1) & 0x0F == 12);
-                        if is_ref_probe {
-                            rebuilt.push((
-                                Instruction::format_a(OpCode::DecRef, 0, null_check_reg, 0, 0),
-                                None,
-                            ));
-                            new_ref_regs.push(null_check_reg);
-                        }
                     }
                     let mut reg_map = [0u16; 256];
                     let callee_reg_count = callee.num_registers as usize;
