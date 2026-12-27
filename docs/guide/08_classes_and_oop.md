@@ -38,7 +38,7 @@ public final class User extends Account {
     }
 
     ~User() {
-        // Deterministic RAII cleanup hook (no modifiers or parameters)
+        Console::println("Disposing user: " + this.display_name);
     }
 
     public override string role_label() {
@@ -70,10 +70,11 @@ Welcome, Ada [Admin]
 ```
 
 Key rules:
-- Use `::` for static members, enum variants (`Role::Admin`), and namespaces; use `.` for instance members (`account.greet()`).
-- Use `extends` for single inheritance and `: super(...)` to chain constructors; call `super.method(...)` inside overrides to reuse base behavior.
+- Use `::` for static members, enum variants (`Role::Admin`, with optional explicit integer values like `Admin = 1`), and namespaces; use `.` for instance members (`account.greet()`).
+- Use `extends` for single inheritance and `: super(...)` to chain base constructors (or `: this(...)` to delegate to another constructor on the same class); call `super.method(...)` inside overrides to reuse base behavior.
 - Mark polymorphic base methods `virtual` or `abstract`, and mark overrides explicitly with `override`.
 - Mark classes or methods `final` to forbid further inheritance or overriding.
+- Classes may also declare nested `class`, `interface`, and `enum` types, and `weak` fields to break ARC cycles (empty destructors trigger `W0400`; throwing inside `~ClassName()` triggers `W0405`).
 - `~ClassName()` runs deterministically when the strong reference count drops to zero and takes zero modifiers.
 
 ## 2. Operator Overloading
@@ -119,7 +120,7 @@ sum=(6,8) eq=true
 ```
 
 > [!NOTE]
-> Comparisons against `null` (`obj == null`, `obj != null`) always perform built-in reference null-checks and never invoke `operator ==` or `operator !=`. See the [Operator Overload Spec](../spec/language/statements/declarations/operator.md) for all supported tokens (`+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `|`, `^`, `<<`, `>>`, `~`, `!`, `++`, `--`, `[]`).
+> Comparisons against `null` (`obj == null`, `obj != null`) always perform built-in reference null-checks and never invoke `operator ==` or `operator !=`. Operators also support trailing return types (`operator +(Vector2 rhs) => Vector2 { ... }`), unary `+`/`-` (0 params), and subscript `[]` (1 param getter, 2 params setter). See the [Operator Overload Spec](../spec/language/statements/declarations/operator.md) for all 21 supported tokens (`+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `|`, `^`, `<<`, `>>`, `~`, `!`, `++`, `--`, `[]`).
 
 ---
 

@@ -61,7 +61,7 @@ Key core types:
 
 | Package | Highlights |
 | :--- | :--- |
-| `solix.core` | `String`, `StringBuilder`, `Optional`, `Result`, exceptions, `Thread`, `Atomic`, `Mutex`, `ConditionVariable` |
+| `solix.core` | `String`, `StringBuilder`, `Optional`, `Result`, exceptions, `Thread`, `ThreadState`, `ThreadPriority`, `Atomic`, `Mutex`, `ReadLock`, `WriteLock`, `ConditionVariable`, `LockPoisonedException`, `LockStateException` |
 | `solix.collections` | `List`, `LinkedList`, `Deque`, `Queue`, `PriorityQueue`, `CircularBuffer`, `HashMap`, `HashSet`, `BitSet` |
 | `solix.io` | `Console`, `Path`, `Directory`, `File`, `FileStream`, readers/writers |
 | `solix.json` | `JsonValue` DOM parsing, JSON pointer access, builders, serialization |

@@ -3,9 +3,9 @@
 > [!TIP]
 > Solix separates static method lookup (`ClassName::method`) from instance dispatch (`object.method`), and supports typed function pointers (`RetType(*)(ParamTypes)`), stateless lambdas, and capturing closures. See the [Method Spec](../spec/language/statements/declarations/method.md) and [Lambda Spec](../spec/language/expressions/lambda.md).
 
-## 1. Instance Methods, Static Methods & Function Pointers
+## 1. Methods, Free Functions & Function Pointers
 
-In Solix, every function lives inside a `class` as either an instance method (invoked with `.`) or a `static` method (referenced with `::`). Static methods can be overloaded by parameter types/arity and assigned to typed function pointers using `RetType(*)(ParamTypes) name`:
+Functions can live inside a `class` (as instance methods invoked with `.` or `static` methods referenced with `::`) **or** as top-level free functions (supporting `public`, `internal`, `native`, `inline`, and `extern`; `static` is not valid on free functions). Methods and functions support overloading, default parameter values (`param = expr`), and variadic parameters (`...`), and can be assigned to typed function pointers using `RetType(*)(ParamTypes) name`:
 
 ```solix
 package guide.functions;
@@ -69,8 +69,9 @@ Clamped bonus: 10
 
 ## 2. Stateless Lambdas vs Capturing Closures
 
-- **Stateless lambdas** (`(int32 item) => item + 1`) capture nothing and compile to direct function pointers with zero heap allocation.
-- **Capturing closures** (`[bonus](int32 item) => ...` or `[first, second](...) => { ... }`) list every captured outer variable explicitly inside `[...]`. Captured reference types are safely retained by ARC.
+- **Stateless lambdas** (`(int32 item) => item + 1` or `[](int32 item) => item + 1`) capture nothing and compile to direct function pointers with zero heap allocation.
+- **Untyped parameters & return annotations:** When constrained by a function-pointer type, parameter types may be omitted (`(item) => item + 1`), and an explicit return type may be written as `(int32 item): int32 => item`.
+- **Capturing closures** (`[bonus](int32 item) => ...`, `[first, second](...) => { ... }`, or `[this](...) => ...` inside instance methods) list every captured outer variable explicitly inside `[...]`. Captured reference types are safely retained by ARC.
 - Lambdas work seamlessly with higher-order APIs such as `Thread`, `ThreadPool`, and collection helpers.
 - Control inlining with `@Inline(InlineMode::ON / OFF)` and enforce return-value checks with `@MustUse` (see [12. Attributes](12_attributes.md)).
 

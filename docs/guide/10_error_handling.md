@@ -5,7 +5,7 @@
 
 ## 1. Throwing, Catching & Cleaning Up
 
-Use `throw` to raise an instance of `solix.core.Exception` or a subclass (such as `IllegalArgumentException`, `NullPointerException`, `IndexOutOfBoundsException`, `LockStateException`, `LockPoisonedException`, or `ThreadStateException`). Order `catch` blocks from most-specific to most-general (a shadowed `catch` triggers warning `W0209`).
+Use `throw` to raise an instance of `solix.core.Exception` or a subclass. Built-in prelude exceptions include `RuntimeException`, `ArithmeticException`, `NullPointerException`, `IndexOutOfBoundsException`, `InvalidCastException`, `ArrayStoreException`, `OutOfMemoryException`, `StackOverflowError`, `AssertionError`, `ThreadInterruptedException`, `ThreadAbortError`, `ThreadStateException`, `LockPoisonedException`, and `LockStateException`; `solix-standart` adds types such as `IllegalArgumentException`. Order `catch` blocks from most-specific to most-general (a shadowed `catch` triggers warning `W0209`).
 
 A `finally` block always executes whether the `try` body succeeds, returns early, or unwinds through a `catch` clause. While unwinding frames, the VM automatically runs ARC reference decrements and `~ClassName()` destructors on every local object leaving scope.
 

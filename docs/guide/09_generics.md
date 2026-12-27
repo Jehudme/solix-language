@@ -82,11 +82,13 @@ public class Main {
 value=42
 ```
 
-## 3. Generic Interfaces, Type Aliases & Deduction
+## 3. Generic Interfaces, Multiple Bounds, Variadic Packs & Deduction
 
 - Interfaces and classes can implement generic contracts (`public class MyItem implements IComparable<MyItem>`).
+- Multiple intersection bounds use `+`: `<ValueType : IComparable<ValueType> + IStringable>`.
+- Variadic generic parameter packs are supported with `<Types...>`.
 - Top-level `alias` declarations can simplify deeply nested generics: `alias StringLists = HashMap<string, List<string>>;`.
-- Generic type arguments are often deduced automatically from constructor/argument values (including on generic `@Attribute` annotations; see [12. Attributes](12_attributes.md)).
+- Generic type arguments can be deduced automatically on generic **methods** and generic **`@Attribute` annotations** (see [12. Attributes](12_attributes.md)). Generic class constructors (`new Pair<string, int32>(...)`) require explicit type arguments.
 
 ---
 

@@ -1,7 +1,7 @@
 # 04. Projects, Packages & Manifest
 
 > [!TIP]
-> Organize multi-file Solix projects with `package` namespaces, visibility modifiers, and a strict YAML 1.2 `manifest.yaml`. For the complete schema and validation errors (`E0401`–`E0405`), see [Project Config Spec](../spec/compilation/project_config/README.md).
+> Organize multi-file Solix projects with `package` namespaces, visibility modifiers, and a strict YAML 1.2 `manifest.yaml`. For the complete schema and validation errors (`E0401`–`E0406`), see [Project Config Spec](../spec/compilation/project_config/README.md).
 
 ## 1. Standard Project Layout
 
@@ -132,10 +132,12 @@ profiles:
     dependencies: *dependencies
 ```
 
-Other supported profile keys include `static`, `embed_ast`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `log_file` (alias `log_output`), `log_format` (`text` or `json`), `deny_warnings`, `pre_compile`, `post_compile`, `natives`, and `dynamic_libraries`. Top-level keys also include `supported_platforms:`, `native_library_checksums:`, and custom `x-*` vendor keys.
+Other supported profile keys include `opt_level` (alias for `optimization_level`), `static`, `embed_ast`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `log_file` (alias `log_output`), `log_format` (`text` or `json`), `deny_warnings`, `pre_compile`, `post_compile`, `natives` (`path`, `profile`, `platforms`, `flags`, `strategy`, `docker`, `docker_image`), `dynamic_libraries`, and `libraries`. Solix also automatically injects `__<PROFILE>_PROFILE` into each profile's active flags.
+
+Each entry under `dependencies:` accepts `version`, `profile` (default `"release"`), `visibility` (`"private"` default or `"public"`), and either `github:` or `path:` (mutually exclusive). Top-level manifest keys also include `manifest_version` (defaults to `1`; invalid values raise `E0406`), `supported_platforms:`, `dynamic_libraries:`, `native_library_checksums:`, and custom `x-*` vendor keys. Solix searches `manifest.yaml`, `manifest.yml`, and legacy `manifest.toml` in priority order.
 
 > [!IMPORTANT]
-> The deprecated `inherits:` key inside profiles is rejected with `E0402`; use YAML anchors (`&`) and aliases (`*`) under `vars:` instead.
+> The deprecated `inherits:` key inside profiles is rejected with `E0402`; use YAML anchors (`&`) and aliases (`*`) under `vars:` instead. `configuration.entrypoint` is legacy — prefer `profiles.<name>.entrypoint`.
 
 Build or run a specific profile with `--profile`:
 

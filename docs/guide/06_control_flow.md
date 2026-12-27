@@ -7,7 +7,7 @@ Solix enforces strict boolean conditions in `if`, `while`, `do..while`, and tern
 
 ## 1. Conditional Branches, Ternary & `switch`
 
-Each non-empty `case` and `default` body in `switch` has its own lexical block scope (releasing local references on exit) and exits automatically without implicit fallthrough. Stacked empty `case` labels share the next non-empty body. You can switch on numbers, `char`, `string`, `enum` variants, tuples, or class instances implementing `operator ==` / `operator !=`:
+Each non-empty `case` and `default` body in `switch` has its own lexical block scope (releasing local references on exit) and exits automatically without implicit fallthrough. Stacked empty `case` labels share the next non-empty body. You can switch on numbers, `char`, `string`, `enum` variants (enforced exhaustive when no `default:` is present), `null`, tuples (`case (left, right):`), runtime types (`case instanceof SubType:`), or class instances implementing `operator ==` / `operator !=`:
 
 ```solix
 package guide.control_flow;

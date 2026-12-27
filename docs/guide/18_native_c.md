@@ -58,14 +58,14 @@ static SolixCValue native_multiply_i32(
 }
 
 static const SolixNativeEntry C_PLUGIN_DEMO_NATIVE_ENTRIES[] = {
-    {"FastMath::multiply_i32", native_multiply_i32},
+    {"FastMath::multiply_i32", native_multiply_i32, NULL, NULL, 0U, 0U, 0U},
 };
 
 SOLIX_REGISTER_MODULE(C_PLUGIN_DEMO_NATIVE_ENTRIES)
 ```
 
 > [!NOTE]
-> When working with strings, byte arrays, or object fields across C/C++, use the explicit `SolixVmContext` helpers (such as `*_by_index` field accessors and `out_error` exception reporting) documented in [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md). Pure C-ABI calls park safely during stop-the-world cycle collection; avoid holding native mutexes across VM callbacks.
+> When working with strings, byte arrays, or object fields across C/C++, use `solix_vm_context_from_ptr` and the explicit `SolixVmContext` helpers (`*_by_index` field accessors, `solix_vm_read_string_alloc`, `solix_vm_set_error`, and `is_stop_requested`) documented in [C/C++ FFI SDK Spec](../spec/runtime/ffi/c_sdk.md). For unboxed JIT ABI entries and intrinsics, use `SOLIX_EXPORT_NATIVES_BEGIN` / `SOLIX_EXPORT_NATIVE_ABI` / `SOLIX_EXPORT_JIT_INTRINSICS_*`. You can also add a C/C++ bridge to an existing project with `solix new native <name> --lang c|cpp`. Pure C-ABI calls park safely during stop-the-world cycle collection.
 
 ## 4. Configuring `natives:` & Running
 

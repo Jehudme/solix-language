@@ -51,14 +51,20 @@ profiles:
         github: "Jehudme/solix-standart"
 ```
 
-Version constraints support exact pins (`"4.0.2"`), caret ranges (`"^4.0"`), comparators (`">=1.0, <2.0"`), and wildcards (`"*"`).
+Version constraints require 3-component versions (`major.medium.minor`, optional leading `v`):
+- Bare `"4.0.2"` or `"^4.0.2"` — **caret** range (compatible updates)
+- `"~4.0.2"` — **tilde** range (patch updates)
+- `"=4.0.2"` — **exact** pin
+- `"*"` — any version
+
+Comparator/comma ranges such as `">=1.0, <2.0"` and 2-component versions like `"^4.0"` are not supported.
 
 ## 3. Lockfiles (`solix.lock`), Updates & Integrity
 
-- `solix.lock` pins every resolved package with its cryptographic **SHA-256** digest.
+- `solix.lock` is a TOML v1 file (`version = 1`) with `[packages.<name>]` tables storing `name`, `version`, `github`/`path`, `profile`, and its cryptographic **SHA-256** digest.
 - Run `solix update` (or `solix update <pkg>`) to refresh dependency resolutions and update `solix.lock`.
-- Use `--no-verify` only for local debugging when bypassing checksum verification.
-- Manage the local store and exports with `solix uninstall`, `solix export`, and `solix info`.
+- Use `--no-verify` (on `compile`, `run`, `check`, `test`) only for local debugging when bypassing checksum verification.
+- Manage the local store and exports with `solix install package|binaries`, `solix uninstall package|binaries`, `solix export package|binaries`, `solix list` (`--filter`, `--profile`, `--kind`, `--sort`, `--json`), and `solix info` (`--json`, `--api`, `--disasm`).
 
 ## 4. `public` vs `private` Visibility & Isolation
 

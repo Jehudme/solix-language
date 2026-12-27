@@ -23,12 +23,15 @@ public class MathTests {
 }
 ```
 
-Run all tests or filter by substring:
+Run all tests, filter by substring, or override profile/store/JIT options:
 
 ```bash
 solix test
 solix test --filter addition
+solix test --profile test --jit tiered
 ```
+
+Other options include `[path]`, `--pkg-dir`, and `--no-verify` (alias `--ignore-checksum`).
 
 ## 2. Full Test Suites with `solix-test`
 

@@ -11,7 +11,7 @@ Destructors take zero modifiers (`public`, `private`, `static`, etc.) and zero p
 
 ## 2. Breaking Reference Cycles with `weak`
 
-Even though Solix includes a background cycle collector to reclaim cyclic graphs (coordinating brief stop-the-world safepoint pauses with running VM workers), marking non-owning back-references `weak` is still best practice whenever a natural parent-child or observer relationship exists:
+Even though Solix includes a synchronous Bacon & Rajan cycle collector with microsecond-budgeted deferred root processing (coordinating brief stop-the-world safepoint pauses with running VM workers), marking non-owning back-references `weak` is still best practice whenever a natural parent-child or observer relationship exists:
 - It keeps destruction **immediate and deterministic** (zero waiting for a cycle-collection pass).
 - It avoids cycle-collector tracking overhead entirely.
 - Plain Old Data (`POD`) objects and primitive arrays never enter the cycle collector.

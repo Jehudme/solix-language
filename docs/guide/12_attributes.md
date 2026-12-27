@@ -15,15 +15,15 @@ All built-in attributes live in `solix.core` (automatically available without an
 | `@Requires<T : Attribute>` | Meta | Requires attribute `T` on the same declaration (`E0350`) |
 | `@ConflictsWith<T : Attribute>` | Meta | Symmetric exclusion with attribute `T` (`E0349`) |
 | `@Conditional(flag, enabled = true)` | Compile | Strips declaration or `{ ... }` block if flag state differs |
-| `@Keep(reason = "")` | Compile | Protects declaration from `strip_dead_code` pruning |
+| `@Keep(reason = "")` | Compile | Protects declaration from `strip_dead_code` pruning and suppresses unused warnings `W0100`, `W0101`, `W0103`, `W0104`, `W0105` |
 | `@Inline(InlineMode::ON / OFF)` | Hint | Forces inlining consideration `ON` or forbids it `OFF` |
 | `@Jit(JitMode::OFF / TIERED / EAGER)` | Hint | Records JIT recommendation (runtime `--jit` always wins) |
 | `@EntryPoint(priority = 0)` | Runtime | Marks executable entry point root for DCE & selection |
 | `@Deprecated(message, since)` | Diagnostic | Emits warning `W0500` on use |
 | `@MustUse(reason)` | Diagnostic | Emits warning `W0501` if return value is discarded |
 | `@Experimental(message, since)` | Diagnostic | Emits warning `W0502` on use |
-| `@Suppress(["W0500", ...])` | Diagnostic | Suppresses matching warnings (`["all"]` supported) |
-| `@Generated(generator)` | Diagnostic | Marks generated code and suppresses `W01xx`–`W05xx` |
+| `@Suppress(["W0500", ...])` | Diagnostic | Suppresses matching warning codes or aliases (case-insensitive, e.g. `"deprecated_usage"`) |
+| `@Generated(generator)` | Diagnostic | Marks generated code and suppresses all warnings inside its span |
 
 ```solix
 package guide.attributes;
@@ -53,8 +53,8 @@ public class MathUtils {
 
     @Suppress(["W0500", "W0503"])
     public static int32 caller(int64 big_value) {
-        int32 narrowed = big_value; // W0503 suppressed
-        return MathUtils::sum(narrowed, 1); // W0500 suppressed
+        int32 narrowed = big_value; // W0503 (implicit_narrowing_conversion) suppressed
+        return MathUtils::sum(narrowed, 1); // W0500 (deprecated_usage) suppressed
     }
 }
 

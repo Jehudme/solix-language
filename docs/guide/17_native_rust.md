@@ -68,7 +68,7 @@ mod solix_bridge {
 ```
 
 > [!NOTE]
-> Native registrations are isolated **per loaded binary**, so two library versions can export the same native symbol name without colliding. Use `vm_ctx` helpers (documented in [Rust FFI SDK Spec](../spec/runtime/ffi/rust_sdk.md)) when allocating strings, arrays, or objects, raising exceptions via `out_error`, or invoking VM callbacks.
+> Native registrations are isolated **per loaded binary**, so two library versions can export the same native symbol name without colliding. Use `SolixVmContext` helpers (documented in [Rust FFI SDK Spec](../spec/runtime/ffi/rust_sdk.md)) to allocate strings/arrays/objects, inspect fields, raise exceptions via `out_error`, or poll `is_stop_requested` during long-running native calls. For JIT-eligible unboxed native functions and intrinsics, see `solix_export_intrinsics!` and `AbiType`. You can also add a native bridge to an existing project via `solix new native <name> --lang rust`.
 
 ## 4. Configuring `natives:` & Cross-Compilation
 

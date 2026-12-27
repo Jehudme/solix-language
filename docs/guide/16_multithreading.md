@@ -1,7 +1,7 @@
 # 16. Multithreading & Concurrency
 
 > [!TIP]
-> Solix provides OS-backed threads (`solix.core.Thread`), lock-free atomics, reader-writer mutexes, condition variables, and high-level `solix.sync` helpers (`Channel`, `ThreadPool`, `Semaphore`, `Barrier`, `Once`, `OnceLock`). For runtime trap codes `R0028`–`R0032`, see [Runtime Traps](../spec/runtime/errors/runtime_traps.md).
+> Solix provides OS-backed threads (`solix.core.Thread`), lock-free atomics, reader-writer mutexes, condition variables, and high-level `solix.sync` helpers (`Channel`, `ThreadPool`, `Semaphore`, `Barrier`, `Once`, `OnceLock`). For runtime trap codes `R0028`–`R0034`, see [Runtime Traps](../spec/runtime/errors/runtime_traps.md).
 
 ## 1. Creating & Launching Threads: `start()` vs `run()`
 
@@ -115,4 +115,4 @@ Import `solix.sync.*` for structured concurrency primitives:
 
 ## Next & Further Reading
 - Next Tutorial: [17. Native Extensions in Rust](17_native_rust.md)
-- Deep Reference: [Runtime Traps (`R0028`–`R0032`)](../spec/runtime/errors/runtime_traps.md) · [`E0329` Diagnostic](../spec/compilation/diagnostics/binder_errors.md#e0329--uncatchableexceptiontype) · [`solix run` Command](../spec/toolchain/commands/run.md)
+- Deep Reference: [Runtime Traps (`R0028`–`R0034`)](../spec/runtime/errors/runtime_traps.md) · [`E0329` Diagnostic](../spec/compilation/diagnostics/binder_errors.md#e0329--uncatchableexceptiontype) · [`solix run` Command](../spec/toolchain/commands/run.md)

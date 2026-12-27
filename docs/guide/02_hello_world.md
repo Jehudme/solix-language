@@ -16,11 +16,14 @@ cd hello_solix
 
 Useful scaffolding flags include:
 - `--lib` — generate a reusable library instead of an executable
-- `--native rust|c|cpp` — include a native companion bridge under `natives/`
+- `--native rust|c|cpp` — include a native companion bridge under `natives/` (or `--no-native` to skip)
 - `--no-std` — omit the default `solix` standard library dependency
+- `-d`, `--deps <pkg@ver>` — add initial dependencies (repeatable)
+- `--main <sym>` / `--test <sym>` — override default `Main::main` / `TestRunner::test` entrypoints
 - `--ci` — generate a `.github/workflows/release.yml` release workflow
+- `--name`, `--version`, `--description`, `--license`, `--author`, `--force`
 
-See the [New Command Spec](../spec/toolchain/commands/new.md) for all scaffolding options.
+You can also use the explicit subcommands `solix new package <path>` and `solix new native <name>`. See the [New Command Spec](../spec/toolchain/commands/new.md) for all scaffolding options.
 
 Official packages such as [`solix-standart`](https://github.com/Jehudme/solix-standart) and [`solix-raylib`](https://github.com/Jehudme/solix-raylib) are declared inside each profile's `dependencies:` table in `manifest.yaml`:
 
@@ -89,7 +92,7 @@ Hello from Solix!
 
 ## Step 5: Add a First Unit Test
 
-Create `tests/test_hello.slx` with a `public static void test_*()` method and run `solix test`:
+Create `tests/test_hello.slx` with a zero-argument function whose name starts with `test_` and run `solix test`:
 
 ```solix
 package hello_solix.tests;

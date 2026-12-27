@@ -23,10 +23,16 @@ irm https://github.com/Jehudme/solix-language/releases/latest/download/solix-too
 
 ## 2. Rolling Dev (Nightly) Channel
 
-To test unreleased compiler diagnostics, language features, or runtime improvements on Linux or macOS, install from the rolling `dev` channel:
+To test unreleased compiler diagnostics, language features, or runtime improvements, install from the rolling `dev` channel:
 
 ```bash
+# Linux & macOS
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Jehudme/solix-language/releases/download/dev/solix-toolchain-installer.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/Jehudme/solix-language/releases/download/dev/solix-toolchain-installer.ps1 | iex
 ```
 
 ---
@@ -49,7 +55,7 @@ cargo build --release -p solix-toolchain
 
 ---
 
-## 4. Verify Installation & Editor Support
+## 4. Verify Installation
 
 Confirm `solix` is available on your `PATH`:
 
@@ -60,12 +66,6 @@ solix --version
 **Expected Output:**
 ```text
 solix 3.13.2
-```
-
-To install the bundled VS Code extension (syntax highlighting, `solix lsp`, and `solix dap`):
-
-```bash
-solix install --vscode
 ```
 
 > [!NOTE]
