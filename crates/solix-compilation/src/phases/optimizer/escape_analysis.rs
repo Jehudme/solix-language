@@ -154,8 +154,8 @@ fn evaluate_instruction_escape_with(
         }
     }
 
-    // 8. Closure packing & tuple packing: PackClosure, AllocTuple -> GlobalEscape
-    if raw_opcode == OpCode::PackClosure as u8 || raw_opcode == OpCode::AllocTuple as u8 {
+    // 8. Closure packing: PackClosure -> GlobalEscape
+    if raw_opcode == OpCode::PackClosure as u8 {
         let argument_base = instruction.arg_base();
         let argument_count = instruction.arg_count() as u16;
         for reg_offset in 0..argument_count {
@@ -429,11 +429,6 @@ pub fn instruction_reads_reg(instruction: &Instruction, target_reg: u16) -> bool
         || raw == OpCode::Instanceof as u8
     {
         return instruction.src1() == target_reg;
-    }
-    if raw == OpCode::AllocTuple as u8 {
-        let base = instruction.arg_base();
-        let count = instruction.arg_count() as u16;
-        return target_reg >= base && target_reg < base.saturating_add(count);
     }
     if raw == OpCode::TupleInstanceof as u8 {
         return instruction.src1() == target_reg || instruction.src2() == target_reg;

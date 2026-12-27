@@ -972,10 +972,155 @@ fn scan_expr_for_attr_warnings(
                 );
             }
         }
-        Expression::ArrayLiteral { elements, .. } => {
+        Expression::ArrayLiteral { elements, .. }
+        | Expression::TupleCreation { elements, .. } => {
             for elem in elements {
                 scan_expr_for_attr_warnings(
                     elem,
+                    source_id,
+                    source_text,
+                    node_types,
+                    deprecated_map,
+                    experimental_map,
+                    warnings,
+                );
+            }
+        }
+        Expression::ArrayAccess { array, index, .. } => {
+            scan_expr_for_attr_warnings(
+                array,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+            scan_expr_for_attr_warnings(
+                index,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+        }
+        Expression::ArrayCreation { size, .. } => {
+            scan_expr_for_attr_warnings(
+                size,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+        }
+        Expression::Ternary {
+            condition,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            scan_expr_for_attr_warnings(
+                condition,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+            scan_expr_for_attr_warnings(
+                then_branch,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+            scan_expr_for_attr_warnings(
+                else_branch,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+        }
+        Expression::Instanceof { expression, .. } => {
+            scan_expr_for_attr_warnings(
+                expression,
+                source_id,
+                source_text,
+                node_types,
+                deprecated_map,
+                experimental_map,
+                warnings,
+            );
+        }
+        Expression::Lambda { body, .. } => match body {
+            crate::phases::parser::LambdaBody::Expression(inner) => {
+                scan_expr_for_attr_warnings(
+                    inner,
+                    source_id,
+                    source_text,
+                    node_types,
+                    deprecated_map,
+                    experimental_map,
+                    warnings,
+                );
+            }
+            crate::phases::parser::LambdaBody::Block(block) => {
+                for stmt in &block.statements {
+                    if let Statement::Expression(expr_stmt) = stmt {
+                        scan_expr_for_attr_warnings(
+                            &expr_stmt.expression,
+                            source_id,
+                            source_text,
+                            node_types,
+                            deprecated_map,
+                            experimental_map,
+                            warnings,
+                        );
+                    } else if let Statement::Return(ret_stmt) = stmt
+                        && let Some(val) = &ret_stmt.value
+                    {
+                        scan_expr_for_attr_warnings(
+                            val,
+                            source_id,
+                            source_text,
+                            node_types,
+                            deprecated_map,
+                            experimental_map,
+                            warnings,
+                        );
+                    }
+                }
+            }
+        },
+        Expression::Block {
+            statements, result, ..
+        } => {
+            for stmt in statements {
+                if let Statement::Expression(expr_stmt) = stmt {
+                    scan_expr_for_attr_warnings(
+                        &expr_stmt.expression,
+                        source_id,
+                        source_text,
+                        node_types,
+                        deprecated_map,
+                        experimental_map,
+                        warnings,
+                    );
+                }
+            }
+            if let Some(res) = result {
+                scan_expr_for_attr_warnings(
+                    res,
                     source_id,
                     source_text,
                     node_types,

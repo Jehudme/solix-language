@@ -618,11 +618,10 @@ impl GenericBlueprintRegistry {
                         .iter()
                         .map(|parameter| {
                             let span = parameter.name_span;
-                            if (span.end as usize) <= source_text.len() {
-                                source_text[span.start as usize..span.end as usize].to_string()
-                            } else {
-                                String::new()
-                            }
+                            source_text
+                                .get(span.start as usize..span.end as usize)
+                                .unwrap_or("")
+                                .to_string()
                         })
                         .collect();
                     let method_symbol = SymbolEntry {
@@ -700,11 +699,10 @@ impl GenericBlueprintRegistry {
                         .iter()
                         .map(|parameter| {
                             let span = parameter.name_span;
-                            if (span.end as usize) <= source_text.len() {
-                                source_text[span.start as usize..span.end as usize].to_string()
-                            } else {
-                                String::new()
-                            }
+                            source_text
+                                .get(span.start as usize..span.end as usize)
+                                .unwrap_or("")
+                                .to_string()
                         })
                         .collect();
                     let fully_qualified_ctor = if param_sig.is_empty() {
@@ -786,11 +784,10 @@ impl GenericBlueprintRegistry {
                         .iter()
                         .map(|parameter| {
                             let span = parameter.name_span;
-                            if (span.end as usize) <= source_text.len() {
-                                source_text[span.start as usize..span.end as usize].to_string()
-                            } else {
-                                String::new()
-                            }
+                            source_text
+                                .get(span.start as usize..span.end as usize)
+                                .unwrap_or("")
+                                .to_string()
                         })
                         .collect();
                     let op_name =

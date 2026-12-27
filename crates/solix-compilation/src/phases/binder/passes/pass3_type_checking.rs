@@ -29,7 +29,7 @@ fn evaluate_integer_constant(expression: &Expression) -> Option<i64> {
         Expression::Literal {
             value: LiteralValue::UInt(literal_value),
             ..
-        } => Some(*literal_value as i64),
+        } => i64::try_from(*literal_value).ok(),
         Expression::Unary {
             operator: TokenKind::OperatorMinus,
             operand,
@@ -4711,24 +4711,24 @@ impl<'ctx> AstVisitor for TypeCheckingVisitor<'ctx> {
             let case_span = case_clause.case_value.span();
 
             // 1. Check for duplicate case constant representation (evaluate integer constants first)
-            let case_repr =
-                if let Some(int_val) = evaluate_integer_constant(&case_clause.case_value) {
-                    format!("__int:{int_val}")
-                } else if let Some(slice) = self
-                    .source_text
-                    .get(case_span.start as usize..case_span.end as usize)
-                {
-                    slice.trim().to_string()
-                } else {
-                    match &case_clause.case_value {
-                        Expression::Literal { value, .. } => value.to_string(),
-                        _ => String::new(),
-                    }
-                };
+            let case_display = self
+                .source_text
+                .get(case_span.start as usize..case_span.end as usize)
+                .map(|slice| slice.trim().to_string())
+                .unwrap_or_else(|| match &case_clause.case_value {
+                    Expression::Literal { value, .. } => value.to_string(),
+                    _ => String::new(),
+                });
+            let case_key = if let Some(int_val) = evaluate_integer_constant(&case_clause.case_value)
+            {
+                format!("__int:{int_val}")
+            } else {
+                case_display.clone()
+            };
 
-            if !case_repr.is_empty() && !seen_cases.insert(case_repr.clone()) {
+            if !case_key.is_empty() && !seen_cases.insert(case_key) {
                 self.errors.push(BindingError::DuplicateSwitchCaseConstant {
-                    case_value: case_repr,
+                    case_value: case_display,
                     span: case_source_span,
                 });
             }
