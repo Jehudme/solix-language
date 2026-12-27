@@ -918,3 +918,30 @@ fn test_dependency_requirement_visibility_suffix_and_sha256_solver() {
         .expect("resolve second build by sha256");
     assert_eq!(matched_second.program.compute_sha256(), hash_second);
 }
+
+#[test]
+fn test_client_solver_resolve_exact_container_path() {
+    use solix_common::ClientModuleSolver;
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let store_dir = temp_dir.path();
+    for version in ["4.0.1", "4.0.2"] {
+        let pkg_dir = store_dir.join(format!("solix-release@{version}"));
+        std::fs::create_dir_all(&pkg_dir).expect("mkdir pkg");
+        std::fs::write(pkg_dir.join("solix.slxb"), format!("stub-{version}")).expect("write slxb");
+    }
+    let solver = ClientModuleSolver::with_store_dir(store_dir.to_path_buf());
+
+    let (resolved_ver, resolved_path) = solver
+        .resolve_exact_container_path("solix-release", PackageVersion::new(4, 0, 1))
+        .expect("exact 4.0.1 must resolve without upgrading to 4.0.2");
+    assert_eq!(resolved_ver, PackageVersion::new(4, 0, 1));
+    assert!(resolved_path.to_string_lossy().contains("4.0.1"));
+
+    let missing_exact =
+        solver.resolve_exact_container_path("solix-release", PackageVersion::new(4, 0, 0));
+    assert!(matches!(
+        missing_exact,
+        Err(SolverError::NoCompatibleVersion { .. })
+    ));
+}

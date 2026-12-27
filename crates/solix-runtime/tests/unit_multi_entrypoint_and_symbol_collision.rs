@@ -192,3 +192,66 @@ fn test_load_time_duplicate_symbol_definition_rejected() {
         other_result => panic!("Expected DuplicateSymbolDefinition, got: {other_result:?}"),
     }
 }
+
+#[test]
+fn test_bundled_dependency_symbols_do_not_collide_across_modules() {
+    use solix_common::bytecode::CompiledClass;
+    use solix_common::solver::{DependencyRequirement, PackageVersion};
+
+    let mut shared_dep = BinaryProgram::new();
+    shared_dep.package_name = "shared_dep".to_string();
+    shared_dep.package_version = "1.0.0".to_string();
+    shared_dep.static_space_size = 1;
+    shared_dep
+        .static_symbols_map
+        .push(("shared_dep::core::State::counter".to_string(), 0));
+    shared_dep.classes.push(CompiledClass {
+        symbol: "shared_dep::core::Helper".to_string(),
+        vtable_id: 0,
+        base_vtable_id: None,
+        instance_size: 8,
+        reference_field_offsets: Vec::new(),
+        weak_field_offsets: Vec::new(),
+        field_types: Vec::new(),
+        field_names: Vec::new(),
+        vtable: Vec::new(),
+        itable: Vec::new(),
+        destructor_id: None,
+        attr_flags: 0,
+    });
+    let mut dep_fn = CompiledFunction::new("shared_dep::core::Helper::ping", 0, 0, 2);
+    dep_fn
+        .instructions
+        .push(Instruction::format_a(OpCode::Return, 0, 0, 0, 0));
+    shared_dep.functions.push(dep_fn);
+
+    let mut lib_alpha = shared_dep.clone();
+    lib_alpha.package_name = "lib_alpha".to_string();
+    lib_alpha.package_version = "1.0.0".to_string();
+    lib_alpha
+        .export_manifest
+        .dependencies
+        .push(DependencyRequirement {
+            name: "shared_dep".to_string(),
+            version: PackageVersion::new(1, 0, 0),
+            profile: Some("release".to_string()),
+            sha256: String::new(),
+            visibility: solix_common::solver::DependencyVisibility::Private,
+            constraint_kind: solix_common::solver::VersionConstraintKind::Caret,
+        });
+
+    let mut lib_beta = lib_alpha.clone();
+    lib_beta.package_name = "lib_beta".to_string();
+    lib_beta.package_version = "2.0.0".to_string();
+
+    let runtime_options = RuntimeOptions::new()
+        .with_binary(shared_dep)
+        .with_binary(lib_alpha)
+        .with_binary(lib_beta);
+    let context_result = RuntimeContext::new(runtime_options);
+    assert!(
+        context_result.is_ok(),
+        "Expected bundled dependency symbols to deduplicate cleanly, got: {:?}",
+        context_result.err()
+    );
+}

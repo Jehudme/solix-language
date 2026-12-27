@@ -233,6 +233,13 @@ impl RuntimeContext {
             })
             .collect();
 
+        let all_loaded_pkg_names: std::collections::HashSet<String> = options
+            .binaries
+            .iter()
+            .map(|binary_item| binary_item.package_name.trim().replace('.', "::"))
+            .filter(|pkg_name| !pkg_name.is_empty())
+            .collect();
+
         let mut current_static_offset: u32 = 0;
         let mut current_function_offset: u32 = 0;
         let mut current_vtable_offset: u32 = 0;
@@ -362,9 +369,49 @@ impl RuntimeContext {
                 )
             };
 
+            let dep_pkg_prefixes: std::collections::HashSet<String> = binary
+                .export_manifest
+                .dependencies
+                .iter()
+                .map(|dep_req| dep_req.name.trim().replace('.', "::"))
+                .filter(|dep_pkg| !dep_pkg.is_empty() && *dep_pkg != normalized_pkg)
+                .collect();
+
+            let is_bundled_dep_symbol = |raw_symbol: &str| -> bool {
+                if is_forwarded_dep_symbol(raw_symbol) {
+                    return true;
+                }
+                if !normalized_pkg.is_empty()
+                    && let Some((sym_pkg, _)) = raw_symbol.split_once("::")
+                    && sym_pkg != normalized_pkg
+                    && (dep_pkg_prefixes.contains(sym_pkg)
+                        || all_loaded_pkg_names.contains(sym_pkg))
+                {
+                    return true;
+                }
+                false
+            };
+
+            let forwarded_raw_statics: std::collections::HashSet<String> = binary
+                .static_symbols_map
+                .iter()
+                .filter_map(|(sym, _)| {
+                    let (sym_pkg, sym_hash, rest) = solix_common::parse_hashed_symbol_prefix(sym)?;
+                    if sym_pkg != normalized_pkg
+                        || (!actual_hash16.is_empty() && sym_hash != actual_hash16)
+                    {
+                        Some(format!("{sym_pkg}::{rest}"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
             // Check duplicate static symbols across modules
             for (static_symbol, _) in &binary.static_symbols_map {
-                if is_forwarded_dep_symbol(static_symbol) {
+                if is_bundled_dep_symbol(static_symbol)
+                    || forwarded_raw_statics.contains(static_symbol)
+                {
                     continue;
                 }
                 let dedup_key = dedup_symbol_key(static_symbol);
@@ -384,6 +431,9 @@ impl RuntimeContext {
 
             // Check duplicate classes across modules
             for class in &binary.classes {
+                if is_bundled_dep_symbol(&class.symbol) {
+                    continue;
+                }
                 let is_generic_instantiation =
                     class.symbol.contains('<') && class.symbol.contains('>');
                 let is_generic_template = generic_template_names.iter().any(|template_name| {
@@ -419,6 +469,9 @@ impl RuntimeContext {
 
             // Check duplicate functions across modules
             for func in &binary.functions {
+                if is_bundled_dep_symbol(&func.symbol) {
+                    continue;
+                }
                 let is_synthetic = solix_common::is_module_synthetic_symbol(&func.symbol)
                     || func.symbol.starts_with("<lambda_");
                 let is_generic_instantiation =

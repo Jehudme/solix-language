@@ -2294,28 +2294,61 @@ fn resolve_and_lock_project_dependencies(
         } else {
             format!("{dep_name}-{}", dep_spec.profile)
         };
-        let (resolved_version, artifact_path) = match (
-            solver.resolve_compatible(&req.name, req.version),
-            solver.resolve_container_path(&lookup_name, req.version),
-        ) {
-            (Ok(solved), Ok(container_path)) => (solved.version.to_string(), container_path),
-            _ => {
-                if let Some(ref github_repo) = dep_spec.github {
-                    let (owner, repo) = parse_owner_repo(github_repo)?;
-                    let record = install_from_github(
-                        owner,
-                        repo,
-                        effective_ver,
-                        &dep_spec.profile,
-                        Some(dep_name),
-                        false,
-                        pkg_dir_override,
-                    )?;
-                    let resolved_ver = PackageVersion::parse(&record.version)
-                        .map_or_else(|_| record.version.clone(), |ver| ver.to_string());
-                    (resolved_ver, record.artifact_path)
-                } else {
-                    continue;
+        let is_exact_pin = effective_ver != "*"
+            && !effective_ver.is_empty()
+            && PackageVersion::parse(effective_ver.trim().trim_start_matches('v')).is_ok();
+        let exact_match = if is_exact_pin {
+            solver
+                .resolve_exact_container_path(&lookup_name, req.version)
+                .ok()
+        } else {
+            None
+        };
+        let (resolved_version, artifact_path) = if let Some((exact_ver, container_path)) =
+            exact_match
+        {
+            (exact_ver.to_string(), container_path)
+        } else if is_exact_pin && dep_spec.github.is_some() {
+            let Some(ref github_repo) = dep_spec.github else {
+                continue;
+            };
+            let (owner, repo) = parse_owner_repo(github_repo)?;
+            let record = install_from_github(
+                owner,
+                repo,
+                effective_ver,
+                &dep_spec.profile,
+                Some(dep_name),
+                false,
+                pkg_dir_override,
+            )?;
+            let resolved_ver = PackageVersion::parse(&record.version)
+                .map_or_else(|_| record.version.clone(), |ver| ver.to_string());
+            (resolved_ver, record.artifact_path)
+        } else {
+            match (
+                solver.resolve_compatible(&req.name, req.version),
+                solver.resolve_container_path(&lookup_name, req.version),
+            ) {
+                (Ok(solved), Ok(container_path)) => (solved.version.to_string(), container_path),
+                _ => {
+                    if let Some(ref github_repo) = dep_spec.github {
+                        let (owner, repo) = parse_owner_repo(github_repo)?;
+                        let record = install_from_github(
+                            owner,
+                            repo,
+                            effective_ver,
+                            &dep_spec.profile,
+                            Some(dep_name),
+                            false,
+                            pkg_dir_override,
+                        )?;
+                        let resolved_ver = PackageVersion::parse(&record.version)
+                            .map_or_else(|_| record.version.clone(), |ver| ver.to_string());
+                        (resolved_ver, record.artifact_path)
+                    } else {
+                        continue;
+                    }
                 }
             }
         };
