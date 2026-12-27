@@ -104,7 +104,7 @@ public class Main {
 
 The anti-pattern below shows common compile-time and runtime errors when working with function pointers: malformed `(*)` or inline-identifier syntax (`E0176`), accessing an instance method with `::` (`E0263`), incompatible parameter arity or types (`E0203`), uninvoked function statements (`E0324`), and calling a `null` function pointer at runtime (`R0005`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: malformed signature, static access to instance method, arity mismatch, null call
 package app.fn_ptr_invalid;
 

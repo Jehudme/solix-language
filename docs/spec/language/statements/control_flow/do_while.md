@@ -74,7 +74,7 @@ public class Main {
 
 The anti-pattern below demonstrates two diagnostics specific to `do..while`: referencing a variable declared inside the `do` block inside the trailing `while` condition fails with `E0201` (`UndefinedSymbol`) because the block scope has already exited, and omitting the boolean type or using an integer predicate fails with `E0203` (`TypeMismatch`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: out-of-scope predicate symbol (E0201) and non-boolean condition (E0203)
 package examples.control_flow.do_while_antipattern;
 

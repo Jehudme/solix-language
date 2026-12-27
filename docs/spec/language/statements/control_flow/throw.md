@@ -80,7 +80,7 @@ public class Main {
 
 The anti-pattern below illustrates four compile-time rejections around `throw`: throwing `null` (`E0298` `CannotThrowNull`), throwing a primitive integer (`E0203` `TypeMismatch`), throwing a non-exception class (`E0316` `ThrowTypeNotException`), and placing unreachable code immediately after `throw` (`E0271` `DeadCodeAfterReturnOrThrow`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: throw null (E0298), primitive (E0203), non-Exception class (E0316), and dead code (E0271)
 package examples.control_flow.throw_antipattern;
 

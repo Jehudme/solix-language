@@ -94,7 +94,7 @@ public class Main {
 
 Here, `9.81`, `12.5`, and `0.5f` all coerce contextually to `float32`, `factor_step` (`uint16`) widens implicitly into `float32`, `samples` packs three 4-byte IEEE 754 elements on `VirtualHeap`, and `samples[1]` widens losslessly to `float64` in `double_sample`.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: implicit float64/int32 narrowing, bitwise operator, float array index, and weak field
 package app.prim_float32_invalid;
 

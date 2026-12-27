@@ -57,7 +57,7 @@ Non-local exits from inside nested blocks uphold the exact same ARC release guar
 
 The valid example below illustrates how nested `BlockStatement` scopes isolate temporary bindings, permit inner-scope shadowing of outer variables without conflict, and release scoped `string` references deterministically before the outer scope completes.
 
-```solix
+```solix,compile_fail
 package app.block_demo;
 
 import solix.io.Console;

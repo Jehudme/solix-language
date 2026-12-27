@@ -93,7 +93,7 @@ public class Main {
 
 The anti-pattern below illustrates invalid lambda syntax and semantics: missing `=>` or block body (`E0109`), capturing `this` inside a `static` method (`E0201`), capturing an undefined identifier (`E0201`), assigning a lambda to a `const` variable (`E0287`), and leaving an uncalled lambda as a standalone statement (`E0324`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing arrow, invalid static 'this' capture, undefined capture, const & bare stmt
 package app.lambda_invalid;
 

@@ -110,7 +110,7 @@ When `root_node = null;` executes, `root_node`'s strong `ref_count` drops to `0`
 
 The anti-pattern below shows four compile-time errors involving `weak`: applying `weak` to a primitive field (`E0229`), applying `weak` to a method (`E0275`), applying `weak` to a top-level field (`E0275`), and declaring a `weak` local variable (`E0117`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: invalid types and declaration contexts for weak
 package spec.modifiers.weak_anti_pattern;
 

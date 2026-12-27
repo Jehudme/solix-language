@@ -86,7 +86,7 @@ public class Main {
 
 Using `::` to access an instance field or calling `::length` on an array or string fails semantic validation with `E0227`:
 
-```solix
+```solix,compile_fail
 package app.scope_anti_pattern;
 
 public class Main {

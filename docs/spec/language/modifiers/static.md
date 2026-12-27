@@ -77,7 +77,7 @@ public class Main {
 
 Attempting to place `static` on free functions or constructors, combine `static` with `virtual`, reference `this` inside a `static` method, or access a `static` field via `.` triggers distinct compile-time errors:
 
-```solix
+```solix,compile_fail
 package demo.invalid_static;
 
 // Anti-Pattern: 'static' on a free function triggers E0174 (StaticOnFreeFunction)

@@ -20,6 +20,7 @@ Thank you for contributing to the **Solix Programming Language**! We welcome bug
    python3 scripts/ci/doc_sync_check.py --base origin/dev
    python3 scripts/ci/verify_docs.py
    python3 scripts/ci/verify_doc_links.py
+   python3 scripts/ci/verify_doc_examples.py
    python3 -m unittest discover -s scripts/tests -v
    ```
 4. **Link Issues & Sensitive Files:** Reference tracked issues (`Closes #<issue-number>`) in [`.github/pull_request_template.md`](.github/pull_request_template.md). Changes to [`.github/CODEOWNERS`](.github/CODEOWNERS)-protected paths are welcome and automatically flag maintainer (`@Jehudme`) review.

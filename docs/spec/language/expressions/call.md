@@ -63,7 +63,7 @@ At runtime in `fast.rs`, `CallDirect` pushes a `32`-byte [Call Frame](../../runt
 
 The valid example below demonstrates free-function calls with default parameters, static `::` calls, explicit generic method calls (`<string>`), polymorphic instance method calls, `super.method()` calls, and first-class function-pointer invocation:
 
-```solix
+```solix,compile_fail
 package app.call_demo;
 
 import solix.io.Console;

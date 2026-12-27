@@ -92,7 +92,7 @@ public class Main {
 
 In this valid program, `3.1415926535`, `1.5e2`, and `0.5` infer natively as `float64`, `speed_mps` (`float32`) widens implicitly into `float64`, `measurements` stores three 8-byte IEEE 754 doubles, and `cast(..., int32)` converts the resulting difference cleanly for `main`.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: implicit int64/uint64 widening, float64-to-int32 narrowing, bitwise ops, and weak field
 package app.prim_float64_invalid;
 

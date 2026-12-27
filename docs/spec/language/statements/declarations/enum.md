@@ -55,7 +55,7 @@ During bytecode emission, `emitter.rs` resolves `EnumName::Variant` against the 
 
 The valid example below declares both auto-numbered and explicitly valued enumerations—at file top level and nested inside a class—and exercises exhaustive `switch` branching without a `default:` fallback.
 
-```solix
+```solix,compile_fail
 package app.enum_demo;
 
 import solix.io.Console;
@@ -100,7 +100,7 @@ public class Main {
 
 The anti-pattern below demonstrates invalid `enum` declarations and usages: empty variant lists (`E0191`), non-integer explicit values (`E0246`), duplicate numeric discriminants (`E0245`), disallowed modifiers (`E0198`), local-scope enum definitions (`E0115`), and non-exhaustive `switch` statements lacking a `default:` branch (`E0322`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: empty enums, invalid discriminants, and inexhaustive switch
 package app.enum_invalid;
 

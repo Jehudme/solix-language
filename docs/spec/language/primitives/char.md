@@ -94,7 +94,7 @@ public class Main {
 
 Supplying an empty character literal, multiple characters inside single quotes, an unrecognized escape sequence, `null` initialization, or direct arithmetic on `char` triggers compile-time errors across lexing, parsing, and Pass 3 type checking.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: malformed char literals, null assignment, and char arithmetic
 package app.prim_char_invalid;
 

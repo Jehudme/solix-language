@@ -87,7 +87,7 @@ public class Main {
 
 The anti-pattern below illustrates the four primary compile-time and runtime mistakes associated with `collection[index]`: empty subscript syntax (`E0186`), non-indexable scalar receivers (`E0221`), non-integer index expressions (`E0203`), out-of-range constant tuple indices (`E0252`), and runtime array out-of-bounds traps (`R0004`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: malformed subscript, non-indexable type, bad index type, and out-of-range access
 package app.array_access_invalid;
 

@@ -88,7 +88,7 @@ public class Main {
 
 Attempting to apply `private` to top-level declarations, combine it with virtual dispatch, or access a `private` member from outside its declaring class triggers distinct compile-time diagnostics across the parser and semantic binder:
 
-```solix
+```solix,compile_fail
 package demo.invalid_private;
 
 // Anti-Pattern: 'private' on a top-level class triggers E0196 (InvalidClassModifier)

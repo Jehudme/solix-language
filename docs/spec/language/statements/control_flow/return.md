@@ -58,7 +58,7 @@ At load time, `context.rs` checks `can_fall_through` and appends a sentinel `OpC
 
 The valid example below demonstrates early `void` return, integer-to-`float64` return widening, returning a freshly allocated object, and returning an owned local `string` whose value is preserved across a `finally` block that reassigns the local variable.
 
-```solix
+```solix,compile_fail
 package app.return_demo;
 
 import solix.io.Console;
@@ -97,7 +97,7 @@ public class Main {
 
 The anti-pattern below shows compile-time return violations: omitting a return path in a non-void method (`E0212`), returning an incompatible type (`E0213`), returning a value from a `void` method (`E0213`) or destructor (`E0211`), and placing `return` outside any function (`E0124`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing return path, type mismatch, destructor value return, and top-level return
 package app.return_invalid;
 

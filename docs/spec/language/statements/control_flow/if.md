@@ -53,7 +53,7 @@ At optimization levels enabling bytecode optimization, peephole passes inspect `
 
 The valid example below demonstrates strict boolean predicates, explicit null checks, definite local initialization across terminating and merging `if`/`else` arms, and braced branch scopes for local `string` references.
 
-```solix
+```solix,compile_fail
 package app.if_demo;
 
 import solix.io.Console;

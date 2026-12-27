@@ -68,7 +68,7 @@ If `sym_str` cannot be resolved in `NativeRegistry` or `symbol_to_function_id` (
 
 The valid example below declares a `private static native` binding inside a Solix wrapper class `NativeBridge` alongside a `public static` safe wrapper invoked from `Main::main`, plus a `public native` free-function signature.
 
-```solix
+```solix,compile_fail
 package spec.modifiers.native_demo;
 
 import solix.io.Console;

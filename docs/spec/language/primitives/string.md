@@ -61,7 +61,7 @@ Dynamic strings produced at runtime—such as `left + right` lowered to `CallSym
 
 The valid example below demonstrates string literals, escape sequences, `null` handling, `+` concatenation with mixed types, `.length`, `char` indexing, content equality (`==`), `switch` dispatch, and `assert` diagnostics inside `Main`.
 
-```solix
+```solix,compile_fail
 package app.prim_string;
 
 import solix.io.Console;
@@ -96,7 +96,7 @@ public class Main {
 
 Unclosed multi-line string literals, invalid escape sequences, relational ordering comparisons (`<`), non-integer subscripts, and non-string `assert` messages trigger compile-time errors across lexing, parsing, and semantic binding.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: invalid escape, relational comparison, bad index, and non-string assert
 package app.prim_string_invalid;
 

@@ -302,6 +302,7 @@ jobs:
         run: |
           python3 scripts/ci/verify_docs.py
           python3 scripts/ci/verify_doc_links.py
+          python3 scripts/ci/verify_doc_examples.py
           python3 scripts/ci/verify_error_code_tests.py
           python3 scripts/docs/build_docs_site.py
 

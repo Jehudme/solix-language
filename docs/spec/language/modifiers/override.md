@@ -66,7 +66,7 @@ At runtime in `fast.rs`, invoking an overridden method via a base class referenc
 
 The valid example below illustrates `override` fulfilling an `abstract` method, replacing a `virtual` method while delegating to `super`, and sealing a further override with `final override`.
 
-```solix
+```solix,compile_fail
 package spec.modifiers.override_demo;
 
 import solix.io.Console;

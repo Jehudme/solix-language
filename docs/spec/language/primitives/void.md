@@ -57,7 +57,7 @@ In the [Virtual Machine Interpreter](../../runtime/execution/interpreter.md), ex
 
 The valid example below demonstrates `void` instance and static methods, bare early `return;`, `void(*)(string)` function pointer callbacks, and `extern` / `native` `void` declarations alongside a standard `int32 main()` entry point.
 
-```solix
+```solix,compile_fail
 package app.prim_void;
 
 import solix.io.Console;
@@ -96,7 +96,7 @@ public class Main {
 
 Attempting to declare a `void` local variable, `void` field, `void` parameter, return a value from a `void` method, or attach `void` to a constructor triggers compile-time errors across parsing and semantic binding.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: void variable, void field, void parameter, and constructor return type
 package app.prim_void_invalid;
 

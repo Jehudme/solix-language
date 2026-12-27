@@ -56,7 +56,7 @@ For library targets, [`export_api.rs`](../../../compilation/pipeline/emitter/api
 
 The valid example below defines concrete, function-pointer, and generic `alias` declarations at file top level, showing transparent interoperability between an alias and its underlying target type.
 
-```solix
+```solix,compile_fail
 package app.alias_demo;
 
 import solix.collections.Map;

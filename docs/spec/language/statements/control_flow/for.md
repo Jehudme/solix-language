@@ -70,7 +70,7 @@ public class Main {
 
 The anti-pattern below shows two compile-time diagnostics: attempting to reference a `for`-header counter variable outside the loop triggers `E0201` (`UndefinedSymbol`) because the binder confines the initializer to its own scope, and supplying a non-boolean condition expression triggers `E0203` (`TypeMismatch`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: leaked loop variable (E0201) and non-boolean condition (E0203)
 package examples.control_flow.for_antipattern;
 

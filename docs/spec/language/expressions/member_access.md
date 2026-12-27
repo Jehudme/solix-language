@@ -83,7 +83,7 @@ public class Main {
 
 Accessing a `static` method or `static` field through an instance `.` expression violates the `.` versus `::` split and fails during semantic binding:
 
-```solix
+```solix,compile_fail
 package app.member_anti_pattern;
 
 public class Config {

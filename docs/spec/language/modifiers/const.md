@@ -73,7 +73,7 @@ public class Main {
 
 Omitting a `const` initializer, initializing a `const` binding with a runtime method call, or attempting to reassign a `const` variable or field triggers semantic diagnostics during Pass 3:
 
-```solix
+```solix,compile_fail
 package demo.invalid_const;
 
 public class Config {

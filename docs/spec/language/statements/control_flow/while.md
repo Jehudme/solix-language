@@ -75,7 +75,7 @@ public class Main {
 
 The anti-pattern below illustrates two compile-time rejections enforced by the parser and binder: using an integer expression (`counter`) instead of an explicit `bool` comparison triggers `E0203` (`TypeMismatch`), and placing an unbraced local variable declaration as the sole body of a `while` loop triggers `E0120` (`SolitaryDeclarationInBranchOrLoop`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: non-boolean predicate (E0203) and solitary declaration body (E0120)
 package examples.control_flow.while_antipattern;
 

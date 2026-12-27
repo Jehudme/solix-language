@@ -84,7 +84,7 @@ public class Main {
 
 The anti-pattern below triggers `E0140` (`TryMissingCatchOrFinally`) because `try` lacks both `catch` and `finally`, and `E0139` (`ExpectedBlock`) because an unbraced statement cannot serve as the `try` body.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: bare try without catch/finally (E0140) and unbraced try body (E0139)
 package examples.control_flow.try_antipattern;
 

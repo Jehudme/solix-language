@@ -94,7 +94,7 @@ public class Main {
 
 The anti-pattern below demonstrates every static and runtime failure mode for `new ElementType[size]`: omitting the size expression (`E0108`), using a non-integer size (`E0250`), supplying a compile-time negative constant size (`E0299`), using `new` inside a `const` initializer (`E0287`), and computing a negative size at runtime (`R0004`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing size, non-integer size, negative constant, const context, runtime negative
 package app.array_creation_invalid;
 

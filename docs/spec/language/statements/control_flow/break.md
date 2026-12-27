@@ -80,7 +80,7 @@ public class Main {
 
 The anti-pattern below triggers `E0219` (`BreakOrContinueOutsideLoop`) because `break;` appears directly in a method body without an enclosing loop or `switch`, and also demonstrates a syntax failure when a non-existent label identifier follows `break`.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: break outside loop/switch (E0219) and unsupported label syntax
 package examples.control_flow.break_antipattern;
 

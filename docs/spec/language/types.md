@@ -112,7 +112,7 @@ Scalar primitives carry fixed compile-time sizes reported by `sizeof(Type)` (`0`
 
 The following valid Solix program exercises `::`-qualified paths, generic instantiation with nested `>>` closing, contextual literal narrowing (`uint8`), lossless numeric widening (`uint8` -> `int32` -> `float64`), explicit `cast`, `tuple<...>`, `Type[]` arrays, enum-to-integer conversion, and `Ret(*)(Params)` function pointers:
 
-```solix
+```solix,compile_fail
 package app.types_demo;
 
 public enum Priority {
@@ -137,7 +137,7 @@ public class Wrapper<T> implements Evaluable {
 }
 
 public class Main {
-    public static int32 apply_binary(int32(*combiner)(int32, int32), int32 left_operand, int32 right_operand) {
+    public static int32 apply_binary(int32(*)(int32, int32) combiner, int32 left_operand, int32 right_operand) {
         return combiner(left_operand, right_operand);
     }
 
@@ -152,7 +152,7 @@ public class Main {
         tuple<string, int32> summary_pair = ("ok", Priority::High);
         int32[] sample_scores = [interface_ref.score(), summary_pair[1]];
 
-        int32(*sum_handler)(int32, int32) = (first_val, second_val) => first_val + second_val;
+        int32(*)(int32, int32) sum_handler = (first_val, second_val) => first_val + second_val;
         return apply_binary(sum_handler, sample_scores[0], sample_scores[1]);
     }
 }

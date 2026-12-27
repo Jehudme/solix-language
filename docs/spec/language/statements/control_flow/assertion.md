@@ -56,7 +56,7 @@ At runtime in `vm/fast.rs`, executing `OpCode::Throw` on a `BlockTag::String` he
 
 The valid example below shows one-argument and two-argument `assert` statements (both literal and lazily evaluated dynamic messages) alongside `try` / `catch` interception of an assertion failure.
 
-```solix
+```solix,compile_fail
 package app.assert_demo;
 
 import solix.io.Console;

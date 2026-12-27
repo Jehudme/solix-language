@@ -80,7 +80,7 @@ public class Main {
 
 The anti-pattern below shows two compile-time diagnostics: placing a `finally` clause without braces triggers `E0177` (`ExpectedCatchOrFinallyBlock`), and reading a variable inside `finally` that was only initialized inside the `try` block triggers `E0272` (`UninitializedVariableUsed`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: reading try-initialized variable in finally (E0272) and unbraced finally (E0177)
 package examples.control_flow.finally_antipattern;
 

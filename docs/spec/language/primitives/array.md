@@ -95,7 +95,7 @@ public class Main {
 
 Omitting the size in `new int32[]`, passing a negative or non-integer length, mixing incompatible types in an array literal, or indexing with a non-integer expression fails at parse or bind time, while runtime out-of-bounds or invalid covariant stores trap in the VM.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing allocation size, negative length, mixed literal, and bad index
 package app.prim_array_invalid;
 

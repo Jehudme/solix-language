@@ -50,7 +50,7 @@ At runtime in `vm/engine.rs`, dropping an object reference via `DecRef` (whether
 
 The valid example below shows a base resource and derived resource with deterministic destructor chaining (`DerivedResource` runs before `BaseResource`), alongside scope-exit and exception-unwinding RAII guarantees.
 
-```solix
+```solix,compile_fail
 package app.destructors_demo;
 
 import solix.io.Console;

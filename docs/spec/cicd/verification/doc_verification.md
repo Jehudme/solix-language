@@ -23,7 +23,10 @@ Running without mandatory CLI flags, `verify_docs.py` executes all nine checks s
 
 ```bash
 python3 scripts/ci/verify_docs.py
+python3 scripts/ci/verify_doc_examples.py
 ```
+
+`verify_doc_examples.py` scans fenced ```` ```solix ```` blocks across `docs/guide/` and `docs/spec/`, skips fragments and blocks tagged `solix,compile_fail` / `solix,no_check`, and compile-checks full programs with `solix compile source --check` (linking the locally installed `solix-standart` package when `import solix.` is present).
 
 | Exit Code | Condition |
 | :--- | :--- |

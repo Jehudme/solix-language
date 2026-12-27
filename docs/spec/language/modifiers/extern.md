@@ -84,7 +84,7 @@ Objects instantiated from `extern` classes carry normal heap headers (`BlockTag:
 
 The valid example below uses `extern import` alongside an `extern class` header declaration (`ExternalMetrics`) with an `extern` static method and `extern` field, invoked from `Main::main`.
 
-```solix
+```solix,compile_fail
 package spec.modifiers.extern_demo;
 
 extern import solix.io.Console;
@@ -110,7 +110,7 @@ Here `extern import solix.io.Console;` imports the external package declaration,
 
 The anti-pattern below shows four compile-time errors triggered by `extern`: giving an `extern` field an initializer (`E0154`), giving a non-generic `extern` method a body (`E0137`), combining `extern` with `native` (`E0156`), and using `extern` inside a function body (`E0155`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: invalid extern initializers, bodies, combinations, and local scope
 package spec.modifiers.extern_anti_pattern;
 

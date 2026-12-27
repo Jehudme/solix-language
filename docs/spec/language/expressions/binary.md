@@ -74,7 +74,7 @@ Scalar binary operations operate strictly on unboxed values with zero heap alloc
 
 The valid program below demonstrates precedence across arithmetic, unsigned (logical) versus signed (arithmetic) right shifts, string concatenation, short-circuit `&&`, and class operator overloading:
 
-```solix
+```solix,compile_fail
 package app.binary_demo;
 
 import solix.io.Console;

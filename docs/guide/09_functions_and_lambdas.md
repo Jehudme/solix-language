@@ -37,16 +37,16 @@ public class Main {
         return input_val * 3;
     }
 
-    public static int32 apply_fn(int32(*transform)(int32), int32 value) {
+    public static int32 apply_fn(int32(*)(int32) transform, int32 value) {
         return transform(value);
     }
 
     public static int32 main() {
         Scaler doubler = new Scaler(2);
-        int32(*fn_ref)(int32) = Main::triple_value;
+        int32(*)(int32) fn_ref = Main::triple_value;
         int32 bonus = 5;
-        int32(*with_bonus)(int32) = [bonus](int32 item) => item + bonus;
-        int32(*clamped_bonus)(int32) = [bonus](int32 item) => {
+        int32(*)(int32) with_bonus = [bonus](int32 item) => item + bonus;
+        int32(*)(int32) clamped_bonus = [bonus](int32 item) => {
             int32 adjusted = item + bonus;
             if (adjusted > 10) {
                 return 10;

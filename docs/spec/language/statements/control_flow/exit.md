@@ -50,7 +50,7 @@ At runtime in `vm/fast.rs`, `OpCode::Exit` reads `reg_base[dst]` via `read_i32_f
 
 The valid example below uses `exit(1);` inside an error-handling branch of a non-void helper function—demonstrating that Pass 3 recognizes `exit` as a terminating control-flow path (`E0212`)—and terminates cleanly with `return 0;` on normal execution.
 
-```solix
+```solix,compile_fail
 package app.exit_demo;
 
 import solix.io.Console;

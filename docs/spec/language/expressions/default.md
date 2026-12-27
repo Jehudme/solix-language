@@ -97,7 +97,7 @@ public class Main {
 
 The anti-pattern below illustrates invalid `default` invocations: omitting parentheses (`E0160`), supplying an expression instead of a type (`E0105`), assigning `default(void)` (`E0203`), using `default` with an incompatible target type (`E0203`), and leaving `default(int32);` as a standalone statement (`E0324`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing parens, value argument, type mismatch, and bare statement
 package app.default_invalid;
 

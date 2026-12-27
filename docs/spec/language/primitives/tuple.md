@@ -61,7 +61,7 @@ In the runtime (`fast.rs`), `execute_alloc_tuple` allocates `8 + tuple_count * 1
 
 The valid example below demonstrates parenthesized and `tuple<...>` annotations, `tuple(...)` creation, bracket subscripting, `.length` querying, untyped `tuple` interoperability with `instanceof`, and `switch` tuple pattern matching inside `Main`.
 
-```solix
+```solix,compile_fail
 package app.prim_tuple;
 
 import solix.io.Console;
@@ -94,7 +94,7 @@ public class Main {
 
 Constructing an empty `tuple()`, indexing a typed tuple beyond its static arity, matching a `switch` tuple `case` with the wrong arity, or accessing a tuple element with dot-number syntax (`.0`) fails at parse or semantic-check time.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: empty tuple, out-of-range tuple index, and switch arity mismatch
 package app.prim_tuple_invalid;
 

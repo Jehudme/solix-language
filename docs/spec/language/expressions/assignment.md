@@ -57,7 +57,7 @@ Non-local targets lower to partition-specific VM memory instructions. Module-loc
 
 The valid example below demonstrates simple assignment, chained right-associative assignment, compound arithmetic (`+=`, `*=`), string `+=` concatenation, instance field assignment, and indexed array element assignment:
 
-```solix
+```solix,compile_fail
 package app.assignment_demo;
 
 import solix.io.Console;

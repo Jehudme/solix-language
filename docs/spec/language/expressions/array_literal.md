@@ -57,7 +57,7 @@ Under [ARC Insertion](../../compilation/pipeline/emitter/arc_insertion.md), `Arr
 
 The valid program below illustrates inferred and contextually narrowed array literals, empty `[]` initialization, nested jagged literals, reference element construction inside literals, and numeric widening (`float64` promotion).
 
-```solix
+```solix,compile_fail
 package app.array_literal_demo;
 
 import solix.io.Console;
@@ -89,7 +89,7 @@ public class Main {
 
 The anti-pattern below highlights four invalid uses of array literals: trailing commas (`E0103`), incompatible element types (`E0203`), out-of-range element literals during `uint8[]` narrowing (`E0203`), and using an array literal in a `const` initializer (`E0287`) or as a standalone statement (`E0324`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: trailing comma, mixed element types, out-of-range literal, const context, bare statement
 package app.array_literal_invalid;
 

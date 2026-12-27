@@ -77,7 +77,7 @@ When a concrete subclass overrides the `abstract` method, `pass2_type_hierarchy.
 
 The idiomatic example below declares an `abstract` base class `Shape` with a constructor, a concrete helper method, and an `abstract` method `compute_area()`, then implements it in a concrete subclass `Rectangle` invoked polymorphically from `Main::main`.
 
-```solix
+```solix,compile_fail
 package spec.modifiers.abstract_demo;
 
 import solix.io.Console;
@@ -124,7 +124,7 @@ In `Shape`, `compute_area()` uses `;` with no body and pairs `public` with `abst
 
 The anti-pattern below demonstrates four compile-time failures enforced by the parser and binder: an `abstract` method inside a non-abstract class (`E0264`), an `abstract` method given a body (`E0138`), an illegal `abstract virtual` combination (`E0274`), and direct instantiation of an `abstract` class (`E0217`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: violates abstract parser and semantic invariants
 package spec.modifiers.abstract_anti_pattern;
 

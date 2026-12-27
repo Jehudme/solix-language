@@ -91,7 +91,7 @@ public class Main {
 
 Here, `ValidationStep` legitimately chains to the `protected` base constructor via `: super(label_text)` and implements `protected abstract compute_weight()` via `protected override`, while `Main::main` interacts strictly through the `public` `execute_step()` interface. Conversely, calling or reading a `protected` member from an unrelated class—or placing `protected` on a top-level class or interface method—triggers compile-time errors:
 
-```solix
+```solix,compile_fail
 package demo.invalid_protected;
 
 public class BaseRecord {

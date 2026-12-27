@@ -81,7 +81,7 @@ public class Main {
 
 The anti-pattern below demonstrates three compile-time errors on `catch` clauses: catching a non-exception class (`PlainPayload`) emits `E0315` (`CatchTypeNotException`), catching a subclass after `Exception` emits `E0203` (`TypeMismatch`, unreachable clause), and reassigning the `const` catch binding emits `E0210` (`CannotAssignToConst`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: non-exception catch type (E0315), shadowed subclass (E0203), and const reassignment (E0210)
 package examples.control_flow.catch_antipattern;
 

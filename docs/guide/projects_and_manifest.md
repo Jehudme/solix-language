@@ -39,7 +39,7 @@ public class Vec2 {
 }
 ```
 
-```solix
+```solix,fragment
 // src/main.slx
 package my_app;
 

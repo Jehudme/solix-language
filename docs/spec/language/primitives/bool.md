@@ -94,7 +94,7 @@ public class Main {
 
 Attempting to initialize a `bool` variable with `null`, use an integer in an `if` condition, apply bitwise operators to `bool`, or mark a `bool` field as `weak` fails compile-time semantic checks with exact diagnostics in [Binder Errors](../../compilation/diagnostics/binder_errors.md).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: null assignment, non-boolean condition, bitwise op, and weak bool
 package app.prim_bool_invalid;
 

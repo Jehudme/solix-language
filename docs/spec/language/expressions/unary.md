@@ -82,7 +82,7 @@ public class Main {
 
 Applying bitwise complement `~` to a floating-point or boolean value fails static checking with `E0288`, and incrementing a non-lvalue literal fails parsing with `E0107`:
 
-```solix
+```solix,compile_fail
 package app.unary_anti_pattern;
 
 public class Main {

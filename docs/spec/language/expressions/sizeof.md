@@ -80,7 +80,7 @@ public class Main {
 
 The anti-pattern below shows three common errors: omitting parentheses around the type (`E0160`), supplying a literal or non-type token (`E0105`), passing an undefined type identifier (`E0201`), and evaluating `sizeof` as a standalone statement (`E0324`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: missing parens, expression operand, undefined type, and bare statement
 package app.sizeof_invalid;
 

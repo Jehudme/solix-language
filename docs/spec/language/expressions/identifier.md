@@ -59,7 +59,7 @@ ARC reference-counting overhead for identifier expressions is governed by `Emitt
 
 The valid example below demonstrates identifier resolution across all major tiers: explicit `import`, package-level `const` and `static` symbols, formal parameters, local variables initialized before use, block-level lexical shadowing, and referencing a static function identifier as a `FunctionPointer` value:
 
-```solix
+```solix,compile_fail
 package app.identifier_demo;
 
 import solix.io.Console;

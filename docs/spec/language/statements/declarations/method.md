@@ -109,7 +109,7 @@ public class Main {
 
 The anti-pattern below demonstrates invalid method declarations that the parser and semantic binder reject: applying `static` to a free function (`E0174`), providing a body on an `abstract` method (`E0138`), returning a mismatched type when overriding a `virtual` base method (`E0207`), nesting a function inside another function (`E0123`), and omitting a return path in a non-`void` method (`E0212`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: invalid free-function modifiers, abstract bodies, bad overrides, nested methods, and missing returns
 package app.methods_invalid;
 

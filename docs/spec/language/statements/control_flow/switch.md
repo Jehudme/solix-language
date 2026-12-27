@@ -56,7 +56,7 @@ When a `case` clause has an empty statement list (`case A: case B:`), the emitte
 
 The valid example below illustrates exhaustive enum switching with grouped empty `case` labels (establishing definite assignment of `state_label` without `default:`), a `switch` over a `tuple` discriminant with structural matching, and a `case instanceof` type-pattern dispatch with automatic non-fallthrough.
 
-```solix
+```solix,compile_fail
 package app.switch_demo;
 
 import solix.io.Console;

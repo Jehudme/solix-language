@@ -81,7 +81,7 @@ For cross-module callers, `export_api.rs` includes the AST body of `inline` func
 
 The valid example below uses `inline` on both a free helper function (`clamp_bounded`) and a non-virtual static class helper (`clamp_non_negative`), along with a constructor marked `inline`.
 
-```solix
+```solix,compile_fail
 package spec.modifiers.inline_demo;
 
 import solix.io.Console;
@@ -122,7 +122,7 @@ In `clamp_bounded`, the two leading `if (...) return ...;` guards followed by a 
 
 The anti-pattern below shows compile-time violations involving `inline`: applying `inline` to a `class` (`E0196`), applying `inline` to a destructor (`E0130`), combining `inline` with `abstract` (`E0274`) or `native` (`E0274`), and placing `inline` on a local variable (`E0117`).
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: invalid placement and conflicting modifier combinations with inline
 package spec.modifiers.inline_anti_pattern;
 

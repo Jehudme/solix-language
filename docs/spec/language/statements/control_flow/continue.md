@@ -76,7 +76,7 @@ public class Main {
 
 The anti-pattern below triggers `E0219` (`BreakOrContinueOutsideLoop`) because `continue;` appears inside a `switch` statement that has no enclosing loop, and also shows an invalid labeled `continue` attempt.
 
-```solix
+```solix,compile_fail
 // Anti-Pattern: continue inside standalone switch without enclosing loop (E0219)
 package examples.control_flow.continue_antipattern;
 
