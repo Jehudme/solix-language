@@ -2,6 +2,12 @@
 
 All notable changes to the Solix Programming Language will be documented in this file.
 
+## [3.13.2] - 2026-12-27
+
+### Bug Fixes
+
+- *(runtime,solver)* Dedup bundled dep symbols and honor exact version pins (#567)
+
 ## [3.13.1] - 2026-12-27
 
 ### Bug Fixes
