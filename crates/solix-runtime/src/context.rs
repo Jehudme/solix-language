@@ -1791,6 +1791,7 @@ impl RuntimeContext {
                         .all_functions
                         .get(found_id as usize)
                         .is_some_and(|func| !func.symbol.contains('(') && func.param_count == 1)
+                    && (base_class.vtable.is_empty() || base_class.vtable.contains(&found_id))
                 {
                     return Some(found_id);
                 }

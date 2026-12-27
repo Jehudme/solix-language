@@ -2759,6 +2759,7 @@ pub fn resolve_and_validate_attributes(
                                     &attr_metas,
                                     &mut resolved,
                                     errors,
+                                    0,
                                 );
                             }
                             ClassMember::Interface(nested_iface) => {
@@ -3164,7 +3165,12 @@ fn resolve_nested_class_members(
     attr_metas: &HashMap<String, AttrClassMeta>,
     resolved: &mut ResolvedAttributeMap,
     errors: &mut Vec<(u16, BindingError)>,
+    depth: usize,
 ) {
+    const MAX_NESTED_CLASS_DEPTH: usize = 64;
+    if depth >= MAX_NESTED_CLASS_DEPTH {
+        return;
+    }
     for member in &class_decl.members {
         match member {
             ClassMember::Field(field_decl) => {
@@ -3512,6 +3518,7 @@ fn resolve_nested_class_members(
                     attr_metas,
                     resolved,
                     errors,
+                    depth + 1,
                 );
             }
             ClassMember::Interface(nested_iface) => {
