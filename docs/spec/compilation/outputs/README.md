@@ -23,7 +23,7 @@ For library targets and multi-package builds, the compiler also embeds compact A
 
 | Format | Scope |
 | :--- | :--- |
-| [SLXB Container](slxb_format.md) | `SLXB` v1.0/v1.1 binary sections, header flags, bounds-checked reader, and cached `content_sha256` |
+| [SLXB Container](slxb_format.md) | `SLXB` v1.0–v1.5 binary sections, header flags, bounds-checked reader, and cached `content_sha256` |
 | [SLXB Symbols](slxb_symbols.md) | Package qualification, `@`-prefixed synthetic names, and `<pkg>#<sha256_16>::` external mangling |
 | [SLXASM Disassembly](slxasm_disassembly.md) | Human-readable VM assembly listing for headers, constant pools, VTables, and instructions |
 | [SLXAST Metadata](slxast_metadata.md) | Section 6 `ExportManifest` API headers and Section 7 `SLXAST01` indexed AST payloads |
@@ -33,7 +33,7 @@ For library targets and multi-package builds, the compiler also embeds compact A
 ## References
 
 ### Uses / Redirects To
-- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md) — Specifies the binary header, Sections 2–7 wire layout, bounds-checked deserialization, and single-pass SHA-256 computation for compiled `.slxb` files.
+- [`.slxb` Bytecode Container Format (`SLXB` v1.1)](slxb_format.md) — Specifies the binary header, Sections 2–8 wire layout, bounds-checked deserialization, and single-pass SHA-256 computation for compiled `.slxb` files.
 - [Content-Addressed Symbol & External Name Schema](slxb_symbols.md) — Defines canonical `pkg::Symbol` qualification, `@`-prefixed synthetic names, and `<pkg>#<sha256_16>::` external symbol mangling rules.
 - [`.slxasm` Bytecode Disassembly Format](slxasm_disassembly.md) — Documents the human-readable text disassembly format emitted for `.slxb` containers, class tables, exception handlers, and instructions.
 - [`.slxast` Embedded Library API Metadata (`SLXAST01`)](slxast_metadata.md) — Specifies generated `api_header` declarations, private-dependency type erasure, and the `SLXAST01` indexed AST payload format.

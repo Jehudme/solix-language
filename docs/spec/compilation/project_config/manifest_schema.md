@@ -89,7 +89,7 @@ native_library_checksums: {}
 ### Uses / Redirects To
 - [Project Config Index](README.md) — Parent category overview organizing manifest schema, profiles, target kinds, presets, visibility, and manifest diagnostics.
 - [Self-Contained Build Profiles](profiles.md) — Details how `ProfileConfig` entries resolve into independent `ResolvedProfile` instances without inheritance.
-- [Manifest Validation Errors (`E0401`–`E0405`)](manifest_errors.md) — Documents every diagnostic emitted by `ProjectManifest` parsing and root-field validation.
+- [Manifest Validation Errors (`E0401`–`E0406`)](manifest_errors.md) — Documents every diagnostic emitted by `ProjectManifest` parsing and root-field validation.
 - [Compilation Options](../inputs/compilation_options.md) — Specifies the programmatic compiler input struct populated from a resolved manifest profile.
 - [Project Builder](../bundling/project_builder.md) — Documents how `solix build` executes `pre_compile:`, `natives:`, Solix compilation, and `post_compile:` hooks.
 

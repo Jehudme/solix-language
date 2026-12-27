@@ -1,11 +1,11 @@
-# Backward Compatibility & Versioning Policy (`v4.0.0+`)
+# Backward Compatibility
 
 | Field | Value |
 | :--- | :--- |
 | **Tier** | Architecture Specification |
-| **Architecture** | `common` / `compilation` / `runtime` |
+| **Architecture** | `cicd` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-common/src/bytecode/binary.rs`](../../crates/solix-common/src/bytecode/binary.rs), [`crates/solix-common/src/project.rs`](../../crates/solix-common/src/project.rs), [`crates/solix-compilation/src/phases/dependency.rs`](../../crates/solix-compilation/src/phases/dependency.rs), [`crates/solix-runtime/src/context.rs`](../../crates/solix-runtime/src/context.rs) |
+| **Source Scope** | [`crates/solix-common/src/bytecode/binary.rs`](../../../crates/solix-common/src/bytecode/binary.rs), [`crates/solix-common/src/project.rs`](../../../crates/solix-common/src/project.rs), [`crates/solix-compilation/src/phases/dependency.rs`](../../../crates/solix-compilation/src/phases/dependency.rs), [`crates/solix-runtime/src/context.rs`](../../../crates/solix-runtime/src/context.rs) |
 | **Last Verified** | `2026-12-23` |
 
 ## Summary
@@ -32,9 +32,9 @@ Starting with **Solix `v4.0.0`**, the toolchain permanently guarantees **backwar
 ## References
 
 ### Uses / Redirects To
-- [`.slxb` Format Specification](compilation/outputs/slxb_format.md) — Defines the `1.2` header `compiler_version` layout (`E0306`, `E0335`).
-- [Binary Container Loader](runtime/loader/binary_loader.md) — Enforces runtime container and compiler compatibility checks.
-- [Manifest Validation Errors](compilation/project_config/manifest_errors.md) — Documents `manifest_version` rejection (`E0406`).
+- [`.slxb` Format Specification](../compilation/outputs/slxb_format.md) — Defines the `1.2` header `compiler_version` layout (`E0306`, `E0335`).
+- [Binary Container Loader](../runtime/loader/binary_loader.md) — Enforces runtime container and compiler compatibility checks.
+- [Manifest Validation Errors](../compilation/project_config/manifest_errors.md) — Documents `manifest_version` rejection (`E0406`).
 
 ### Used By / Referenced From
-- [CI Verification Index](cicd/verification/README.md) — Documents `compat_tests.rs` and the `solixlib-compat` CI gate.
+- [CI Verification Index](verification/README.md) — Documents `compat_tests.rs` and the `solixlib-compat` CI gate.

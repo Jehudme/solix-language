@@ -153,7 +153,7 @@ Attempting `new MyAttr()` is rejected by the existing abstract-instantiation che
 - [Built-in Attributes](builtins.md) — Normative reference for every built-in meta-attribute, hint, conditional, and diagnostic attribute.
 - [Attributes User Guide](../../../guide/12_attributes.md) — Practical tutorial covering built-ins, custom attributes, templates, `@Conditional`, and reflection.
 - [`.slxb` Bytecode Container Format](../../compilation/outputs/slxb_format.md) — Defines Section 8 (`AttributeMetadataTable`) and `attr_flags` in `.slxb` v1.5.
-- [Backward Compatibility & Versioning Policy](../../compatibility.md) — Tracks `.slxb` v1.5 backward acceptance of v1.0–v1.4 containers.
+- [Backward Compatibility](../../cicd/backward_compatibility.md) — Tracks `.slxb` v1.5 backward acceptance of v1.0–v1.4 containers.
 - [Compiler Warning Diagnostics](../../compilation/diagnostics/warning_codes.md) — Catalogs `W0500`–`W0503` emitted by built-in diagnostic attributes and narrowing.
 
 ### Used By / Referenced From

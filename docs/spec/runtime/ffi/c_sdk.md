@@ -10,7 +10,7 @@
 
 ## Summary
 
-The C/C++ FFI SDK (`SOLIX_FFI_VERSION` `"3.4.0"`) is a single-header C11 and C++17 interface library (`ffi/c/include/solix_ffi.h`) exposed via the CMake `INTERFACE` target `solix::ffi` (`solix_ffi`). It gives C and C++ native extensions binary-exact `SolixCValue` constructors and extractors, `SolixVmContext` sentinel validation, symbol-registration macros (`SOLIX_REGISTER_MODULE` and `SOLIX_EXPORT_NATIVES_BEGIN` / `SOLIX_EXPORT_NATIVE` / `SOLIX_EXPORT_NATIVES_END`), and 29 null-safe `static inline` `solix_vm_*` wrappers over the host runtime's C-ABI bridge.
+The C/C++ FFI SDK (`SOLIX_FFI_VERSION` `"3.13.2"`) is a single-header C11 and C++17 interface library (`ffi/c/include/solix_ffi.h`) exposed via the CMake `INTERFACE` target `solix::ffi` (`solix_ffi`). It gives C and C++ native extensions binary-exact `SolixCValue` constructors and extractors, `SolixVmContext` sentinel validation, symbol-registration macros (`SOLIX_REGISTER_MODULE` and `SOLIX_EXPORT_NATIVES_BEGIN` / `SOLIX_EXPORT_NATIVE` / `SOLIX_EXPORT_NATIVES_END`), and 29 null-safe `static inline` `solix_vm_*` wrappers over the host runtime's C-ABI bridge.
 
 Because `solix_ffi.h` wraps every `SolixVmContext` function pointer in a `static inline` helper that checks `ctx != NULL`, verifies `abi_version == SOLIX_FFI_ABI_VERSION` and `struct_size >= sizeof(SolixVmContext)` via `solix_vm_context_from_ptr`, and guards against zero guest addresses (`0`), C and C++ plugin authors avoid raw vtable indexing errors and unaligned layout bugs. At compile time, `solix_ffi.h` enforces `_Static_assert` (C11) or `static_assert` (C++17) invariants verifying `sizeof(SolixCValue) == 16` and exact byte offsets (`tag` at `0`, `flags` at `4`, `payload` at `8`), guaranteeing ABI parity with [ABI Contract](abi_contract.md), while `ffi/c/tests/test_c_ffi.c` verifies the `SolixVmContext` layout (`sizeof(uint64_t) * 2 + sizeof(void*) * 27`, including `abi_version`, `struct_size`, and `is_stop_requested`).
 
@@ -19,7 +19,7 @@ Because `solix_ffi.h` wraps every `SolixVmContext` function pointer in a `static
 
 ## CMake Target & Compiler Compliance
 
-`ffi/c/CMakeLists.txt` defines `solix_ffi` as an `INTERFACE` library aliased as `solix::ffi` that exports `ffi/c/include` and defines `SOLIX_FFI_SDK_VERSION="3.4.0"`. When `SOLIX_FFI_BUILD_TESTS` is enabled (or when `solix_ffi` is the top-level CMake project), CTest compiles `tests/test_c_ffi.c` with strict C11 (`C_STANDARD 11`, `C_EXTENSIONS OFF`) and `tests/test_cpp_ffi.cpp` with strict C++17 (`CXX_STANDARD 17`, `CXX_EXTENSIONS OFF`), enforcing `-Wall -Wextra -Werror` (or `/W4 /WX` on MSVC).
+`ffi/c/CMakeLists.txt` defines `solix_ffi` as an `INTERFACE` library aliased as `solix::ffi` that exports `ffi/c/include` and defines `SOLIX_FFI_SDK_VERSION="3.13.2"`. When `SOLIX_FFI_BUILD_TESTS` is enabled (or when `solix_ffi` is the top-level CMake project), CTest compiles `tests/test_c_ffi.c` with strict C11 (`C_STANDARD 11`, `C_EXTENSIONS OFF`) and `tests/test_cpp_ffi.cpp` with strict C++17 (`CXX_STANDARD 17`, `CXX_EXTENSIONS OFF`), enforcing `-Wall -Wextra -Werror` (or `/W4 /WX` on MSVC).
 
 For symbol visibility across platforms, `solix_ffi.h` defines `SOLIX_FFI_EXPORT` as `__declspec(dllexport)` on Windows (`_WIN32` / `__CYGWIN__`) and `__attribute__((visibility("default")))` on GCC and Clang, paired with `SOLIX_FFI_EXTERN_C` (`extern "C"` under C++) so exported entrypoints avoid C++ name mangling.
 

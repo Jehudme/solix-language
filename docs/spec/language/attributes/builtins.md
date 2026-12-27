@@ -84,7 +84,7 @@ public static void run() {
 - **No silent rewriting:** Disabled declarations are completely removed prior to binding, emitting zero errors, warnings, or bytecode. Active code that still references a stripped declaration fails normally with `E0201` (`UndefinedSymbol`). Solix intentionally does **not** rewrite stripped call sites to `0` or `null`; use a paired `@Conditional("FLAG", enabled = false)` fallback stub when callers should remain unconditional.
 
 ### `@Keep`
-Protects a declaration from dead-code elimination across both `ast_dce.rs` and `bytecode_optimizer.rs` (`prune_dead_functions_post_opt`), even when unreferenced by any entry point. Useful for reflection targets, plugin hooks, and test discovery libraries compiled with `strip_dead_code: true`.
+Protects a declaration from dead-code elimination across both `ast_dce.rs` and `bytecode_optimizer.rs` (`prune_dead_functions_post_opt`), even when unreferenced by any entry point, and suppresses unused warnings `W0100`, `W0101`, `W0103`, `W0104`, and `W0105` inside its declaration span. Useful for reflection targets, plugin hooks, and test discovery libraries compiled with `strip_dead_code: true`.
 
 ### `@Inline`
 Controls function inlining across all three compiler inliners (`ast_inliner.rs`, `bytecode_optimizer.rs::build_leaf_inline_candidates`, and `bytecode_inliner.rs::analyze_callee`):
@@ -116,7 +116,7 @@ Marks a method as a program entry point root for dead-code elimination and execu
 Emits warning **`W0500`** (`deprecated_usage`) whenever active code references the annotated declaration, displaying `message` and `since` if provided.
 
 ### `@Suppress`
-Suppresses matching compiler warning codes (for example `@Suppress(["W0500", "W0503"])` or `@Suppress(["all"])`) on the annotated declaration and all enclosed members/statements. Marked `@Repeatable(max = -1)` with `SOURCE` retention.
+Suppresses matching compiler warning codes or aliases (case-insensitive exact match, for example `@Suppress(["W0500", "W0503"])` or `@Suppress(["deprecated_usage"])`) on the annotated declaration and all enclosed members/statements. Marked `@Repeatable(max = -1)` with `SOURCE` retention.
 
 ### `@MustUse`
 Emits warning **`W0501`** (`unused_must_use_result`) when the return value of a call to the annotated method is discarded, including `reason` if provided.

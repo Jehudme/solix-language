@@ -10,7 +10,7 @@
 
 ## Summary
 
-Semantic binder diagnostics (`E0201`–`E0299` and `E0315`–`E0328`) are emitted by `BindingError` in `crates/solix-compilation/src/diagnostics/binding.rs` during `BinderPhase` and `DependencyResolutionPhase`. After syntax parsing produces a `ProgramAst`, the semantic binder executes multi-pass resolution across symbol tables, type aliases, class and interface inheritance hierarchies, generic instantiations, method overrides, control-flow reachability, definite initialization, and cross-package dependency boundaries. Any violation of Solix's static type system, visibility model, ARC ownership rules, or package dependency isolation produces a structured `BindingError` bound to the offending `SourceSpan`.
+Semantic binder diagnostics (`E0201`–`E0299` and `E0315`–`E0329`, `E0340`–`E0353`) are emitted by `BindingError` in `crates/solix-compilation/src/diagnostics/binding.rs` during `BinderPhase` and `DependencyResolutionPhase`. After syntax parsing produces a `ProgramAst`, the semantic binder executes multi-pass resolution across symbol tables, type aliases, class and interface inheritance hierarchies, generic instantiations, method overrides, control-flow reachability, definite initialization, and cross-package dependency boundaries. Any violation of Solix's static type system, visibility model, ARC ownership rules, or package dependency isolation produces a structured `BindingError` bound to the offending `SourceSpan`.
 
 Unlike syntax errors, semantic errors frequently span relationships between two or more declarations—such as an overridden method narrowing visibility (`E0268`), a public library API exposing a type from a `private` dependency (`E0328`), or a static field initializer cycle (`E0319`). Each `BindingError` variant implements `miette::Diagnostic` with a `solix::binder::*` identifier, contextual string parameters naming the exact symbols or types involved, and an actionable `#[help(...)]` hint. For the unified wrapper contract, see [Diagnostic Format](diagnostic_format.md); for upstream syntax diagnostics, see [Parser Errors](parser_errors.md).
 
@@ -19,11 +19,11 @@ Unlike syntax errors, semantic errors frequently span relationships between two 
 
 ## Binder Error Architecture
 
-`BindingError` enforces `#![forbid(unsafe_code)]` and exposes `error_code(&self) -> &'static str` and `source_span(&self) -> SourceSpan`, along with convenience constructors `undefined_symbol(name, span)` and `type_mismatch(expected, found, span)`. All 113 variants (`E0201`–`E0299` and `E0315`–`E0328`) carry a `SourceSpan` so IDE clients such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) can underline the exact declaration, expression, or import site.
+`BindingError` enforces `#![forbid(unsafe_code)]` and exposes `error_code(&self) -> &'static str` and `source_span(&self) -> SourceSpan`, along with convenience constructors `undefined_symbol(name, span)` and `type_mismatch(expected, found, span)`. All 108 variants (`E0201`–`E0299` and `E0315`–`E0329`, `E0340`–`E0353`) carry a `SourceSpan` so IDE clients such as [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) can underline the exact declaration, expression, or import site.
 
 ## Thematic Lookup Tables
 
-All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0328`) are grouped into seven thematic categories below, with the exact compiler pass that produces each diagnostic.
+All 113 binder diagnostics (`E0201`–`E0299`, `E0315`–`E0329`, `E0340`–`E0353`) are grouped into seven thematic categories below, with the exact compiler pass that produces each diagnostic.
 
 ### 1. Resolution, Scope, Imports & Aliases
 
@@ -331,6 +331,6 @@ See [Attribute Annotations](../../language/attributes/README.md) and [Built-in A
 - [Binder Index](../pipeline/binder/README.md) — Maps Pass 1, Pass 2, Pass 3, and post-pass checks to the diagnostics in this catalog.
 
 ### Used By / Referenced From
-- [Diagnostics Index](README.md) — Indexes `E0201`–`E0299` and `E0315`–`E0328` under the semantic binder subsystem.
+- [Diagnostics Index](README.md) — Indexes `E0201`–`E0299` and `E0315`–`E0329`, `E0340`–`E0353` under the semantic binder subsystem.
 - [Visibility Rules](../project_config/visibility_rules.md) — References `E0327` and `E0328` for transitive package visibility enforcement.
 - [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0201`–`E0328` codes to IDE diagnostic entries and documentation links.

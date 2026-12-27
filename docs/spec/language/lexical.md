@@ -162,7 +162,7 @@ public class Main {
         // E0150 (IntegerLiteralOverflow): exceeds 2^64 - 1
         // uint64 huge_val = 99999999999999999999999999;
 
-        // E0000 (UnknownToken): unrecognized '@' byte
+        // E0000 (UnknownToken): unrecognized '$' byte
         // int32 invalid_sym = @;
         return 0;
     }

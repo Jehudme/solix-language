@@ -15,7 +15,7 @@ The Subprocess Execution Helper (`crates/solix-toolchain/src/process.rs`) provid
 Separating executable resolution from `Command` creation solves two recurring Windows platform hazards: Win32 `CreateProcessW` fails with OS error 193 (`%1 is not a valid Win32 application`) if an extensionless POSIX shell wrapper happens to sit ahead of a `.exe` or `.cmd` shim on `PATH`, and `.cmd`/`.bat` wrapper scripts cannot be spawned directly without routing through `cmd.exe /c`. By centralizing these rules in `process.rs`, all callers receive a ready-to-configure `std::process::Command` on which they can attach arguments, environment variables, working directories, and stdio capture pipes.
 
 > [!NOTE]
-> Callers such as `solix build` (for Cargo, CMake, Cross, and Docker native builds) and `solix install --vscode` (for VS Code extension installation) configure `.stdout()`, `.stderr()`, and `.output()` / `.status()` stdio capture and process completion directly on the `Command` returned by `create_process_command`.
+> Callers such as `solix build` (for Cargo, CMake, Cross, and Docker native builds) and `solix install package` (for VS Code extension installation) configure `.stdout()`, `.stderr()`, and `.output()` / `.status()` stdio capture and process completion directly on the `Command` returned by `create_process_command`.
 
 ## Cross-Platform Executable Discovery
 

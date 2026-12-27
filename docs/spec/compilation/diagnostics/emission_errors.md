@@ -1,4 +1,4 @@
-# Bytecode Emission & Custom Phase Diagnostics (`E0301`–`E0314`, `E9001`)
+# Bytecode Emission & Custom Phase Diagnostics (`E0301`–`E0314`, `E0335`, `E9001`)
 
 | Field | Value |
 | :--- | :--- |
@@ -10,16 +10,16 @@
 
 ## Summary
 
-Bytecode emission and container diagnostics (`E0301`–`E0314`) are emitted by `EmissionError` in `crates/solix-common/src/diagnostics/emission.rs`, while `E9001` is the standardized custom-phase halt code used by user or plugin `CompilationPhase` implementations via `CompilationDiagnostic::custom`. `EmissionError` covers two complementary halves of binary artifact handling: compile-time bytecode generation ceilings (`E0301`–`E0304`, `E0310`–`E0311`) enforced during `EmitterPhase`, and `.slxb`/`.slxp` binary container deserialization and validation failures (`E0305`–`E0309`, `E0312`–`E0314`) enforced when loading compiled modules or project archives.
+Bytecode emission and container diagnostics (`E0301`–`E0314`, `E0335`) are emitted by `EmissionError` in `crates/solix-common/src/diagnostics/emission.rs`, while `E9001` is the standardized custom-phase halt code used by user or plugin `CompilationPhase` implementations via `CompilationDiagnostic::custom`. `EmissionError` covers two complementary halves of binary artifact handling: compile-time bytecode generation ceilings (`E0301`–`E0304`, `E0310`–`E0311`) enforced during `EmitterPhase`, and `.slxb`/`.slxp` binary container deserialization and validation failures (`E0305`–`E0309`, `E0312`–`E0314`) enforced when loading compiled modules or project archives.
 
-Unlike lexical, syntactic, and semantic diagnostics, `EmissionError` variants do not carry a `SourceSpan` (`CompilationDiagnostic::source_span()` returns `None` for `Emit`), because instruction encoding limits and binary container section offsets operate on lowered register-machine bytecode and serialized byte streams rather than source text tokens. Each variant implements `miette::Diagnostic` with a `solix::emitter::*` identifier and an actionable `#[help(...)]` hint. For the unified diagnostic wrapper and `CompilationPhase` lifecycle contract, see [Diagnostic Format](diagnostic_format.md); for manifest errors (`E0401`–`E0405`) wrapped by `EmissionError::Manifest`, see [Manifest Errors](../project_config/manifest_errors.md).
+Unlike lexical, syntactic, and semantic diagnostics, `EmissionError` variants do not carry a `SourceSpan` (`CompilationDiagnostic::source_span()` returns `None` for `Emit`), because instruction encoding limits and binary container section offsets operate on lowered register-machine bytecode and serialized byte streams rather than source text tokens. Each variant implements `miette::Diagnostic` with a `solix::emitter::*` identifier and an actionable `#[help(...)]` hint. For the unified diagnostic wrapper and `CompilationPhase` lifecycle contract, see [Diagnostic Format](diagnostic_format.md); for manifest errors (`E0401`–`E0406`) wrapped by `EmissionError::Manifest`, see [Manifest Errors](../project_config/manifest_errors.md).
 
 > [!WARNING]
 > Binary container errors (`E0305`–`E0309`, `E0313`–`E0314`) halt loading immediately before bytecode reaches the VM, preventing truncated, version-mismatched, or malformed `.slxb`/`.slxp` artifacts from executing.
 
 ## Emission & Custom Phase Architecture
 
-`EmissionError` enforces `#![forbid(unsafe_code)]` and defines 15 variants: 14 emission/container variants mapped directly to `"E0301"` through `"E0314"`, plus `Manifest(Box<ManifestError>)`, which implements `#[diagnostic(transparent)]` and delegates `error_code()` to the wrapped `ManifestError` (`E0401`–`E0405`). For `E0305` (`InvalidMagic`), the helper `format_magic_bytes` formats non-printable bytes as `\xHH` alongside raw hex bytes so corrupted headers never emit raw control characters to terminals.
+`EmissionError` enforces `#![forbid(unsafe_code)]` and defines 16 variants: 15 emission/container variants mapped directly to `"E0301"` through `"E0314"`, plus `Manifest(Box<ManifestError>)`, which implements `#[diagnostic(transparent)]` and delegates `error_code()` to the wrapped `ManifestError` (`E0401`–`E0406`). For `E0305` (`InvalidMagic`), the helper `format_magic_bytes` formats non-printable bytes as `\xHH` alongside raw hex bytes so corrupted headers never emit raw control characters to terminals.
 
 Custom compilation phases—such as lint passes, policy gates, or instrumentation plugins implementing `CompilationPhase`—construct diagnostics via `CompilationDiagnostic::custom(code, message, span)` and control pipeline continuation via `PhaseDecision::Continue` or `PhaseDecision::Halt`. As verified in `crates/solix-tests/tests/compilation/pipeline/test_pipeline_customization.rs`, a plugin phase returning `CompilationDiagnostic::custom("E9001", ...)` with `PhaseDecision::Halt` terminates `CompilationPipeline::execute` immediately and prevents subsequent phases from running.
 
@@ -96,9 +96,9 @@ Custom compilation phases—such as lint passes, policy gates, or instrumentatio
 ### Uses / Redirects To
 - [Diagnostics Index](README.md) — Lists all compiler diagnostic categories and code ranges.
 - [Diagnostic Format](diagnostic_format.md) — Specifies `CompilationDiagnostic::Emit`, `CompilationDiagnostic::Custom`, and `CompilationPhase` error accumulation.
-- [Manifest Errors](../project_config/manifest_errors.md) — Documents `ManifestError` codes (`E0401`–`E0405`) wrapped transparently by `EmissionError::Manifest`.
+- [Manifest Errors](../project_config/manifest_errors.md) — Documents `ManifestError` codes (`E0401`–`E0406`) wrapped transparently by `EmissionError::Manifest`.
 - [Binder Errors](binder_errors.md) — Documents upstream semantic analysis and dependency verification errors (`E0201`–`E0299`, `E0315`–`E0328`).
 
 ### Used By / Referenced From
-- [Diagnostics Index](README.md) — Indexes `E0301`–`E0314` and `E9001` under bytecode emission and custom phases.
-- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0301`–`E0314` and `E9001` codes to IDE diagnostic entries and documentation links.
+- [Diagnostics Index](README.md) — Indexes `E0301`–`E0314`, `E0335` and `E9001` under bytecode emission and custom phases.
+- [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — Maps `E0301`–`E0314`, `E0335` and `E9001` codes to IDE diagnostic entries and documentation links.

@@ -29,6 +29,7 @@ The repository divides CICD specifications into four functional groups mirroring
 | **Verification** | Path gating, sensitive-path risk audit, doc/link/sync verifiers, `cargo-llvm-cov` gate, FFI/stdlib/CLI test runners, and Dependabot configuration | [verification/README.md](verification/README.md) |
 | **Benchmarks** | Cross-language and same-host A/B benchmark harness, workload definitions, and Markdown comparison reporters | [benchmarks/README.md](benchmarks/README.md) |
 | **Publishing** | Bundle merging, SemVer bumping, release train orchestration, release notes, HTML docs portal, and GitHub Wiki sync | [publishing/README.md](publishing/README.md) |
+| **Backward Compatibility** | Backward acceptance & forward-rejection policy for `.slxb`, `.slxp`, `manifest.yaml`, and C ABI | [backward_compatibility.md](backward_compatibility.md) |
 
 ---
 

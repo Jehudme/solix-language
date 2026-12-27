@@ -1,4 +1,4 @@
-# Runtime Trap Codes (`R0000`–`R0027`)
+# Runtime Trap Codes (`R0000`–`R0034`)
 
 | Field | Value |
 | :--- | :--- |
@@ -10,7 +10,7 @@
 
 ## Summary
 
-`RuntimeError` and `RuntimeErrorCode` (`R0000`–`R0027`) form the complete, deterministic failure taxonomy of the Solix virtual machine, binary loader, and FFI subsystem. Defined under `#![forbid(unsafe_code)]` in `crates/solix-runtime/src/exceptions/errors.rs`, `RuntimeError` captures structured diagnostic context (such as requested byte counts, offending program counters, symbol names, and class vtable IDs), while `RuntimeErrorCode` projects every variant onto a stable `#[repr(i32)]` exit code (`0` through `27`) and canonical `"R00xx"` identifier.
+`RuntimeError` and `RuntimeErrorCode` (`R0000`–`R0034`) form the complete, deterministic failure taxonomy of the Solix virtual machine, binary loader, and FFI subsystem. Defined under `#![forbid(unsafe_code)]` in `crates/solix-runtime/src/exceptions/errors.rs`, `RuntimeError` captures structured diagnostic context (such as requested byte counts, offending program counters, symbol names, and class vtable IDs), while `RuntimeErrorCode` projects every variant onto a stable `#[repr(i32)]` exit code (`0` through `27`) and canonical `"R00xx"` identifier.
 
 During bytecode execution, trappable conditions such as division by zero (`R0003`), out-of-bounds indexing (`R0004`), null dereference (`R0005`), invalid casts (`R0006`), or explicit `throw` statements (`R0014`) first consult the active function's exception handler table via [Stack Unwinding](../memory/unwinding.md). Only when no matching `catch` handler exists on the call stack—or when an unrecoverable loader, verification, memory-safety, or FFI error occurs—does [`VirtualMachine::run`](../embedding/virtual_machine.md) unwind to the host and return the `RuntimeError` to the embedder or CLI.
 
@@ -54,7 +54,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 | [`R0033`](#r0033--lockpoisoned) | `LockPoisoned` | `33` | Yes (`LockPoisonedException`) | `Mutex<T>` Poisoned by Aborted Writer (`ThreadAbortError`) |
 | [`R0034`](#r0034--lockstateerror) | `LockStateError` | `34` | Yes (`LockStateException`) | Invalid Lock State Operation (Unowned Unlock, Recursive Write, or Read-to-Write Upgrade) |
 
-## Execution & Termination Codes (`R0000`–`R0027`)
+## Execution & Termination Codes (`R0000`–`R0034`)
 
 ### `R0000` — `Success`
 
@@ -189,7 +189,7 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 ## References
 
 ### Uses / Redirects To
-- [Runtime Errors Index](README.md) — Parent runtime errors group indexing `R0000`–`R0027` and `E0341`.
+- [Runtime Errors Index](README.md) — Parent runtime errors group indexing `R0000`–`R0034` and `E0341`.
 - [Virtual Machine Lifecycle (`VirtualMachine`)](../embedding/virtual_machine.md) — Maps `RuntimeError` into `execute()` exit codes and runs `verify_clean_memory()`.
 - [Interpreter Dispatch](../execution/interpreter.md) — Raises fast-path traps (`R0003`–`R0006`, `R0026`, `R0027`) during instruction execution.
 - [Virtual Heap](../memory/virtual_heap.md) — Raises `R0001` (`OutOfMemory`) and `R0019` (`MemoryLeak`).

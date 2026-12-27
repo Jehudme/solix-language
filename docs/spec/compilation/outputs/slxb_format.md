@@ -114,7 +114,7 @@ Both `BinaryProgram::from_bytes` and `BinaryProgram::from_bytes_manifest_only` c
 | :--- | :--- | :--- |
 | `E0301` | `ConstantPoolOverflow` | `ConstantPool` reaches `u16::MAX` (`65,535`) entries during emission. |
 | `E0305` | `InvalidMagic` | Leading 4 bytes of the input stream do not match `b"SLXB"`. |
-| `E0306` | `UnsupportedVersion` | `version_major != 1` or `version_minor > 3` in the container header. |
+| `E0306` | `UnsupportedVersion` | `version_major != 1` or `version_minor > 5` in the container header. |
 | `E0307` | `UnexpectedEof` | Input stream ends prematurely or `checked_capacity` exceeds remaining bytes. |
 | `E0308` | `InvalidOpcode` | An instruction word carries an unrecognized opcode byte. |
 | `E0309` | `CorruptBinaryContainer` | Unknown constant tag, invalid boolean byte, invalid `jit_mode`, `u32` overflow, size > 64 MiB, or invalid UTF-8. |

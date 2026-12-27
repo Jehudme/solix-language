@@ -10,7 +10,7 @@
 
 ## Summary
 
-The Solix virtual machine executes a fixed-width 64-bit little-endian register instruction set (`Instruction(pub u64)`), replacing variable-length stack bytecode decoding with uniform 8-byte aligned words. Each instruction word packs an 8-bit `OpCode` byte (`0x00`–`0xEE`, spanning 139 active mnemonics) alongside 16-bit register indices, 32-bit immediates, signed branch offsets, or windowed call descriptors. Because every instruction has identical size, program counters (`pc`) index directly into `&[Instruction]` slices without variable-length decoding, and [Inline Quickening](quickening.md) can atomically overwrite a single 64-bit word in place without shifting downstream jump targets.
+The Solix virtual machine executes a fixed-width 64-bit little-endian register instruction set (`Instruction(pub u64)`), replacing variable-length stack bytecode decoding with uniform 8-byte aligned words. Each instruction word packs an 8-bit `OpCode` byte (`0x00`–`0xEF`, spanning 139 active mnemonics) alongside 16-bit register indices, 32-bit immediates, signed branch offsets, or windowed call descriptors. Because every instruction has identical size, program counters (`pc`) index directly into `&[Instruction]` slices without variable-length decoding, and [Inline Quickening](quickening.md) can atomically overwrite a single 64-bit word in place without shifting downstream jump targets.
 
 Instruction encoding and decoding live in `solix-common` under `#![forbid(unsafe_code)]`, ensuring that `.slxb` deserialization and disassembly share a single memory-safe representation with [Interpreter Dispatch](interpreter.md). The `OpCode::from_raw_u8` `const fn` table lookup maps every valid 8-bit discriminant to its typed `OpCode` variant without allocating, while `OpCode::from_u8` emits `EmissionError::InvalidOpcode` when an unrecognized byte is encountered during loading or verification.
 
@@ -75,12 +75,12 @@ For `GetField` and `SetField`, the `Flags` byte also encodes `(field_tag << 1)` 
 
 ## 3. Active Opcode Classes (139 Opcodes)
 
-The 139 active opcodes are partitioned into 13 functional groups across `0x00`–`0xEE`. Constants and register moves (`0x00`–`0x07`) initialize registers from inline immediates or the per-binary constant pool. Signed/floating arithmetic (`0x10`–`0x20`) and bitwise/unsigned arithmetic (`0x21`–`0x2B`) perform wrapping integer or IEEE-754 floating-point operations, trapping with `R0003` (`DivideByZero`) on zero divisors. Comparisons and boolean inversion (`0x30`–`0x4F`, `0xEE`) write `Value::Bool` results for signed, unsigned, float, boolean, string, and reference operands.
+The 140 active opcodes are partitioned into 13 functional groups across `0x00`–`0xEF`. Constants and register moves (`0x00`–`0x07`) initialize registers from inline immediates or the per-binary constant pool. Signed/floating arithmetic (`0x10`–`0x20`) and bitwise/unsigned arithmetic (`0x21`–`0x2B`) perform wrapping integer or IEEE-754 floating-point operations, trapping with `R0003` (`DivideByZero`) on zero divisors. Comparisons and boolean inversion (`0x30`–`0x4F`, `0xEE`) write `Value::Bool` results for signed, unsigned, float, boolean, string, and reference operands.
 
 Control-flow opcodes (`0x50`–`0x53`) manage intra-function jumps and switch dispatch, while invocation and return opcodes (`0x60`–`0x69`) handle direct, virtual, interface, symbolic, callable, extern, and quickened native calls alongside frame returns and `Exit`. Object, array, tuple, and closure opcodes (`0x70`–`0x91`) allocate heap payloads and read or mutate fields, elements, and captured environments. Type reflection and conversion (`0xA0`–`0xA4`), exception throwing (`0xB0`), explicit ARC reference counting (`0xC0`–`0xC1`), and fused/quickened superinstructions (`0xD0`–`0xED`) complete the ISA.
 
 > [!NOTE]
-> Unassigned opcode bytes (such as `0x08`–`0x0F`, `0x2C`–`0x2F`, `0x7A`–`0x7F`, and `0xEF`–`0xFF`) are rejected by `OpCode::from_raw_u8` with `None` and never appear in valid `.slxb` binaries.
+> Unassigned opcode bytes (such as `0x08`–`0x0F`, `0x2C`–`0x2F`, `0x7A`–`0x7F`, and `0xF0`–`0xFF`) are rejected by `OpCode::from_raw_u8` with `None` and never appear in valid `.slxb` binaries.
 
 | Hex | Mnemonic | Display Name | Format | Semantics |
 | :--- | :--- | :--- | :--- | :--- |

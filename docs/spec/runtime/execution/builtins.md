@@ -55,7 +55,7 @@ Both `builtin_print` and `builtin_println` format every argument in `args` and j
 `builtin_str_concat` implements runtime string concatenation by formatting `args.first()` and `args.get(1)` with `format_vm_value` (defaulting missing arguments to `""`), joining them into a contiguous byte buffer, and calling `vm.heap.allocate(bytes.len(), BlockTag::String)` followed by `vm.heap.write_bytes(addr, bytes)`. It returns `Ok(Value::Ref(addr))` with an initial reference count of `1`, allowing the ARC subsystem to manage the newly allocated string's lifetime. For left-associative string `+` chains of length `3..=32`, the emitter flattens the operands into a single `CallSymbol "__builtin_str_concat_n"` backed by `builtin_str_concat_n`, which formats every argument into one heap-allocated string buffer without intermediate allocations.
 
 > [!WARNING]
-> Because `builtin_str_concat` allocates on `vm.heap`, calling it when the heap is exhausted propagates `RuntimeError::OutOfMemory` (`R0005`). When invoked from Cranelift JIT code via `rt_call_symbol_slow`, the [Slow-Path Bridge](jit/slow_path_bridge.md) refreshes `JitContext.heap_ptr` and `bump_limit` upon return in case the underlying buffer moved or grew.
+> Because `builtin_str_concat` allocates on `vm.heap`, calling it when the heap is exhausted propagates `RuntimeError::OutOfMemory` (`R0001`). When invoked from Cranelift JIT code via `rt_call_symbol_slow`, the [Slow-Path Bridge](jit/slow_path_bridge.md) refreshes `JitContext.heap_ptr` and `bump_limit` upon return in case the underlying buffer moved or grew.
 
 ---
 

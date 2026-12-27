@@ -50,7 +50,7 @@ When converting back via `SolixCValue::to_value`, `tag == 0` maps to `Value::Nul
 | `TAG_REF` / `SOLIX_TAG_REF` | `5` | Zero-extended `u32` heap address | `Value::Ref(payload as u32)` |
 | `TAG_FNPTR` / `SOLIX_TAG_FNPTR` | `6` | Zero-extended `u32` function ID | `Value::FnPtr(payload as u32)` |
 
-Note that `is_null` in both `ffi/rust/src/value.rs` and `solix_cvalue_is_null` in `solix_ffi.h` treats both `TAG_NULL` and `TAG_REF` with `payload == 0` as null, matching the VM's null-address convention where heap address `0` is never allocated.
+Note that `is_null` in both `crates/solix-ffi/src/value.rs` and `solix_cvalue_is_null` in `solix_ffi.h` treats both `TAG_NULL` and `TAG_REF` with `payload == 0` as null, matching the VM's null-address convention where heap address `0` is never allocated.
 
 ## `SolixVmContext` Sentinel Validation & Table Layout
 

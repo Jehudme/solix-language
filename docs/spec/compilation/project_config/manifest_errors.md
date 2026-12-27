@@ -1,4 +1,4 @@
-# Manifest Validation Errors (`E0401`–`E0405`)
+# Manifest Validation Errors (`E0401`–`E0406`)
 
 | Field | Value |
 | :--- | :--- |
@@ -10,12 +10,12 @@
 
 ## Summary
 
-Manifest validation errors (`E0401`–`E0405`) are structured `miette::Diagnostic` failures emitted by `solix-common` when reading, parsing, or validating `manifest.yaml` (or legacy `manifest.toml`). Every variant of `ManifestError` carries a standardized `E040x` error code, a `solix::manifest::*` diagnostic identifier, optional 1-indexed line and column coordinates, and an actionable help message.
+Manifest validation errors (`E0401`–`E0406`) are structured `miette::Diagnostic` failures emitted by `solix-common` when reading, parsing, or validating `manifest.yaml` (or legacy `manifest.toml`). Every variant of `ManifestError` carries a standardized `E040x` error code, a `solix::manifest::*` diagnostic identifier, optional 1-indexed line and column coordinates, and an actionable help message.
 
 Because raw YAML deserialization errors from `serde_saphyr` often report generic missing-field or unknown-field messages without context, `solix-common` enriches failures with hierarchical YAML breadcrumb paths and compiler-grade source snippets. This design lets developers pinpoint whether a malformed key resides under `configuration`, `profiles.<name>`, `profiles.<name>.dependencies.<dep>`, or `profiles.<name>.natives.<native>` without manually counting indentation levels.
 
 > [!NOTE]
-> All `E0401`–`E0405` errors are wrapped into `EmissionError` when returned from `ProjectManifest::from_file` and `ProjectManifest::from_yaml_str`, allowing CLI commands and [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) to render them uniformly alongside compiler pipeline errors.
+> All `E0401`–`E0406` errors are wrapped into `EmissionError` when returned from `ProjectManifest::from_file` and `ProjectManifest::from_yaml_str`, allowing CLI commands and [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) to render them uniformly alongside compiler pipeline errors.
 
 For the schema rules that govern valid keys and profile structures, see [Project Manifest Schema](manifest_schema.md) and [Self-Contained Build Profiles](profiles.md).
 
@@ -63,5 +63,5 @@ That breadcrumb slice is then passed to `enrich_manifest_error_message`. If the 
 
 ### Used By / Referenced From
 - [Project Config Index](README.md) — Manifest configuration rules.
-- [Diagnostics Index](../diagnostics/README.md) — Registered `E0401`–`E0405` error range.
+- [Diagnostics Index](../diagnostics/README.md) — Registered `E0401`–`E0406` error range.
 - [LSP Diagnostics](../../toolchain/services/lsp/diagnostics_and_actions.md) — IDE error URLs and `miette` diagnostic mapping.

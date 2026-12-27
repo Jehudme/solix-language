@@ -10,7 +10,7 @@
 
 ## Summary
 
-The `solix-ffi` crate (`version = "3.4.0"`, `edition = "2024"`, zero external Cargo dependencies) is the official Rust SDK for authoring `cdylib` native extensions that integrate with the Solix `VirtualMachine`. Rather than forcing plugin authors to hand-write `#[repr(C)]` vtable structs, raw `std::panic::catch_unwind` shims, or manual `CString` conversions, `solix-ffi` provides binary-matched `SolixCValue` and `SolixVmContext` wrappers alongside the `solix_export!` macro.
+The `solix-ffi` crate (`version = "3.13.2"`, `edition = "2024"`, zero external Cargo dependencies) is the official Rust SDK for authoring `cdylib` native extensions that integrate with the Solix `VirtualMachine`. Rather than forcing plugin authors to hand-write `#[repr(C)]` vtable structs, raw `std::panic::catch_unwind` shims, or manual `CString` conversions, `solix-ffi` provides binary-matched `SolixCValue` and `SolixVmContext` wrappers alongside the `solix_export!` macro.
 
 Inside the crate, `crates/solix-ffi/src/value.rs` enforces `#![forbid(unsafe_code)]`, while `crates/solix-ffi/src/context.rs` and `crates/solix-ffi/src/registry.rs` isolate all raw pointer dereferences behind documented `# Safety` contracts. When a Rust plugin exports symbols with `solix_export!`, the macro generates `solix_register_natives` and wraps every registered callback in an `extern "C-unwind"` trampoline calling `invoke_caught`, ensuring that any Rust panic is caught cleanly and marshaled into `*out_error` as a guest `String` rather than unwinding across C frames.
 
@@ -19,7 +19,7 @@ Inside the crate, `crates/solix-ffi/src/value.rs` enforces `#![forbid(unsafe_cod
 
 ## `SolixCValue` & Safe Value Marshaling (`crates/solix-ffi/src/value.rs`)
 
-Because `ffi/rust/src/value.rs` is compiled under `#![forbid(unsafe_code)]`, all value construction and extraction methods are pure safe Rust. `SolixCValue` mirrors the 16-byte `#[repr(C)]` layout defined in [ABI Contract](abi_contract.md), exporting tag constants `TAG_NULL` (`0`), `TAG_BOOL` (`1`), `TAG_I32` (`2`), `TAG_I64` (`3`), `TAG_F64` (`4`), `TAG_REF` (`5`), and `TAG_FNPTR` (`6`).
+Because `crates/solix-ffi/src/value.rs` is compiled under `#![forbid(unsafe_code)]`, all value construction and extraction methods are pure safe Rust. `SolixCValue` mirrors the 16-byte `#[repr(C)]` layout defined in [ABI Contract](abi_contract.md), exporting tag constants `TAG_NULL` (`0`), `TAG_BOOL` (`1`), `TAG_I32` (`2`), `TAG_I64` (`3`), `TAG_F64` (`4`), `TAG_REF` (`5`), and `TAG_FNPTR` (`6`).
 
 Plugins construct return values using `const fn` constructors (`SolixCValue::null`, `from_bool`, `from_i32`, `from_i64`, `from_f64`, `from_ref`, `from_fn_ptr`) and unpack incoming arguments using `as_bool`, `as_i32`, `as_i64`, `as_f64`, `as_ref`, `as_fn_ptr`, and `is_null`. Note that `as_bool` verifies `self.tag == TAG_BOOL && self.payload != 0`, and `is_null` returns `true` for both `TAG_NULL` and `TAG_REF` with `payload == 0`.
 
@@ -34,7 +34,7 @@ Once validated, `&SolixVmContext` exposes Rust-ergonomic `unsafe` methods over a
 * **Objects & Fields:** `get_class_vtable_id(&str)` converts the class name to a `CString` (returning `0` on interior NUL bytes) and resolves its `vtable_id`; `alloc_object(class_vtable_id, field_count)` allocates an instance. Field accessors mirror the full C SDK surface: legacy `get_field_i32` / `set_field_i32` / `read_field_u64` / `write_field_u64`, plus explicit `*_by_index` and `*_by_offset` variants.
 * **Metrics, Cycles & Errors:** `get_vm_metric(metric_id)`, `collect_cycles()`, and `set_cycle_threshold(threshold)` control diagnostics and Bacon & Rajan cycle collection, while `set_error(out_error, message)` allocates a guest error string into `*out_error` (falling back to `SolixCValue::from_bool(false)` if allocation returns `0`).
 
-## `NativeRegistry`, `invoke_caught` & `solix_export!` (`ffi/rust/src/registry.rs`)
+## `NativeRegistry`, `invoke_caught` & `solix_export!` (`crates/solix-ffi/src/registry.rs`)
 
 `solix-ffi` provides two mechanisms for safe symbol export and panic containment:
 

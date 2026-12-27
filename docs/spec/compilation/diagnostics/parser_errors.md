@@ -23,7 +23,7 @@ Emitting fine-grained `ParsingError` variants rather than a single generic synta
 
 ## Thematic Lookup Tables
 
-All 100 parser diagnostics (`E0101`–`E0200`) are organized into six thematic groups below.
+All 99 parser diagnostics (`E0101`–`E0200`) are organized into six thematic groups below.
 
 ### 1. Delimiters, Punctuation & Token Recovery
 
