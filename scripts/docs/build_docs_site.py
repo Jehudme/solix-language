@@ -662,6 +662,48 @@ def _render_layered_graph_svg(
         layers.setdefault(layer[nid], []).append(nid)
     sorted_layer_keys = sorted(layers.keys())
 
+    # Barycenter sweep (forward + backward) to minimize edge crossings between adjacent layers
+    preds_map: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    succs_map: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    for src_id, dst_id, _, _ in edges:
+        if src_id in succs_map and dst_id in preds_map and src_id != dst_id:
+            preds_map[dst_id].append(src_id)
+            succs_map[src_id].append(dst_id)
+
+    for _ in range(4):
+        for lk in sorted_layer_keys[1:]:
+            prev_keys = [k for k in sorted_layer_keys if k < lk]
+            pos_index = {
+                nid: idx
+                for prev_lk in prev_keys
+                for idx, nid in enumerate(layers[prev_lk])
+            }
+            cur_order = {nid: idx for idx, nid in enumerate(layers[lk])}
+            layers[lk].sort(
+                key=lambda nid: (
+                    sum(pos_index[p] for p in preds_map[nid] if p in pos_index)
+                    / max(1, sum(1 for p in preds_map[nid] if p in pos_index))
+                    if any(p in pos_index for p in preds_map[nid])
+                    else cur_order[nid]
+                )
+            )
+        for lk in reversed(sorted_layer_keys[:-1]):
+            next_keys = [k for k in sorted_layer_keys if k > lk]
+            pos_index = {
+                nid: idx
+                for next_lk in next_keys
+                for idx, nid in enumerate(layers[next_lk])
+            }
+            cur_order = {nid: idx for idx, nid in enumerate(layers[lk])}
+            layers[lk].sort(
+                key=lambda nid: (
+                    sum(pos_index[s] for s in succs_map[nid] if s in pos_index)
+                    / max(1, sum(1 for s in succs_map[nid] if s in pos_index))
+                    if any(s in pos_index for s in succs_map[nid])
+                    else cur_order[nid]
+                )
+            )
+
     pad = 36
     has_edge_labels = any(bool(lbl) for _, _, lbl, _ in edges)
     layer_gap = (152 if has_edge_labels else 78) if horizontal else (96 if has_edge_labels else 62)
