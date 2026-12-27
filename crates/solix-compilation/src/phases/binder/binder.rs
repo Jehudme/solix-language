@@ -369,9 +369,7 @@ pub fn bind_context(
         let Ok(source_id) = u16::try_from(source_index) else {
             break;
         };
-        if context.is_external_source(source_id) {
-            continue;
-        }
+        let is_external = context.is_external_source(source_id);
 
         let source_text = context
             .sources
@@ -410,8 +408,10 @@ pub fn bind_context(
             };
 
             visitor.visit_program(program_ast);
-            for error in pass3_errors {
-                accumulated_errors.push((source_id, error));
+            if !is_external {
+                for error in pass3_errors {
+                    accumulated_errors.push((source_id, error));
+                }
             }
         }
     }

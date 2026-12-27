@@ -2230,6 +2230,7 @@ impl VirtualMachine {
                 Ok(()) => self.run_loop(0),
                 Err(err) => Err(err),
             };
+            let entry_return_value = self.last_return_value;
 
             for arg in entry_args {
                 if let Ok(addr) = arg.as_ref()
@@ -2243,10 +2244,11 @@ impl VirtualMachine {
             loop_res?;
             shutdown_res?;
 
+            self.last_return_value = entry_return_value;
             if let Some(code) = self.exit_code {
                 Ok(Value::I32(code))
             } else {
-                match self.last_return_value {
+                match entry_return_value {
                     Value::Null => {
                         self.exit_code = Some(0);
                         Ok(Value::I32(0))
@@ -3029,5 +3031,245 @@ mod tests {
         assert!(vm.is_exception_instance_of(dep_assert_vt, "AssertionError"));
         assert!(!vm.is_exception_instance_of(dep_unrelated_vt, "Exception"));
         assert!(!vm.is_exception_instance_of(dep_assert_vt, "NullPointerException"));
+    }
+
+    #[test]
+    fn per_binary_native_and_symbol_isolation() {
+        use crate::native::ffi::SolixCValue;
+        use solix_common::bytecode::{BinaryProgram, CompiledClass, CompiledFunction};
+
+        unsafe extern "C-unwind" fn return_four(
+            _ctx: *mut std::ffi::c_void,
+            _args: *const SolixCValue,
+            _argc: u32,
+            out_error: *mut SolixCValue,
+        ) -> SolixCValue {
+            if !out_error.is_null() {
+                unsafe {
+                    *out_error = SolixCValue::null();
+                }
+            }
+            SolixCValue::i32_val(4)
+        }
+
+        unsafe extern "C-unwind" fn return_five(
+            _ctx: *mut std::ffi::c_void,
+            _args: *const SolixCValue,
+            _argc: u32,
+            out_error: *mut SolixCValue,
+        ) -> SolixCValue {
+            if !out_error.is_null() {
+                unsafe {
+                    *out_error = SolixCValue::null();
+                }
+            }
+            SolixCValue::i32_val(5)
+        }
+
+        let mut bin_v4 = BinaryProgram::new();
+        bin_v4.package_name = "solix".to_string();
+        bin_v4.package_version = "4.0.0".to_string();
+        bin_v4
+            .classes
+            .push(CompiledClass::new("solix::core::String", 1, None, 16));
+        bin_v4.functions.push(CompiledFunction::new(
+            "solix::core::String::version",
+            0,
+            0,
+            1,
+        ));
+
+        let mut bin_v5 = BinaryProgram::new();
+        bin_v5.package_name = "solix".to_string();
+        bin_v5.package_version = "5.0.0".to_string();
+        bin_v5
+            .classes
+            .push(CompiledClass::new("solix::core::String", 1, None, 32));
+        bin_v5.functions.push(CompiledFunction::new(
+            "solix::core::String::version",
+            0,
+            0,
+            1,
+        ));
+
+        let options = RuntimeOptions::new()
+            .with_binary(bin_v4)
+            .with_binary(bin_v5);
+        let mut context = RuntimeContext::new(options).expect("runtime context");
+
+        // Register distinct native callbacks under the same plain symbol name (no manual hashes).
+        context
+            .native_registry
+            .register_c_for_binary(0, "String::version", return_four);
+        context
+            .native_registry
+            .register_c_for_binary(1, "String::version", return_five);
+
+        let cb_v4 = context
+            .native_registry
+            .resolve_symbol_for_binary(0, "solix::core::String::version", false)
+            .expect("v4 native");
+        let cb_v5 = context
+            .native_registry
+            .resolve_symbol_for_binary(1, "solix::core::String::version", false)
+            .expect("v5 native");
+        let mut vm = VirtualMachine::new(context);
+        assert_eq!(
+            cb_v4.invoke(&mut vm, &[]).expect("v4 invoke"),
+            Value::I32(4)
+        );
+        assert_eq!(
+            cb_v5.invoke(&mut vm, &[]).expect("v5 invoke"),
+            Value::I32(5)
+        );
+
+        // Caller-binary-scoped vtable lookup resolves each binary's own layout.
+        let vt_v4 = vm
+            .context
+            .resolve_vtable_info_for_binary(0, "solix::core::String")
+            .expect("v4 String vtable");
+        let vt_v5 = vm
+            .context
+            .resolve_vtable_info_for_binary(1, "solix::core::String")
+            .expect("v5 String vtable");
+        assert_eq!(vt_v4.1, 16);
+        assert_eq!(vt_v5.1, 32);
+        assert_ne!(vt_v4.0, vt_v5.0);
+
+        // Missing hashed class symbol must NOT silently strip the hash and return another version.
+        assert!(
+            vm.context
+                .resolve_vtable_info("solix#0000000000000000::solix::core::String")
+                .is_none()
+        );
+
+        // Caller-binary-scoped function lookup resolves each binary's own function ID.
+        let fn_v4 = vm
+            .context
+            .resolve_function_symbol_for_binary(0, "solix::core::String::version")
+            .expect("v4 fn");
+        let fn_v5 = vm
+            .context
+            .resolve_function_symbol_for_binary(1, "solix::core::String::version")
+            .expect("v5 fn");
+        assert_ne!(fn_v4, fn_v5);
+        assert_eq!(vm.context.function_meta[fn_v4 as usize].binary_id, 0);
+        assert_eq!(vm.context.function_meta[fn_v5 as usize].binary_id, 1);
+
+        // `solix::core::String` (boxed object) must resolve to `(String)`, never `(string)` (UTF-8 primitive).
+        let mut overload_bin = BinaryProgram::new();
+        overload_bin.package_name = "solix".to_string();
+        overload_bin.functions.push(CompiledFunction::new(
+            "solix::io::Resource::get_path(string)",
+            1,
+            0,
+            2,
+        ));
+        overload_bin.functions.push(CompiledFunction::new(
+            "solix::io::Resource::get_path(String)",
+            1,
+            0,
+            2,
+        ));
+        let overload_ctx = RuntimeContext::new(RuntimeOptions::new().with_binary(overload_bin))
+            .expect("overload context");
+        assert_eq!(
+            overload_ctx
+                .resolve_function_symbol("solix::io::Resource::get_path(solix::core::String)"),
+            Some(1)
+        );
+        assert_eq!(
+            overload_ctx.resolve_function_symbol("solix::io::Resource::get_path(string)"),
+            Some(0)
+        );
+
+        // 0-explicit-arg instance method (`/0`), variadic tuple `args`, and generic `<pkg::Type>` params.
+        let mut cross_bin = BinaryProgram::new();
+        cross_bin.package_name = "solix".to_string();
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::StringBuilder::append_line(String)",
+            0,
+            2,
+            2,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::StringBuilder::append_line",
+            0,
+            1,
+            1,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::String::format(string,args)",
+            0,
+            2,
+            2,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::core::String::format(String,args)",
+            0,
+            2,
+            2,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::system::Process::@ctor(String,List<String>)",
+            0,
+            3,
+            3,
+        ));
+        cross_bin.functions.push(CompiledFunction::new(
+            "solix::system::Process::@ctor(string,List<String>)",
+            0,
+            3,
+            3,
+        ));
+        let cross_ctx = RuntimeContext::new(RuntimeOptions::new().with_binary(cross_bin))
+            .expect("cross-bin context");
+        assert_eq!(
+            cross_ctx.resolve_function_symbol("solix::core::StringBuilder::append_line/0"),
+            Some(1)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol("solix::core::String::format(string,(int32))"),
+            Some(2)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol(
+                "solix::core::String::format(solix::core::String,(int32))"
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol(
+                "solix::system::Process::@ctor(solix::core::String,solix::collections::List<solix::core::String>)"
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            cross_ctx.resolve_function_symbol(
+                "solix::system::Process::@ctor(string,solix::collections::List<solix::core::String>)"
+            ),
+            Some(5)
+        );
+
+        // Inherited method lookup across hashed external subclass symbol (`NetworkException::get_message/0`).
+        let mut exc_bin = BinaryProgram::new();
+        exc_bin.package_name = "solix".to_string();
+        let mut base_exc = CompiledClass::new("solix::core::Exception", 0, None, 24);
+        base_exc.vtable_id = 0;
+        let mut net_exc = CompiledClass::new("solix::net::NetworkException", 1, Some(0), 24);
+        net_exc.vtable_id = 1;
+        exc_bin.classes.push(base_exc);
+        exc_bin.classes.push(net_exc);
+        exc_bin.functions.push(CompiledFunction::new(
+            "solix::core::Exception::get_message",
+            0,
+            1,
+            2,
+        ));
+        let exc_ctx =
+            RuntimeContext::new(RuntimeOptions::new().with_binary(exc_bin)).expect("exc context");
+        let hash16 = &exc_ctx.loaded_binaries[0].accepted_hash16_prefixes[0];
+        let inherited_req = format!("solix#{hash16}::net::NetworkException::get_message/0");
+        assert_eq!(exc_ctx.resolve_function_symbol(&inherited_req), Some(0));
     }
 }

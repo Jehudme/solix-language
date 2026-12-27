@@ -269,6 +269,14 @@ pub fn disassemble_instruction(
                     instruction.src1(),
                     instruction.src2()
                 )
+            } else if flags == 14 {
+                format!(
+                    "{pc:04}  {:<16} r{}, r{}, extern:$c{}",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1(),
+                    instruction.src2()
+                )
             } else {
                 format!(
                     "{pc:04}  {:<16} r{}, r{}, tag:{flags}, unsigned:{}",
@@ -282,7 +290,15 @@ pub fn disassemble_instruction(
 
         OpCode::Instanceof => {
             let flags = instruction.flags();
-            if flags != 0 && instruction.src2() == 0 {
+            if flags == 14 {
+                format!(
+                    "{pc:04}  {:<16} r{}, r{}, extern:$c{}",
+                    opcode.mnemonic(),
+                    instruction.dst(),
+                    instruction.src1(),
+                    instruction.src2()
+                )
+            } else if flags != 0 && instruction.src2() == 0 {
                 format!(
                     "{pc:04}  {:<16} r{}, r{}, tag:{flags}",
                     opcode.mnemonic(),

@@ -184,8 +184,8 @@ Control-flow opcodes (`0x50`–`0x53`) manage intra-function jumps and switch di
 | `0x85` | `GetTuple` | `GET_TUPLE` | A | Read tuple slot `src2` from `src1` into `dst`. |
 | `0x90` | `PackClosure` | `PACK_CLOSURE` | Call | Allocate closure object capturing `arg_base..arg_base+arg_count` for `call_target`. |
 | `0x91` | `UnpackCaptures` | `UNPACK_CAPTURES` | Call | Load captured values from `active_closure` into `arg_base..arg_base+arg_count`. |
-| `0xA0` | `Instanceof` | `INSTANCEOF` | A | Check if `src1` is an instance of `vtable_id` or interface `src2`. |
-| `0xA1` | `CastCheck` | `CAST_CHECK` | A | Verify cast of `src1` to target type `src2`; trap `R0006` on failure. |
+| `0xA0` | `Instanceof` | `INSTANCEOF` | A | Check if `src1` is an instance of `vtable_id` or interface `src2` (`flags=13` for `string`; `flags=14` for constant-pool external symbol `src2`, quickened to `flags=0`). |
+| `0xA1` | `CastCheck` | `CAST_CHECK` | A | Verify cast of `src1` to target type `src2` (`flags=14` for constant-pool external symbol `src2`, quickened to `flags=0`); trap `R0006` on failure. |
 | `0xA2` | `ConvIToF` | `CONV_I_TO_F` | A | Convert `int32`/`int64` in `src1` to `float64` in `dst`. |
 | `0xA3` | `ConvFToI` | `CONV_F_TO_I` | A | Convert `float64` in `src1` to `int64`/`int32` in `dst`. |
 | `0xA4` | `TupleInstanceof` | `TUPLE_INSTANCEOF` | A | Runtime structural type check against tuple descriptor `src2`. |

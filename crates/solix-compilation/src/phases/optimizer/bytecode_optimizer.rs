@@ -1932,6 +1932,11 @@ fn eliminate_dead_register_defs(function: &mut CompiledFunction) -> usize {
         .map(|(pc, inst)| decode_jump_target(*inst, pc, inst_count))
         .collect();
     let has_handlers = !function.exception_handlers.is_empty();
+    let may_unwind = !function.exception_handlers.is_empty()
+        || function
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::Throw as u8);
     let mut scratch = DeadnessScratch::default();
     let mut total_removed = 0usize;
     let max_rounds = 8;
@@ -1970,7 +1975,8 @@ fn eliminate_dead_register_defs(function: &mut CompiledFunction) -> usize {
                 && let Some(dst) = instruction_write_dst(&inst)
             {
                 let ref_safe = !function.reference_registers.contains(&dst)
-                    || is_reg_non_reference_raw(function, pc, dst, &critical_targets);
+                    || ((!may_unwind || op != OpCode::LoadNull)
+                        && is_reg_non_reference_raw(function, pc, dst, &critical_targets));
                 if ref_safe
                     && is_dead_after_use_raw(
                         function,
@@ -4497,6 +4503,10 @@ fn optimize_peephole_passes(
         let has_switch = stream
             .iter()
             .any(|entry| entry.instruction.raw_opcode() == OpCode::Switch as u8);
+        let stream_may_unwind = !function.exception_handlers.is_empty()
+            || stream
+                .iter()
+                .any(|entry| entry.instruction.raw_opcode() == OpCode::Throw as u8);
         let mut in_unreachable = false;
         while cursor < stream.len() {
             if stream_critical.get(cursor).copied().unwrap_or(false) {
@@ -4548,6 +4558,11 @@ fn optimize_peephole_passes(
             }
 
             if (OpCode::LoadI32 as u8..=OpCode::LoadConst as u8).contains(&current_raw)
+                && !(stream_may_unwind
+                    && current_raw == OpCode::LoadNull as u8
+                    && function
+                        .reference_registers
+                        .contains(&current_entry.instruction.dst()))
                 && is_dead_after_use(
                     &stream,
                     cursor,
@@ -8450,5 +8465,26 @@ mod tests {
         assert_eq!(program.classes[0].vtable, vec![1, u32::MAX]);
         assert_eq!(program.classes[0].destructor_id, Some(2));
         assert_eq!(by_source[0].len(), 3);
+    }
+
+    #[test]
+    fn test_eliminate_dead_register_defs_preserves_load_null_on_tracked_ref() {
+        let mut func = CompiledFunction::new("Pool::worker_loop".to_string(), 0, 1, 3);
+        func.reference_registers = vec![1, 2];
+        func.instructions = vec![
+            Instruction::format_a(OpCode::DecRef, 0, 1, 0, 0),
+            Instruction::format_b(OpCode::LoadNull, 0, 1, 0),
+            Instruction::format_a(OpCode::Throw, 0, 2, 0, 0),
+        ];
+        let removed = eliminate_dead_register_defs(&mut func);
+        assert_eq!(removed, 0);
+        assert_eq!(func.instructions[1].raw_opcode(), OpCode::LoadNull as u8);
+        optimize_peephole_passes(&mut func, false, None).expect("peephole");
+        assert!(
+            func.instructions
+                .iter()
+                .any(|inst| inst.raw_opcode() == OpCode::LoadNull as u8 && inst.dst() == 1),
+            "peephole must preserve LoadNull clearing a tracked reference register before Throw"
+        );
     }
 }
