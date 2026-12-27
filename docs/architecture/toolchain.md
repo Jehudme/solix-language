@@ -28,18 +28,18 @@ Across domain boundaries, the Toolchain Architecture operates as the host driver
 ```mermaid
 flowchart TB
     Entry["solix Binary Entry (main.rs)"] --> FastPath{"Direct solix run Target?"}
-    FastPath -->|"Yes (Zero-clap Bypass)"| FastExec["execute_run -> VirtualMachine"]
-    FastPath -->|"No (Subcommands / Flags)"| Clap["clap Cli::parse (20 Commands)"]
-    Clap --> Bootstrap["Lazy Bundled Bootstrap (assets.rs)"]
-    Bootstrap --> Scaf["Scaffolding (new, init)"]
-    Bootstrap --> StoreCmds["Store & Metadata (add, install, uninstall, export, list, info)"]
-    Bootstrap --> BuildCmds["Compiler & VM Flows (check, compile, build, run, test, clean)"]
-    Bootstrap --> DevTools["Dev Tools (fmt, doc, wiki)"]
-    Bootstrap --> IdeDaemons["Protocol Daemons (lsp, dap)"]
-    BuildCmds -->|"Semantic Lowering"| Comp["Compilation Architecture"]
-    FastExec -->|"Register Bytecode & JIT"| Rt["Runtime Architecture"]
-    BuildCmds -->|"Register Bytecode & JIT"| Rt
-    DevTools -->|"Shared Formatter / Portal"| LspFmt["solix-lsp & build_docs_site.py"]
+    FastPath -->|"Yes (Zero-clap)"| FastExec["execute_run -> VM"]
+    FastPath -->|"No (Subcommands)"| Clap["clap Cli::parse (20 Commands)"]
+    Clap --> Dispatch["Command Dispatch"]
+    Dispatch --> Scaf["Scaffolding (new, init)"]
+    Dispatch --> StoreCmds["Store (add, update, install, uninstall, export, list, info)"]
+    Dispatch --> BuildCmds["Build & Run (check, compile, build, run, test, clean)"]
+    Dispatch --> DevTools["Dev Tools (fmt, doc, wiki)"]
+    Dispatch --> IdeDaemons["Daemons (lsp, dap)"]
+    BuildCmds --> Comp["Compilation Architecture"]
+    FastExec --> Rt["Runtime Architecture"]
+    BuildCmds --> Rt
+    DevTools --> LspFmt["solix-lsp & build_docs_site.py"]
     IdeDaemons --> Comp
     IdeDaemons --> Rt
 ```

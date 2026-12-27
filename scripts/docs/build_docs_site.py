@@ -746,9 +746,18 @@ def _render_layered_graph_svg(
                 lbl_lines = [lbl_lines[0], lbl_lines[1][:21] + "…"]
             pw = max(38, max(len(ln) for ln in lbl_lines) * 6.0 + 14)
             ph = len(lbl_lines) * 13 + 7
-            edge_label_items.append({"x": lx, "y": ly, "w": pw, "h": ph, "lines": lbl_lines})
+            edge_label_items.append(
+                {
+                    "x": lx,
+                    "y": ly,
+                    "orig_y": ly,
+                    "w": pw,
+                    "h": ph,
+                    "lines": lbl_lines,
+                }
+            )
 
-    # De-overlap edge label pills against each other and against node boxes
+    # De-overlap edge label pills against each other and against node boxes (clamped near origin)
     node_rects = [(px, py, box_sizes[nid][0], box_sizes[nid][1]) for nid, (px, py) in positions.items()]
     for _ in range(18):
         moved = False
@@ -756,16 +765,16 @@ def _render_layered_graph_svg(
             a = edge_label_items[i]
             ax1, ay1 = a["x"] - a["w"] / 2, a["y"] - a["h"] / 2
             ax2, ay2 = ax1 + a["w"], ay1 + a["h"]
-            # Push away from overlapping nodes
+            # Push away from overlapping nodes (max +/- 28px drift from edge midpoint)
             for nx, ny, nw, nh in node_rects:
                 if ax1 < nx + nw + 4 and ax2 > nx - 4 and ay1 < ny + nh + 4 and ay2 > ny - 4:
                     push_up = ay2 - (ny - 4)
                     push_dn = (ny + nh + 4) - ay1
-                    if push_up < push_dn:
-                        a["y"] -= min(push_up, 12)
-                    else:
-                        a["y"] += min(push_dn, 12)
-                    moved = True
+                    delta = -min(push_up, 10) if push_up < push_dn else min(push_dn, 10)
+                    cand_y = a["y"] + delta
+                    if abs(cand_y - a["orig_y"]) <= 28:
+                        a["y"] = cand_y
+                        moved = True
             # Push away from other pills
             for j in range(i + 1, len(edge_label_items)):
                 b = edge_label_items[j]
@@ -775,11 +784,15 @@ def _render_layered_graph_svg(
                     overlap_y = min(ay2, by2) - max(ay1, by1) + 5
                     step = max(overlap_y / 2.0, 4.0)
                     if a["y"] <= b["y"]:
-                        a["y"] -= step
-                        b["y"] += step
+                        if abs((a["y"] - step) - a["orig_y"]) <= 36:
+                            a["y"] -= step
+                        if abs((b["y"] + step) - b["orig_y"]) <= 36:
+                            b["y"] += step
                     else:
-                        a["y"] += step
-                        b["y"] -= step
+                        if abs((a["y"] + step) - a["orig_y"]) <= 36:
+                            a["y"] += step
+                        if abs((b["y"] - step) - b["orig_y"]) <= 36:
+                            b["y"] -= step
                     moved = True
         if not moved:
             break

@@ -293,20 +293,18 @@ Phase 3 compiles all profile `.slx` source roots through `CompilationPipeline` i
 
 ### `.slxb` v1.5 Containers, `.slxp` Distribution Archives, and `.slxasm` Disassembly
 
-Final artifacts serialize into three cleanly bounded formats documented under [Compiler Outputs](../spec/compilation/outputs/README.md). Binary modules produced by [`crates/solix-common/src/bytecode/binary.rs`](../../crates/solix-common/src/bytecode/binary.rs) encode seven sequential `.slxb` v1.1 sections guarded during decode by checked bounds inside `ByteReader` (`E0305`–`E0314`, [SLXB Format Specification](../spec/compilation/outputs/slxb_format.md), [SLXB Symbols Specification](../spec/compilation/outputs/slxb_symbols.md)):
+Final artifacts serialize into three cleanly bounded formats documented under [Compiler Outputs](../spec/compilation/outputs/README.md). Binary modules produced by [`crates/solix-common/src/bytecode/binary.rs`](../../crates/solix-common/src/bytecode/binary.rs) encode eight sequential `.slxb` v1.5 sections guarded during decode by checked bounds inside `ByteReader` (`E0305`–`E0314`, [SLXB Format Specification](../spec/compilation/outputs/slxb_format.md), [SLXB Symbols Specification](../spec/compilation/outputs/slxb_symbols.md)):
 
-```text
-.slxb v1.5 Container Sections:
-  Section 1 (Header)         : Magic b"SLXB" | Version 1.5 | Compiler (maj,min,pat) | Flags (FLAG_KIND_LIBRARY = 1<<0, FLAG_HAS_EXPORT_AST = 1<<1, FLAG_HAS_ATTRIBUTES = 1<<2)
-                               entry_point_id | entry_point_symbol | static_space_size
-  Section 2 (Static Symbols) : Static slot name -> slot index map
-  Section 3 (Constant Pool)  : Int64, raw IEEE-754 Float64 bits, UTF-8 String constants (u16 ceiling)
-  Section 4 (Classes)        : CompiledClass tables (VTable, sorted ITable, ref/weak offsets, destructor_id)
-  Section 5 (Functions)      : jit_mode tags, register counts, instructions, SourceMapEntry, ExceptionHandlerEntry
-  Section 6 (Metadata)       : Package name, version, dependencies, ExportManifest
-  Section 7 (Exported AST)   : Optional indexed SLXAST01 payload (present when FLAG_HAS_EXPORT_AST is set)
-  Section 8 (Attributes)     : Optional JSON AttributeMetadataTable payload (present when FLAG_HAS_ATTRIBUTES is set)
-```
+| Section | Name | Payload |
+| :--- | :--- | :--- |
+| **1** | Header | Magic `b"SLXB"`, Version `1.5`, Compiler `(maj, min, pat)`, Flags (`FLAG_KIND_LIBRARY = 1<<0`, `FLAG_HAS_EXPORT_AST = 1<<1`, `FLAG_HAS_ATTRIBUTES = 1<<2`), `entry_point_id`, `entry_point_symbol`, `static_space_size` |
+| **2** | Static Symbols | Static slot name to slot index map |
+| **3** | Constant Pool | `Int64`, raw IEEE-754 `Float64` bits, UTF-8 `String` constants (`u16` ceiling) |
+| **4** | Classes | `CompiledClass` tables (VTable, sorted ITable, ref/weak offsets, `destructor_id`) |
+| **5** | Functions | `jit_mode` tags, register counts, instructions, `SourceMapEntry`, `ExceptionHandlerEntry` |
+| **6** | Metadata | Package name, version, dependencies, `ExportManifest` |
+| **7** | Exported AST | Optional indexed `SLXAST01` payload (when `FLAG_HAS_EXPORT_AST` is set) |
+| **8** | Attributes | Optional JSON `AttributeMetadataTable` payload (when `FLAG_HAS_ATTRIBUTES` is set) |
 
 Human inspection tooling inside [`disassembler.rs`](../../crates/solix-compilation/src/phases/emitter/disassembler.rs) renders `.slxasm` listings expanding header flags, `$cN` constant tables, class layouts and ITables, `.handlers` exception ranges, register assignments, and instruction mnemonics ([SLXASM Disassembly Specification](../spec/compilation/outputs/slxasm_disassembly.md)).
 
