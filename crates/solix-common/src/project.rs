@@ -328,11 +328,18 @@ impl NativeTargetConfig {
     /// Containerized compilation via Docker is the mandated default for all native targets.
     #[must_use]
     pub fn is_docker_strategy(&self) -> bool {
-        self.docker.unwrap_or(true)
-            || self.strategy.as_deref().is_some_and(|strategy_name| {
-                strategy_name.eq_ignore_ascii_case("docker")
-                    || strategy_name.eq_ignore_ascii_case("container")
-            })
+        if let Some(docker_flag) = self.docker {
+            return docker_flag;
+        }
+        match self.strategy.as_deref() {
+            Some(strategy_name)
+                if strategy_name.eq_ignore_ascii_case("host")
+                    || strategy_name.eq_ignore_ascii_case("zigbuild") =>
+            {
+                false
+            }
+            _ => true,
+        }
     }
 }
 

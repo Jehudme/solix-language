@@ -277,7 +277,7 @@ impl fmt::Display for Instruction {
                             self.call_dst(),
                             self.call_target(),
                             self.arg_base(),
-                            self.arg_base() + count - 1
+                            self.arg_base().saturating_add(count).saturating_sub(1)
                         )
                     }
                 }
@@ -291,7 +291,7 @@ impl fmt::Display for Instruction {
                             "{:<14} args:r{}..r{}",
                             opcode.mnemonic(),
                             self.arg_base(),
-                            self.arg_base() + count - 1
+                            self.arg_base().saturating_add(count).saturating_sub(1)
                         )
                     }
                 }

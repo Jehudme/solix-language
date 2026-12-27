@@ -625,6 +625,9 @@ impl BinaryProgram {
         if manifest_to_serialize.dynamic_libraries.is_empty() {
             manifest_to_serialize.dynamic_libraries = self.dynamic_libraries.clone();
         }
+        if manifest_to_serialize.source_files.is_empty() {
+            manifest_to_serialize.source_files = self.source_files.clone();
+        }
 
         let manifest_bytes = serde_json::to_vec(&manifest_to_serialize).map_err(|err| {
             EmissionError::CorruptBinaryContainer {
@@ -1048,7 +1051,7 @@ impl BinaryProgram {
         let source_files = export_manifest.source_files.clone();
 
         // 8. Section 8: Attribute Metadata Table (JSON)
-        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 && reader.has_remaining() {
+        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 {
             let attr_len = reader.read_u32("Attributes")? as usize;
             let attr_slice = reader.read_bytes(attr_len, "Attributes")?;
             serde_json::from_slice(attr_slice).map_err(|err| {
@@ -1298,7 +1301,7 @@ impl BinaryProgram {
         let source_files = export_manifest.source_files.clone();
 
         // 8. Section 8: Attribute Metadata Table (JSON)
-        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 && reader.has_remaining() {
+        let attributes = if (flags & FLAG_HAS_ATTRIBUTES) != 0 {
             let attr_len = reader.read_u32("Attributes")? as usize;
             let attr_slice = reader.read_bytes(attr_len, "Attributes")?;
             serde_json::from_slice(attr_slice).map_err(|err| {

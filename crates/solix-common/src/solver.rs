@@ -501,17 +501,28 @@ impl fmt::Display for DependencyRequirement {
         } else {
             ""
         };
+        let constraint_prefix = match self.constraint_kind {
+            VersionConstraintKind::Caret => "",
+            VersionConstraintKind::Tilde => "~",
+            VersionConstraintKind::Exact => "=",
+            VersionConstraintKind::GreaterOrEqual => ">=",
+            VersionConstraintKind::Any => "",
+        };
+        let version_display = if matches!(self.constraint_kind, VersionConstraintKind::Any) {
+            "*".to_string()
+        } else {
+            format!("{constraint_prefix}{}", self.version)
+        };
         if self.sha256.is_empty() {
             write!(
                 formatter,
-                "{}@{}{custom_profile_suffix}{visibility_suffix}",
-                base_name, self.version
+                "{base_name}@{version_display}{custom_profile_suffix}{visibility_suffix}"
             )
         } else {
             write!(
                 formatter,
-                "{}@{}{custom_profile_suffix}#{}{visibility_suffix}",
-                base_name, self.version, self.sha256
+                "{base_name}@{version_display}{custom_profile_suffix}#{}{visibility_suffix}",
+                self.sha256
             )
         }
     }
