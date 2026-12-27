@@ -4658,7 +4658,7 @@ impl<'ctx> Emitter<'ctx> {
                     .and_then(|ids| ids.get(&full_sym))
                     .is_some()
             }
-            Expression::ArrayAccess { .. } => true,
+            Expression::ArrayAccess { .. } | Expression::Assignment { .. } => true,
             Expression::Cast { expression, .. } => self.is_borrowed_reference(expression),
             _ => false,
         }

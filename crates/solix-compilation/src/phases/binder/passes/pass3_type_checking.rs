@@ -110,7 +110,7 @@ fn is_constant_expression_with_context(
             if let Some(sym_id) = resolved_symbols.get(span)
                 && let Some(entry) = symbol_table.get_symbol(*sym_id)
             {
-                return entry.is_const || matches!(entry.symbol_type, Type::Enum { .. });
+                return entry.is_const;
             }
             let Some(name) = source_text.get(span.start as usize..span.end as usize) else {
                 return false;
@@ -171,12 +171,9 @@ fn is_constant_expression_with_context(
                     return true;
                 }
                 if owner.members.iter().any(|&child_id| {
-                    symbol_table.get_symbol(child_id).is_some_and(|child| {
-                        child.name == member_name
-                            && (child.is_const
-                                || child.is_static
-                                    && matches!(child.symbol_type, Type::Enum { .. }))
-                    })
+                    symbol_table
+                        .get_symbol(child_id)
+                        .is_some_and(|child| child.name == member_name && child.is_const)
                 }) {
                     return true;
                 }

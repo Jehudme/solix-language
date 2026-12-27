@@ -205,11 +205,16 @@ fn analyze_callee(func: &CompiledFunction) -> Option<CalleeSummary> {
                 }
             }
             OpCode::SetField => {
-                if (inst.flags() & 0x01) != 0 && inst.dst() < param_count {
+                if (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0
+                    && inst.dst() < param_count
+                {
                     param_has_arc_or_move = true;
                 }
             }
-            OpCode::SetArray if (inst.flags() & 0x01) != 0 && inst.src2() < param_count => {
+            OpCode::SetArray
+                if (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0
+                    && inst.src2() < param_count =>
+            {
                 param_has_arc_or_move = true;
             }
             OpCode::Throw => {
@@ -503,6 +508,13 @@ fn inline_into_caller(
     overridden_virtual_targets: &HashSet<u32>,
 ) -> Result<usize, EmissionError> {
     let orig_len = caller.instructions.len();
+    if caller
+        .instructions
+        .iter()
+        .any(|inst| inst.raw_opcode() == OpCode::Switch as u8)
+    {
+        return Ok(0);
+    }
     let in_loop_pcs = compute_in_loop_pcs(caller);
     let non_null_at_call = compute_non_null_at_call(&caller.instructions);
     let growth_cap = orig_len.saturating_mul(2).clamp(64, MAX_CALLER_INSTS);
@@ -579,6 +591,17 @@ fn inline_into_caller(
                             ),
                             None,
                         ));
+                        // If the probe loaded a reference field (not a primitive field),
+                        // release it immediately so the null-check probe never leaks.
+                        let is_ref_probe = probe_op == OpCode::GetField
+                            && ((probe_flags >> 1) & 0x0F == 0 || (probe_flags >> 1) & 0x0F == 12);
+                        if is_ref_probe {
+                            rebuilt.push((
+                                Instruction::format_a(OpCode::DecRef, 0, null_check_reg, 0, 0),
+                                None,
+                            ));
+                            new_ref_regs.push(null_check_reg);
+                        }
                     }
                     let mut reg_map = [0u16; 256];
                     let callee_reg_count = callee.num_registers as usize;

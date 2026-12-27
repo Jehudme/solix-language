@@ -257,12 +257,12 @@ pub fn execute_pass1_symbol_discovery(
 
         // 3. Process aliases
         for alias_statement in &program_ast.aliases {
-            let alias_name = if alias_statement.name_span.end as usize <= source_text.len() {
-                &source_text[alias_statement.name_span.start as usize
-                    ..alias_statement.name_span.end as usize]
-            } else {
-                "alias"
-            };
+            let alias_name = source_text
+                .get(
+                    alias_statement.name_span.start as usize
+                        ..alias_statement.name_span.end as usize,
+                )
+                .unwrap_or("alias");
 
             let decl_namespace =
                 extract_namespace_path(&alias_statement.namespace_path, source_text);

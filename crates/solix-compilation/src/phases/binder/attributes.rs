@@ -669,6 +669,98 @@ fn eval_const_expr(
             let lhs = eval_const_expr(left, source_text, file_package, enum_index)?;
             let rhs = eval_const_expr(right, source_text, file_package, enum_index)?;
             match (lhs, operator, rhs) {
+                (AttributeValue::UInt(left_u), op, AttributeValue::Int(right_i)) => {
+                    let right_u = u64::try_from(right_i).ok()?;
+                    match op {
+                        TokenKind::OperatorPlus => {
+                            left_u.checked_add(right_u).map(AttributeValue::UInt)
+                        }
+                        TokenKind::OperatorMinus => left_u.checked_sub(right_u).map(|val| {
+                            i64::try_from(val)
+                                .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                        }),
+                        TokenKind::OperatorMultiply => {
+                            left_u.checked_mul(right_u).map(AttributeValue::UInt)
+                        }
+                        TokenKind::OperatorDivide if right_u != 0 => {
+                            left_u.checked_div(right_u).map(|val| {
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                            })
+                        }
+                        TokenKind::OperatorModulo if right_u != 0 => {
+                            left_u.checked_rem(right_u).map(|val| {
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                            })
+                        }
+                        TokenKind::PunctuationAmpersand => {
+                            let val = left_u & right_u;
+                            Some(
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int),
+                            )
+                        }
+                        TokenKind::OperatorBitwiseOr => {
+                            Some(AttributeValue::UInt(left_u | right_u))
+                        }
+                        TokenKind::OperatorBitwiseXor => {
+                            Some(AttributeValue::UInt(left_u ^ right_u))
+                        }
+                        TokenKind::OperatorShiftLeft => u32::try_from(right_u)
+                            .ok()
+                            .and_then(|shift| left_u.checked_shl(shift))
+                            .map(AttributeValue::UInt),
+                        TokenKind::OperatorShiftRight => u32::try_from(right_u)
+                            .ok()
+                            .and_then(|shift| left_u.checked_shr(shift))
+                            .map(|val| {
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                            }),
+                        _ => None,
+                    }
+                }
+                (AttributeValue::Int(left_i), op, AttributeValue::UInt(right_u)) => {
+                    let left_u = u64::try_from(left_i).ok()?;
+                    match op {
+                        TokenKind::OperatorPlus => {
+                            left_u.checked_add(right_u).map(AttributeValue::UInt)
+                        }
+                        TokenKind::OperatorMinus => {
+                            left_u.checked_sub(right_u).map(AttributeValue::UInt)
+                        }
+                        TokenKind::OperatorMultiply => {
+                            left_u.checked_mul(right_u).map(AttributeValue::UInt)
+                        }
+                        TokenKind::OperatorDivide if right_u != 0 => {
+                            left_u.checked_div(right_u).map(|val| {
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                            })
+                        }
+                        TokenKind::OperatorModulo if right_u != 0 => {
+                            left_u.checked_rem(right_u).map(|val| {
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int)
+                            })
+                        }
+                        TokenKind::PunctuationAmpersand => {
+                            let val = left_u & right_u;
+                            Some(
+                                i64::try_from(val)
+                                    .map_or(AttributeValue::UInt(val), AttributeValue::Int),
+                            )
+                        }
+                        TokenKind::OperatorBitwiseOr => {
+                            Some(AttributeValue::UInt(left_u | right_u))
+                        }
+                        TokenKind::OperatorBitwiseXor => {
+                            Some(AttributeValue::UInt(left_u ^ right_u))
+                        }
+                        _ => None,
+                    }
+                }
                 (AttributeValue::UInt(left_u), op, AttributeValue::UInt(right_u)) => match op {
                     TokenKind::OperatorPlus => {
                         left_u.checked_add(right_u).map(AttributeValue::UInt)

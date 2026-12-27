@@ -3965,7 +3965,9 @@ fn elide_fresh_null_set_fields(function: &mut CompiledFunction) {
         {
             // Mutating any field invalidates whole-object all-zero state (and `[move]` clears src).
             fresh_zero_regs.remove(inst.src1());
-            if raw == OpCode::SetField as u8 && (inst.flags() & 0x01) != 0 {
+            if raw == OpCode::SetField as u8
+                && (inst.flags() & solix_common::bytecode::instruction::FLAG_MOVE) != 0
+            {
                 block_null_regs.remove(inst.dst());
             }
             continue;

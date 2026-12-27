@@ -30,13 +30,9 @@ pub const EXPERIMENTAL_ATTR_FQN: &str = "solix::core::Experimental";
 pub const GENERATED_ATTR_FQN: &str = "solix::core::Generated";
 
 fn span_text(source: &str, span: Span) -> &str {
-    let start = span.start as usize;
-    let end = span.end as usize;
-    if start <= end && end <= source.len() {
-        &source[start..end]
-    } else {
-        ""
-    }
+    source
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
 }
 
 fn format_attr_detail(rec: &AttributeRecord, message_field: &str) -> String {

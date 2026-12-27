@@ -572,13 +572,12 @@ pub fn bind_context(
                     crate::phases::parser::statements::declarations::Declaration::Method(
                         method_decl,
                     ) => {
-                        let method_name = if method_decl.name_span.end as usize <= source_text.len()
-                        {
-                            &source_text[method_decl.name_span.start as usize
-                                ..method_decl.name_span.end as usize]
-                        } else {
-                            ""
-                        };
+                        let method_name = source_text
+                            .get(
+                                method_decl.name_span.start as usize
+                                    ..method_decl.name_span.end as usize,
+                            )
+                            .unwrap_or("");
                         if method_name == "main" {
                             let ret_type =
                                 crate::phases::binder::type_resolver::resolve_type_annotation(
@@ -612,14 +611,12 @@ pub fn bind_context(
                                 && method_decl.modifiers.contains(
                                     &crate::phases::parser::statements::declarations::Modifier::Static,
                                 ) {
-                                    let method_name = if method_decl.name_span.end as usize
-                                        <= source_text.len()
-                                    {
-                                        &source_text[method_decl.name_span.start as usize
-                                            ..method_decl.name_span.end as usize]
-                                    } else {
-                                        ""
-                                    };
+                                    let method_name = source_text
+                                        .get(
+                                            method_decl.name_span.start as usize
+                                                ..method_decl.name_span.end as usize,
+                                        )
+                                        .unwrap_or("");
                                     if method_name == "main" {
                                         let ret_type =
                                             crate::phases::binder::type_resolver::resolve_type_annotation(
@@ -942,23 +939,19 @@ fn validate_static_field_dependencies(
 
             for declaration in &program_ast.declarations {
                 if let Declaration::Class(class_decl) = declaration {
-                    let class_name = if class_decl.name_span.end as usize <= source_text.len() {
-                        &source_text
-                            [class_decl.name_span.start as usize..class_decl.name_span.end as usize]
-                    } else {
-                        "class"
-                    };
+                    let class_name = source_text
+                        .get(class_decl.name_span.start as usize..class_decl.name_span.end as usize)
+                        .unwrap_or("class");
                     for member in &class_decl.members {
                         if let ClassMember::Field(field_decl) = member
                             && field_decl.modifiers.contains(&Modifier::Static)
                         {
-                            let field_name =
-                                if field_decl.name_span.end as usize <= source_text.len() {
-                                    &source_text[field_decl.name_span.start as usize
-                                        ..field_decl.name_span.end as usize]
-                                } else {
-                                    "field"
-                                };
+                            let field_name = source_text
+                                .get(
+                                    field_decl.name_span.start as usize
+                                        ..field_decl.name_span.end as usize,
+                                )
+                                .unwrap_or("field");
                             let full_symbol = if package_prefix.is_empty() {
                                 format!("{class_name}::{field_name}")
                             } else {
