@@ -171,7 +171,7 @@ pub struct SolixVmContext {
     /// so each ASCII/UTF-8 byte is stored as a `char` element, returning its `u32` address.
     pub alloc_chars: unsafe extern "C" fn(vm_ptr: *mut c_void, ptr: *const u8, len: u32) -> u32,
 
-    /// Allocates a new `int8[]` (`BlockTag::ArrayRef`, elem_size=8, type_tag=1) from `(ptr, len)`.
+    /// Allocates a new `int8[]` (`BlockTag::ArrayPrimitive`, elem_size=1, type_tag=1) from `(ptr, len)`.
     pub alloc_byte_array:
         unsafe extern "C" fn(vm_ptr: *mut c_void, ptr: *const u8, len: u32) -> u32,
 
@@ -192,11 +192,11 @@ pub struct SolixVmContext {
     pub alloc_object:
         unsafe extern "C" fn(vm_ptr: *mut c_void, class_vtable_id: u32, field_count: u32) -> u32,
 
-    /// Reads a 64-bit field from an object at a field index or direct byte offset.
+    /// Reads a 64-bit field from an object at an explicit byte offset.
     pub read_field_u64:
         unsafe extern "C" fn(vm_ptr: *mut c_void, obj_addr: u32, offset: u32) -> u64,
 
-    /// Writes a 64-bit field to an object at a field index or direct byte offset.
+    /// Writes a 64-bit field to an object at an explicit byte offset.
     pub write_field_u64:
         unsafe extern "C" fn(vm_ptr: *mut c_void, obj_addr: u32, offset: u32, raw_val: u64),
 
@@ -1519,8 +1519,8 @@ pub unsafe extern "C" fn solix_vm_alloc_chars(
     array_address
 }
 
-/// Allocates a new `int8[]` (`BlockTag::ArrayPrimitive`, elem_size=8, type_tag=1) from bytes `(source_pointer, byte_count)`
-/// so each byte is stored in an 8-byte array slot, returning its `u32` address.
+/// Allocates a new `int8[]` (`BlockTag::ArrayPrimitive`, elem_size=1, type_tag=1) from bytes `(source_pointer, byte_count)`
+/// storing each byte compactly in a 1-byte array slot, returning its `u32` address.
 ///
 /// # Safety
 /// The caller must ensure `source_pointer` points to at least `byte_count` readable bytes if `byte_count > 0`.
@@ -1535,10 +1535,7 @@ pub unsafe extern "C" fn solix_vm_alloc_byte_array(
         None => return 0,
     };
     let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    let payload_size = match (byte_count as usize)
-        .checked_mul(8)
-        .and_then(|computed_bytes| computed_bytes.checked_add(8))
-    {
+    let payload_size = match (byte_count as usize).checked_add(8) {
         Some(calculated_size) if calculated_size <= u32::MAX as usize => calculated_size,
         _ => return 0,
     };
@@ -1551,7 +1548,7 @@ pub unsafe extern "C" fn solix_vm_alloc_byte_array(
     };
     let _ = vm_instance.heap.write_u32(array_address, byte_count);
     if let Some(meta_addr) = array_address.checked_add(4) {
-        let _ = vm_instance.heap.write_u8(meta_addr, 8);
+        let _ = vm_instance.heap.write_u8(meta_addr, 1);
     }
     if let Some(tag_addr) = array_address.checked_add(7) {
         let _ = vm_instance.heap.write_u8(tag_addr, 1); // Type tag 1 = Int8
@@ -1560,17 +1557,8 @@ pub unsafe extern "C" fn solix_vm_alloc_byte_array(
     if !source_pointer.is_null() && byte_count > 0 {
         let source_slice =
             unsafe { std::slice::from_raw_parts(source_pointer, byte_count as usize) };
-        for (byte_index, &raw_byte) in source_slice.iter().enumerate() {
-            let Some(slot_address) = (byte_index as u32)
-                .checked_mul(8)
-                .and_then(|relative_offset| relative_offset.checked_add(8))
-                .and_then(|offset_bytes| array_address.checked_add(offset_bytes))
-            else {
-                break;
-            };
-            let _ = vm_instance
-                .heap
-                .write_u64(slot_address, (raw_byte as i8 as i64) as u64);
+        if let Some(data_start) = array_address.checked_add(8) {
+            let _ = vm_instance.heap.write_bytes(data_start, source_slice);
         }
     }
     array_address
@@ -1964,10 +1952,9 @@ fn write_field_u64_impl(
     }
 }
 
-/// Legacy helper reading a 64-bit field from an object using field index `< 64` or byte offset.
+/// Reads a 64-bit (or sub-64-bit normalized) field from an object at an explicit byte offset.
 ///
-/// Prefer `solix_vm_read_field_u64_by_index` or `solix_vm_read_field_u64_by_offset` to avoid
-/// ambiguity on classes with small offsets (`< 64`) or >= 8 fields.
+/// Delegates to `solix_vm_read_field_u64_by_offset` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
@@ -1977,43 +1964,12 @@ pub unsafe extern "C" fn solix_vm_read_field_u64(
     object_address: u32,
     offset: u32,
 ) -> u64 {
-    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
-        Some(resolved_instance) => resolved_instance,
-        None => return 0,
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return 0;
-    }
-    if let Some(class_descriptor) = lookup_class_descriptor(vm_instance, object_address)
-        && !class_descriptor.field_types.is_empty()
-    {
-        let Some((actual_offset, field_tag)) =
-            (if offset < 64 && (offset as usize) < class_descriptor.field_types.len() {
-                resolve_field_by_index(vm_instance, object_address, offset, 8)
-            } else {
-                Some(resolve_field_by_offset(vm_instance, object_address, offset))
-            })
-        else {
-            return 0;
-        };
-        read_field_u64_impl(vm_instance, object_address, actual_offset, field_tag)
-    } else {
-        let Some(actual_offset) = (if offset < 8 {
-            offset.checked_mul(8).and_then(|rel| 8u32.checked_add(rel))
-        } else {
-            Some(offset)
-        }) else {
-            return 0;
-        };
-        read_field_u64_impl(vm_instance, object_address, actual_offset, 0)
-    }
+    unsafe { solix_vm_read_field_u64_by_offset(vm_context, object_address, offset) }
 }
 
-/// Legacy helper writing a 64-bit field to an object using field index `< 64` or byte offset.
+/// Writes a 64-bit (or sub-64-bit normalized) field to an object at an explicit byte offset.
 ///
-/// Prefer `solix_vm_write_field_u64_by_index` or `solix_vm_write_field_u64_by_offset` to avoid
-/// ambiguity on classes with small offsets (`< 64`) or >= 8 fields.
+/// Delegates to `solix_vm_write_field_u64_by_offset` (no index-vs-offset heuristic).
 ///
 /// # Safety
 /// The caller must ensure `vm_context` points to a valid `VirtualMachine` or `SolixVmContext`.
@@ -2024,43 +1980,7 @@ pub unsafe extern "C" fn solix_vm_write_field_u64(
     offset: u32,
     raw_value: u64,
 ) {
-    let mut vm_guard = match unsafe { resolve_vm(vm_context) } {
-        Some(resolved_instance) => resolved_instance,
-        None => return,
-    };
-    let vm_instance: &mut VirtualMachine = &mut vm_guard;
-    if object_address == 0 {
-        return;
-    }
-    if let Some(class_descriptor) = lookup_class_descriptor(vm_instance, object_address)
-        && !class_descriptor.field_types.is_empty()
-    {
-        let Some((actual_offset, field_tag)) =
-            (if offset < 64 && (offset as usize) < class_descriptor.field_types.len() {
-                resolve_field_by_index(vm_instance, object_address, offset, 8)
-            } else {
-                Some(resolve_field_by_offset(vm_instance, object_address, offset))
-            })
-        else {
-            return;
-        };
-        write_field_u64_impl(
-            vm_instance,
-            object_address,
-            actual_offset,
-            field_tag,
-            raw_value,
-        );
-    } else {
-        let Some(actual_offset) = (if offset < 8 {
-            offset.checked_mul(8).and_then(|rel| 8u32.checked_add(rel))
-        } else {
-            Some(offset)
-        }) else {
-            return;
-        };
-        write_field_u64_impl(vm_instance, object_address, actual_offset, 0, raw_value);
-    }
+    unsafe { solix_vm_write_field_u64_by_offset(vm_context, object_address, offset, raw_value) }
 }
 
 /// Reads a 64-bit (or sub-64-bit normalized) field from an object using its explicit 0-based `field_index`.

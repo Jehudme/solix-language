@@ -289,6 +289,69 @@ impl SharedHeapBuffer {
         Ok(unsafe { std::ptr::read_unaligned(self.as_ptr().add(offset).cast::<u64>()).to_le() })
     }
 
+    /// Copies `dst.len()` bytes from `offset` into `dst` via raw pointer without creating an aliasing `&[u8]`.
+    #[inline]
+    pub(crate) fn copy_bytes_to(&self, offset: usize, dst: &mut [u8]) -> Result<(), RuntimeError> {
+        if offset > self.length || dst.len() > self.length - offset {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        if !dst.is_empty() {
+            // SAFETY: Bounds verified above; `dst` is an exclusive caller buffer disjoint from shared heap storage.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.as_ptr().add(offset),
+                    dst.as_mut_ptr(),
+                    dst.len(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Compares two `len`-byte ranges via raw pointers without creating aliasing `&[u8]` slices.
+    #[inline]
+    pub(crate) fn bytes_equal(
+        &self,
+        left_offset: usize,
+        right_offset: usize,
+        len: usize,
+    ) -> Result<bool, RuntimeError> {
+        if left_offset > self.length
+            || right_offset > self.length
+            || len > self.length - left_offset
+            || len > self.length - right_offset
+        {
+            return Err(RuntimeError::NullReferenceAccess);
+        }
+        if len == 0 || left_offset == right_offset {
+            return Ok(true);
+        }
+        // SAFETY: Both ranges are within `0..self.length` and read word-by-word/byte-by-byte without creating `&[u8]`.
+        let base_ptr = self.as_ptr();
+        let mut cursor = 0usize;
+        unsafe {
+            while cursor + 8 <= len {
+                let left_word =
+                    std::ptr::read_unaligned(base_ptr.add(left_offset + cursor).cast::<u64>());
+                let right_word =
+                    std::ptr::read_unaligned(base_ptr.add(right_offset + cursor).cast::<u64>());
+                if left_word != right_word {
+                    return Ok(false);
+                }
+                cursor += 8;
+            }
+            while cursor < len {
+                if base_ptr.add(left_offset + cursor).read()
+                    != base_ptr.add(right_offset + cursor).read()
+                {
+                    return Ok(false);
+                }
+                cursor += 1;
+            }
+        }
+        Ok(true)
+    }
+
     /// Reads an 8-byte `BlockHeader` at `header_offset` using an `Acquire` load on the
     /// `tag_and_ref` word and raw-pointer read on `size`, avoiding aliasing `&[u8]` slices.
     #[inline]

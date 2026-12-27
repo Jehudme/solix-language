@@ -2348,15 +2348,9 @@ impl VirtualMachine {
         if hdr_left.size != hdr_right.size {
             return Ok(false);
         }
-        let bytes_left = self
-            .heap
-            .read_bytes(addr_left, hdr_left.size as usize)
-            .map_err(VmTrap::from_error)?;
-        let bytes_right = self
-            .heap
-            .read_bytes(addr_right, hdr_right.size as usize)
-            .map_err(VmTrap::from_error)?;
-        Ok(bytes_left == bytes_right)
+        self.heap
+            .bytes_equal(addr_left, addr_right, hdr_left.size as usize)
+            .map_err(VmTrap::from_error)
     }
 
     #[cold]

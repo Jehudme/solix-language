@@ -623,6 +623,7 @@ struct VarTable {
     ctx_ptr: ClifVal,
     unwind_blk: Block,
     rt_trap_type_mismatch: cranelift_codegen::ir::FuncRef,
+    rt_drain_pending_native_error: cranelift_codegen::ir::FuncRef,
     rt_trap_stack_overflow: cranelift_codegen::ir::FuncRef,
     rt_box_i64: cranelift_codegen::ir::FuncRef,
 }
@@ -4111,6 +4112,10 @@ fn translate_function(
     let rt_trap_type_mismatch = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_type_mismatch, builder.func);
+    let rt_drain_pending_native_error = engine.module.declare_func_in_func(
+        engine.rt_symbols.rt_drain_pending_native_error,
+        builder.func,
+    );
     let rt_trap_stack_overflow = engine
         .module
         .declare_func_in_func(engine.rt_symbols.rt_trap_stack_overflow, builder.func);
@@ -4124,6 +4129,7 @@ fn translate_function(
         ctx_ptr,
         unwind_blk,
         rt_trap_type_mismatch,
+        rt_drain_pending_native_error,
         rt_trap_stack_overflow,
         rt_box_i64,
     };
@@ -10747,6 +10753,21 @@ fn try_emit_direct_native_call(
         let target_ptr = builder.ins().iconst(ptr_ty, fn_ptr_addr as i64);
         let call = builder.ins().call_indirect(sig_ref, target_ptr, &call_args);
         if unboxed_sig.takes_vm_ctx {
+            if matches!(unboxed_sig.ret, UnboxedAbiType::Ref) {
+                let res_val = builder.inst_results(call)[0];
+                let is_null = builder.ins().icmp_imm_s(IntCC::Equal, res_val, 0);
+                let check_err_blk = builder.create_block();
+                let cont_blk = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_null, check_err_blk, &[], cont_blk, &[]);
+                builder.switch_to_block(check_err_blk);
+                builder
+                    .ins()
+                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr]);
+                builder.ins().jump(cont_blk, &[]);
+                builder.switch_to_block(cont_blk);
+            }
             emit_trap_return_check(builder, ctx_ptr, unwind_blk);
         }
         let tail_raw = match unboxed_sig.ret {

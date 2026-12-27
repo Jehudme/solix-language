@@ -453,6 +453,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_trap_neg_shift: FuncId,
     pub rt_trap_stack_overflow: FuncId,
     pub rt_trap_type_mismatch: FuncId,
+    pub rt_drain_pending_native_error: FuncId,
     pub rt_values_equal: FuncId,
     pub rt_box_i64: FuncId,
     pub rt_get_tuple: FuncId,
@@ -666,6 +667,10 @@ impl JitEngine {
         builder.symbol(
             "solix_rt_trap_type_mismatch",
             rt_trap_type_mismatch as *const u8,
+        );
+        builder.symbol(
+            "solix_rt_drain_pending_native_error",
+            rt_drain_pending_native_error as *const u8,
         );
         builder.symbol("solix_rt_values_equal", rt_values_equal as *const u8);
         builder.symbol("solix_rt_box_i64", rt_box_i64 as *const u8);
@@ -1026,6 +1031,11 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_trap_type_mismatch: declare(
             "solix_rt_trap_type_mismatch",
             &[ptr_ty, types::I64, types::I32],
+            None,
+        )?,
+        rt_drain_pending_native_error: declare(
+            "solix_rt_drain_pending_native_error",
+            &[ptr_ty],
             None,
         )?,
         rt_values_equal: declare(
@@ -2599,6 +2609,18 @@ unsafe extern "C" fn rt_trap_type_mismatch(
         RegType::Boxed => "any",
     };
     ctx.set_trap(VmTrap::type_mismatch(expected, &val));
+}
+
+unsafe extern "C" fn rt_drain_pending_native_error(ctx_ptr: *mut JitContext) {
+    if ctx_ptr.is_null() {
+        return;
+    }
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    if let Some(pending_err) = vm.pending_native_error.take() {
+        ctx.sync_to_vm(vm);
+        ctx.set_trap(VmTrap::from_error(pending_err));
+    }
 }
 
 unsafe extern "C" fn rt_values_equal(lhs_bits: u64, rhs_bits: u64) -> u32 {

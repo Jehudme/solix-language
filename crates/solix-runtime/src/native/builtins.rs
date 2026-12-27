@@ -272,8 +272,8 @@ mod tests {
         let Value::Ref(out_addr) = res else {
             panic!("expected string ref, got {res:?}");
         };
-        let bytes = vm.heap.read_bytes(out_addr, 12).expect("read out");
-        assert_eq!(&bytes, b"FPS: 120true");
+        let bytes = vm.heap.read_bytes_vec(out_addr, 12).expect("read out");
+        assert_eq!(bytes.as_slice(), b"FPS: 120true");
         vm.release_reference(addr_a).expect("free a");
         vm.release_reference(addr_b).expect("free b");
         vm.release_reference(out_addr).expect("free out");

@@ -57,6 +57,8 @@ struct SharedAllocatorState {
     weak_tracker: Option<Box<WeakTracker>>,
     unsplit_block_sizes: HashMap<u32, usize>,
     has_unsplit_or_weak: bool,
+    active_tlabs: HashMap<u64, (usize, usize)>,
+    next_tlab_id: u64,
 }
 
 impl SharedAllocatorState {
@@ -72,7 +74,16 @@ impl SharedAllocatorState {
             weak_tracker: None,
             unsplit_block_sizes: HashMap::new(),
             has_unsplit_or_weak: false,
+            active_tlabs: HashMap::new(),
+            next_tlab_id: 1,
         }
+    }
+
+    fn register_tlab(&mut self, slab_start: usize, slab_limit: usize) -> u64 {
+        let id = self.next_tlab_id;
+        self.next_tlab_id = self.next_tlab_id.wrapping_add(1).max(1);
+        self.active_tlabs.insert(id, (slab_start, slab_limit));
+        id
     }
 
     fn apply_local_deltas(
@@ -108,6 +119,8 @@ pub struct VirtualHeap {
     pub bump_cursor: usize,
     /// Upper bound (exclusive, dynamic offset space) of the current thread-local TLAB slab.
     tlab_limit: usize,
+    /// Unique identifier for the current active TLAB slab in `shared_meta.active_tlabs` (`0` = none).
+    tlab_id: u64,
     /// Monotonic epoch incremented whenever this thread's TLAB slab changes.
     tlab_epoch: u64,
     /// `true` when the active TLAB slab came directly from never-used `global_bump_cursor` memory
@@ -149,6 +162,11 @@ impl VirtualHeap {
         let initial_tlab = dynamic_capacity.min(TLAB_SLAB_BYTES);
         let mut shared_state = SharedAllocatorState::new(dynamic_capacity);
         shared_state.global_bump_cursor = initial_tlab;
+        let initial_tlab_id = if initial_tlab > 0 {
+            shared_state.register_tlab(0, initial_tlab)
+        } else {
+            0
+        };
 
         Self {
             buffer: SharedHeapBuffer::new_zeroed(total_size),
@@ -157,6 +175,7 @@ impl VirtualHeap {
             safe_mode: false,
             bump_cursor: 0,
             tlab_limit: initial_tlab,
+            tlab_id: initial_tlab_id,
             tlab_epoch: 0,
             tlab_is_fresh: true,
             quick_lists: [0u32; 32],
@@ -183,6 +202,7 @@ impl VirtualHeap {
             safe_mode: self.safe_mode,
             bump_cursor: 0,
             tlab_limit: 0,
+            tlab_id: 0,
             tlab_epoch: 0,
             tlab_is_fresh: false,
             quick_lists: [0u32; 32],
@@ -268,6 +288,10 @@ impl VirtualHeap {
                 }
             }
         }
+        if self.tlab_id != 0 {
+            meta.active_tlabs.remove(&self.tlab_id);
+            self.tlab_id = 0;
+        }
         self.bump_cursor = 0;
         self.tlab_limit = 0;
         self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
@@ -316,6 +340,7 @@ impl VirtualHeap {
             if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
                 self.bump_cursor = start;
                 self.tlab_limit = start + slab;
+                self.tlab_id = meta.register_tlab(start, start + slab);
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                 self.tlab_is_fresh = false;
             } else {
@@ -327,6 +352,7 @@ impl VirtualHeap {
                 if let Some((start, slab)) = meta.free_list.allocate_bounded(TLAB_SLAB_BYTES, 1) {
                     self.bump_cursor = start;
                     self.tlab_limit = start + slab;
+                    self.tlab_id = meta.register_tlab(start, start + slab);
                     self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                     self.tlab_is_fresh = false;
                 } else {
@@ -339,6 +365,7 @@ impl VirtualHeap {
                         meta.global_bump_cursor += slab;
                         self.bump_cursor = start;
                         self.tlab_limit = start + slab;
+                        self.tlab_id = meta.register_tlab(start, start + slab);
                         self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                         self.tlab_is_fresh = true;
                     }
@@ -661,10 +688,12 @@ impl VirtualHeap {
             let slab_size = remaining_global.min(TLAB_SLAB_BYTES);
             let slab_start = meta.global_bump_cursor;
             meta.global_bump_cursor += slab_size;
+            let new_tlab_id = meta.register_tlab(slab_start, slab_start + slab_size);
             drop(meta);
 
             self.bump_cursor = slab_start + required_block_size;
             self.tlab_limit = slab_start + slab_size;
+            self.tlab_id = new_tlab_id;
             self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
             self.tlab_is_fresh = true;
 
@@ -699,9 +728,11 @@ impl VirtualHeap {
                 })
                 .or_else(|| meta.free_list.allocate_bounded(required_block_size, 2));
             if let Some((slab_start, slab_size)) = carved_slab {
+                let new_tlab_id = meta.register_tlab(slab_start, slab_start + slab_size);
                 drop(meta);
                 self.bump_cursor = slab_start + required_block_size;
                 self.tlab_limit = slab_start + slab_size;
+                self.tlab_id = new_tlab_id;
                 self.tlab_epoch = self.tlab_epoch.wrapping_add(1);
                 self.tlab_is_fresh = false;
 
@@ -1259,8 +1290,13 @@ impl VirtualHeap {
         self.buffer.write_at(pos, &val.to_le_bytes())
     }
 
-    /// Reads a contiguous byte slice from virtual byte address `addr`.
-    pub fn read_bytes(&self, addr: u32, len: usize) -> Result<&[u8], RuntimeError> {
+    /// Copies `dst.len()` bytes from virtual byte address `addr` without creating an aliasing `&[u8]`.
+    pub fn read_bytes_into(&self, addr: u32, dst: &mut [u8]) -> Result<(), RuntimeError> {
+        self.buffer.copy_bytes_to(addr as usize, dst)
+    }
+
+    /// Reads `len` bytes from virtual byte address `addr` into an owned `Vec<u8>` without creating an aliasing `&[u8]`.
+    pub fn read_bytes_vec(&self, addr: u32, len: usize) -> Result<Vec<u8>, RuntimeError> {
         let pos = addr as usize;
         let Some(end) = pos.checked_add(len) else {
             return Err(RuntimeError::NullReferenceAccess);
@@ -1268,7 +1304,20 @@ impl VirtualHeap {
         if end > self.buffer.len() {
             return Err(RuntimeError::NullReferenceAccess);
         }
-        Ok(&self.buffer[pos..end])
+        let mut out = vec![0u8; len];
+        self.buffer.copy_bytes_to(pos, &mut out)?;
+        Ok(out)
+    }
+
+    /// Compares two `len`-byte regions in the virtual heap without creating aliasing `&[u8]` slices.
+    pub fn bytes_equal(
+        &self,
+        addr_left: u32,
+        addr_right: u32,
+        len: usize,
+    ) -> Result<bool, RuntimeError> {
+        self.buffer
+            .bytes_equal(addr_left as usize, addr_right as usize, len)
     }
 
     /// Writes a contiguous byte slice to virtual byte address `addr`.
@@ -1289,8 +1338,8 @@ impl VirtualHeap {
     /// Returns `RuntimeError::NullReferenceAccess` if the address or length is invalid.
     pub fn read_string(&self, addr: u32) -> Result<String, RuntimeError> {
         let header = self.read_header(addr)?;
-        let bytes = self.read_bytes(addr, header.size as usize)?;
-        Ok(String::from_utf8_lossy(bytes).into_owned())
+        let bytes = self.read_bytes_vec(addr, header.size as usize)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     // =========================================================================
@@ -1312,6 +1361,18 @@ impl VirtualHeap {
                 && current_offset < self.tlab_limit
             {
                 current_offset = self.tlab_limit;
+                continue;
+            }
+            if let Some(&(_slab_start, slab_limit)) = meta
+                .active_tlabs
+                .iter()
+                .filter(|&(other_id, _)| *other_id != self.tlab_id)
+                .map(|(_, range)| range)
+                .find(|&&(slab_start, slab_limit)| {
+                    current_offset >= slab_start && current_offset < slab_limit
+                })
+            {
+                current_offset = slab_limit;
                 continue;
             }
             if let Some(&free_size) = meta.free_list.free_by_offset.get(&current_offset) {

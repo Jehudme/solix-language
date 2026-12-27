@@ -713,11 +713,6 @@ impl RuntimeContext {
                     symbol_to_function_id
                         .entry(format!("{clean_symbol}/{arity_for_call}"))
                         .or_insert(global_function_id);
-                    if !has_param_sig && arity_for_call <= 1 {
-                        symbol_to_function_id
-                            .entry(format!("{clean_symbol}/0"))
-                            .or_insert(global_function_id);
-                    }
                     if arity_for_call == 0 && !has_param_sig {
                         symbol_to_function_id
                             .entry(format!("{clean_symbol}()"))
@@ -771,11 +766,6 @@ impl RuntimeContext {
                             symbol_to_function_id
                                 .entry(format!("{hashed_clean}/{arity_for_call}"))
                                 .or_insert(global_function_id);
-                            if !has_param_sig && arity_for_call <= 1 {
-                                symbol_to_function_id
-                                    .entry(format!("{hashed_clean}/0"))
-                                    .or_insert(global_function_id);
-                            }
                             if arity_for_call == 0 && !has_param_sig {
                                 symbol_to_function_id
                                     .entry(format!("{hashed_clean}()"))
@@ -798,14 +788,6 @@ impl RuntimeContext {
                         symbol_to_function_id
                             .entry(format!("{pkg_dot_clean}/{arity_for_call}"))
                             .or_insert(global_function_id);
-                        if !has_param_sig && arity_for_call <= 1 {
-                            symbol_to_function_id
-                                .entry(format!("{pkg_qualified_clean}/0"))
-                                .or_insert(global_function_id);
-                            symbol_to_function_id
-                                .entry(format!("{pkg_dot_clean}/0"))
-                                .or_insert(global_function_id);
-                        }
                         if arity_for_call == 0 && !has_param_sig {
                             symbol_to_function_id
                                 .entry(format!("{pkg_qualified_clean}()"))
@@ -1786,6 +1768,17 @@ impl RuntimeContext {
             let candidate = format!("{mangled_base}::{method_name}{arity_suffix}");
             if let Some(&found_id) = self.symbol_to_function_id.get(&candidate) {
                 return Some(found_id);
+            }
+            if arity_suffix == "/0" {
+                let instance_candidate = format!("{mangled_base}::{method_name}/1");
+                if let Some(&found_id) = self.symbol_to_function_id.get(&instance_candidate)
+                    && self
+                        .all_functions
+                        .get(found_id as usize)
+                        .is_some_and(|func| !func.symbol.contains('('))
+                {
+                    return Some(found_id);
+                }
             }
             let next_id = base_class.base_vtable_id?;
             if next_id == current_vtable_id {

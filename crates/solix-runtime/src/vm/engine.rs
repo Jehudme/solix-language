@@ -2329,8 +2329,8 @@ impl VirtualMachine {
                 }
                 BlockTag::String => {
                     let preview_len = (payload_size as usize).min(32);
-                    if let Ok(bytes) = heap.read_bytes(payload_addr, preview_len) {
-                        let lossy = String::from_utf8_lossy(bytes);
+                    if let Ok(bytes) = heap.read_bytes_vec(payload_addr, preview_len) {
+                        let lossy = String::from_utf8_lossy(&bytes);
                         let escaped: String = lossy
                             .chars()
                             .map(|ch| match ch {
