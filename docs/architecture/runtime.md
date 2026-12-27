@@ -5,7 +5,7 @@
 | **Tier** | Architecture |
 | **Architecture** | `runtime` |
 | **Status** | Normative Reference |
-| **Source Scope** | [`crates/solix-runtime/src/`](../../crates/solix-runtime/src/), [`crates/solix-common/src/bytecode/`](../../crates/solix-common/src/bytecode/), [`ffi/c/`](../../ffi/c/), [`crates/solix-ffi/`](../../crates/solix-ffi/) |
+| **Source Scope** | [`crates/solix-runtime/src/`](../../crates/solix-runtime/src/), [`crates/solix-common/src/bytecode/`](../../crates/solix-common/src/bytecode/), [`ffi/c/`](../../ffi/c/), [`crates/solix-ffi/`](../../crates/solix-ffi/), [`embed/c/`](../../embed/c/) |
 | **Last Verified** | `2026-12-12` |
 
 ## Summary
@@ -93,7 +93,7 @@ The execution architecture specified under [VM Execution & JIT](../spec/runtime/
 
 ### Fixed 8-Byte Instruction Encoding and Superinstructions
 
-Every bytecode operation in [`instruction.rs`](../../crates/solix-common/src/bytecode/instruction.rs) and [`opcodes.rs`](../../crates/solix-common/src/bytecode/opcodes.rs) is a `#[repr(transparent)]` `Instruction(pub u64)` decoded via the zero-allocation `const fn OpCode::from_raw_u8` across 139 active opcodes (`0x00`–`0xEE`). Four fixed-width layouts pack operands cleanly along 8- and 16-bit boundaries:
+Every bytecode operation in [`instruction.rs`](../../crates/solix-common/src/bytecode/instruction.rs) and [`opcodes.rs`](../../crates/solix-common/src/bytecode/opcodes.rs) is a `#[repr(transparent)]` `Instruction(pub u64)` decoded via the zero-allocation `const fn OpCode::from_raw_u8` across 140 active opcodes (`0x00`–`0xEF`, ending at `ModF64`). Four fixed-width layouts pack operands cleanly along 8- and 16-bit boundaries:
 
 ```text
 Format A (3-Register ALU / Field / Array):
@@ -161,7 +161,7 @@ Instruction dispatch inside [`crates/solix-runtime/src/vm/fast.rs`](../../crates
 flowchart LR
     Call["Call Site / Entrypoint"] --> Leaf{"Trivial Leaf?"}
     Leaf -- Yes --> InlineEval["Frame-Free Leaf Eval"]
-    Leaf -- No --> JitCheck{"JitMode & Eligible?\n(<=4 args, no try/catch)"}
+    Leaf -- No --> JitCheck{"JitMode & Eligible?\n(<=21 args, <=16 handlers)"}
     JitCheck -- "Hot / Eager" --> Clif["Cranelift 0.138 Machine Code"]
     JitCheck -- "Cold / Off / Unsupported" --> FastLoop["run_fast_trap<SINGLE_STEP, TRACK_METRICS>"]
     FastLoop -- "First Symbol / Extern / Virtual Hit" --> Quicken["In-Place Quickening & MonomorphicCallSite"]
@@ -297,11 +297,11 @@ public class Main {
 
 ---
 
-## Runtime Traps (`R0000`–`R0027`), Host Embedding, and Native FFI Contracts
+## Runtime Traps (`R0000`–`R0034`), Host Embedding, and Native FFI Contracts
 
 The external contracts exposed by `solix-runtime` ensure that host applications, debuggers, and cross-language native extensions interact with the VM over stable, audited interfaces.
 
-### Deterministic Trap Semantics (`R0000`–`R0027`) and `VmDebugHook`
+### Deterministic Trap Semantics (`R0000`–`R0034`) and `VmDebugHook`
 
 Every abnormal runtime failure maps deterministically to one of the active variants of `RuntimeErrorCode` (`R0000`–`R0027`, with `R0009`, `R0011`, and `R0021` retired) cataloged in [Runtime Trap Codes (`R0000`–`R0027`)](../spec/runtime/errors/runtime_traps.md). Clean completion yields `R0000` (`Success`), whereas non-zero `exit(code)` calls return `code` directly from `VirtualMachine::execute()`.
 
@@ -321,8 +321,10 @@ SolixCValue (16 bytes, #[repr(C)]):
 
 SolixVmContext (#[repr(C)] Host Accessor Table):
  0x00..0x08  magic: u64    (SOLIX_VM_CONTEXT_MAGIC = 0x534F_4C49_5856_4D43 "SOLIXVMC")
- 0x08..0x10  vm_ptr: *mut c_void (Opaque VirtualMachine pointer)
- 0x10..      27 function pointer slots -> solix_vm_* runtime bridges
+ 0x08..0x0C  abi_version: u32    (SolixVmContext ABI version)
+ 0x0C..0x10  struct_size: u32    (sizeof(SolixVmContext))
+ 0x10..0x18  vm_ptr: *mut c_void (Opaque VirtualMachine pointer)
+ 0x18..      26 function pointer slots -> solix_vm_* runtime bridges (incl. is_stop_requested)
 ```
 
 Every native function conforms to `extern "C-unwind"` taking `(vm_context, arguments, argument_count, out_error)` and returning `SolixCValue`. Through `SolixVmContext`, native extensions read and allocate UTF-8 `String`, `char[]`, `int8[]`, and typed `ArrayRef` blocks (`SOLIX_ARRAY_TAG_I8 = 1` through `SOLIX_ARRAY_TAG_REF = 13`), look up class `vtable_id`s via `solix_vm_get_class_vtable_id` (searching the active `CallFrame`'s `binary_id` first before scanning `all_classes`), allocate objects, read/write 32-bit and 64-bit fields unambiguously via both `*_by_index` and `*_by_offset`, sample `get_vm_metric(0..=55)`, and trigger or tune cycle collection (`collect_cycles`, `set_cycle_threshold`).
@@ -354,7 +356,7 @@ Stop-the-world (STW) cycle collection coordinates with running, blocked, and det
 - [Compilation Architecture](compilation.md) — Produces `.slxb` containers, `.slxp` archives, ARC instructions, and exception handler tables consumed by the runtime.
 
 ### Used By / Referenced From
-- [Solix Domain Architectures](README.md) — Top-level architecture hub linking all six Solix subsystems.
+- [Solix Domain Architectures](README.md) — Top-level architecture hub linking all five Solix subsystems.
 - [Language Architecture](language.md) — Relies on the runtime for `Value` semantics, virtual dispatch, `~ClassName()` destruction, `weak` references, and `throw` unwinding.
 - [Toolchain Architecture](toolchain.md) — Invokes `RuntimeOptions`, `RuntimeContext`, `VirtualMachine`, and `VmDebugHook` through `run`, `test`, and `dap`.
 - [Toolchain Run Command](../spec/toolchain/commands/run.md) — Configures heap, JIT mode, `--no-verify`, and cycle collector parameters for VM execution.

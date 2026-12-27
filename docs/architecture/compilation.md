@@ -23,7 +23,7 @@ flowchart LR
     Inputs["manifest.yaml + .slx Sources + .slxb Dependencies"] --> Context["CompilationContext (Lexicographic u16 source_id)"]
     Context --> Frontend["DependencyResolution -> Parallel Lex/Parse -> 3-Pass Binder + Call Normalizer"]
     Frontend --> Opt["AstInliner + Escape Analysis -> Register Emitter -> BytecodeOptimizer"]
-    Opt --> Outputs[".slxb v1.1 + .slxasm + SLXAST01 Metadata"]
+    Opt --> Outputs[".slxb v1.5 + .slxasm + SLXAST01 + Attrs"]
     Outputs --> Bundler["solix build (Native Cargo/CMake + Staging + .slxp ZIP)"]
 ```
 
@@ -55,7 +55,7 @@ flowchart LR
     CLI["Toolchain CLI / LSP / Test Harness"] -->|"Constructs immutable inputs"| Opts["CompilationOptions (+ ModuleSolver / PackageCache)"]
     Opts -->|"Lexicographic key sort -> u16 source_id"| Ctx["CompilationContext + Extensions Blackboard"]
     Ctx -->|"Pipeline executes Phases"| Passes["Built-In & Plugin CompilationPhases"]
-    Passes -->|"Result<(), Vec<CompilationDiagnostic>>"| Errs["Typed Diagnostics (E0000..E0405, E9001)"]
+    Passes -->|"Result<(), Vec<CompilationDiagnostic>>"| Errs["Typed Diagnostics (E0000..E0406, W01xx..W05xx, E9001)"]
     Errs -->|"Lazy Span pairing + UTF-8 source slices"| Miette["LocatedDiagnostic -> miette / LSP Range"]
     Passes -->|"Finalizes bytecode, headers & timing"| Out["BinaryProgram + .slxasm + PhaseMetric"]
 ```
@@ -240,7 +240,7 @@ flowchart LR
     Reg & Pool & Clos & CFG --> Mangler["ExternalSymbolMangler (<pkg>#<sha256_16>::Symbol)"]
     Mangler -->|"LinkMode::Static"| Linker["StaticLinker + compact_program_vtables"]
     Mangler -->|"LinkMode::Dynamic"| Dyn["CallExtern / AllocObjectExtern"]
-    Linker & Dyn --> Slxb["BinaryProgram (.slxb v1.1 + ExportManifest + SLXAST01)"]
+    Linker & Dyn --> Slxb["BinaryProgram (.slxb v1.5 + ExportManifest + SLXAST01 + Attrs)"]
 ```
 
 ### Closures, Structured Control Flow, ARC Scheduling, and Exceptions
@@ -291,13 +291,13 @@ Phase 2 automates C-ABI native extension discovery without custom build scripts 
 
 Phase 3 compiles all profile `.slx` source roots through `CompilationPipeline` into `binaries.slxb` (plus `.slxasm` when `emit_disassembly` is active) while staging `resources/` (`res://` assets) and transitive dependency dynamic libraries into the staging root ([Resource Staging Specification](../spec/compilation/bundling/resource_staging.md)). Phase 4 then calculates FIPS 180-4 SHA-256 digests across every staged native library into `native_library_checksums`, stamps `supported_platforms`, and writes a pruned distribution `manifest.yaml` stripped of source-only build hooks ([CLI Overview Guide](../guide/03_cli_overview.md)).
 
-### `.slxb` v1.1 Containers, `.slxp` Distribution Archives, and `.slxasm` Disassembly
+### `.slxb` v1.5 Containers, `.slxp` Distribution Archives, and `.slxasm` Disassembly
 
 Final artifacts serialize into three cleanly bounded formats documented under [Compiler Outputs](../spec/compilation/outputs/README.md). Binary modules produced by [`crates/solix-common/src/bytecode/binary.rs`](../../crates/solix-common/src/bytecode/binary.rs) encode seven sequential `.slxb` v1.1 sections guarded during decode by checked bounds inside `ByteReader` (`E0305`–`E0314`, [SLXB Format Specification](../spec/compilation/outputs/slxb_format.md), [SLXB Symbols Specification](../spec/compilation/outputs/slxb_symbols.md)):
 
 ```text
-.slxb v1.1 Container Sections:
-  Section 1 (Header)         : Magic b"SLXB" | Version 1.1 | Flags (FLAG_KIND_LIBRARY = 1<<0, FLAG_HAS_EXPORT_AST = 1<<1)
+.slxb v1.5 Container Sections:
+  Section 1 (Header)         : Magic b"SLXB" | Version 1.5 | Compiler (maj,min,pat) | Flags (FLAG_KIND_LIBRARY = 1<<0, FLAG_HAS_EXPORT_AST = 1<<1, FLAG_HAS_ATTRIBUTES = 1<<2)
                                entry_point_id | entry_point_symbol | static_space_size
   Section 2 (Static Symbols) : Static slot name -> slot index map
   Section 3 (Constant Pool)  : Int64, raw IEEE-754 Float64 bits, UTF-8 String constants (u16 ceiling)
@@ -305,6 +305,7 @@ Final artifacts serialize into three cleanly bounded formats documented under [C
   Section 5 (Functions)      : jit_mode tags, register counts, instructions, SourceMapEntry, ExceptionHandlerEntry
   Section 6 (Metadata)       : Package name, version, dependencies, ExportManifest
   Section 7 (Exported AST)   : Optional indexed SLXAST01 payload (present when FLAG_HAS_EXPORT_AST is set)
+  Section 8 (Attributes)     : Optional JSON AttributeMetadataTable payload (present when FLAG_HAS_ATTRIBUTES is set)
 ```
 
 Human inspection tooling inside [`disassembler.rs`](../../crates/solix-compilation/src/phases/emitter/disassembler.rs) renders `.slxasm` listings expanding header flags, `$cN` constant tables, class layouts and ITables, `.handlers` exception ranges, register assignments, and instruction mnemonics ([SLXASM Disassembly Specification](../spec/compilation/outputs/slxasm_disassembly.md)).

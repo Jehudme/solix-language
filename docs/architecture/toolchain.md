@@ -29,7 +29,7 @@ Across domain boundaries, the Toolchain Architecture operates as the host driver
 flowchart TB
     Entry["solix Binary Entry (main.rs)"] --> FastPath{"Direct solix run Target?"}
     FastPath -->|"Yes (Zero-clap Bypass)"| FastExec["execute_run -> VirtualMachine"]
-    FastPath -->|"No (Subcommands / Flags)"| Clap["clap Cli::parse (19 Commands)"]
+    FastPath -->|"No (Subcommands / Flags)"| Clap["clap Cli::parse (20 Commands)"]
     Clap --> Bootstrap["Lazy Bundled Bootstrap (assets.rs)"]
     Bootstrap --> Scaf["Scaffolding (new, init)"]
     Bootstrap --> StoreCmds["Store & Metadata (add, install, uninstall, export, list, info)"]
@@ -239,7 +239,7 @@ sequenceDiagram
 
 ### Incremental Workspace Synchronization, Debouncing, and Fault-Tolerant Snapshots
 
-[`crates/solix-lsp/`](../../crates/solix-lsp/) implements LSP 3.17 on top of `tower-lsp` ([`server.rs`](../../crates/solix-lsp/src/server.rs)), servicing 32 asynchronous JSON-RPC handlers synchronized through lock-free `DashMap` stores inside [`WorkspaceManager`](../../crates/solix-lsp/src/workspace.rs). Negotiating `TextDocumentSyncKind::FULL` for atomic snapshot consistency, `did_open` and `did_change` record open buffers as `VersionedDocument` items and reset a 250-millisecond tokio debounce task (`Duration::from_millis(250)`) that avoids thrashing CPU cores during continuous keystrokes.
+[`crates/solix-lsp/`](../../crates/solix-lsp/) implements LSP 3.17 on top of `tower-lsp` ([`server.rs`](../../crates/solix-lsp/src/server.rs)), servicing 38 `LanguageServer` trait handlers (40 `async fn` methods total) synchronized through lock-free `DashMap` stores inside [`WorkspaceManager`](../../crates/solix-lsp/src/workspace.rs). Negotiating `TextDocumentSyncKind::FULL` for atomic snapshot consistency, `did_open` and `did_change` record open buffers as `VersionedDocument` items and reset a 250-millisecond tokio debounce task (`Duration::from_millis(250)`) that avoids thrashing CPU cores during continuous keystrokes.
 
 Because developers frequently invoke hover, completions, or token coloring mid-expression before braces or semicolons balance, [`get_live_snapshot`](../../crates/solix-lsp/src/workspace.rs) separates fast lexical synchronization from semantic invalidation. Whenever a live request arrives whose open buffer revision leads the last finished compilation pass, `get_live_snapshot` synchronously re-lexes tokens against the newest text while carrying forward the previous valid `BoundSemanticSnapshot` inside `last_good_semantic`.
 
@@ -299,7 +299,7 @@ Watch and Debug Console queries execute inside [`evaluate_expression_in_frame`](
 - [Compilation Architecture](compilation.md) — Shared [`CompilationPipeline`](../../crates/solix-compilation/src/pipeline.rs), dependency solver, and `.slxb`/`.slxp` bundling invoked cleanly by CLI and LSP paths.
 - [Runtime VM Architecture](runtime.md) — 64-bit register VM, Cranelift JIT modes, deterministic ARC heap, and [`VmDebugHook`](../../crates/solix-runtime/src/vm/debug.rs) driven directly by `run`, `test`, and `dap`.
 - [CICD Architecture](cicd.md) — Automated CI verification gates and release train workflows publishing CLI installers, `.vsix` artifacts, and offline `solix wiki` bundles.
-- [Installation Guide](../guide/01_installation.md) — End-user release installer instructions, `--bundled --force` verification, and `--vscode` extension installation.
+- [Installation Guide](../guide/01_installation.md) — End-user release installer instructions and `solix --version` verification.
 - [CLI Overview Guide](../guide/03_cli_overview.md) — Practical starter showcase covering everyday `solix` project and store workflows.
 - [Hello World Tutorial](../guide/02_hello_world.md) — Step-by-step introductory walkthrough scaffolding, checking, building, and running a package project.
 

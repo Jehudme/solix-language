@@ -53,5 +53,5 @@ flowchart LR
 - [CICD Architecture](cicd.md) — Explains workflow orchestration, security and documentation parity gates, performance benchmarks, Dependabot automation, and production releases.
 
 ### Used By / Referenced From
-- [Master Documentation Hub](../README.md) — Routes contributors and readers from the documentation entry portal into all six domain architectures.
+- [Master Documentation Hub](../README.md) — Routes contributors and readers from the documentation entry portal into all five domain architectures.
 - [Repository Root README](../../README.md) — Links repository visitors directly to the core architectural pillars.

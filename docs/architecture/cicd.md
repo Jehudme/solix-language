@@ -89,7 +89,7 @@ flowchart LR
     PRFiles["PR File Manifest (gh api pulls/N/files)"] --> Detect["detect_changed_subsystems.py"]
     PRFiles --> Risk["pr_risk_audit.py (Always Exit 0)"]
     Detect -->|"has_codeql_changes == true"| CodeQL["codeql (actions + python)"]
-    Detect -->|"All PRs targeting dev"| LintDocs["lint-and-docs (fmt, clippy, docs, unit, VSIX)"]
+    Detect -->|"All PRs targeting dev"| LintDocs["lint-and-docs (fmt, clippy, docs, unit)"]
     Detect -->|"All PRs & Schedules"| SecAudit["security-audit (actionlint, zizmor, cargo-deny, cargo-audit)"]
     LintDocs -->|"docs_only != true"| Matrix["test-matrix (Linux, macOS, Windows)"]
     LintDocs -->|"docs_only != true"| Coverage["coverage (>= 55% lines)"]
@@ -131,7 +131,7 @@ Solix treats specifications, CLI documentation, error catalogs, and offline HTML
 
 First, [doc_sync_check.py](../../scripts/ci/doc_sync_check.py) inspects modified files relative to `origin/${BASE_REF_INPUT}` on pull requests (or `BEFORE_SHA` / `origin/dev` on dispatches) and runs `--all-docs` across the entire `docs/` tree. Against the resolved merge-base (`_resolve_base_revision`), `filter_non_dependency_files` evaluates `is_pure_dependency_bump_diff` for every changed file so automated or manual dependency upgrades do not trigger false documentation failures.
 
-Every remaining substantive path is evaluated against the 16-rule `TRIGGER_MATRIX` covering CLI commands, lexing, parsing, binder, optimizer, emitter, register VM/bytecode, native FFI, `solixlib`, project scaffolding/manifest, diagnostics, VS Code extension/grammars, LSP/formatter, CI workflows, benchmarks, and governance/release scripts. Any rule matching modified code requires at least one modified path under its mapped `required_docs` targets.
+Every remaining substantive path is evaluated against the 14-rule `TRIGGER_MATRIX` covering CLI commands, lexing, parsing, binder, optimizer, emitter, register VM/bytecode, native FFI, project scaffolding/manifest, diagnostics, LSP/formatter, CI workflows, benchmarks, and governance/release scripts. Any rule matching modified code requires at least one modified path under its mapped `required_docs` targets.
 
 ### Mechanical Parity and Bidirectional Integrity Auditing
 
@@ -168,7 +168,7 @@ flowchart TD
     MatrixLinux --> FullFFI["run_ffi_suite.py + test_cli_lifecycle_matrix.py"]
     MatrixMac --> HostStandalone["run_ffi_suite.py --standalone-only + --pure-solix-only"]
     MatrixWin --> HostStandalone
-    MatrixLinux --> CoreSuites["cargo test + ffi/c CTest + solix wiki + bench verify + npm test"]
+    MatrixLinux --> CoreSuites["cargo test + ffi/c CTest + solix wiki + bench verify"]
     MatrixMac --> CoreSuites
     MatrixWin --> CoreSuites
     CovJob --> LlvmCov["cargo llvm-cov >= 55% + render_coverage_summary.py"]
