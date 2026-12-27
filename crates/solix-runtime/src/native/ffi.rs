@@ -443,6 +443,9 @@ pub fn invoke_c_native(
     };
 
     if let Some(pending_err) = vm.pending_native_error.take() {
+        if out_error.tag == 5 && out_error.payload != 0 {
+            let _ = vm.release_reference(out_error.payload as u32);
+        }
         return Err(pending_err);
     }
 
@@ -1613,6 +1616,12 @@ pub unsafe extern "C" fn solix_vm_array_get_u64(
     };
     let vm_instance: &mut VirtualMachine = &mut vm_guard;
     if array_address == 0 {
+        return 0;
+    }
+    let Ok(arr_header) = vm_instance.heap.read_header(array_address) else {
+        return 0;
+    };
+    if !arr_header.tag.is_array_header_layout() {
         return 0;
     }
     let total_length = vm_instance.heap.read_u32(array_address).unwrap_or(0);

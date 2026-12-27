@@ -2308,35 +2308,6 @@ impl VirtualMachine {
         if addr_left == 0 || addr_right == 0 {
             return Ok(false);
         }
-        let left_idx = addr_left as usize;
-        let right_idx = addr_right as usize;
-        let heap_len = self.heap.buffer.len();
-        if left_idx >= 8 && left_idx <= heap_len && right_idx >= 8 && right_idx <= heap_len {
-            // SAFETY: Both header words are verified in-bounds above.
-            let (len_left, len_right) = unsafe {
-                let ptr = self.heap.buffer.as_ptr();
-                (
-                    u32::from_le(std::ptr::read_unaligned(
-                        ptr.add(left_idx - 8).cast::<u32>(),
-                    )) as usize,
-                    u32::from_le(std::ptr::read_unaligned(
-                        ptr.add(right_idx - 8).cast::<u32>(),
-                    )) as usize,
-                )
-            };
-            if len_left != len_right {
-                return Ok(false);
-            }
-            if left_idx + len_left <= heap_len && right_idx + len_right <= heap_len {
-                // SAFETY: Both payload byte slices are verified in-bounds above.
-                unsafe {
-                    let ptr = self.heap.buffer.as_ptr();
-                    let left_slice = std::slice::from_raw_parts(ptr.add(left_idx), len_left);
-                    let right_slice = std::slice::from_raw_parts(ptr.add(right_idx), len_right);
-                    return Ok(left_slice == right_slice);
-                }
-            }
-        }
         let hdr_left = self
             .heap
             .read_header(addr_left)

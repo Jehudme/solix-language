@@ -1929,7 +1929,11 @@ fn decode_jit_arg(
     arg_types_mask: u64,
     bool_args_mask: u32,
 ) -> Value {
-    let reg_ty = RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32);
+    let reg_ty = if arg_idx < MAX_JIT_CALL_ARGS {
+        RegType::from_code((arg_types_mask >> (arg_idx * 3)) as u32)
+    } else {
+        RegType::Boxed
+    };
     if reg_ty == RegType::I32
         && arg_idx < MAX_JIT_CALL_ARGS
         && (bool_args_mask & (1u32 << arg_idx)) != 0
@@ -1998,6 +2002,11 @@ unsafe fn finish_jit_slow_return(
     let ret_val = vm.last_return_value;
     vm.register_stack.truncate(arg_start);
     if let Err(trap) = unsafe { write_jit_return_value(ctx, vm, ret_val, out_ptr, ret_type_code) } {
+        if let Value::Ref(addr) = ret_val
+            && addr > 0
+        {
+            let _ = vm.release_reference(addr);
+        }
         ctx.set_trap(trap);
         return 1;
     }
@@ -2041,6 +2050,11 @@ unsafe fn invoke_native_callback_from_jit(
     match invoke_res {
         Ok(ret_val) => {
             if vm.halted {
+                if let Value::Ref(addr) = ret_val
+                    && addr > 0
+                {
+                    let _ = vm.release_reference(addr);
+                }
                 ctx.refresh_heap(vm);
                 ctx.has_trap = 1;
                 ctx.pending_trap = None;
@@ -2050,6 +2064,11 @@ unsafe fn invoke_native_callback_from_jit(
             if let Err(trap) =
                 unsafe { write_jit_return_value(ctx, vm, ret_val, out_ptr, ret_type_code) }
             {
+                if let Value::Ref(addr) = ret_val
+                    && addr > 0
+                {
+                    let _ = vm.release_reference(addr);
+                }
                 ctx.set_trap(trap);
                 return 1;
             }
@@ -2748,7 +2767,11 @@ unsafe extern "C" fn rt_unpack_captures(
         let tag_raw = vm.heap.read_u64(cell_addr).unwrap_or(0);
         let payload_raw = vm.heap.read_u64(cell_addr + 8).unwrap_or(0);
         let cap_val = Value::from_tagged_parts(tag_raw, payload_raw);
-        let reg_ty = RegType::from_code((cap_types_mask >> (idx * 3)) as u32);
+        let reg_ty = if idx < 21 {
+            RegType::from_code((cap_types_mask >> (idx * 3)) as u32)
+        } else {
+            RegType::Boxed
+        };
         let bits = match value_to_jit_bits(cap_val, reg_ty) {
             Ok(bits) => bits,
             Err(trap) => {
@@ -3264,8 +3287,12 @@ unsafe extern "C" fn rt_pack_closure(
         let cell_addr = payload_addr + 8 + (index * 16) as u32;
         // SAFETY: `caps_ptr` points to `count` `u64` raw JIT register words on caller stack.
         let raw_word = unsafe { *caps_ptr.add(index) };
-        let reg_ty = RegType::from_code((cap_types_mask >> (index * 3)) as u32);
-        let is_bool = (cap_types_mask & (1u64 << (48 + index))) != 0;
+        let reg_ty = if index < 21 {
+            RegType::from_code((cap_types_mask >> (index * 3)) as u32)
+        } else {
+            RegType::Boxed
+        };
+        let is_bool = index < 16 && (cap_types_mask & (1u64 << (48 + index))) != 0;
         let cap_val = if reg_ty == RegType::Ref && raw_word == 0 {
             Value::Null
         } else if reg_ty == RegType::I32 && is_bool {

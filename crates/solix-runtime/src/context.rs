@@ -1760,11 +1760,26 @@ impl RuntimeContext {
             cls.symbol == class_prefix || has_symbol_suffix(&cls.symbol, class_prefix)
         })?;
         let mut current_vtable_id = start_class.base_vtable_id?;
-        let (req_pkg, req_hash16, _) = hashed_scope?;
         for _ in 0..32 {
             let base_class = self.get_class_by_vtable_id(current_vtable_id)?;
+            // Resolve the base class's own owning binary package & accepted hash prefix
+            // so cross-package inheritance looks up the base binary, not the derived one.
+            let base_binary = self.loaded_binaries.iter().find(|bin| {
+                bin.classes
+                    .iter()
+                    .any(|cls| cls.vtable_id == current_vtable_id)
+            });
+            let (target_pkg, target_hash16) = if let Some(bin) = base_binary
+                && !bin.package_name.is_empty()
+                && let Some(first_hash) = bin.accepted_hash16_prefixes.first()
+            {
+                (bin.package_name.as_str(), first_hash.as_str())
+            } else {
+                let (req_pkg, req_hash16, _) = hashed_scope?;
+                (req_pkg, req_hash16)
+            };
             let mangled_base =
-                solix_common::mangle_external_symbol(req_pkg, req_hash16, &base_class.symbol);
+                solix_common::mangle_external_symbol(target_pkg, target_hash16, &base_class.symbol);
             let candidate = format!("{mangled_base}::{method_name}{arity_suffix}");
             if let Some(&found_id) = self.symbol_to_function_id.get(&candidate) {
                 return Some(found_id);
@@ -1775,7 +1790,7 @@ impl RuntimeContext {
                     && self
                         .all_functions
                         .get(found_id as usize)
-                        .is_some_and(|func| !func.symbol.contains('('))
+                        .is_some_and(|func| !func.symbol.contains('(') && func.param_count == 1)
                 {
                     return Some(found_id);
                 }

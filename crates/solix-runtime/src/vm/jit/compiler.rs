@@ -7956,7 +7956,7 @@ fn translate_function(
                 let lambda_val = builder
                     .ins()
                     .iconst(types::I32, i64::from(target_lambda_id));
-                let cnt_val = builder.ins().iconst(types::I32, cap_count as i64);
+                let cnt_val = builder.ins().iconst(types::I32, cap_count.min(16) as i64);
                 // Encode each capture's RegType in bits 0..47 (3 bits/capture) and its
                 // is_bool flag in bits 48..63 so rt_pack_closure boxes bools as Value::Bool.
                 cap_types_mask |= u64::from(inst_ty.bool_args) << 48;
@@ -8407,7 +8407,7 @@ fn translate_function(
                         ));
                     let mut cap_types_mask: u64 = 0;
                     for (cap_idx, cap_ty_opt) in
-                        inst_ty.call_args.iter().enumerate().take(cap_count)
+                        inst_ty.call_args.iter().enumerate().take(cap_count.min(21))
                     {
                         let cap_ty = cap_ty_opt.unwrap_or(RegType::Boxed);
                         cap_types_mask |= u64::from(cap_ty.to_code()) << (cap_idx * 3);
@@ -10767,6 +10767,10 @@ fn try_emit_direct_native_call(
                     .call(vars.rt_drain_pending_native_error, &[ctx_ptr]);
                 builder.ins().jump(cont_blk, &[]);
                 builder.switch_to_block(cont_blk);
+            } else {
+                builder
+                    .ins()
+                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr]);
             }
             emit_trap_return_check(builder, ctx_ptr, unwind_blk);
         }
