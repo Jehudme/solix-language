@@ -298,7 +298,7 @@ fn evaluate_switch_case_key(
             .and_then(|sym_id| symbol_table.get_symbol(*sym_id))
             .map(|entry| format!("__sym:{}", entry.fully_qualified_name))
             .or_else(|| {
-                get_qualified_member_path(expr, source_text).map(|p| format!("__path:{p}"))
+                get_qualified_member_path(expr, source_text).map(|path| format!("__path:{path}"))
             }),
         _ => None,
     }
