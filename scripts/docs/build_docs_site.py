@@ -808,16 +808,16 @@ def _render_layered_graph_svg(
     if min_x < 0 or min_y < 0:
         vx, vy = int(min_x), int(min_y)
         vw, vh = int(max_x - min_x), int(max_y - min_y)
+        display_w = min(980, int(vw * 1.4))
         svg_parts[0] = (
             f'<svg class="mermaid-svg" viewBox="{vx} {vy} {vw} {vh}" '
-            f'width="{vw}" height="{vh}" '
-            f'style="max-width:100%;height:auto;" role="img" aria-label="Mermaid diagram">'
+            f'style="width:100%;max-width:{display_w}px;height:auto;" role="img" aria-label="Mermaid diagram">'
         )
     else:
+        display_w = min(980, int(max_x * 1.4))
         svg_parts[0] = (
             f'<svg class="mermaid-svg" viewBox="0 0 {int(max_x)} {int(max_y)}" '
-            f'width="{int(max_x)}" height="{int(max_y)}" '
-            f'style="max-width:100%;height:auto;" role="img" aria-label="Mermaid diagram">'
+            f'style="width:100%;max-width:{display_w}px;height:auto;" role="img" aria-label="Mermaid diagram">'
         )
 
     edge_labels_svg: list[str] = []
@@ -925,9 +925,10 @@ def _render_sequence_svg(lines: list[str]) -> str | None:
     max_x = pad_x * 2 + len(participants) * col_w
     max_y = top_y + header_h + 24 + sum(item[5] for item in prepared) + 28
 
+    seq_display_w = min(980, int(max_x * 1.35))
     svg_parts = [
-        f'<svg class="mermaid-svg" viewBox="0 0 {max_x} {max_y}" width="{max_x}" height="{max_y}" '
-        f'style="max-width:100%;height:auto;" role="img" aria-label="Mermaid sequence diagram">',
+        f'<svg class="mermaid-svg" viewBox="0 0 {max_x} {max_y}" '
+        f'style="width:100%;max-width:{seq_display_w}px;height:auto;" role="img" aria-label="Mermaid sequence diagram">',
         '<defs>'
         '<marker id="solix-seq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
         '<path d="M 0 1 L 9 5 L 0 9 z" fill="var(--accent)"/></marker>'
