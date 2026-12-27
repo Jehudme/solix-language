@@ -270,7 +270,12 @@ impl DapServer {
                     } else {
                         Vec::new()
                     };
-                    let _ = created_vm.push_frame(entry_id, 0, &entry_args);
+                    if let Err(push_err) = created_vm.push_frame(entry_id, 0, &entry_args) {
+                        server.respond(
+                            request.error(&format!("Failed to push entry frame: {push_err}")),
+                        )?;
+                        return Ok(true);
+                    }
 
                     // Re-resolve any breakpoints registered before launch
                     for line_breakpoint in &mut controller.line_breakpoints {
@@ -357,9 +362,9 @@ impl DapServer {
                 let (source_path, registered_breakpoints) =
                     process_set_breakpoints(breakpoints_arguments, virtual_machine.as_ref());
 
-                controller
-                    .line_breakpoints
-                    .retain(|existing_bp| existing_bp.source_path != source_path);
+                controller.line_breakpoints.retain(|existing_bp| {
+                    !crate::state::source_paths_match(&existing_bp.source_path, &source_path)
+                });
                 controller
                     .line_breakpoints
                     .extend(registered_breakpoints.clone());
@@ -565,7 +570,7 @@ impl DapServer {
             }
 
             Command::Scopes(ref scopes_arguments) => {
-                let frame_index = scopes_arguments.frame_id as usize;
+                let frame_index = usize::try_from(scopes_arguments.frame_id).unwrap_or(0);
 
                 let locals_ref = reference_manager
                     .allocate_reference(VariableScopeType::FrameLocals(frame_index));
@@ -1027,7 +1032,14 @@ impl DapServer {
                                                                     u64::from(heap_addr),
                                                                 )
                                                             }
-                                                            _ => Ok(()),
+                                                            _ => Err(
+                                                                solix_runtime::RuntimeError::InvalidOperand {
+                                                                    operation: "setVariable",
+                                                                    reason: format!(
+                                                                        "incompatible value type for field '{field_name}' of type '{field_type}'"
+                                                                    ),
+                                                                },
+                                                            ),
                                                         };
                                                     if write_res.is_ok() {
                                                         mutated_ok = true;
@@ -1408,6 +1420,12 @@ fn read_next_dap_request<ReaderType: io::BufRead>(
 
     let payload_len =
         content_length.ok_or_else(|| anyhow::anyhow!("Missing Content-Length header"))?;
+    const MAX_DAP_CONTENT_LENGTH: usize = 64 * 1024 * 1024;
+    if payload_len > MAX_DAP_CONTENT_LENGTH {
+        anyhow::bail!(
+            "DAP Content-Length {payload_len} exceeds maximum limit of {MAX_DAP_CONTENT_LENGTH} bytes"
+        );
+    }
     let mut payload_bytes = vec![0u8; payload_len];
     reader.read_exact(&mut payload_bytes)?;
     let raw_json: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
@@ -1882,7 +1900,7 @@ fn process_set_breakpoints(
     let mut registered_breakpoints = Vec::new();
     if let Some(requested_breakpoints) = &arguments.breakpoints {
         for requested_breakpoint in requested_breakpoints {
-            let requested_line = requested_breakpoint.line as u32;
+            let requested_line = u32::try_from(requested_breakpoint.line).unwrap_or(0);
             let mut snapped_pc = 0;
             let mut snapped_line = requested_line;
             let mut matched_function_id = None;

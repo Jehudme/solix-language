@@ -109,10 +109,49 @@ fn github_api_base_url() -> String {
     "https://api.github.com".to_string()
 }
 
+fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let raw = url.strip_prefix("file://")?;
+    let decoded = percent_decode_path(raw);
+    let normalized =
+        if cfg!(windows) && decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+            &decoded[1..]
+        } else {
+            decoded.as_str()
+        };
+    Some(PathBuf::from(normalized))
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%'
+            && idx + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex_val(bytes[idx + 1]), hex_val(bytes[idx + 2]))
+        {
+            out.push((high << 4) | low);
+            idx += 3;
+            continue;
+        }
+        out.push(bytes[idx]);
+        idx += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn download_url_bytes(url: &str) -> Result<Vec<u8>> {
-    if let Some(local_path) = url.strip_prefix("file://") {
-        let path = Path::new(local_path);
-        return fs::read(path)
+    if let Some(path) = file_url_to_path(url) {
+        return fs::read(&path)
             .with_context(|| format!("Failed to read local mock URL '{}'", path.display()));
     }
     let mut cmd = create_process_command(Path::new("curl"));
@@ -131,9 +170,8 @@ fn download_url_to_file(url: &str, dest_path: &Path) -> Result<()> {
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    if let Some(local_path) = url.strip_prefix("file://") {
-        let src = Path::new(local_path);
-        fs::copy(src, dest_path).with_context(|| {
+    if let Some(src) = file_url_to_path(url) {
+        fs::copy(&src, dest_path).with_context(|| {
             format!(
                 "Failed to copy local mock asset '{}' to '{}'",
                 src.display(),

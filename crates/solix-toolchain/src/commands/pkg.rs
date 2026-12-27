@@ -895,7 +895,12 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
                     })
                 });
                 if is_archive_folder {
-                    let _ = fs::remove_dir_all(&entry_path);
+                    fs::remove_dir_all(&entry_path).with_context(|| {
+                        format!(
+                            "Failed to remove package directory '{}'",
+                            entry_path.display()
+                        )
+                    })?;
                     any_folder_removed = true;
                 }
             }
@@ -907,11 +912,21 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
         if let Some(version_target) = version_target_ref {
             let legacy_version_folder = legacy_package_folder.join(version_target);
             if legacy_version_folder.exists() {
-                let _ = fs::remove_dir_all(&legacy_version_folder);
+                fs::remove_dir_all(&legacy_version_folder).with_context(|| {
+                    format!(
+                        "Failed to remove legacy package directory '{}'",
+                        legacy_version_folder.display()
+                    )
+                })?;
                 any_folder_removed = true;
             }
         } else {
-            let _ = fs::remove_dir_all(&legacy_package_folder);
+            fs::remove_dir_all(&legacy_package_folder).with_context(|| {
+                format!(
+                    "Failed to remove legacy package directory '{}'",
+                    legacy_package_folder.display()
+                )
+            })?;
             any_folder_removed = true;
         }
         if let Ok(mut remaining) = fs::read_dir(&legacy_package_folder)
