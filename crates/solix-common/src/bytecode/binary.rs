@@ -287,6 +287,14 @@ impl BinaryProgram {
         crate::hash::sha256_hex(&self.to_bytes())
     }
 
+    /// Recomputes the SHA-256 digest without silently swallowing serialization errors.
+    ///
+    /// # Errors
+    /// Returns `EmissionError::CorruptBinaryContainer` if `try_to_bytes` fails.
+    pub fn try_compute_sha256(&self) -> Result<String, EmissionError> {
+        Ok(crate::hash::sha256_hex(&self.try_to_bytes()?))
+    }
+
     /// Returns the 16-character content-addressed SHA-256 prefix for external symbol disambiguation.
     #[must_use]
     pub fn sha256_prefix_16(&self) -> String {

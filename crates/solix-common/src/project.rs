@@ -1302,7 +1302,7 @@ impl ProjectManifest {
         };
 
         if let Some(user_config) = self.profiles.get(target_profile) {
-            let opt_level = user_config.optimization_level.unwrap_or(0);
+            let opt_level = user_config.optimization_level.unwrap_or(resolved.opt_level);
             resolved.apply_optimization_defaults(opt_level);
             let target_kind = user_config
                 .kind
@@ -2985,13 +2985,13 @@ version = "0.0.1"
         let resolved = manifest
             .resolve_profile("release")
             .expect("release profile");
-        assert_eq!(resolved.opt_level, 0);
-        assert_eq!(resolved.inline_threshold, 0);
-        assert!(resolved.debug_symbols);
-        assert!(!resolved.is_static);
-        assert!(resolved.emit_disassembly);
-        assert_eq!(resolved.jit_mode, crate::bytecode::JitMode::Off);
-        assert!(!resolved.bytecode_optimization);
+        assert_eq!(resolved.opt_level, 3);
+        assert_eq!(resolved.inline_threshold, 16);
+        assert!(!resolved.debug_symbols);
+        assert!(resolved.is_static);
+        assert!(!resolved.emit_disassembly);
+        assert_eq!(resolved.jit_mode, crate::bytecode::JitMode::Tiered);
+        assert!(resolved.bytecode_optimization);
         assert!(!resolved.verify_checksum);
         assert_eq!(resolved.sources, vec!["src"]);
     }
