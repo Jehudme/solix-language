@@ -435,6 +435,9 @@ pub fn invoke_c_native(
     let result = match execution_result {
         Ok(call_result) => call_result,
         Err(_) => {
+            if out_error.tag == 5 && out_error.payload != 0 {
+                let _ = vm.release_reference(out_error.payload as u32);
+            }
             return Err(RuntimeError::NativeFunctionError {
                 name: "native_c_call".to_string(),
                 reason: "native callback panicked across C-ABI boundary".to_string(),
@@ -446,10 +449,16 @@ pub fn invoke_c_native(
         if out_error.tag == 5 && out_error.payload != 0 {
             let _ = vm.release_reference(out_error.payload as u32);
         }
+        if result.tag == 5 && result.payload != 0 {
+            let _ = vm.release_reference(result.payload as u32);
+        }
         return Err(pending_err);
     }
 
     if out_error.tag != 0 {
+        if result.tag == 5 && result.payload != 0 {
+            let _ = vm.release_reference(result.payload as u32);
+        }
         let reason_text = if out_error.tag == 5 && out_error.payload != 0 {
             let error_address = out_error.payload as u32;
             let text = vm

@@ -792,8 +792,12 @@ fn acquire_read_lock_impl(
             continue;
         };
         let epoch = manager.current_broadcast_epoch(&queue);
-        // Readers blocked on an active writer should not set `WAITER_BIT` (reserved for waiting
-        // writers so writer-preference stays accurate and readers don't churn the bit).
+        let _ = state_atomic.compare_exchange(
+            current,
+            current | WAITER_BIT,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
         let refreshed = state_atomic.load(Ordering::Acquire);
         if (refreshed & (WRITER_BIT | POISON_BIT)) == 0 && (refreshed & WAITER_BIT) == 0 {
             continue;
@@ -1238,11 +1242,15 @@ fn mutex_write_value(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, R
             if new_addr != 0 {
                 vm.heap.buffer.atomic_inc_ref(new_addr)?;
             }
-            let old_bits = vm
-                .heap
-                .buffer
-                .atomic_u64_ref(abs_offset)?
-                .swap(desired_bits, Ordering::AcqRel);
+            let old_bits = match vm.heap.buffer.atomic_u64_ref(abs_offset) {
+                Ok(slot) => slot.swap(desired_bits, Ordering::AcqRel),
+                Err(err) => {
+                    if new_addr != 0 {
+                        let _ = vm.release_reference_cold(new_addr);
+                    }
+                    return Err(err);
+                }
+            };
             (old_bits & 0xFFFF_FFFF) as u32
         };
         if old_addr != 0 {

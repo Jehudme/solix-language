@@ -256,7 +256,7 @@ impl VmThreadHandle {
     /// Returns the current lifecycle [`ThreadState`].
     #[must_use]
     pub fn get_state(&self) -> ThreadState {
-        ThreadState::from_u8(self.state.load(Ordering::Acquire))
+        ThreadState::from_u8(self.state.load(Ordering::SeqCst))
     }
 
     /// Transitions `self` into a blocked state (`Waiting` or `Sleeping`) using `SeqCst`
@@ -354,7 +354,7 @@ impl VmThreadHandle {
         // active_count / non_daemon_count.
         let prev = self
             .state
-            .swap(ThreadState::Terminated as u8, Ordering::AcqRel);
+            .swap(ThreadState::Terminated as u8, Ordering::SeqCst);
         let mut guard = self
             .park_mutex
             .lock()

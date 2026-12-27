@@ -1071,6 +1071,23 @@ fn infer_signature_and_types(
     engine_slots: &[crate::vm::jit::JitFunctionSlot],
     failure_reason: &mut String,
 ) -> Option<InferredFunctionTypes> {
+    for inst in &compiled_fn.instructions {
+        let raw_op = inst.raw_opcode();
+        if raw_op == OpCode::PackClosure as u8 && inst.arg_count() > 16 {
+            *failure_reason = format!(
+                "PackClosure capture count {} exceeds JIT limit (16)",
+                inst.arg_count()
+            );
+            return None;
+        }
+        if raw_op == OpCode::UnpackCaptures as u8 && inst.arg_count() > 21 {
+            *failure_reason = format!(
+                "UnpackCaptures capture count {} exceeds JIT limit (21)",
+                inst.arg_count()
+            );
+            return None;
+        }
+    }
     let mut last_pc = 0usize;
     let res = infer_signature_and_types_inner(
         func_id,

@@ -450,6 +450,7 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
     scratch.roots_to_process.clear();
     scratch.freed_addresses.clear();
 
+    let mut reclaimed_addresses = Vec::new();
     for candidate_address in roots {
         let address = *candidate_address;
         if address == 0 {
@@ -475,8 +476,8 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
         {
             if header.tag == BlockTag::Raw {
                 let _ = heap.force_deallocate(address);
-            } else {
-                scratch.freed_addresses.insert(address);
+            } else if scratch.freed_addresses.insert(address) {
+                reclaimed_addresses.push(address);
             }
         }
     }
@@ -552,7 +553,6 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
     }
 
     // Phase 3: CollectWhite (gather addresses before freeing so destructors run cleanly)
-    let mut reclaimed_addresses = Vec::new();
     for root_address in processed_roots {
         collect_white_addresses(
             heap,
