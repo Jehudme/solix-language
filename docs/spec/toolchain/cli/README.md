@@ -25,6 +25,7 @@ When `solix` starts, the [CLI Argument Dispatcher](dispatcher.md) first attempts
 | [Process Runner](process_runner.md) | Cross-platform `PATH` discovery (`PATHEXT` / Windows safety) and `Command` construction |
 | [Telemetry](telemetry.md) | Linux `/proc/self` resource sampling, `CompileMetricsReport`, and `RunMetricsReport` |
 | [Embedded Assets](embedded_assets.md) | Compile-time packed assets, `SOLIX_FORCE_EMBEDDED_ASSETS`, and `$SOLIX_HOME/cache/` materialization |
+| [Structured Logging](logging.md) | `SolixLogSubscriber` console + text/JSON file sinks, `--log-level`, `--log-file`, `--log-format`, `--deny-warnings` |
 
 ---
 

@@ -22,6 +22,8 @@ Every artifact entering the store passes through strict structural and cryptogra
 | [Extracted Archive & Native Build Caches](package_cache.md) | Specifies `PackageCache`, `InMemoryPackageCache`, `FilesystemPackageCache`, `NoopPackageCache`, and `meta.json` sidecar validation. | [`cache.rs`](../../../../crates/solix-common/src/cache.rs), [`toolchain/cache.rs`](../../../../crates/solix-toolchain/src/cache.rs) |
 | [Local Package Registry Index (`registry.json`)](registry.md) | Documents `PackageRegistry`, `PackageRecord`, atomic persistence, self-healing backfill, and `parse_package_spec`. | [`registry.rs`](../../../../crates/solix-toolchain/src/registry.rs) |
 | [Store & Registry SHA-256 Utilities](sha256_utils.md) | Defines the dependency-free `#![forbid(unsafe_code)]` FIPS 180-4 `Sha256Hasher` and streaming `sha256_file` helpers. | [`hash.rs`](../../../../crates/solix-common/src/hash.rs) |
+| [GitHub Package Resolution](github_resolution.md) | Resolves `github:<owner>/<repo>[@<version>]` release assets with source-build fallback and mirror overrides. | [`github.rs`](../../../../crates/solix-toolchain/src/github.rs) |
+| [Lockfile Specification (`solix.lock`)](lockfile.md) | TOML v1 lockfile pinning resolved versions, sources, profiles, and SHA-256 digests. | [`project.rs`](../../../../crates/solix-common/src/project.rs) |
 
 ---
 
