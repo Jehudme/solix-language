@@ -2,6 +2,13 @@
 
 All notable changes to the Solix C/C++ FFI SDK (`solix::ffi`) will be documented in this file.
 
+## [3.13.1] - 2026-12-27
+
+### Bug Fixes
+
+- *(runtime)* Scope native registry, checksums, and symbol/vtable lookups per binary (#565)
+- *(ci)* Match runner architecture when downloading solix release tarball
+
 ## [3.13.0] - 2026-12-26
 
 ### Bug Fixes
