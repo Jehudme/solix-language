@@ -324,18 +324,16 @@ def render_markdown_to_html(
                 code_lines.append(lines[line_idx])
                 line_idx += 1
             line_idx += 1
-            escaped_code = html.escape("\n".join(code_lines))
+            raw_code = "\n".join(code_lines)
             lang_label = html.escape(lang or "text")
             if lang == "mermaid":
-                blocks.append(
-                    f'<div class="code-card"><div class="code-header"><span>mermaid diagram</span></div>'
-                    f'<pre class="mermaid"><code>{escaped_code}</code></pre></div>'
-                )
+                blocks.append(render_mermaid_block(raw_code))
             else:
+                highlighted = highlight_code(raw_code, lang)
                 blocks.append(
                     f'<div class="code-card"><div class="code-header"><span>{lang_label}</span>'
                     f'<button type="button" class="copy-btn" onclick="copyCodeBlock(this)">Copy</button></div>'
-                    f'<pre><code class="language-{lang_label}">{escaped_code}</code></pre></div>'
+                    f'<pre><code class="language-{lang_label}">{highlighted}</code></pre></div>'
                 )
             continue
 
@@ -499,12 +497,177 @@ def asset_prefix_for(out_rel_path: str) -> str:
     return "../" * depth
 
 
+HIGHLIGHT_RULES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    "solix": [
+        ("com", re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')),
+        ("kw", re.compile(r"\b(?:package|import|public|private|protected|internal|static|const|class|interface|enum|extends|implements|virtual|override|abstract|weak|new|return|if|else|switch|case|default|for|while|do|break|continue|try|catch|finally|throw|assert|super|this|true|false|null|cast|sizeof|native|extern|inline)\b")),
+        ("ty", re.compile(r"\b(?:void|bool|char|string|int8|int16|int32|int64|uint8|uint16|uint32|uint64|float32|float64)\b")),
+        ("num", re.compile(r"\b0[xX][0-9a-fA-F_]+|\b\d[\d_]*(?:\.\d[\d_]*)?[fFlLuU]?\b")),
+    ],
+    "rust": [
+        ("com", re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"')),
+        ("kw", re.compile(r"\b(?:pub|fn|let|mut|const|struct|enum|impl|trait|for|in|while|loop|if|else|match|return|use|mod|crate|as|where|unsafe|extern|ref|move|async|await|true|false|self|Self)\b")),
+        ("ty", re.compile(r"\b(?:bool|char|str|String|usize|isize|u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|Option|Result|Vec|Box)\b")),
+        ("num", re.compile(r"\b0[xX][0-9a-fA-F_]+|\b\d[\d_]*(?:\.\d[\d_]*)?\b")),
+    ],
+    "c": [
+        ("com", re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')),
+        ("kw", re.compile(r"\b(?:include|define|if|else|for|while|do|switch|case|default|break|continue|return|typedef|struct|enum|union|const|static|inline|extern|sizeof|NULL)\b")),
+        ("ty", re.compile(r"\b(?:void|char|short|int|long|float|double|unsigned|signed|size_t|uint8_t|uint16_t|uint32_t|uint64_t|int8_t|int16_t|int32_t|int64_t|bool)\b")),
+        ("num", re.compile(r"\b0[xX][0-9a-fA-F]+|\b\d+(?:\.\d+)?[uUlLfF]?\b")),
+    ],
+    "yaml": [
+        ("com", re.compile(r"#[^\n]*")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')),
+        ("kw", re.compile(r"^\s*[A-Za-z0-9_.-]+(?=\s*:)", re.M)),
+        ("num", re.compile(r"\b(?:true|false|null|\d+(?:\.\d+)?)\b")),
+    ],
+    "json": [
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"(?=\s*:)')),
+        ("com", re.compile(r'"(?:\\.|[^"\\])*"')),
+        ("kw", re.compile(r"\b(?:true|false|null)\b")),
+        ("num", re.compile(r"-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")),
+    ],
+    "bash": [
+        ("com", re.compile(r"#[^\n]*")),
+        ("str", re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'')),
+        ("kw", re.compile(r"\b(?:solix|cargo|python3|git|cd|export|if|then|else|fi|for|do|done|echo|mkdir|cp|rm|curl)\b")),
+    ],
+    "ebnf": [
+        ("com", re.compile(r"\(\*[\s\S]*?\*\)")),
+        ("str", re.compile(r'"[^"]*"|\'[^\']*\'')),
+        ("kw", re.compile(r"<[A-Za-z0-9_-]+>")),
+        ("op", re.compile(r"::=|\||\*|\+|\?")),
+    ],
+}
+HIGHLIGHT_ALIASES = {"sh": "bash", "shell": "bash", "yml": "yaml", "cpp": "c", "c++": "c", "bnf": "ebnf", "rs": "rust"}
+
+
+def highlight_code(raw_code: str, lang: str) -> str:
+    """Apply lightweight offline syntax highlighting without external dependencies."""
+    base_lang = lang.split(",", 1)[0].strip().lower()
+    canonical = HIGHLIGHT_ALIASES.get(base_lang, base_lang)
+    rules = HIGHLIGHT_RULES.get(canonical)
+    if not rules:
+        return html.escape(raw_code)
+    combined = re.compile("|".join(f"(?P<{name}_{idx}>{pat.pattern})" for idx, (name, pat) in enumerate(rules)), re.M)
+    out: list[str] = []
+    cursor = 0
+    for match in combined.finditer(raw_code):
+        if match.start() > cursor:
+            out.append(html.escape(raw_code[cursor:match.start()]))
+        group_name = match.lastgroup or ""
+        token_kind = group_name.split("_", 1)[0]
+        if canonical == "json" and token_kind == "com":
+            token_kind = "str"
+        elif canonical == "json" and token_kind == "str":
+            token_kind = "kw"
+        out.append(f'<span class="tok-{token_kind}">{html.escape(match.group(0))}</span>')
+        cursor = match.end()
+    if cursor < len(raw_code):
+        out.append(html.escape(raw_code[cursor:]))
+    return "".join(out)
+
+
+def render_mermaid_block(raw_mermaid: str) -> str:
+    """Render simple Mermaid flowcharts to offline inline SVG with source fallback."""
+    escaped_source = html.escape(raw_mermaid)
+    lines = [ln.strip() for ln in raw_mermaid.splitlines() if ln.strip() and not ln.strip().startswith("%%")]
+    header = lines[0].lower() if lines else ""
+    if header.startswith(("flowchart", "graph")):
+        edge_re = re.compile(r'([A-Za-z0-9_]+)(?:\["?([^"\]]+)"?\]|\(([^)]+)\))?\s*(?:-->|==>|-\.->)(?:\|([^|]+)\|)?\s*([A-Za-z0-9_]+)(?:\["?([^"\]]+)"?\]|\(([^)]+)\))?')
+        nodes: dict[str, str] = {}
+        edges: list[tuple[str, str, str]] = []
+        for ln in lines[1:]:
+            match = edge_re.search(ln)
+            if not match:
+                continue
+            src_id, src_b, src_p, edge_lbl, dst_id, dst_b, dst_p = match.groups()
+            nodes.setdefault(src_id, (src_b or src_p or src_id).strip())
+            nodes.setdefault(dst_id, (dst_b or dst_p or dst_id).strip())
+            edges.append((src_id, dst_id, (edge_lbl or "").strip()))
+        if nodes and edges:
+            node_ids = list(nodes.keys())
+            horizontal = "lr" in header or "rl" in header
+            box_w, box_h, gap = 170, 42, 48
+            positions: dict[str, tuple[int, int]] = {}
+            for idx, nid in enumerate(node_ids):
+                if horizontal:
+                    col = idx % 4
+                    row = idx // 4
+                    positions[nid] = (20 + col * (box_w + gap), 20 + row * (box_h + gap))
+                else:
+                    positions[nid] = (20, 20 + idx * (box_h + gap))
+            max_x = max(px for px, _ in positions.values()) + box_w + 20
+            max_y = max(py for _, py in positions.values()) + box_h + 20
+            svg_parts = [
+                f'<svg class="mermaid-svg" viewBox="0 0 {max_x} {max_y}" width="100%" role="img" aria-label="Mermaid diagram">',
+                '<defs><marker id="solix-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
+                '<path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker></defs>',
+            ]
+            for src_id, dst_id, _ in edges:
+                sx, sy = positions[src_id]
+                dx, dy = positions[dst_id]
+                x1, y1 = sx + box_w // 2, sy + box_h // 2
+                x2, y2 = dx + box_w // 2, dy + box_h // 2
+                svg_parts.append(
+                    f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#solix-arrow)" opacity="0.85"/>'
+                )
+            for nid in node_ids:
+                px, py = positions[nid]
+                label = html.escape(nodes[nid][:24])
+                svg_parts.append(
+                    f'<rect x="{px}" y="{py}" width="{box_w}" height="{box_h}" rx="8" fill="var(--surface-alt)" stroke="var(--border)" stroke-width="1.4"/>'
+                    f'<text x="{px + box_w // 2}" y="{py + 26}" text-anchor="middle" fill="var(--text)" font-size="12" font-family="ui-sans-serif, system-ui, sans-serif">{label}</text>'
+                )
+            svg_parts.append("</svg>")
+            return (
+                '<div class="code-card mermaid-card"><div class="code-header"><span>mermaid diagram</span></div>'
+                f'<div class="mermaid-svg-wrap">{"".join(svg_parts)}</div>'
+                f'<details class="mermaid-source"><summary>View source</summary><pre class="mermaid"><code>{escaped_source}</code></pre></details></div>'
+            )
+    return (
+        '<div class="code-card mermaid-card"><div class="code-header"><span>mermaid diagram</span></div>'
+        f'<pre class="mermaid"><code>{escaped_source}</code></pre></div>'
+    )
+
+
+def compute_backlinks(
+    pages: list[DocPage],
+    user_page_map: dict[Path, str],
+) -> dict[str, list[tuple[str, str]]]:
+    """Compute reverse Markdown link graph (target out_rel_path -> list of (title, source out_rel_path))."""
+    page_by_out: dict[str, DocPage] = {page.out_rel_path: page for page in pages}
+    incoming: dict[str, dict[str, str]] = {}
+    md_link_re = re.compile(r"\]\(([^)#]+)(?:#[^)]*)?\)")
+    for page in pages:
+        if page.section == "api":
+            continue
+        for match in md_link_re.finditer(page.markdown_text):
+            raw_target = match.group(1).strip()
+            if not raw_target or raw_target.startswith(("http://", "https://", "mailto:", "file:")):
+                continue
+            resolved = (page.source_path.parent / raw_target).resolve()
+            target_out = user_page_map.get(resolved)
+            if not target_out or target_out == page.out_rel_path or target_out not in page_by_out:
+                continue
+            incoming.setdefault(target_out, {})[page.out_rel_path] = page.title
+    return {
+        target_out: sorted(((title, src_out) for src_out, title in srcs.items()), key=lambda item: item[0].lower())
+        for target_out, srcs in incoming.items()
+    }
+
+
 def build_page_html(
     page: DocPage,
     version: str,
     user_page_map: dict[Path, str],
     docs_root: Path,
     repo_root: Path,
+    backlinks: list[tuple[str, str]] | None = None,
 ) -> str:
     """Renders a complete standalone HTML page for `page`."""
     prefix = asset_prefix_for(page.out_rel_path)
@@ -520,7 +683,21 @@ def build_page_html(
             version,
         )
 
+    backlinks_html = ""
+    if backlinks:
+        items_html = "".join(
+            f'<li><a href="{html.escape(prefix + src_out, quote=True)}">{html.escape(src_title)}</a></li>'
+            for src_title, src_out in backlinks[:20]
+        )
+        backlinks_html = (
+            '<section class="backlinks-section">'
+            "<h2>Referenced By</h2>"
+            f'<ul class="backlinks-list">{items_html}</ul>'
+            "</section>"
+        )
+
     article_html, toc_entries = render_markdown_to_html(page.markdown_text, link_rewriter=rewrite)
+    article_html = article_html + "\n" + backlinks_html
 
     toc_html = ""
     if toc_entries:
@@ -610,6 +787,24 @@ SITE_CSS = """\
   --warning: #d29922;
   --caution: #f85149;
 }
+
+.tok-kw { color: #ff7b72; font-weight: 600; }
+.tok-ty { color: #79c0ff; }
+.tok-str { color: #a5d6ff; }
+.tok-num { color: #79c0ff; }
+.tok-com { color: #8b949e; font-style: italic; }
+.tok-op { color: #d2a8ff; }
+body.light-theme .tok-kw { color: #cf222e; }
+body.light-theme .tok-ty { color: #0550ae; }
+body.light-theme .tok-str { color: #0a3069; }
+body.light-theme .tok-num { color: #0550ae; }
+body.light-theme .tok-com { color: #6e7781; }
+body.light-theme .tok-op { color: #8250df; }
+.mermaid-svg-wrap { padding: 16px; overflow-x: auto; background: var(--code-bg); }
+.mermaid-svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.mermaid-source summary { cursor: pointer; padding: 6px 14px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+.backlinks-section { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border); }
+.backlinks-list { columns: 2 220px; gap: 16px; padding-left: 20px; }
 
 body.light-theme {
   --bg: #ffffff;
@@ -1388,6 +1583,9 @@ def build_site(
     search_js = "window.SOLIX_DOCS_INDEX = " + json.dumps(index_payload, ensure_ascii=False) + ";\n"
     (assets_out / "search_index.js").write_text(search_js, encoding="utf-8")
 
+    # Compute automatic reverse-link backlinks across documentation pages
+    backlink_map = compute_backlinks(pages, user_page_map)
+
     # Render Markdown pages to HTML (preserve prebuilt `api/` HTML pages untouched)
     rendered_count = 0
     for page in pages:
@@ -1395,7 +1593,14 @@ def build_site(
             continue
         out_path = output_dir / page.out_rel_path
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        rendered = build_page_html(page, version, user_page_map, docs_root, repo_root)
+        rendered = build_page_html(
+            page,
+            version,
+            user_page_map,
+            docs_root,
+            repo_root,
+            backlinks=backlink_map.get(page.out_rel_path),
+        )
         out_path.write_text(rendered, encoding="utf-8")
         rendered_count += 1
 
