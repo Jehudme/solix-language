@@ -331,15 +331,12 @@ impl NativeTargetConfig {
         if let Some(docker_flag) = self.docker {
             return docker_flag;
         }
-        match self.strategy.as_deref() {
+        !matches!(
+            self.strategy.as_deref(),
             Some(strategy_name)
                 if strategy_name.eq_ignore_ascii_case("host")
-                    || strategy_name.eq_ignore_ascii_case("zigbuild") =>
-            {
-                false
-            }
-            _ => true,
-        }
+                    || strategy_name.eq_ignore_ascii_case("zigbuild")
+        )
     }
 }
 
