@@ -1124,10 +1124,16 @@ th {
             escape_html(pkg_name)
         ));
         for (doc_type, file_name) in pkg_types {
+            let badge_label = doc_type
+                .kind
+                .chars()
+                .next()
+                .map(|ch| ch.to_string())
+                .unwrap_or_default();
             sidebar_html.push_str(&format!(
                 "<li><a href=\"{file_name}\"><span class=\"badge badge-{}\">{}</span>{}</a></li>",
                 escape_html(&doc_type.kind),
-                escape_html(&doc_type.kind[..1]),
+                escape_html(&badge_label),
                 escape_html(&doc_type.name)
             ));
         }

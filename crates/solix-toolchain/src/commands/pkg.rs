@@ -861,13 +861,6 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
     let version_target_ref = spec_version_part.as_deref();
     let profile_target_ref = profile_filter.as_deref();
 
-    let removed_records = registry.unregister_matching(
-        &package_name,
-        version_target_ref,
-        profile_target_ref,
-        Some("package"),
-    )?;
-
     let mut any_folder_removed = false;
     if store_directory.exists()
         && let Ok(store_entries) = fs::read_dir(&store_directory)
@@ -906,6 +899,13 @@ pub fn execute_uninstall_package(args: UninstallPackageArgs) -> Result<()> {
             }
         }
     }
+
+    let removed_records = registry.unregister_matching(
+        &package_name,
+        version_target_ref,
+        profile_target_ref,
+        Some("package"),
+    )?;
 
     let legacy_package_folder = store_directory.join(&package_name);
     if legacy_package_folder.exists() {
@@ -1053,9 +1053,6 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
     let version_target_ref = spec_version_part.as_deref();
     let profile_target_ref = profile_filter.as_deref();
 
-    let removed_records =
-        registry.unregister(&package_name, version_target_ref, profile_target_ref)?;
-
     let mut any_folder_removed = false;
     if store_directory.exists()
         && let Ok(store_entries) = fs::read_dir(&store_directory)
@@ -1094,6 +1091,9 @@ pub fn execute_uninstall(args: UninstallArgs) -> Result<()> {
             }
         }
     }
+
+    let removed_records =
+        registry.unregister(&package_name, version_target_ref, profile_target_ref)?;
 
     // Also check legacy nested structure: store_directory/<name>/<version>
     let legacy_package_folder = store_directory.join(&package_name);

@@ -115,8 +115,10 @@ pub fn rename_symbol_checked(
                     other.symbol_id != target_local.symbol_id
                         && other.source_id == target_local.source_id
                         && other.name == new_name
-                        && other.scope_span.start <= target_local.decl_span.end
-                        && target_local.decl_span.start <= other.scope_span.end
+                        && ((other.scope_span.start <= target_local.decl_span.end
+                            && target_local.decl_span.start <= other.scope_span.end)
+                            || (target_local.scope_span.start <= other.decl_span.end
+                                && other.decl_span.start <= target_local.scope_span.end))
                 })
             });
         if has_global_collision || has_local_collision {

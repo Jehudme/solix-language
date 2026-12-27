@@ -1243,7 +1243,6 @@ fn simple_glob_matches(pattern: &str, candidate: &str) -> bool {
     let cand_chars: Vec<char> = candidate.chars().collect();
     let pat_len = pat_chars.len();
     let cand_len = cand_chars.len();
-    let mut memo = vec![0u8; (pat_len + 1) * (cand_len + 1)];
 
     fn match_char_class(pat: &[char], target: char) -> Option<(bool, usize)> {
         if pat.first() != Some(&'[') || target == '/' {
@@ -1278,52 +1277,61 @@ fn simple_glob_matches(pattern: &str, candidate: &str) -> bool {
         None
     }
 
-    fn match_at(
-        pat: &[char],
-        cand: &[char],
-        pat_idx: usize,
-        cand_idx: usize,
-        cand_len: usize,
-        memo: &mut [u8],
-    ) -> bool {
-        let cell = pat_idx * (cand_len + 1) + cand_idx;
-        if memo[cell] != 0 {
-            return memo[cell] == 2;
-        }
-        let result = if pat_idx == pat.len() {
-            cand_idx == cand.len()
-        } else if pat[pat_idx] == '*' {
-            if pat.get(pat_idx + 1) == Some(&'*') {
-                let next_pat = if pat.get(pat_idx + 2) == Some(&'/') {
-                    pat_idx + 3
+    // Iterative DP using two rolling 1D rows: O(cand_len) memory, zero recursion, zero overflow.
+    let mut prev = vec![false; cand_len + 1];
+    let mut curr = vec![false; cand_len + 1];
+    prev[0] = true;
+
+    let mut pat_idx = 0usize;
+    while pat_idx < pat_len {
+        curr.fill(false);
+        let ch = pat_chars[pat_idx];
+        if ch == '*' {
+            let is_globstar = pat_chars.get(pat_idx + 1) == Some(&'*');
+            let step = if is_globstar {
+                if pat_chars.get(pat_idx + 2) == Some(&'/') {
+                    3
                 } else {
-                    pat_idx + 2
-                };
-                match_at(pat, cand, next_pat, cand_idx, cand_len, memo)
-                    || (cand_idx < cand.len()
-                        && match_at(pat, cand, pat_idx, cand_idx + 1, cand_len, memo))
+                    2
+                }
             } else {
-                match_at(pat, cand, pat_idx + 1, cand_idx, cand_len, memo)
-                    || (cand_idx < cand.len()
-                        && cand[cand_idx] != '/'
-                        && match_at(pat, cand, pat_idx, cand_idx + 1, cand_len, memo))
+                1
+            };
+            for cand_idx in 0..=cand_len {
+                let mut ok = prev[cand_idx];
+                if !ok && cand_idx > 0 && (is_globstar || cand_chars[cand_idx - 1] != '/') {
+                    ok = curr[cand_idx - 1];
+                }
+                curr[cand_idx] = ok;
             }
-        } else if let Some(&ch) = cand.get(cand_idx) {
-            if pat[pat_idx] == '?' && ch != '/' {
-                match_at(pat, cand, pat_idx + 1, cand_idx + 1, cand_len, memo)
-            } else if let Some((class_ok, consumed)) = match_char_class(&pat[pat_idx..], ch) {
-                class_ok && match_at(pat, cand, pat_idx + consumed, cand_idx + 1, cand_len, memo)
-            } else {
-                pat[pat_idx] == ch && match_at(pat, cand, pat_idx + 1, cand_idx + 1, cand_len, memo)
+            pat_idx += step;
+        } else if ch == '?' {
+            for cand_idx in 1..=cand_len {
+                curr[cand_idx] = prev[cand_idx - 1] && cand_chars[cand_idx - 1] != '/';
             }
+            pat_idx += 1;
+        } else if ch == '['
+            && let Some((_, consumed)) = match_char_class(&pat_chars[pat_idx..], 'a')
+        {
+            for cand_idx in 1..=cand_len {
+                if prev[cand_idx - 1]
+                    && let Some((class_ok, _)) =
+                        match_char_class(&pat_chars[pat_idx..], cand_chars[cand_idx - 1])
+                {
+                    curr[cand_idx] = class_ok;
+                }
+            }
+            pat_idx += consumed;
         } else {
-            false
-        };
-        memo[cell] = if result { 2 } else { 1 };
-        result
+            for cand_idx in 1..=cand_len {
+                curr[cand_idx] = prev[cand_idx - 1] && cand_chars[cand_idx - 1] == ch;
+            }
+            pat_idx += 1;
+        }
+        std::mem::swap(&mut prev, &mut curr);
     }
 
-    match_at(&pat_chars, &cand_chars, 0, 0, cand_len, &mut memo)
+    prev[cand_len]
 }
 
 fn glob_root_contains_newer_file(

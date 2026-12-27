@@ -1027,14 +1027,6 @@ impl ClientModuleSolver {
                     (name_part.to_string(), "release".to_string())
                 };
 
-                if pkg_name != name_part && !pkg_name.is_empty() {
-                    candidates.push(InstalledCandidate {
-                        package_name: name_part.to_string(),
-                        profile: "release".to_string(),
-                        version: parsed_version,
-                        dir_path: entry_path.clone(),
-                    });
-                }
                 candidates.push(InstalledCandidate {
                     package_name: pkg_name,
                     profile,

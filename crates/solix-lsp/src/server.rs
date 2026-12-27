@@ -265,6 +265,12 @@ impl LanguageServer for SolixLanguageServer {
                             if dep_uri == target_uri {
                                 continue;
                             }
+                            if ws_for_deps
+                                .get_document(&target_uri)
+                                .is_some_and(|doc| doc.version != version)
+                            {
+                                return;
+                            }
                             let ws_inner = ws_for_deps.clone();
                             let uri_inner = dep_uri.clone();
                             if let Ok(Some(dep_snap)) = tokio::task::spawn_blocking(move || {
@@ -338,6 +344,7 @@ impl LanguageServer for SolixLanguageServer {
         if let Some(previous_task) = tasks.remove(&params.text_document.uri) {
             previous_task.abort();
         }
+        drop(tasks);
         self.workspace.did_close(&params.text_document.uri);
         self.client
             .publish_diagnostics(params.text_document.uri, Vec::new(), None)
