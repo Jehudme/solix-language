@@ -1185,11 +1185,16 @@ def shorten_sidebar_title(raw_title: str) -> str:
         " Diagnostics",
         " Verifiers",
         " Verifier",
+        " Modifier",
+        " Primitive",
         " Guide",
         " Index",
     ):
-        if cleaned.endswith(suffix) and len(cleaned) > len(suffix) + 3:
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix) + 1:
             cleaned = cleaned[: -len(suffix)].strip()
+    for prefix in ("Modifier: ", "Primitive: ", "Primitive Type: "):
+        if cleaned.startswith(prefix) and len(cleaned) > len(prefix) + 1:
+            cleaned = cleaned[len(prefix):].strip()
     # Strip trailing punctuation left over
     cleaned = cleaned.rstrip(" :-–—").strip()
     return cleaned or raw_title.strip()
