@@ -1932,6 +1932,11 @@ fn eliminate_dead_register_defs(function: &mut CompiledFunction) -> usize {
         .map(|(pc, inst)| decode_jump_target(*inst, pc, inst_count))
         .collect();
     let has_handlers = !function.exception_handlers.is_empty();
+    let may_unwind = !function.exception_handlers.is_empty()
+        || function
+            .instructions
+            .iter()
+            .any(|inst| inst.raw_opcode() == OpCode::Throw as u8);
     let mut scratch = DeadnessScratch::default();
     let mut total_removed = 0usize;
     let max_rounds = 8;
@@ -1970,7 +1975,7 @@ fn eliminate_dead_register_defs(function: &mut CompiledFunction) -> usize {
                 && let Some(dst) = instruction_write_dst(&inst)
             {
                 let ref_safe = !function.reference_registers.contains(&dst)
-                    || (op != OpCode::LoadNull
+                    || ((!may_unwind || op != OpCode::LoadNull)
                         && is_reg_non_reference_raw(function, pc, dst, &critical_targets));
                 if ref_safe
                     && is_dead_after_use_raw(
@@ -4498,6 +4503,10 @@ fn optimize_peephole_passes(
         let has_switch = stream
             .iter()
             .any(|entry| entry.instruction.raw_opcode() == OpCode::Switch as u8);
+        let stream_may_unwind = !function.exception_handlers.is_empty()
+            || stream
+                .iter()
+                .any(|entry| entry.instruction.raw_opcode() == OpCode::Throw as u8);
         let mut in_unreachable = false;
         while cursor < stream.len() {
             if stream_critical.get(cursor).copied().unwrap_or(false) {
@@ -4549,7 +4558,8 @@ fn optimize_peephole_passes(
             }
 
             if (OpCode::LoadI32 as u8..=OpCode::LoadConst as u8).contains(&current_raw)
-                && !(current_raw == OpCode::LoadNull as u8
+                && !(stream_may_unwind
+                    && current_raw == OpCode::LoadNull as u8
                     && function
                         .reference_registers
                         .contains(&current_entry.instruction.dst()))
