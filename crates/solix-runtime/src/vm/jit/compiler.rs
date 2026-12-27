@@ -10779,15 +10779,21 @@ fn try_emit_direct_native_call(
                     .ins()
                     .brif(is_null, check_err_blk, &[], cont_blk, &[]);
                 builder.switch_to_block(check_err_blk);
+                let zero_ret = builder.ins().iconst(types::I64, 0);
                 builder
                     .ins()
-                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr]);
+                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr, zero_ret]);
                 builder.ins().jump(cont_blk, &[]);
                 builder.switch_to_block(cont_blk);
             } else {
+                let boxed_ret = if matches!(unboxed_sig.ret, UnboxedAbiType::Any) {
+                    builder.inst_results(call)[0]
+                } else {
+                    builder.ins().iconst(types::I64, 0)
+                };
                 builder
                     .ins()
-                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr]);
+                    .call(vars.rt_drain_pending_native_error, &[ctx_ptr, boxed_ret]);
             }
             emit_trap_return_check(builder, ctx_ptr, unwind_blk);
         }

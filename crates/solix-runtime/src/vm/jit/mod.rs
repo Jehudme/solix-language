@@ -1035,7 +1035,7 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         )?,
         rt_drain_pending_native_error: declare(
             "solix_rt_drain_pending_native_error",
-            &[ptr_ty],
+            &[ptr_ty, types::I64],
             None,
         )?,
         rt_values_equal: declare(
@@ -2630,15 +2630,23 @@ unsafe extern "C" fn rt_trap_type_mismatch(
     ctx.set_trap(VmTrap::type_mismatch(expected, &val));
 }
 
-unsafe extern "C" fn rt_drain_pending_native_error(ctx_ptr: *mut JitContext) {
+unsafe extern "C" fn rt_drain_pending_native_error(ctx_ptr: *mut JitContext, boxed_ret: u64) {
     if ctx_ptr.is_null() {
         return;
     }
     let ctx = unsafe { &mut *ctx_ptr };
     let vm = unsafe { &mut *ctx.vm_ptr };
-    if let Some(pending_err) = vm.pending_native_error.take() {
-        ctx.sync_to_vm(vm);
-        ctx.set_trap(VmTrap::from_error(pending_err));
+    let pending_err = vm.pending_native_error.take();
+    if pending_err.is_some() || ctx.has_trap != 0 {
+        if let Value::Ref(addr) = Value::from_raw_u64(boxed_ret)
+            && addr > 0
+        {
+            let _ = vm.release_reference(addr);
+        }
+        if let Some(err) = pending_err {
+            ctx.sync_to_vm(vm);
+            ctx.set_trap(VmTrap::from_error(err));
+        }
     }
 }
 
