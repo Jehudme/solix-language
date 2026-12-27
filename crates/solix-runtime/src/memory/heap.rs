@@ -105,7 +105,7 @@ impl SharedAllocatorState {
 }
 
 /// Byte-addressed virtual memory buffer partitioned into static and dynamic regions.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct VirtualHeap {
     /// Fixed-address shared byte buffer holding static variables and dynamic heap blocks.
     pub buffer: SharedHeapBuffer,
@@ -561,9 +561,17 @@ impl VirtualHeap {
             self.local_bytes_delta = 0;
             self.local_peak_delta = 0;
             self.weak_or_unsplit_count.store(0, Ordering::Release);
-            let mut meta = self.lock_meta();
-            *meta = SharedAllocatorState::new(self.dynamic_capacity);
-            meta.global_bump_cursor = initial_tlab;
+            let new_tlab_id = {
+                let mut meta = self.lock_meta();
+                *meta = SharedAllocatorState::new(self.dynamic_capacity);
+                meta.global_bump_cursor = initial_tlab;
+                if initial_tlab > 0 {
+                    meta.register_tlab(0, initial_tlab)
+                } else {
+                    0
+                }
+            };
+            self.tlab_id = new_tlab_id;
         }
     }
 
@@ -1550,6 +1558,12 @@ impl VirtualHeap {
         }
 
         Ok(())
+    }
+}
+
+impl Drop for VirtualHeap {
+    fn drop(&mut self) {
+        self.flush_thread_local_state();
     }
 }
 

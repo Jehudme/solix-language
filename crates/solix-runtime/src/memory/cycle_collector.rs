@@ -285,7 +285,9 @@ pub fn scan_black(
     while let Some(current_address) = worklist.pop() {
         let child_pointers = get_outgoing_references(heap, context, current_address);
         for child_address in child_pointers {
-            let mut child_header = heap.read_header(child_address)?;
+            let Ok(mut child_header) = heap.read_header(child_address) else {
+                continue;
+            };
             let was_black_zero =
                 child_header.color == GcColor::Black && child_header.ref_count == 0;
             // Never latch `MAX_REF_COUNT - 1` into immortal `MAX_REF_COUNT`, and never inflate an
@@ -321,7 +323,9 @@ fn scan_black_tracked(
     while let Some(current_address) = worklist.pop() {
         get_outgoing_references_into(heap, context, current_address, outgoing);
         for &child_address in outgoing.iter() {
-            let mut child_header = heap.read_header(child_address)?;
+            let Ok(mut child_header) = heap.read_header(child_address) else {
+                continue;
+            };
             let should_restore = trial_decrements
                 .get_mut(&(current_address, child_address))
                 .is_some_and(|pending_count| {
@@ -469,7 +473,11 @@ pub(crate) fn collect_cycles_deferred_with_scratch(
             && header.color == GcColor::Black
             && header.ref_count == 0
         {
-            let _ = heap.force_deallocate(address);
+            if header.tag == BlockTag::Raw {
+                let _ = heap.force_deallocate(address);
+            } else {
+                scratch.freed_addresses.insert(address);
+            }
         }
     }
 

@@ -792,12 +792,8 @@ fn acquire_read_lock_impl(
             continue;
         };
         let epoch = manager.current_broadcast_epoch(&queue);
-        let _ = state_atomic.compare_exchange(
-            current,
-            current | WAITER_BIT,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
+        // Readers blocked on an active writer should not set `WAITER_BIT` (reserved for waiting
+        // writers so writer-preference stays accurate and readers don't churn the bit).
         let refreshed = state_atomic.load(Ordering::Acquire);
         if (refreshed & (WRITER_BIT | POISON_BIT)) == 0 && (refreshed & WAITER_BIT) == 0 {
             continue;
@@ -1198,17 +1194,30 @@ fn mutex_destroy(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, Runti
     Ok(Value::Null)
 }
 
+/// Striped host mutexes protecting `FieldRepr::Ref` loads/swaps inside `Mutex::native_read_value`
+/// and `Mutex::native_write_value` without altering the guest `Mutex` object layout.
+fn ref_mutex_stripe(mutex_addr: u32) -> &'static std::sync::Mutex<()> {
+    static STRIPES: std::sync::OnceLock<Vec<std::sync::Mutex<()>>> = std::sync::OnceLock::new();
+    let pool = STRIPES.get_or_init(|| (0..64).map(|_| std::sync::Mutex::new(())).collect());
+    &pool[((mutex_addr as usize) >> 4) & 63]
+}
+
 fn mutex_read_value(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeError> {
     let mutex_addr = require_obj_addr(args, 0, "Mutex::native_read_value")?;
     let repr = resolve_field_repr(vm, mutex_addr, MUTEX_VALUE_OFFSET)?;
     let abs_offset = mutex_addr as usize + MUTEX_VALUE_OFFSET;
-    let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
     if matches!(repr, FieldRepr::Ref) {
+        let _guard = ref_mutex_stripe(mutex_addr)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
         let child_addr = (bits & 0xFFFF_FFFF) as u32;
         if child_addr != 0 {
             vm.heap.buffer.atomic_inc_ref(child_addr)?;
         }
+        return Ok(decode_value_bits(repr, bits));
     }
+    let bits = atomic_load_primitive(&vm.heap.buffer, abs_offset, repr)?;
     Ok(decode_value_bits(repr, bits))
 }
 
@@ -1221,16 +1230,21 @@ fn mutex_write_value(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, R
     let abs_offset = mutex_addr as usize + MUTEX_VALUE_OFFSET;
     let desired_bits = encode_value_bits(repr, next_value)?;
     if matches!(repr, FieldRepr::Ref) {
-        let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
-        if new_addr != 0 {
-            vm.heap.buffer.atomic_inc_ref(new_addr)?;
-        }
-        let old_bits = vm
-            .heap
-            .buffer
-            .atomic_u64_ref(abs_offset)?
-            .swap(desired_bits, Ordering::AcqRel);
-        let old_addr = (old_bits & 0xFFFF_FFFF) as u32;
+        let old_addr = {
+            let _guard = ref_mutex_stripe(mutex_addr)
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let new_addr = (desired_bits & 0xFFFF_FFFF) as u32;
+            if new_addr != 0 {
+                vm.heap.buffer.atomic_inc_ref(new_addr)?;
+            }
+            let old_bits = vm
+                .heap
+                .buffer
+                .atomic_u64_ref(abs_offset)?
+                .swap(desired_bits, Ordering::AcqRel);
+            (old_bits & 0xFFFF_FFFF) as u32
+        };
         if old_addr != 0 {
             vm.release_reference_cold(old_addr)
                 .map_err(|trap| trap.into_runtime_error())?;

@@ -1041,18 +1041,10 @@ impl VirtualMachine {
             }
             self.cycle_budget_us = saved_budget;
         }
-        if !self.purple_buffer.is_empty() {
-            let mut shared_purple = self
-                .thread_manager
-                .shared_deferred_purple
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            shared_purple.append(&mut self.purple_buffer);
-        }
-        self.heap.flush_thread_local_state();
         self.thread_manager
             .mark_thread_finished(&self.thread_handle);
-        if self.thread_handle.handle_dropped.load(Ordering::Acquire) {
+        let should_cleanup = self.thread_handle.handle_dropped.load(Ordering::SeqCst);
+        if should_cleanup {
             let exc = self
                 .thread_handle
                 .uncaught_exception
@@ -1079,6 +1071,15 @@ impl VirtualMachine {
             self.thread_manager
                 .remove_thread(self.thread_handle.thread_id);
         }
+        if !self.purple_buffer.is_empty() {
+            let mut shared_purple = self
+                .thread_manager
+                .shared_deferred_purple
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            shared_purple.append(&mut self.purple_buffer);
+        }
+        self.heap.flush_thread_local_state();
     }
 
     /// Waits for non-daemon threads (or stops all threads if halting/errored), stops remaining

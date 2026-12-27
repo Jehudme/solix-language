@@ -486,9 +486,35 @@ fn native_destructor_cleanup(
         }
         vm.thread_manager.remove_thread(target.thread_id);
     } else {
-        // Detached running thread: keep it in the ThreadManager registry until it terminates
-        // so STW cycle collection and VM shutdown still observe and coordinate with it.
-        target.handle_dropped.store(true, Ordering::Release);
+        // Detached running thread: publish `handle_dropped = true` first, then re-check
+        // state with SeqCst ordering so neither `native_destructor_cleanup` nor
+        // `finalize_worker_thread` can miss the handoff (Dekker-style pairing).
+        target.handle_dropped.store(true, Ordering::SeqCst);
+        if matches!(
+            target.get_state(),
+            ThreadState::Terminated | ThreadState::New
+        ) {
+            if let Some(record) = target
+                .uncaught_exception
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                && let Value::Ref(addr) = record.exception_value
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
+            }
+            if let Some(Value::Ref(addr)) = target
+                .uncaught_handler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                && addr > 0
+            {
+                let _ = vm.release_reference(addr);
+            }
+            vm.thread_manager.remove_thread(target.thread_id);
+        }
     }
     Ok(Value::Null)
 }
@@ -634,24 +660,25 @@ fn native_run(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value, RuntimeE
     let exec_result = invoke_thread_entry(vm, entry_no_args, entry_with_args, entry_args);
     let child_pending_abort = vm.pending_abort;
 
-    vm.thread_handle = saved_handle;
-    vm.thread_handle
-        .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
-    vm.abort_budget_remaining = saved_budget;
-    vm.pending_abort = saved_pending_abort;
-
     handle
         .cpu_time_ns
         .store(current_os_thread_cpu_time_ns(), Ordering::Release);
     if let Err(error) = exec_result {
         handle_worker_failure(vm, &handle, uncaught_handler, error.clone());
+        vm.thread_handle = saved_handle;
+        vm.thread_handle
+            .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
+        vm.abort_budget_remaining = saved_budget;
+        vm.pending_abort = saved_pending_abort || child_pending_abort;
         vm.thread_manager.mark_thread_finished(&handle);
-        if child_pending_abort {
-            vm.pending_abort = true;
-        }
         return Err(error);
     }
 
+    vm.thread_handle = saved_handle;
+    vm.thread_handle
+        .resume_from_blocked(&vm.thread_manager, ThreadState::Waiting);
+    vm.abort_budget_remaining = saved_budget;
+    vm.pending_abort = saved_pending_abort;
     vm.thread_manager.mark_thread_finished(&handle);
     Ok(Value::Null)
 }
