@@ -10,9 +10,9 @@
 
 ## Summary
 
-The static scope resolution operator (`::`) resolves compile-time namespace paths, package-qualified top-level declarations, class `static` fields and methods, and `enum` variants via `Owner::member`. Represented as [`Expression::MemberAccess`](../../../../crates/solix-compilation/src/phases/parser/statements/expressions.rs) with `is_scope_resolution: true`, `::` keeps compile-time type and namespace navigation syntactically disjoint from runtime object dereferencing ([Instance Member Access (`.`)](member_access.md)), preventing variable shadowing from silently hijacking static calls or type lookups.
+The static scope resolution operator (`::`) resolves compile-time namespace paths, package-qualified top-level declarations, class `static` fields and methods, and `enum` variants via `Owner::member`. Represented as `Expression::MemberAccess` with `is_scope_resolution: true`, `::` keeps compile-time type and namespace navigation syntactically disjoint from runtime object dereferencing ([Instance Member Access (`.`)](member_access.md)), preventing variable shadowing from silently hijacking static calls or type lookups.
 
-When the parser encounters `::` in postfix position or inside a `TypeAnnotation` qualified path (`solix::collections::List`), it builds a chain of `MemberAccess` segments linking parent namespaces or enclosing types cleanly to their terminal member identifier. In `pass3_type_checking.rs`, [`get_qualified_member_path`](../../../../crates/solix-compilation/src/phases/binder/passes/pass3_type_checking.rs) first attempts to resolve multi-segment `::` chains as full package-qualified symbols or imported module aliases (`import solix.io.Console;`), before falling back to single-step class static member or enum variant resolution.
+When the parser encounters `::` in postfix position or inside a `TypeAnnotation` qualified path (`solix::collections::List`), it builds a chain of `MemberAccess` segments linking parent namespaces or enclosing types cleanly to their terminal member identifier. In `pass3_type_checking.rs`, `get_qualified_member_path` first attempts to resolve multi-segment `::` chains as full package-qualified symbols or imported module aliases (`import solix.io.Console;`), before falling back to single-step class static member or enum variant resolution.
 
 Attempting to access an instance field, instance method, or `.length` property with `::` triggers `E0227` (`InstanceAccessViaScopeResolution`) or `E0263` (`InstanceMethodAccessViaStatic`). Similarly, writing `.` inside a type annotation instead of `::` triggers `E0157` (`DotNotAllowedInTypePath`), reinforcing one uniform scoping notation across imports, types, enums, and static call sites.
 
@@ -30,7 +30,7 @@ scope_resolution ::= postfix_expr "::" identifier ;
 qualified_type   ::= identifier { "::" identifier } [ "<" type_list ">" ] ;
 ```
 
-Unlike `.`, `::` also serves as the sole legal separator in qualified type annotations (`qualified_type`). Both [`TokenKind::ScopeResolution`](../../../../crates/solix-common/src/tokens.rs) (`::`) and AST `is_scope_resolution: true` flags flow directly into semantic binding so parser diagnostics and IDE semantic tokens classify namespaces, types, and static members uniformly.
+Unlike `.`, `::` also serves as the sole legal separator in qualified type annotations (`qualified_type`). Both `TokenKind::ScopeResolution` (`::`) and AST `is_scope_resolution: true` flags flow directly into semantic binding so parser diagnostics and IDE semantic tokens classify namespaces, types, and static members uniformly.
 
 ---
 

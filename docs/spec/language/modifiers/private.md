@@ -17,7 +17,7 @@ Enforcing `private` spans the lexer, parser, semantic binder, and API exporter w
 > [!IMPORTANT]
 > Because `private` is strictly a member-encapsulation modifier in Solix, it is **not** permitted on top-level `class`, `interface`, `enum`, or free function declarations. Use [`internal`](internal.md) when you want a top-level type or package function to remain invisible outside the declaring package.
 
-At the emission and binary packaging boundary, `private` suppresses symbol exposure while preserving binary object layout integrity. The [API exporter](../../compilation/pipeline/emitter/api_export.md) omits `private` methods and constructors from Section-7 exported API headers in release builds, and the [pipeline emitter](../../../../crates/solix-compilation/src/phases/emitter/pipeline.rs) sets `CompiledFunction::is_public = false` while tagging `DeclarationModifier::Private` in the `.slxb` `ExportManifest`. For instance fields, however, `export_api.rs` retains field slots (anonymizing type names where required) so external subclasses inherit accurate byte offsets in `ClassLayout`.
+At the emission and binary packaging boundary, `private` suppresses symbol exposure while preserving binary object layout integrity. The [API exporter](../../compilation/pipeline/emitter/api_export.md) omits `private` methods and constructors from Section-7 exported API headers in release builds, and the `pipeline emitter` sets `CompiledFunction::is_public = false` while tagging `DeclarationModifier::Private` in the `.slxb` `ExportManifest`. For instance fields, however, `export_api.rs` retains field slots (anonymizing type names where required) so external subclasses inherit accurate byte offsets in `ClassLayout`.
 
 ## Syntax and Lexical Grammar
 
