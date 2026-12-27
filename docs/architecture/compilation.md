@@ -313,6 +313,15 @@ Human inspection tooling inside [`disassembler.rs`](../../crates/solix-compilati
 > [!NOTE]
 > Integrity guarantees continue cleanly into the VM loader: prior to executing bytecode or invoking `dlopen`, `solix-runtime` authenticates `.slxb` digests, verifies `native_library_checksums` against extracted binaries, runs topological `<pkg>::@init` initialization, and enforces the [FFI ABI Contract](../spec/runtime/ffi/abi_contract.md) specified across [Binary Loader](../spec/runtime/loader/binary_loader.md), [Dependency Verification](../spec/runtime/loader/dependency_verification.md), and [Native Loader](../spec/runtime/ffi/native_loader.md).
 
+### Attribute System, `@Conditional` Stripping, Pass 3b Fixpoint & Post-Link Optimizers
+
+`crates/solix-compilation/src/prelude.slx` injects core language definitions directly into compilation (deduplicated against external `.slxp` APIs), including the `Exception` hierarchy, threading/sync primitives, generic marker bounds (`PrimitiveNumber`, `PrimitiveArray`, `PrimitiveNumberArray`), and all built-in attributes (`Retention`, `Target`, `Repeatable`, `Requires<T>`, `ConflictsWith<T>`, `Conditional`, `Keep`, `Inline`, `Jit`, `EntryPoint`, `Deprecated`, `Suppress`, `MustUse`, `Experimental`, `Generated`).
+
+- **Pre-binding `@Conditional` stripping (`phases/binder/conditional.rs`):** Evaluates `profiles.<name>.flags`, CLI `-D`/`--flag`, and the automatic `__<PROFILE>_PROFILE` flag with AND semantics, removing disabled declarations, class members, and `{ ... }` block statements before semantic binding.
+- **Attribute validation & diagnostics (`attributes.rs`, `warnings.rs`, `attr_diagnostics.rs`):** Validates `E0340`–`E0353` (including `DeclTargetKind::Block` and `@EntryPoint` signatures), emits `W01xx`–`W04xx` static warnings and `W0500`–`W0503` attribute/narrowing warnings, applies `@Suppress` (exact lowercase codes/aliases), `@Generated` span suppression, and `@Keep` unused-warning suppression, and promotes warnings to errors when `deny_warnings` is enabled.
+- **Binder Pass 3b fixpoint loop (`binder.rs`):** After Pass 3, iterates up to 16 rounds (`mono_fixpoint_round < 16`) to type-check newly monomorphized generic class ASTs until convergence.
+- **Profile-scoped pipelines & late optimizers (`pipeline.rs`, `ast_dce.rs`, `bytecode_inliner.rs`, `bytecode_sroa.rs`):** `CompilationPipeline::for_profile` skips `AstInlinerPhase` and `BytecodeOptimizerPhase` for `debug`/`test` profiles (while exposing `check()`, `lsp()`, `syntax_only()`, and `lex_only()` modes). Release builds run pre-emission AST dead-code elimination (`ast_dce.rs`), cross-library bytecode inlining (`bytecode_inliner.rs`), escape analysis + scalar replacement of aggregates (`bytecode_sroa.rs`), and loop-invariant/rotation optimizations before emitting `.slxb v1.5` (8 sections including `AttributeMetadataTable`).
+
 ---
 
 ## References

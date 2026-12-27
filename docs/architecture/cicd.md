@@ -298,6 +298,12 @@ Second, `sync-dev` reconciles the version-bump commit from `master` back into `d
 > [!NOTE]
 > Granular specifications for each release automation tool live under [Publishing Index](../spec/cicd/publishing/README.md), including [release_train.md](../spec/cicd/publishing/release_train.md), [dev_release_notes.md](../spec/cicd/publishing/dev_release_notes.md), [docs_site_builder.md](../spec/cicd/publishing/docs_site_builder.md), and [wiki_sync.md](../spec/cicd/publishing/wiki_sync.md).
 
+### Reusable Package Release Workflow & Multi-OS Dev Release Topology
+
+Six workflows now operate under [`.github/workflows/`](../../.github/workflows/), adding [`reusable-package-release.yml`](../../.github/workflows/reusable-package-release.yml) as a shared `workflow_call` pipeline consumed by external Solix package repositories (such as `solix-standart` and `solix-test`) to download a specified or `latest` Solix toolchain, run optional tests, build `.slxp` archives, and publish GitHub Release assets.
+
+Within `ci.yml`, `lint-and-docs` also runs `scripts/ci/verify_doc_examples.py` and `scripts/ci/verify_error_code_tests.py`, and an optional `solixlib-compat` job (`Multi-Version solixlib:test VM Compatibility Gate`) runs when `vars.ENABLE_SOLIXLIB_COMPAT == 'true'`. In `dev-release.yml`, rolling nightly publishing splits into five jobs: `build-linux-dev-artifact`, `dev-telemetry`, `build-windows-dev-artifact` (PowerShell installer + zip), `build-macos-dev-artifact` (ARM64/Intel tarballs), and `publish-dev-release`. In `release.yml`, `prepare-release` stages a `release/vX.Y.Z` branch, followed by `benchmark-release`, `build-local-artifacts`, `build-global-artifacts`, `stage-draft-release`, `promote-and-publish`, `sync-wiki`, and `sync-dev`.
+
 ---
 
 ## References

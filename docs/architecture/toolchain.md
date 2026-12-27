@@ -126,7 +126,7 @@ For archives carrying native FFI extensions, extraction selects binaries using a
 
 ---
 
-## CLI Workflow Architecture Across All 19 Subcommands
+## CLI Workflow Architecture Across All 20 Subcommands
 
 ```mermaid
 flowchart LR
@@ -284,12 +284,20 @@ Upon pausing, `Command::StackTrace` and `Command::Scopes` materialize runtime st
 
 Watch and Debug Console queries execute inside [`evaluate_expression_in_frame`](../../crates/solix-dap/src/evaluator.rs), a recursive descent evaluator scanning depth-zero operators (`strip_enclosing_parentheses`, `find_operator_at_zero_depth`, `find_matching_open_bracket`) across logical (`||`, `&&`), equality (`==`, `!=`), relational (`<=`, `>=`, `<`, `>`), additive (`+`, `-`), multiplicative (`*`, `/`, `%`), unary, field, and array-index chains against paused scopes.
 
+### GitHub-Native Package Resolution (`github.rs`), `solix.lock` & Structured Logging (`logging.rs`)
+
+Beyond local `~/.solix/` archives, [`crates/solix-toolchain/src/github.rs`](../../crates/solix-toolchain/src/github.rs) implements GitHub-native dependency resolution for `github:<owner>/<repo>[@<version>]` specs. It queries GitHub Releases APIs (overridable via `SOLIX_GITHUB_BASE_URL` and `SOLIX_GITHUB_API_BASE_URL` for testing/mirrors), downloads verified `.slxp` release assets, and falls back to building from source when no prebuilt asset matches.
+
+Resolved dependencies are deterministically pinned in `solix.lock` (TOML v1 with `version = 1` and `[packages.<name>]` tables storing `name`, `version`, `github`/`path`, `profile`, and `sha256`). Running `solix update` (`commands/pkg.rs::execute_update`) refreshes constraint resolutions and rewrites `solix.lock`.
+
+Compiler and runtime telemetry is routed through [`crates/solix-toolchain/src/logging.rs`](../../crates/solix-toolchain/src/logging.rs), a zero-dependency `tracing` subscriber (`SolixLogSubscriber`) supporting `--log-level` (`off|error|warn|info|debug|trace`), `--log-file` (console output remains active), `--log-format` (`text|json`), and `--deny-warnings`.
+
 ---
 
 ## References
 
 ### Uses / Redirects To
-- [Toolchain Specifications Index](../spec/toolchain/README.md) — Canonical specification tree partitioning the CLI core, local package store, 19 subcommands, developer tools, and LSP/DAP/VS Code services.
+- [Toolchain Specifications Index](../spec/toolchain/README.md) — Canonical specification tree partitioning the CLI core, local package store, 20 subcommands, developer tools, and LSP/DAP/VS Code services.
 - [CLI Core Specifications Index](../spec/toolchain/cli/README.md) — Normative contracts for `clap` dispatch, cross-platform subprocess execution, `--time`/`--metrics` telemetry, and embedded toolchain assets.
 - [Local Package Store Index](../spec/toolchain/store/README.md) — Detailed `~/.solix/` layout contracts, `FilesystemPackageCache`, FIPS 180-4 SHA-256 utilities, `registry.json` reconciliation, and bundled bootstrap rules.
 - [CLI Subcommands Reference Index](../spec/toolchain/commands/README.md) — Individual option tables, defaults, and behavior rules covering every `solix` subcommand.

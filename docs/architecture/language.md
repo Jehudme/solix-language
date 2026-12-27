@@ -329,6 +329,10 @@ Within the [Runtime VM Architecture](runtime.md), the binary loader validates de
 > [!CAUTION]
 > While front-end lexing, parsing, binding, and runtime container loading run inside `#![forbid(unsafe_code)]`, `native` FFI calls and VM/Cranelift JIT dispatch cross into `#![deny(unsafe_op_in_unsafe_fn)]` host boundaries. Bypassing verification with `--no-verify` disables compile-time and load-time SHA-256 dependency validation; consult the [Runtime Architecture](runtime.md), [Bytecode Verifier](../spec/runtime/loader/bytecode_verifier.md), and [C/Rust FFI ABI Contract](../spec/runtime/ffi/abi_contract.md) before loading untrusted packages or authoring `native` libraries.
 
+### Attributes, Conditional Compilation & Generic Marker Bounds
+
+Solix models metadata with `abstract` subclasses of `solix.core.Attribute` supporting default field values, generic parameters with type deduction, and meta-attributes (`@Retention`, `@Target`, `@Repeatable`, `@Requires<T>`, `@ConflictsWith<T>`). Block-level annotations (`@Target(AttributeTarget::BLOCK)`) attach `@Conditional`, `@Suppress`, `@Generated`, or custom metadata directly to `{ ... }` statement blocks. Generic constraints also recognize prelude marker bounds (`PrimitiveNumber`, `PrimitiveArray`, `PrimitiveNumberArray`, and `Attribute`), enforced during monomorphization and binding. See the [Attribute Annotations Spec](../spec/language/attributes/README.md) and [Built-in Attributes](../spec/language/attributes/builtins.md) for formal rules (`E0340`–`E0353`, `W0500`–`W0503`).
+
 ---
 
 ## References

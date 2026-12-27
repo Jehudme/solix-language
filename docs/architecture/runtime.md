@@ -341,6 +341,14 @@ Stop-the-world (STW) cycle collection coordinates with running, blocked, and det
 - **Detached running threads:** Dropping a detached `Thread` handle (`Thread::native_destructor_cleanup`) while the worker is still executing sets `handle_dropped = true` and leaves the `VmThreadHandle` registered in `ThreadManager` until `VirtualMachine::finalize_worker_thread` observes termination and cleans up the entry.
 - **Bounded thread-local quick-lists:** Each per-thread `VirtualHeap::quick_lists` bin (8B..256B) is capped at `MAX_QUICK_LIST_PER_BIN = 64` entries; exceeding the cap flushes half the bin back to the shared `FreeListManager` so consumer-only threads cannot hoard freed blocks and starve producers into `OutOfMemory`.
 
+### C/C++ Embedding Library (`embed/c/`), Scoped Native Registries & Threading Modules
+
+Alongside the plugin SDK (`ffi/c/` and `crates/solix-ffi/`), the repository ships a standalone C/C++ VM embedding library under [`embed/c/`](../../embed/c/) (`libsolix`, `SOLIX_EMBED_ABI_VERSION = 1`). Host applications compile `.slx` sources and execute containers directly through `SolixCompiler`, `SolixVm`, `SolixVmOptions`, `solix_compiler_compile_source`, `solix_vm_register_native`, `solix_vm_load_slxb`, `solix_vm_run`, and `solix_vm_invoke`.
+
+Inside `NativeRegistry`, native registrations are isolated **per loaded binary** via `scoped_functions`, `scoped_unboxed_c`, and `scoped_jit_intrinsics` (keyed by `binary_id` from `options.native_library_owners`), allowing multiple versions of a library to coexist without symbol collisions. `SolixNativeEntry` carries 7 fields supporting both boxed `SolixCValue` calls and unboxed JIT `call_indirect` fast paths (`param_abi_types`, `param_count`, `ret_abi_type`, `abi_flags`), paired with `solix_register_jit_intrinsics` / `solix_export_intrinsics!` in `solix-ffi`.
+
+OS-backed multithreading, synchronization, and reflection builtins live in dedicated runtime modules: `vm/thread.rs` (`#![forbid(unsafe_code)]`), `vm/platform_thread.rs`, `native/thread_builtins.rs`, `native/sync_builtins.rs`, and `native/reflect_builtins.rs` (all `#![deny(unsafe_op_in_unsafe_fn)]`). Cooperative cancellation polls `SolixVmContext::is_stop_requested` from native calls and escalates across trap codes `R0028`–`R0034` (`ThreadInterrupted` through `LockStateError`).
+
 ---
 
 ## References
