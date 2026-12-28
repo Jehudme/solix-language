@@ -131,9 +131,18 @@ impl<'ctx> Emitter<'ctx> {
                     catch_cleanup_regs.push(reg);
                 }
             }
-            for reg in catch_temp_refs {
-                if !catch_cleanup_regs.contains(&reg) {
-                    catch_cleanup_regs.push(reg);
+            for reg in &catch_temp_refs {
+                if !catch_cleanup_regs.contains(reg) {
+                    catch_cleanup_regs.push(*reg);
+                }
+            }
+            if try_stmt.finally_block.is_none()
+                && let Some(enclosing_temps) = self.try_temp_ref_stack.last_mut()
+            {
+                for reg in catch_temp_refs {
+                    if !enclosing_temps.contains(&reg) {
+                        enclosing_temps.push(reg);
+                    }
                 }
             }
             for &try_reg in &try_ref_regs {

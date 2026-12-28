@@ -154,6 +154,12 @@ impl<'ctx> Emitter<'ctx> {
                         Instruction::format_a(OpCode::DecRef, 0, temp, 0, 0),
                         Some(expr_stmt.span),
                     );
+                    if !self.try_temp_ref_stack.is_empty() {
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadNull, 0, temp, 0),
+                            Some(expr_stmt.span),
+                        );
+                    }
                 }
                 if target_hint != Some(temp) {
                     self.allocator.free_temp(temp);
@@ -244,6 +250,20 @@ impl<'ctx> Emitter<'ctx> {
                 );
                 self.allocator.free_window(argument_base, window_size);
                 self.allocator.free_temp(prefix_register);
+                if self.is_reference_expr(message_expression)
+                    && !self.is_borrowed_reference(message_expression)
+                {
+                    self.emit_instruction(
+                        Instruction::format_a(OpCode::DecRef, 0, message_temp, 0, 0),
+                        Some(assert_stmt.span),
+                    );
+                    if !self.try_temp_ref_stack.is_empty() {
+                        self.emit_instruction(
+                            Instruction::format_b(OpCode::LoadNull, 0, message_temp, 0),
+                            Some(assert_stmt.span),
+                        );
+                    }
+                }
                 self.allocator.free_temp(message_temp);
             }
         } else {
@@ -687,6 +707,20 @@ impl<'ctx> Emitter<'ctx> {
                             ),
                             Some(case_clause.span),
                         );
+                        if element_type.is_reference_type()
+                            && !self.is_borrowed_reference(element_expr)
+                        {
+                            self.emit_instruction(
+                                Instruction::format_a(OpCode::DecRef, 0, reg_case_element, 0, 0),
+                                Some(case_clause.span),
+                            );
+                            if !self.try_temp_ref_stack.is_empty() {
+                                self.emit_instruction(
+                                    Instruction::format_b(OpCode::LoadNull, 0, reg_case_element, 0),
+                                    Some(case_clause.span),
+                                );
+                            }
+                        }
                         self.allocator.free_temp(reg_case_element);
                         self.allocator.free_temp(reg_disc_element);
 
@@ -878,6 +912,12 @@ impl<'ctx> Emitter<'ctx> {
                             Instruction::format_a(OpCode::DecRef, 0, reg_case_value, 0, 0),
                             Some(case_clause.span),
                         );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, reg_case_value, 0),
+                                Some(case_clause.span),
+                            );
+                        }
                     }
                     self.allocator.free_temp(reg_case_value);
 
@@ -957,6 +997,12 @@ impl<'ctx> Emitter<'ctx> {
                 Instruction::format_a(OpCode::DecRef, 0, reg_discriminant, 0, 0),
                 Some(switch_stmt.span),
             );
+            if !self.try_temp_ref_stack.is_empty() {
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadNull, 0, reg_discriminant, 0),
+                    Some(switch_stmt.span),
+                );
+            }
         }
         self.allocator.free_temp(reg_discriminant);
         Ok(())
@@ -1016,6 +1062,7 @@ impl<'ctx> Emitter<'ctx> {
                 }
                 active_return_register = saved_reg;
                 allocated_saved_return_temp = true;
+                self.record_try_temp_ref(saved_reg);
             } else if !is_returning_owned_local
                 && (self
                     .query_type(return_value_expression.span())
@@ -1031,6 +1078,7 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::IncRef, 0, evaluated_return_register, 0, 0),
                     Some(return_stmt.span),
                 );
+                self.record_try_temp_ref(evaluated_return_register);
             }
 
             self.emit_active_finally_blocks_up_to(0, loop_stack)?;

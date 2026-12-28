@@ -525,6 +525,12 @@ fn is_reg_read_before_write_from(
                 return true;
             }
 
+            for handler in &function.exception_handlers {
+                if cur >= handler.try_start_pc as usize && cur < handler.try_end_pc as usize {
+                    worklist.push(handler.handler_pc as usize);
+                }
+            }
+
             if instruction_write_dst(inst) == Some(reg) {
                 break;
             }

@@ -126,9 +126,23 @@ pub fn resolve_type_annotation(
                     symbol_name,
                     type_arguments: resolved_args,
                 },
-                Type::Alias { alias_name, .. } => Type::Class {
-                    symbol_name: alias_name,
-                    type_arguments: resolved_args,
+                Type::Alias {
+                    alias_name,
+                    target_type,
+                    ..
+                } => match target_type.unwrap_alias() {
+                    Type::Class { symbol_name, .. } => Type::Class {
+                        symbol_name: symbol_name.clone(),
+                        type_arguments: resolved_args,
+                    },
+                    Type::Interface { symbol_name, .. } => Type::Interface {
+                        symbol_name: symbol_name.clone(),
+                        type_arguments: resolved_args,
+                    },
+                    _ => Type::Class {
+                        symbol_name: alias_name,
+                        type_arguments: resolved_args,
+                    },
                 },
                 Type::Unresolved(name) => Type::Unresolved(name),
                 other => other,

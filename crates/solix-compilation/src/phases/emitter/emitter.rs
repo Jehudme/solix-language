@@ -1359,6 +1359,7 @@ impl<'ctx> Emitter<'ctx> {
                     Some(*span),
                 );
                 self.allocator.free_temp(r_len);
+                self.record_try_temp_ref(dst);
 
                 let r_idx = self.allocator.alloc_temp()?;
                 for (idx, elem) in elements.iter().enumerate() {
@@ -1376,6 +1377,12 @@ impl<'ctx> Emitter<'ctx> {
                             Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                             Some(*span),
                         );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                                Some(*span),
+                            );
+                        }
                     }
                     self.allocator.free_temp(r_val);
                 }
@@ -1389,6 +1396,7 @@ impl<'ctx> Emitter<'ctx> {
                     Instruction::format_a(OpCode::AllocTuple, 0, dst, elements.len() as u16, 0),
                     Some(*span),
                 );
+                self.record_try_temp_ref(dst);
                 let r_idx = self.allocator.alloc_temp()?;
                 for (idx, elem) in elements.iter().enumerate() {
                     let r_val = self.emit_expression(elem, None)?;
@@ -1405,6 +1413,12 @@ impl<'ctx> Emitter<'ctx> {
                             Instruction::format_a(OpCode::DecRef, 0, r_val, 0, 0),
                             Some(*span),
                         );
+                        if !self.try_temp_ref_stack.is_empty() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, r_val, 0),
+                                Some(*span),
+                            );
+                        }
                     }
                     self.allocator.free_temp(r_val);
                 }
@@ -1453,6 +1467,12 @@ impl<'ctx> Emitter<'ctx> {
                             Instruction::format_a(OpCode::Mov, 0, out_reg, val_reg, 0),
                             Some(*span),
                         );
+                        if block_type.is_reference_type() {
+                            self.emit_instruction(
+                                Instruction::format_b(OpCode::LoadNull, 0, val_reg, 0),
+                                Some(*span),
+                            );
+                        }
                     }
                     out_reg
                 } else {
@@ -3868,6 +3888,12 @@ impl<'ctx> Emitter<'ctx> {
                 Instruction::format_a(OpCode::DecRef, 0, temp, 0, 0),
                 Some(expr.span()),
             );
+            if !self.try_temp_ref_stack.is_empty() {
+                self.emit_instruction(
+                    Instruction::format_b(OpCode::LoadNull, 0, temp, 0),
+                    Some(expr.span()),
+                );
+            }
         }
         if target_hint != Some(temp) {
             self.allocator.free_temp(temp);
@@ -4542,7 +4568,12 @@ impl<'ctx> Emitter<'ctx> {
 
         let result_type = self.query_type(span);
         let result_unwrapped = result_type.unwrap_alias();
-        let is_reference_result = result_type.is_reference_type();
+        let is_reference_result = result_type.is_reference_type()
+            || matches!(
+                result_unwrapped,
+                solix_common::types::Type::GenericParameter { .. }
+                    | solix_common::types::Type::Unresolved(_)
+            );
 
         self.emit_expression(then_branch, Some(dst))?;
         let then_type = self.query_type(then_branch.span());

@@ -320,6 +320,14 @@ fn prune_dead_functions_post_opt(
     };
 
     enqueue_func(entry_id, &mut live_funcs, &mut work_queue);
+    for hook in program
+        .attributes
+        .init_hooks
+        .iter()
+        .chain(program.attributes.deinit_hooks.iter())
+    {
+        enqueue_func(hook.func_id as usize, &mut live_funcs, &mut work_queue);
+    }
     for attr_entry in &program.attributes.entries {
         if attr_entry.target_kind == solix_common::bytecode::AttributeTargetKind::Function
             && attr_entry.attribute.attr_symbol

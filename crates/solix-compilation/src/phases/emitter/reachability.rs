@@ -311,7 +311,13 @@ impl<'program> StaticLinker<'program> {
     }
 
     fn import_dep_class_by_name(&mut self, class_symbol: &str, preferred_dep: Option<usize>) {
-        let hashed_dep = self.find_hash_matched_dep(class_symbol).ok().flatten();
+        let hashed_dep = match self.find_hash_matched_dep(class_symbol) {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::warn!(symbol = class_symbol, error = %err, "Hash-matched dependency lookup failed");
+                None
+            }
+        };
         let effective_preferred_dep = hashed_dep.or(preferred_dep);
         let normalized = normalize_symbol(class_symbol);
         let base_symbol = normalized.split('<').next().unwrap_or(&normalized).trim();
@@ -419,12 +425,16 @@ impl<'program> StaticLinker<'program> {
         }
         let target_suffix = format!("::{target_bare}");
         let mut matched: Vec<(usize, Type, Vec<Type>)> = Vec::new();
-        let candidate_deps: Vec<(usize, &BinaryProgram)> =
-            if let Ok(Some(exact_dep_idx)) = self.find_hash_matched_dep(symbol) {
+        let candidate_deps: Vec<(usize, &BinaryProgram)> = match self.find_hash_matched_dep(symbol) {
+            Ok(Some(exact_dep_idx)) => {
                 vec![(exact_dep_idx, &self.dependency_programs[exact_dep_idx])]
-            } else {
+            }
+            Ok(None) => self.dependency_programs.iter().enumerate().collect(),
+            Err(err) => {
+                tracing::warn!(symbol, error = %err, "Hash-matched dependency lookup failed");
                 self.dependency_programs.iter().enumerate().collect()
-            };
+            }
+        };
 
         for (dep_idx, dep_program) in candidate_deps {
             for exported_func in &dep_program.export_manifest.exported_functions {
@@ -1053,7 +1063,13 @@ impl<'program> StaticLinker<'program> {
         called_symbol: &str,
         call_arg_count: u16,
     ) -> Option<ResolvedFunctionTarget> {
-        let matched_dep_opt = self.find_hash_matched_dep(called_symbol).ok().flatten();
+        let matched_dep_opt = match self.find_hash_matched_dep(called_symbol) {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::warn!(symbol = called_symbol, error = %err, "Hash-matched dependency lookup failed");
+                None
+            }
+        };
         let normalized_full = normalize_symbol(called_symbol);
         let (raw_base, _) = split_call_symbol_arity(called_symbol);
         let target_bare = bare_normalized_symbol(raw_base);
@@ -1125,44 +1141,19 @@ impl<'program> StaticLinker<'program> {
             }
         }
 
-        // Pass 4: Fallback requiring matching arity — exact bare first, then qualified suffix
-        for &(dep_opt, functions) in &candidate_programs {
-            for (func_idx, function) in functions.iter().enumerate() {
-                if function.param_count == call_arg_count
-                    && bare_normalized_symbol(&function.symbol) == target_bare
-                {
-                    return Some(match dep_opt {
-                        None => ResolvedFunctionTarget::Local(func_idx),
-                        Some(dep_idx) => ResolvedFunctionTarget::Dependency(dep_idx, func_idx),
-                    });
-                }
-            }
-        }
-
-        for &(dep_opt, functions) in &candidate_programs {
-            for (func_idx, function) in functions.iter().enumerate() {
-                if function.param_count != call_arg_count {
-                    continue;
-                }
-                let candidate_bare = bare_normalized_symbol(&function.symbol);
-                let candidate_suffix = format!("::{candidate_bare}");
-                if candidate_bare.ends_with(&target_suffix)
-                    || target_bare.ends_with(&candidate_suffix)
-                {
-                    return Some(match dep_opt {
-                        None => ResolvedFunctionTarget::Local(func_idx),
-                        Some(dep_idx) => ResolvedFunctionTarget::Dependency(dep_idx, func_idx),
-                    });
-                }
-            }
-        }
-
         None
     }
 
     fn find_dep_class(&self, class_symbol: &str) -> Option<(usize, u32)> {
         let normalized_target = normalize_symbol(class_symbol);
-        if let Some(exact_dep_idx) = self.find_hash_matched_dep(class_symbol).ok().flatten() {
+        let hashed_dep = match self.find_hash_matched_dep(class_symbol) {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::warn!(symbol = class_symbol, error = %err, "Hash-matched dependency lookup failed");
+                return None;
+            }
+        };
+        if let Some(exact_dep_idx) = hashed_dep {
             let dep_program = &self.dependency_programs[exact_dep_idx];
             for dep_class in &dep_program.classes {
                 if normalize_symbol(&dep_class.symbol) == normalized_target
@@ -1197,7 +1188,14 @@ impl<'program> StaticLinker<'program> {
             .next()
             .unwrap_or(&normalized_target);
 
-        if let Some(exact_dep_idx) = self.find_hash_matched_dep(global_symbol).ok().flatten() {
+        let hashed_owner = match self.find_hash_matched_dep(global_symbol) {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::warn!(symbol = global_symbol, error = %err, "Hash-matched dependency lookup failed");
+                return None;
+            }
+        };
+        if let Some(exact_dep_idx) = hashed_owner {
             let dep_program = &self.dependency_programs[exact_dep_idx];
             for (dep_global, _) in &dep_program.static_symbols_map {
                 let normalized_candidate = normalize_symbol(dep_global);

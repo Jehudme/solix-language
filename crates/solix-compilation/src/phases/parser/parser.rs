@@ -3485,10 +3485,13 @@ impl<'tokens, 'source> ParserState<'tokens, 'source> {
                     }
                 }
                 TokenKind::OperatorShiftRight => {
-                    if nesting_depth <= 2 {
+                    if nesting_depth == 2 {
                         if let Some(next_token) = self.cursor.peek_nth(token_offset + 1) {
                             return next_token.kind == TokenKind::PunctuationOpenParen;
                         }
+                        return false;
+                    }
+                    if nesting_depth < 2 {
                         return false;
                     }
                     nesting_depth -= 2;

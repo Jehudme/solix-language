@@ -580,8 +580,13 @@ fn inline_into_caller(
                                     | OpCode::ModI64
                                     | OpCode::GetField
                                     | OpCode::SetField
+                                    | OpCode::GetFieldI32
+                                    | OpCode::SetFieldI32
+                                    | OpCode::GetFieldF64
+                                    | OpCode::SetFieldF64
                                     | OpCode::GetArray
                                     | OpCode::SetArray
+                                    | OpCode::ArrayLength
                                     | OpCode::CastCheck
                                     | OpCode::CallDirect
                                     | OpCode::CallVirtualDirect

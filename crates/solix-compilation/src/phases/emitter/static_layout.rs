@@ -308,7 +308,7 @@ pub fn synthesize_module_init_with_options(
                     Some(variable_decl.span),
                 );
                 if emitter.query_type(init_expr.span()).is_reference_type()
-                    && !matches!(init_expr, Expression::Identifier { .. })
+                    && !emitter.is_borrowed_reference(init_expr)
                 {
                     emitter.emit_instruction(
                         Instruction::format_a(OpCode::DecRef, 0, result_register, 0, 0),

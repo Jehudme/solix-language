@@ -402,15 +402,24 @@ impl GenericBlueprintRegistry {
                                             Type::GenericParameter { .. } | Type::Unresolved(_)
                                         )
                                     }) {
-                                        self.monomorphize_class(
+                                        match self.monomorphize_class(
                                             symbol_name,
                                             type_arguments,
                                             symbol_table,
                                             layouts,
                                             source_texts,
                                             next_vtable_id,
-                                        )
-                                        .ok()
+                                        ) {
+                                            Ok(id) => Some(id),
+                                            Err(err) => {
+                                                tracing::warn!(
+                                                    superclass = symbol_name,
+                                                    error = ?err,
+                                                    "Superclass monomorphization failed"
+                                                );
+                                                None
+                                            }
+                                        }
                                     } else {
                                         None
                                     }
@@ -656,10 +665,8 @@ impl GenericBlueprintRegistry {
                                 .join(",")
                         );
                         let arity_key = format!("{method_name}/{}", parameter_types.len());
-                        let slot_idx = if let Some(&existing_slot) = class_layout
-                            .method_slots
-                            .get(&sig_key)
-                            .or_else(|| class_layout.method_slots.get(&arity_key))
+                        let slot_idx = if let Some(&existing_slot) =
+                            class_layout.method_slots.get(&sig_key)
                         {
                             class_layout.vtable_methods[existing_slot] = method_id;
                             existing_slot
@@ -669,10 +676,14 @@ impl GenericBlueprintRegistry {
                             new_slot
                         };
                         class_layout.method_slots.insert(sig_key, slot_idx);
-                        class_layout.method_slots.insert(arity_key, slot_idx);
                         class_layout
                             .method_slots
-                            .insert(method_name.to_string(), slot_idx);
+                            .entry(arity_key)
+                            .or_insert(slot_idx);
+                        class_layout
+                            .method_slots
+                            .entry(method_name.to_string())
+                            .or_insert(slot_idx);
                     }
                 }
                 ClassMember::Constructor(constructor_decl) => {
@@ -815,10 +826,8 @@ impl GenericBlueprintRegistry {
 
                     let sig_key = format!("{op_name}({param_sig})");
                     let arity_key = format!("{op_name}/{}", parameter_types.len());
-                    let slot_idx = if let Some(&existing_slot) = class_layout
-                        .method_slots
-                        .get(&sig_key)
-                        .or_else(|| class_layout.method_slots.get(&arity_key))
+                    let slot_idx = if let Some(&existing_slot) =
+                        class_layout.method_slots.get(&sig_key)
                     {
                         class_layout.vtable_methods[existing_slot] = operator_id;
                         existing_slot
@@ -828,8 +837,14 @@ impl GenericBlueprintRegistry {
                         new_slot
                     };
                     class_layout.method_slots.insert(sig_key, slot_idx);
-                    class_layout.method_slots.insert(arity_key, slot_idx);
-                    class_layout.method_slots.insert(op_name, slot_idx);
+                    class_layout
+                        .method_slots
+                        .entry(arity_key)
+                        .or_insert(slot_idx);
+                    class_layout
+                        .method_slots
+                        .entry(op_name)
+                        .or_insert(slot_idx);
                 }
                 ClassMember::Enum(_) | ClassMember::Class(_) | ClassMember::Interface(_) => {}
             }
@@ -902,7 +917,14 @@ impl GenericBlueprintRegistry {
                                 .and_then(|cls_slot| {
                                     class_layout.vtable_methods.get(cls_slot).copied()
                                 })
-                                .unwrap_or(SymbolId(0));
+                                .unwrap_or_else(|| {
+                                    tracing::warn!(
+                                        interface = %iface_full_name,
+                                        slot = slot_idx,
+                                        "Missing interface method implementation in monomorphized class"
+                                    );
+                                    SymbolId(u32::MAX)
+                                });
                             ordered.push(resolved_cls_sym);
                         }
                         ordered
@@ -1376,6 +1398,34 @@ fn extract_concrete_generic_instantiations(
             for element in elements {
                 extract_concrete_generic_instantiations(element, output);
             }
+        }
+        Type::FunctionPointer {
+            parameter_types,
+            return_type,
+        } => {
+            for param in parameter_types {
+                extract_concrete_generic_instantiations(param, output);
+            }
+            extract_concrete_generic_instantiations(return_type, output);
+        }
+        Type::Interface {
+            symbol_name,
+            type_arguments,
+        } => {
+            if !type_arguments.is_empty() {
+                let has_unresolved = type_arguments.iter().any(|arg| {
+                    matches!(arg, Type::GenericParameter { .. } | Type::Unresolved(_))
+                });
+                if !has_unresolved {
+                    output.push((symbol_name.clone(), type_arguments.clone()));
+                }
+            }
+            for arg in type_arguments {
+                extract_concrete_generic_instantiations(arg, output);
+            }
+        }
+        Type::Alias { target_type, .. } => {
+            extract_concrete_generic_instantiations(target_type, output);
         }
         _ => {}
     }
