@@ -903,7 +903,7 @@ fn extract_plain_excerpt(markdown: &str) -> String {
         }
         excerpt.push_str(trimmed);
         if excerpt.len() >= 180 {
-            excerpt.truncate(180);
+            excerpt = excerpt.chars().take(180).collect();
             break;
         }
     }
