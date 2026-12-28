@@ -206,6 +206,8 @@ fn test_solix_new_default_application() {
         no_embed_ast: false,
         strip_dead_code: false,
         no_strip_dead_code: false,
+        docs: false,
+        no_docs: false,
         disasm: false,
         log_level: None,
         log_file: None,
