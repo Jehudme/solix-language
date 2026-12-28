@@ -6,7 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use solix_common::bytecode::BinaryProgram;
-use solix_common::{JitMode, TargetKind};
+use solix_common::{JitMode, TargetKind, ThreadMode};
 use solix_compilation::{BuildProfile, CompilationOptions, CompilationPipeline};
 use solix_runtime::{
     NativeCFunctionPtr, RuntimeContext, RuntimeOptions, SolixCValue, VirtualMachine,
@@ -24,6 +24,9 @@ const STATUS_ERR_COMPILE: i32 = 2;
 const STATUS_ERR_RUNTIME: i32 = 3;
 const STATUS_ERR_PANIC: i32 = 4;
 
+/// Original v1 prefix size of `SolixVmOptions` (for backward-compatible `struct_size` checks).
+const SOLIX_VM_OPTIONS_V1_SIZE: usize = std::mem::offset_of!(SolixVmOptions, thread_mode);
+
 /// C-ABI `SolixVmOptions` matching `embed/c/include/solix_embed.h`.
 #[repr(C)]
 pub struct SolixVmOptions {
@@ -33,6 +36,27 @@ pub struct SolixVmOptions {
     pub jit_mode: u32,
     pub cycle_collector: u32,
     pub entry_point: *const c_char,
+    pub thread_mode: u32,
+    pub entry_thread_mode: u32,
+    pub instruction_budget: u64,
+    pub rate_limit: u64,
+}
+
+/// C-ABI `SolixCompileOptions` matching `embed/c/include/solix_embed.h`.
+#[repr(C)]
+pub struct SolixCompileOptions {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub jit_mode: u32,
+    pub thread_mode: u32,
+    pub heap_size: u64,
+    pub rate_limit: u64,
+    pub debug_symbols: u32,
+    pub optimization_level: u32,
+    pub target_kind: u32,
+    pub strip_dead_code: u32,
+    pub entry_point: *const c_char,
+    pub package_name: *const c_char,
 }
 
 /// Opaque compiler handle exposed to C callers.
@@ -256,7 +280,7 @@ pub unsafe extern "C" fn solix_vm_new(
             // SAFETY: Caller guarantees `options` is valid when non-null.
             let opts_ref = unsafe { &*options };
             if opts_ref.abi_version != SOLIX_EMBED_ABI_VERSION
-                || (opts_ref.struct_size as usize) < std::mem::size_of::<SolixVmOptions>()
+                || (opts_ref.struct_size as usize) < SOLIX_VM_OPTIONS_V1_SIZE
             {
                 write_error_buffer(
                     err_buf,
@@ -266,7 +290,7 @@ pub unsafe extern "C" fn solix_vm_new(
                 return std::ptr::null_mut();
             }
             if opts_ref.heap_size > 0 {
-                rt_opts.heap_size = opts_ref.heap_size as usize;
+                rt_opts = rt_opts.with_heap_size(opts_ref.heap_size as usize);
             }
             rt_opts.jit_mode = Some(match opts_ref.jit_mode {
                 1 => JitMode::Tiered,
@@ -278,6 +302,25 @@ pub unsafe extern "C" fn solix_vm_new(
                 && !entry.is_empty()
             {
                 rt_opts.entry_point = Some(entry.to_string());
+            }
+            let supplied_size = opts_ref.struct_size as usize;
+            if supplied_size >= std::mem::size_of::<SolixVmOptions>() {
+                match opts_ref.thread_mode {
+                    1 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Os),
+                    2 => rt_opts = rt_opts.with_guest_thread_mode(ThreadMode::Fiber),
+                    _ => {}
+                }
+                match opts_ref.entry_thread_mode {
+                    1 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Os),
+                    2 => rt_opts = rt_opts.with_entry_thread_mode(ThreadMode::Fiber),
+                    _ => {}
+                }
+                if opts_ref.instruction_budget > 0 {
+                    rt_opts = rt_opts.with_instruction_budget(opts_ref.instruction_budget);
+                }
+                if opts_ref.rate_limit > 0 {
+                    rt_opts = rt_opts.with_rate_limit(opts_ref.rate_limit);
+                }
             }
         }
 
@@ -509,4 +552,185 @@ pub unsafe extern "C" fn solix_vm_last_error(vm: *const SolixVm) -> *const c_cha
             .map_or(std::ptr::null(), |err| err.as_ptr())
     }));
     res.unwrap_or(std::ptr::null())
+}
+
+/// Returns the total bytecode instructions executed by `vm` when metering is active.
+///
+/// # Safety
+/// `vm` must be `NULL` or a valid `SolixVm` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_executed_instructions(vm: *const SolixVm) -> u64 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if vm.is_null() {
+            return 0;
+        }
+        // SAFETY: `vm` was checked non-null.
+        let vm_ref = unsafe { &*vm };
+        vm_ref
+            .vm
+            .as_ref()
+            .map_or(0, VirtualMachine::executed_instructions)
+    }));
+    res.unwrap_or(0)
+}
+
+/// Returns the remaining instruction budget on `vm`.
+///
+/// # Safety
+/// `vm` and `out_has_budget` may be `NULL`; if non-null they must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_vm_remaining_instruction_budget(
+    vm: *const SolixVm,
+    out_has_budget: *mut bool,
+) -> u64 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if !out_has_budget.is_null() {
+            // SAFETY: `out_has_budget` was checked non-null.
+            unsafe {
+                *out_has_budget = false;
+            }
+        }
+        if vm.is_null() {
+            return 0;
+        }
+        // SAFETY: `vm` was checked non-null.
+        let vm_ref = unsafe { &*vm };
+        let Some(remaining) = vm_ref
+            .vm
+            .as_ref()
+            .and_then(VirtualMachine::remaining_instruction_budget)
+        else {
+            return 0;
+        };
+        if !out_has_budget.is_null() {
+            // SAFETY: `out_has_budget` was checked non-null.
+            unsafe {
+                *out_has_budget = true;
+            }
+        }
+        remaining
+    }));
+    res.unwrap_or(0)
+}
+
+/// Compiles a Solix source string using explicit `SolixCompileOptions`.
+///
+/// # Safety
+/// `compiler`, `source_name`, `source_code`, `out_bytes`, and `out_len` must be valid pointers;
+/// `options` may be `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn solix_compiler_compile_source_with_options(
+    compiler: *mut SolixCompiler,
+    source_name: *const c_char,
+    source_code: *const c_char,
+    options: *const SolixCompileOptions,
+    out_bytes: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if compiler.is_null() || out_bytes.is_null() || out_len.is_null() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+        // SAFETY: Checked non-null above.
+        unsafe {
+            *out_bytes = std::ptr::null_mut();
+            *out_len = 0;
+        }
+        // SAFETY: `compiler` was checked non-null.
+        let compiler_ref = unsafe { &mut *compiler };
+        compiler_ref.last_error = None;
+
+        let Some(name_str) = c_str_to_str(source_name) else {
+            compiler_ref.last_error = Some(make_c_string_lossy("Invalid or null source_name"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+        let Some(code_str) = c_str_to_str(source_code) else {
+            compiler_ref.last_error = Some(make_c_string_lossy("Invalid or null source_code"));
+            return STATUS_ERR_INVALID_ARG;
+        };
+
+        let mut comp_options = CompilationOptions::new()
+            .with_profile(BuildProfile::Debug)
+            .with_target_kind(TargetKind::Executable)
+            .with_source(name_str, code_str);
+
+        if !options.is_null() {
+            // SAFETY: Caller guarantees `options` is valid when non-null.
+            let opts_ref = unsafe { &*options };
+            if opts_ref.abi_version != SOLIX_EMBED_ABI_VERSION
+                || (opts_ref.struct_size as usize) < std::mem::size_of::<SolixCompileOptions>()
+            {
+                compiler_ref.last_error = Some(make_c_string_lossy(
+                    "SolixCompileOptions abi_version or struct_size mismatch",
+                ));
+                return STATUS_ERR_INVALID_ARG;
+            }
+            comp_options = comp_options
+                .with_jit_mode(match opts_ref.jit_mode {
+                    0 => JitMode::Off,
+                    2 => JitMode::Eager,
+                    _ => JitMode::Tiered,
+                })
+                .with_thread_mode(match opts_ref.thread_mode {
+                    1 => ThreadMode::Fiber,
+                    _ => ThreadMode::Os,
+                })
+                .with_debug_symbols(opts_ref.debug_symbols != 0)
+                .with_bytecode_optimization(opts_ref.optimization_level >= 1)
+                .with_target_kind(match opts_ref.target_kind {
+                    0 => TargetKind::Library,
+                    _ => TargetKind::Executable,
+                })
+                .with_strip_dead_code(opts_ref.strip_dead_code != 0)
+                .with_heap_size((opts_ref.heap_size > 0).then_some(opts_ref.heap_size))
+                .with_rate_limit((opts_ref.rate_limit > 0).then_some(opts_ref.rate_limit));
+            if let Some(entry) = c_str_to_str(opts_ref.entry_point)
+                && !entry.is_empty()
+            {
+                comp_options = comp_options.with_entry_point(Some(entry.to_string()));
+            }
+            if let Some(pkg) = c_str_to_str(opts_ref.package_name)
+                && !pkg.is_empty()
+            {
+                comp_options = comp_options.with_package_metadata(pkg, "0.1.0", "");
+            }
+        }
+
+        let mut context =
+            solix_compilation::CompilationContext::CompilationContext::new(comp_options);
+        let mut pipeline = CompilationPipeline::standard();
+        if let Err(diags) = pipeline.execute(&mut context) {
+            let msg = diags
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            compiler_ref.last_error = Some(make_c_string_lossy(&msg));
+            return STATUS_ERR_COMPILE;
+        }
+        let Some(artifacts) = context.emission_artifacts.as_ref() else {
+            compiler_ref.last_error = Some(make_c_string_lossy(
+                "Compilation produced no bytecode output",
+            ));
+            return STATUS_ERR_COMPILE;
+        };
+        let bytes = match artifacts.program.try_to_bytes() {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                compiler_ref.last_error = Some(make_c_string_lossy(&err.to_string()));
+                return STATUS_ERR_COMPILE;
+            }
+        };
+        let mut boxed = bytes.into_boxed_slice();
+        let len = boxed.len();
+        let raw_ptr = boxed.as_mut_ptr();
+        std::mem::forget(boxed);
+        // SAFETY: Checked non-null above.
+        unsafe {
+            *out_bytes = raw_ptr;
+            *out_len = len;
+        }
+        STATUS_OK
+    }));
+    res.unwrap_or(STATUS_ERR_PANIC)
 }
