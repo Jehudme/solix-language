@@ -6,6 +6,118 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [4.0.0] - 2026-12-28
+
+### Bug Fixes
+
+- *(runtime,compiler,lsp)* Resolve exception string leaks, generic alias substitution, LSP did_save buffer sync, and break ARC test
+- *(ci)* Resolve clippy lints and update test fixtures for heap_size
+- *(sweep6)* Reject unused direct/mono JIT Ref/Boxed returns and void-to-Boxed mismatch
+- *(sweep5)* Release unused direct/mono JIT Ref returns and DAP SetVariable refs
+- *(sweep4)* Fix unused Ref/Boxed JIT indirect returns, try Mov ordering, indexer compound op, DAP/LSP leaks
+- *(sweep3)* Fix fiber join abort deadline, AtomicRef unused load leak, LSP did_open race, and emitter ARC
+- *(sweep2)* Fix delivered-interrupt spin, join abort timeout, Atomic bool boxing, Block outer local, and static compound ops
+- *(sweep1)* Fix BlockingPool burst hang, MT cycle restore, JIT bool boxing, static ARC, and security checks
+- *(common,toolchain,lsp,dap)* Bound archive/native staging, validate names/symlinks, fix DAP/LSP state
+- *(compilation)* Guard try DecRef/LoadNull, propagate mono errors, fix overloads, hooks, and escapes
+- *(jit,runtime)* Fix Boxed bool/truthiness, OSR reset, Closure validation, void/ref slow returns, and reflect_invoke_static
+- *(runtime)* Harden cycle collector, MT dtor resurrection, tuple locking, weak slots, and heap guards
+- *(runtime,ffi)* Fix update_header_color shift, WAITER_BIT, fiber wakeup/join/cleanup, and FFI checks
+- *(common,toolchain,lsp,dap)* Cap archive decompression, thread --no-verify, and guard symlinks
+- *(runtime,compiler,toolchain)* Resolve critical and high audit findings across all 5 subsystems
+- *(toolchain)* Reject rooted and prefixed docs paths on Windows
+- *(toolchain)* Initialize docs and no_docs fields in BuildArgs test fixtures
+- *(toolchain)* Avoid UTF-8 boundary panic when truncating wiki_pkg excerpt
+- *(compilation)* Rename single-char closure param for clippy min_ident_chars
+- *(runtime)* Release boxed Ref returned by unboxed Any native call on pending error
+- *(common,toolchain,lsp,dap)* UTF-8 symbol strip, globstar boundary, registry prune, LSP close guard, DAP header
+- *(runtime)* Fix worker finalize ordering, SeqCst Dekker, JIT capture caps, cycle collector, and WAITER_BIT
+- *(compiler)* Revert borrowed probe DecRef, fix optimizer FLAG_MOVE, harden SROA/emitter/UInt/slices
+- *(parser,binder,runtime)* Add recursion depth guards and vtable check on inherited /0 fallback
+- *(toolchain,lsp,dap,common)* Fix DAP double-pause/header cap/TCP shutdown/SetVariable, iterative glob, solver list, and LSP mutex
+- *(runtime)* Guard JIT closure/arg shifts, drain all unboxed native errors, release out_error and partial allocs
+- *(runtime)* Fix VirtualHeap Clone/Drop/tlab_id, cycle scan_black, mutex ref locking, and worker teardown race
+- *(compiler)* Fix SROA/inliner FLAG_MOVE masks, switch/null-probe bugs, borrowed assignment, catch scope, and UInt folding
+- *(solver,ffi,lsp,tests)* Filter resolve_constraint, guard slices, drop i32 heuristic, stabilize rwlock test
+- *(toolchain,lsp,dap)* Async pause, strict field writes, glob staleness, uninstall errors, rename collisions, solver suffix
+- *(compiler)* Add AttributeValue::UInt, FQN attr warnings, nested decl attrs, const/switch checks, and safe slicing
+- *(runtime)* Remove /0 alias, compact byte array, drop field heuristic, avoid read_bytes aliasing, track TLABs, drain JIT native errors
+- *(common)* Harden cache SHA-256, TOML inherits, inspect, and solver
+- *(toolchain,lsp,dbg)* Harden DAP limits, uninstall errors, and URLs
+- *(compiler)* Revert AllocTuple Format A misuse and complete traversals
+- *(common)* Normalize Interface, skip YAML block scalars, and rank
+- *(runtime)* Atomic header store, slab zeroing, and shift traps
+- *(toolchain,lsp,dbg)* Fix store path traversal, UTF-8 char, and async LSP
+- *(compiler)* Fix escape AllocTuple, switch consts, do-while, and UTF-8
+- *(common)* Fix truncated attributes, strategy, display, and aliases
+- *(runtime)* Fix reused TLAB freed_bits, fast traps, FFI, and bounds
+- *(compiler)* Fix prelude detection, attr diagnostics, and bounds checks
+- *(runtime)* Fix heap TLAB, FFI tagging, aliasing, and cycle logging
+- *(common)* Preserve release opt_level and fix instruction arg display
+
+### Continuous Integration
+
+- *(ci)* Add verify_doc_examples.py and trim architecture monographs
+
+### Documentation
+
+- *(emitter)* Document SLXB header stamping for thread_mode, heap_size, and rate_limit
+- *(toolchain)* Simplify command spec H1 titles for wiki sidebar
+- *(wiki)* Strip repeated Modifier/Primitive words from sidebar titles
+- *(spec)* Split each built-in attribute into its own leaf spec file
+- *(wiki)* Shorten sidebar titles and keep them single-line with hover tooltips
+- *(spec)* Add leaf specs for github.rs, solix.lock, logging.rs, reusable-package-release, and doc verifiers
+- *(spec)* Move compatibility to cicd/backward_compatibility and fix audited drift
+- *(wiki)* Add barycenter crossing reduction to Mermaid layered layout
+- *(wiki)* Wrap long path tokens, auto-flip wide LR diagrams to TD, and remove horizontal scroll
+- *(wiki)* Keep Mermaid SVG text at consistent 1:1 size with horizontal scroll
+- *(wiki)* Scale compact Mermaid diagrams up to 1.4x (capped at 980px)
+- *(arch,wiki)* Convert .slxb layout to table, clean toolchain diagram, and clamp Mermaid pill nudges
+- *(arch)* Document embed/c, github.rs, logging.rs, reusable-package-release, and attributes/Pass 3b
+- *(wiki)* De-overlap Mermaid edge pills and wrap sequence diagram labels/notes
+- *(wiki,arch)* Upgrade offline Mermaid SVG renderer and fix architecture inaccuracies
+- *(guide)* Fix all source-verified inaccuracies and add missing language/CLI/FFI details
+- *(guide)* Standardize 01..18 numbering, fix outdated schemas/flags, and cover missing features
+- *(specs)* Document AllocTuple escape sink in escape_analysis.md
+- *(specs)* Sync c_sdk.md for ArrayPrimitive and raw heap copy
+- *(specs)* Consolidate LSP and DAP service micro-leaves
+- *(specs)* Enforce audience boundary in language specs
+- *(docs)* Overhaul onboarding guides and reader-first docs hub
+
+### Features
+
+- *(embed)* Expose thread_mode, budget, rate_limit, and SolixCompileOptions in C API
+- *(runtime,slxb,cli)* Add bytecode opcode budget and rate limiter (SLXB 1.7)
+- *(manifest,slxb,runtime)* Add recommended heap_size hint and full manifest docs
+- *(runtime,ffi)* Add lazy blocking pool, run_blocking FFI helper, and fix fiber TLS interleaving
+- *(runtime,toolchain)* Add corosensei stackful fiber scheduler with 2x2 thread modes
+- *(toolchain,docs)* Add per-profile docs toggle, zip/raw wiki export, builtin class specs, and remove em-dashes
+- *(toolchain)* Merge solix_language section and render dependencies in wiki --pkg sidebar
+- *(toolchain)* Include direct deps and transitive public deps under dependencies/<name>/
+- *(toolchain)* Reuse solix wiki theme, tree sidebar, TOC, callouts, and highlighting in wiki --pkg
+- *(toolchain,common)* Bundle safe docs/ into .slxp and add pure-Rust solix wiki --pkg portal
+- *(toolchain)* Restore and update examples with hello_solix
+- *(ci)* Add offline syntax highlighting, Mermaid SVG, and backlinks
+
+### Performance
+
+- *(runtime)* Avoid per-yield allocations and atomic RMWs in FiberScheduler
+
+### Style
+
+- Satisfy clippy min_ident_chars across workspace
+- Apply rustfmt formatting
+- *(docs)* Apply rustfmt and sync ast_inliner.md
+- *(common)* Satisfy clippy match_like_matches_macro
+- *(docs)* Apply rustfmt across audit fix commits
+
+### Testing
+
+- *(runtime)* Assert R0035 error code string for InstructionBudgetExceeded
+- *(linker)* Fix swapped source_id and param_count args in dual_mode_linking_tests
+- *(slxb)* Expect VERSION_MINOR 6 after adding recommended_heap_size
+- *(runtime)* Widen reader overlap window in mutex concurrency test
+
 ## [3.13.2] - 2026-12-27
 
 ### Bug Fixes
