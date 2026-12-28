@@ -440,6 +440,12 @@ fn execute_declarative_build(
         }
         resolved_profile.heap_size = Some(parsed);
     }
+    if let Some(rate_limit) = args.rate_limit {
+        if rate_limit == 0 {
+            anyhow::bail!("Invalid rate limit '0': must be greater than 0 ops/sec");
+        }
+        resolved_profile.rate_limit = Some(rate_limit);
+    }
     if args.disasm {
         resolved_profile.emit_disassembly = true;
     }
@@ -2403,6 +2409,7 @@ fn resolve_and_lock_project_dependencies(
                 no_docs: false,
                 thread_mode: None,
                 heap_size: None,
+                rate_limit: None,
                 disasm: false,
                 log_level: None,
                 log_file: None,
@@ -2909,6 +2916,7 @@ fn compile_solix_project_sources(
             no_docs: false,
             thread_mode: None,
             heap_size: None,
+            rate_limit: None,
             disasm: resolved_profile.emit_disassembly,
             log_level: None,
             log_file: None,
@@ -3356,6 +3364,7 @@ fn compute_build_fingerprint(
         "jit": args.jit,
         "thread_mode": args.thread_mode,
         "heap_size": args.heap_size,
+        "rate_limit": args.rate_limit,
         "embed_ast": args.embed_ast,
         "no_embed_ast": args.no_embed_ast,
         "strip_dead_code": args.strip_dead_code,

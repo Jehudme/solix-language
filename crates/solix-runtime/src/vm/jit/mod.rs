@@ -335,6 +335,8 @@ pub struct JitContext {
     pub quick_lists_ptr: *mut u32,
     /// Thread-local `VirtualHeap::quick_list_counts` array pointer paired with `quick_lists_ptr`.
     pub quick_list_counts_ptr: *mut u16,
+    /// Countdown gas meter for unified opcode budget & rate limiting (`i64::MAX` when disabled).
+    pub gas_remaining: i64,
     pub(crate) tlab_epoch: u64,
     pub(crate) pending_trap: Option<VmTrap>,
     pub(crate) _c_vm_handle: Option<Box<crate::native::ffi::SolixVmHandle>>,
@@ -386,6 +388,7 @@ impl JitContext {
             stack_limit,
             quick_lists_ptr,
             quick_list_counts_ptr,
+            gas_remaining: vm.gas_remaining,
             tlab_epoch: 0,
             pending_trap: None,
             _c_vm_handle: None,
@@ -405,6 +408,7 @@ impl JitContext {
         );
         self.jit_alloc_count = 0;
         self.jit_alloc_bytes = 0;
+        vm.gas_remaining = self.gas_remaining;
     }
 
     #[inline(always)]
@@ -485,6 +489,7 @@ pub(crate) struct JitRuntimeSymbols {
     pub rt_cast_check: FuncId,
     pub rt_match_jit_exception_handler: FuncId,
     pub rt_safepoint_poll: FuncId,
+    pub rt_budget_refill_or_trap: FuncId,
 }
 
 /// Self-contained Cranelift JIT module and per-function compilation state.
@@ -579,6 +584,7 @@ pub(crate) struct JitEngine {
     pub unsupported_reasons: std::collections::HashMap<usize, String>,
     pub rt_symbols: JitRuntimeSymbols,
     pub shared: std::sync::Arc<JitSharedTable>,
+    pub metering_enabled: bool,
 }
 
 impl std::fmt::Debug for JitEngine {
@@ -709,6 +715,10 @@ impl JitEngine {
             rt_match_jit_exception_handler as *const u8,
         );
         builder.symbol("solix_rt_safepoint_poll", rt_safepoint_poll as *const u8);
+        builder.symbol(
+            "solix_rt_budget_refill_or_trap",
+            rt_budget_refill_or_trap as *const u8,
+        );
 
         let mut module = JITModule::new(builder);
         let rt_symbols = declare_runtime_symbols(&mut module).ok()?;
@@ -748,6 +758,8 @@ impl JitEngine {
             unsupported_reasons: std::collections::HashMap::new(),
             rt_symbols,
             shared,
+            metering_enabled: context.options.instruction_budget.is_some()
+                || context.resolve_rate_limit().is_some_and(|rate| rate > 0),
         })
     }
 
@@ -1125,6 +1137,11 @@ fn declare_runtime_symbols(module: &mut JITModule) -> Result<JitRuntimeSymbols, 
         rt_safepoint_poll: declare(
             "solix_rt_safepoint_poll",
             &[ptr_ty, types::I8],
+            Some(types::I64),
+        )?,
+        rt_budget_refill_or_trap: declare(
+            "solix_rt_budget_refill_or_trap",
+            &[ptr_ty],
             Some(types::I64),
         )?,
     })
@@ -2165,7 +2182,11 @@ unsafe fn dispatch_func_from_jit_slow(
         return 1;
     }
     if vm.call_frames.len() > base_depth
-        && let Err(trap) = vm.run_fast_trap::<false, false>(base_depth)
+        && let Err(trap) = if vm.is_metering_enabled() {
+            vm.run_fast_trap::<false, false, true>(base_depth)
+        } else {
+            vm.run_fast_trap::<false, false, false>(base_depth)
+        }
     {
         vm.register_stack.truncate(arg_start);
         ctx.set_trap(trap);
@@ -3019,7 +3040,7 @@ unsafe extern "C" fn rt_match_jit_exception_handler(
     let Some(trap) = ctx.pending_trap.take() else {
         return -1;
     };
-    if trap.is_thread_aborted() {
+    if trap.is_uncatchable_abort() {
         vm.pending_abort = true;
         ctx.pending_trap = Some(trap);
         return -1;
@@ -3079,6 +3100,24 @@ unsafe extern "C" fn rt_match_jit_exception_handler(
     }
     ctx.pending_trap = Some(trap);
     -1
+}
+
+unsafe extern "C" fn rt_budget_refill_or_trap(ctx_ptr: *mut JitContext) -> u64 {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let vm = unsafe { &mut *ctx.vm_ptr };
+    ctx.sync_to_vm(vm);
+    match vm.refill_or_trap_budget() {
+        Ok(()) => {
+            ctx.gas_remaining = vm.gas_remaining;
+            ctx.refresh_heap(vm);
+            0
+        }
+        Err(trap) => {
+            ctx.gas_remaining = vm.gas_remaining;
+            ctx.set_trap(trap);
+            1
+        }
+    }
 }
 
 unsafe extern "C" fn rt_safepoint_poll(ctx_ptr: *mut JitContext, is_entry: u8) -> u64 {
@@ -3480,7 +3519,11 @@ unsafe extern "C" fn rt_call_callable_slow(
         if let Some(frame) = vm.call_frames.last_mut() {
             frame.active_closure = std::num::NonZeroU32::new(callee_ref);
         }
-        if let Err(trap) = vm.run_fast_trap::<false, false>(base_depth) {
+        if let Err(trap) = if vm.is_metering_enabled() {
+            vm.run_fast_trap::<false, false, true>(base_depth)
+        } else {
+            vm.run_fast_trap::<false, false, false>(base_depth)
+        } {
             vm.register_stack.truncate(arg_start);
             ctx.set_trap(trap);
             return 1;

@@ -39,6 +39,8 @@ pub struct LoadedBinary {
     pub thread_mode: crate::options::ThreadMode,
     /// Optional recommended dynamic heap size hint (in bytes) stamped into the binary header.
     pub recommended_heap_size: Option<u64>,
+    /// Optional recommended bytecode rate limit (ops per second) stamped into the binary header.
+    pub recommended_rate_limit: Option<u64>,
     /// Canonical source files registered with this binary.
     pub source_files: Vec<String>,
     /// Normalized root package name owning this binary (empty if unnamed).
@@ -526,6 +528,7 @@ impl RuntimeContext {
                 is_debug_profile: binary.build_profile == "debug",
                 thread_mode: binary.thread_mode(),
                 recommended_heap_size: binary.recommended_heap_size(),
+                recommended_rate_limit: binary.recommended_rate_limit(),
                 source_files: binary.source_files.clone(),
                 package_name: normalized_pkg.clone(),
                 sha256: full_sha256,
@@ -1769,6 +1772,23 @@ impl RuntimeContext {
             .filter(|&bytes| bytes > 0)
             .max()
             .unwrap_or(self.options.heap_size)
+    }
+
+    /// Resolves the effective bytecode rate limit (ops per second):
+    /// an explicit `RuntimeOptions::rate_limit` override takes precedence; otherwise the smallest
+    /// (most restrictive) non-zero `recommended_rate_limit` across all loaded `.slxb` binaries
+    /// is selected, falling back to `RuntimeOptions::rate_limit` (`None`).
+    #[must_use]
+    pub fn resolve_rate_limit(&self) -> Option<u64> {
+        if self.options.rate_limit_explicit {
+            return self.options.rate_limit;
+        }
+        self.loaded_binaries
+            .iter()
+            .filter_map(|binary| binary.recommended_rate_limit)
+            .filter(|&ops| ops > 0)
+            .min()
+            .or(self.options.rate_limit)
     }
 
     /// Resolves the global static memory slot for an exported static variable symbol.
@@ -3056,5 +3076,42 @@ mod merge_policy_tests {
             ctx_override.resolve_guest_thread_mode(),
             crate::options::ThreadMode::Os
         );
+    }
+
+    #[test]
+    fn multi_package_merges_min_rate_limit_and_explicit_override() {
+        let mut bin_fast = BinaryProgram::new();
+        bin_fast.package_name = "pkg_fast".to_string();
+        bin_fast.set_recommended_rate_limit(Some(500_000));
+
+        let mut bin_slow = BinaryProgram::new();
+        bin_slow.package_name = "pkg_slow".to_string();
+        bin_slow.set_recommended_rate_limit(Some(25_000));
+
+        let mut bin_none = BinaryProgram::new();
+        bin_none.package_name = "pkg_none".to_string();
+        bin_none.set_recommended_rate_limit(None);
+
+        let ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(bin_fast.clone())
+                .with_binary(bin_slow.clone())
+                .with_binary(bin_none.clone()),
+        )
+        .expect("build context");
+        assert_eq!(ctx.resolve_rate_limit(), Some(25_000));
+
+        let ctx_override = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(bin_fast)
+                .with_binary(bin_slow)
+                .with_binary(bin_none)
+                .with_rate_limit(100_000),
+        )
+        .expect("build overridden context");
+        assert_eq!(ctx_override.resolve_rate_limit(), Some(100_000));
+
+        let ctx_default = RuntimeContext::new(RuntimeOptions::new()).expect("build default ctx");
+        assert_eq!(ctx_default.resolve_rate_limit(), None);
     }
 }

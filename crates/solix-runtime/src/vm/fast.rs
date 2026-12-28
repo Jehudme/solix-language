@@ -16,8 +16,11 @@ pub(crate) struct VmTrap(Box<RuntimeError>);
 
 impl VmTrap {
     #[inline(always)]
-    pub(crate) fn is_thread_aborted(&self) -> bool {
-        matches!(&*self.0, RuntimeError::ThreadAborted { .. })
+    pub(crate) fn is_uncatchable_abort(&self) -> bool {
+        matches!(
+            &*self.0,
+            RuntimeError::ThreadAborted { .. } | RuntimeError::InstructionBudgetExceeded { .. }
+        )
     }
 
     #[cold]
@@ -4106,7 +4109,10 @@ impl VirtualMachine {
         if let Some(frame) = self.call_frames.last_mut() {
             frame.pc = pc as u32;
         }
-        if matches!(&*trap.0, RuntimeError::ThreadAborted { .. }) {
+        if matches!(
+            &*trap.0,
+            RuntimeError::ThreadAborted { .. } | RuntimeError::InstructionBudgetExceeded { .. }
+        ) {
             self.pending_abort = true;
             self.unwind_all_frames_for_abort(target_depth);
             return Err(trap);
@@ -4569,6 +4575,7 @@ impl VirtualMachine {
             *trap.0,
             RuntimeError::ThreadInterrupted { .. }
                 | RuntimeError::ThreadAborted { .. }
+                | RuntimeError::InstructionBudgetExceeded { .. }
                 | RuntimeError::ThreadStateError { .. }
                 | RuntimeError::ThreadDeadlock { .. }
                 | RuntimeError::ThreadSpawnFailed { .. }
@@ -4795,13 +4802,26 @@ impl VirtualMachine {
             return jit_result.map_err(VmTrap::into_inner);
         }
         let res = if SINGLE_STEP {
-            self.run_fast_trap::<true, true>(target_depth)
-                .map_err(VmTrap::into_inner)
+            if self.is_metering_enabled() {
+                self.run_fast_trap::<true, true, true>(target_depth)
+                    .map_err(VmTrap::into_inner)
+            } else {
+                self.run_fast_trap::<true, true, false>(target_depth)
+                    .map_err(VmTrap::into_inner)
+            }
+        } else if self.is_metering_enabled() {
+            if self.track_metrics {
+                self.run_fast_trap::<false, true, true>(target_depth)
+                    .map_err(VmTrap::into_inner)
+            } else {
+                self.run_fast_trap::<false, false, true>(target_depth)
+                    .map_err(VmTrap::into_inner)
+            }
         } else if self.track_metrics {
-            self.run_fast_trap::<false, true>(target_depth)
+            self.run_fast_trap::<false, true, false>(target_depth)
                 .map_err(VmTrap::into_inner)
         } else {
-            self.run_fast_trap::<false, false>(target_depth)
+            self.run_fast_trap::<false, false, false>(target_depth)
                 .map_err(VmTrap::into_inner)
         };
         if let Err(ref err) = res
@@ -5445,7 +5465,11 @@ impl VirtualMachine {
         Ok(())
     }
 
-    pub(crate) fn run_fast_trap<const SINGLE_STEP: bool, const TRACK_METRICS: bool>(
+    pub(crate) fn run_fast_trap<
+        const SINGLE_STEP: bool,
+        const TRACK_METRICS: bool,
+        const METERING: bool,
+    >(
         &mut self,
         target_depth: usize,
     ) -> Result<(), VmTrap> {
@@ -5627,6 +5651,12 @@ impl VirtualMachine {
             // SAFETY: pc < verified length + sentinel Return, so inst_ptr.add(pc) is in-bounds
             let inst = unsafe { *inst_ptr.add(pc) };
             pc += 1;
+            if METERING {
+                if self.gas_remaining <= 0 {
+                    self.refill_or_trap_budget()?;
+                }
+                self.gas_remaining -= 1;
+            }
             if TRACK_METRICS {
                 local_inst_count += 1;
             }
@@ -7963,6 +7993,7 @@ impl VirtualMachine {
                         };
                         if keep_going {
                             if !SINGLE_STEP
+                                && !METERING
                                 && (flags & 0x30) != 0
                                 && let Some(done_steps) =
                                     try_complete_special_for_loop::<TRACK_METRICS>(

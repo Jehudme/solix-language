@@ -40,6 +40,14 @@ pub struct RuntimeOptions {
     /// When `false`, `RuntimeContext::resolve_heap_size()` uses the largest `recommended_heap_size`
     /// recorded in the loaded `.slxb` binaries (falling back to `heap_size`).
     pub heap_size_explicit: bool,
+    /// Optional total instruction / opcode budget enforced across VM execution (shared across threads/fibers).
+    pub instruction_budget: Option<u64>,
+    /// Optional execution speed / rate limit (ops per second).
+    pub rate_limit: Option<u64>,
+    /// Whether `rate_limit` was explicitly overridden by the caller (e.g. `solix run --rate-limit`).
+    /// When `false`, `RuntimeContext::resolve_rate_limit()` uses the smallest non-zero
+    /// `recommended_rate_limit` recorded in the loaded `.slxb` binaries (falling back to `rate_limit`).
+    pub rate_limit_explicit: bool,
     /// Maximum allowable call frame recursion depth before triggering a stack overflow.
     pub max_call_stack_depth: usize,
     /// Command line arguments forwarded into the guest VM program.
@@ -123,6 +131,9 @@ impl PartialEq for RuntimeOptions {
             && self.native_library_owners == other.native_library_owners
             && self.heap_size == other.heap_size
             && self.heap_size_explicit == other.heap_size_explicit
+            && self.instruction_budget == other.instruction_budget
+            && self.rate_limit == other.rate_limit
+            && self.rate_limit_explicit == other.rate_limit_explicit
             && self.max_call_stack_depth == other.max_call_stack_depth
             && self.args == other.args
             && self.safe_mode == other.safe_mode
@@ -155,6 +166,9 @@ impl Default for RuntimeOptions {
             native_library_owners: std::collections::HashMap::new(),
             heap_size: DEFAULT_HEAP_SIZE,
             heap_size_explicit: false,
+            instruction_budget: None,
+            rate_limit: None,
+            rate_limit_explicit: false,
             max_call_stack_depth: DEFAULT_MAX_CALL_STACK_DEPTH,
             args: Vec::new(),
             safe_mode: false,
@@ -326,6 +340,21 @@ impl RuntimeOptions {
     pub fn with_heap_size(mut self, heap_size: usize) -> Self {
         self.heap_size = heap_size;
         self.heap_size_explicit = true;
+        self
+    }
+
+    /// Configures a total bytecode instruction / opcode budget shared across threads and fibers.
+    #[must_use]
+    pub fn with_instruction_budget(mut self, budget: u64) -> Self {
+        self.instruction_budget = Some(budget);
+        self
+    }
+
+    /// Configures an execution speed / rate limit (ops per second), overriding any binary hint.
+    #[must_use]
+    pub fn with_rate_limit(mut self, ops_per_sec: u64) -> Self {
+        self.rate_limit = Some(ops_per_sec);
+        self.rate_limit_explicit = true;
         self
     }
 

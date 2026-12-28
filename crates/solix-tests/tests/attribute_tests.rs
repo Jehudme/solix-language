@@ -239,7 +239,7 @@ public int32 main() {
     // Verify full .slxb v1.4 round-trip and manifest-only skip path.
     let bytes = program.try_to_bytes().expect("serialize v1.4");
     let decoded = BinaryProgram::from_bytes(&bytes).expect("decode full v1.4");
-    assert_eq!(decoded.version_minor, 6);
+    assert_eq!(decoded.version_minor, 7);
     assert_eq!(decoded.attributes, program.attributes);
 
     let manifest_only =
@@ -619,7 +619,7 @@ public int32 main() {
 }
 "#;
     let program = compile_source(source, BuildProfile::Debug).expect("compile generic attrs");
-    assert_eq!(program.version_minor, 6);
+    assert_eq!(program.version_minor, 7);
 
     let find_attr = |cls_suffix: &str, attr_short: &str| {
         program
@@ -1523,7 +1523,7 @@ public class Main {
         .expect("emission artifacts")
         .program
         .clone();
-    assert_eq!(program.version_minor, 6);
+    assert_eq!(program.version_minor, 7);
 
     // @Conditional and @Suppress are SOURCE-retained and must not appear in .slxb Section 8.
     let block_entries: Vec<_> = program

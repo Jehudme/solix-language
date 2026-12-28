@@ -62,6 +62,7 @@ fn execute_export_package(args: ExportPackageArgs) -> Result<()> {
         no_docs: false,
         thread_mode: None,
         heap_size: None,
+        rate_limit: None,
         disasm: false,
         log_level: None,
         log_file: None,

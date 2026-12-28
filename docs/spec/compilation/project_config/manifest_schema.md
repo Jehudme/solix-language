@@ -84,6 +84,7 @@ profiles:
     jit_mode: tiered # off | tiered | eager
     thread_mode: os # os | fiber (multi-package merge prefers fiber)
     heap_size: "64MB" # e.g. 32MB, 64MB, 1GB (multi-package merge uses max; overridden by --heap-size)
+    rate_limit: 500000 # optional ops/sec cap (alias: max_ops_per_second; multi-package merge uses min; overridden by --rate-limit)
     verify_checksum: false
     log_level: warn # off | error | warn | info | debug | trace
     log_output: "build/release.log" # alias: log_file

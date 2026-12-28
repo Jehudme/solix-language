@@ -17,16 +17,20 @@ All host-facing handles are opaque (`SolixCompiler*`, `SolixVm*`), and every `ex
 ## Opaque Handles & ABI Versioning
 
 - **Version Query:** `solix_embed_abi_version()` returns `SOLIX_EMBED_ABI_VERSION` (`1`).
-- **`SolixVmOptions`:** Initialized with `solix_vm_options_default()`, carrying `abi_version`, `struct_size`, `heap_size` (`0` = default 64 MiB), `jit_mode` (`0` = off, `1` = tiered, `2` = eager), `cycle_collector` (`0` = off, `1` = on), and optional `entry_point`. `solix_vm_new` rejects mismatched `abi_version` or undersized `struct_size`.
+- **`SolixVmOptions`:** Initialized with `solix_vm_options_default()`, carrying `abi_version`, `struct_size`, `heap_size` (`0` = binary hint or default 64 MiB; non-zero overrides binary hints via `with_heap_size`), `jit_mode` (`0` = off, `1` = tiered, `2` = eager), `cycle_collector` (`0` = off, `1` = on), optional `entry_point`, and backward-compatibly appended `struct_size`-gated fields: `thread_mode` (`0` = binary default, `1` = os, `2` = fiber), `entry_thread_mode` (`0` = default fiber, `1` = os, `2` = fiber), `instruction_budget` (`0` = unlimited), and `rate_limit` (ops/sec, `0` = binary hint or unlimited). `solix_vm_new` rejects mismatched `abi_version` or `struct_size` smaller than the v1 prefix.
+- **`SolixCompileOptions`:** Initialized with `solix_compile_options_default()`, carrying `abi_version`, `struct_size`, `jit_mode`, `thread_mode` (`0` = os, `1` = fiber), `heap_size` (recommended hint, `0` = unset), `rate_limit` (recommended ops/sec hint, `0` = unset), `debug_symbols`, `optimization_level` (`0..=3`), `target_kind` (`0` = library, `1` = executable), `strip_dead_code`, optional `entry_point`, and optional `package_name`.
 - **Compiler Lifecycle:**
   - `solix_compiler_new()` / `solix_compiler_free(compiler)`
   - `solix_compiler_compile_source(compiler, source_name, source_code, out_bytes, out_len)` compiles source text into a `.slxb` byte buffer (released via `solix_free_buffer(ptr, len)`).
+  - `solix_compiler_compile_source_with_options(compiler, source_name, source_code, options, out_bytes, out_len)` compiles source text using explicit `SolixCompileOptions` (or defaults when `options` is `NULL`).
   - `solix_compiler_last_error(compiler)` returns diagnostic text on `SOLIX_EMBED_ERR_COMPILE`.
-- **VM Lifecycle & Host Callbacks:**
+- **VM Lifecycle, Metering & Host Callbacks:**
   - `solix_vm_new(options, err_buf, err_cap)` / `solix_vm_free(vm)`
   - `solix_vm_register_native(vm, symbol, callback)` registers `SolixNativeFunctionPtr` host callbacks before `solix_vm_load_slxb`.
   - `solix_vm_load_slxb(vm, bytes, len)` decodes `.slxb` and initializes the `VirtualMachine`.
   - `solix_vm_run(vm, out_result)` and `solix_vm_invoke(vm, symbol, args, arg_count, out_result)` execute entrypoints or named functions using [`SolixCValue`](abi_contract.md).
+  - `solix_vm_executed_instructions(vm)` returns the total bytecode instructions executed when metering is enabled.
+  - `solix_vm_remaining_instruction_budget(vm, out_has_budget)` returns the remaining instruction budget (setting `*out_has_budget` when non-NULL).
   - `solix_vm_last_error(vm)` returns runtime or loader error messages.
 
 ## C11 Host Callback Example

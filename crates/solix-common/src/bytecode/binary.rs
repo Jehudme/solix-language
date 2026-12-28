@@ -20,7 +20,7 @@ pub const MAGIC: &[u8; 4] = b"SLXB";
 pub const VERSION_MAJOR: u16 = 1;
 
 /// Container format minor version number.
-pub const VERSION_MINOR: u16 = 6;
+pub const VERSION_MINOR: u16 = 7;
 
 /// SLXB header flag bit indicating the binary was compiled as a reusable `library`
 /// target (`kind: library`) rather than an `executable` target (`kind: executable`).
@@ -165,6 +165,9 @@ pub struct BinaryProgram {
     /// Optional recommended dynamic heap size hint in bytes recorded in SLXB 1.6+ headers.
     #[serde(default)]
     pub recommended_heap_size: Option<u64>,
+    /// Optional recommended bytecode rate limit (ops per second) recorded in SLXB 1.7+ headers.
+    #[serde(default)]
+    pub recommended_rate_limit: Option<u64>,
     /// Function table index of the `main` entry point, if an executable.
     pub entry_point_id: Option<u32>,
     /// Fully qualified symbol of the entry point, if present.
@@ -227,6 +230,7 @@ impl BinaryProgram {
             flags: 0,
             compiler_version: Self::current_compiler_version(),
             recommended_heap_size: None,
+            recommended_rate_limit: None,
             entry_point_id: None,
             entry_point_symbol: None,
             static_space_size: 0,
@@ -342,6 +346,17 @@ impl BinaryProgram {
         self.recommended_heap_size = bytes;
     }
 
+    /// Returns the optional recommended bytecode rate limit (ops per second) recorded in the SLXB header.
+    #[must_use]
+    pub const fn recommended_rate_limit(&self) -> Option<u64> {
+        self.recommended_rate_limit
+    }
+
+    /// Sets the optional recommended bytecode rate limit (ops per second) in the SLXB header.
+    pub fn set_recommended_rate_limit(&mut self, ops_per_sec: Option<u64>) {
+        self.recommended_rate_limit = ops_per_sec;
+    }
+
     /// Returns the explicit target kind recorded in the SLXB header flags.
     #[must_use]
     pub const fn target_kind(&self) -> crate::bytecode::manifest::TargetKind {
@@ -419,6 +434,15 @@ impl BinaryProgram {
                 Some(size) => {
                     buffer.push(1);
                     buffer.extend_from_slice(&size.to_le_bytes());
+                }
+                None => buffer.push(0),
+            }
+        }
+        if self.version_minor >= 7 {
+            match self.recommended_rate_limit {
+                Some(rate) => {
+                    buffer.push(1);
+                    buffer.extend_from_slice(&rate.to_le_bytes());
                 }
                 None => buffer.push(0),
             }
@@ -758,6 +782,15 @@ impl BinaryProgram {
             (0, 0, 0)
         };
         let recommended_heap_size = if version_minor >= 6 {
+            if reader.read_flag_bool("Header")? {
+                Some(reader.read_u64("Header")?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let recommended_rate_limit = if version_minor >= 7 {
             if reader.read_flag_bool("Header")? {
                 Some(reader.read_u64("Header")?)
             } else {
@@ -1135,6 +1168,7 @@ impl BinaryProgram {
             flags,
             compiler_version,
             recommended_heap_size,
+            recommended_rate_limit,
             entry_point_id,
             entry_point_symbol,
             static_space_size,
@@ -1202,6 +1236,15 @@ impl BinaryProgram {
             (0, 0, 0)
         };
         let recommended_heap_size = if version_minor >= 6 {
+            if reader.read_flag_bool("Header")? {
+                Some(reader.read_u64("Header")?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let recommended_rate_limit = if version_minor >= 7 {
             if reader.read_flag_bool("Header")? {
                 Some(reader.read_u64("Header")?)
             } else {
@@ -1395,6 +1438,7 @@ impl BinaryProgram {
             flags,
             compiler_version,
             recommended_heap_size,
+            recommended_rate_limit,
             entry_point_id,
             entry_point_symbol,
             static_space_size,
@@ -1664,6 +1708,70 @@ configuration:
 profiles:
   release:
     heap_size: "0MB"
+"#;
+        let zero_manifest =
+            crate::project::ProjectManifest::from_yaml_str(zero_yaml).expect("parse zero yaml");
+        assert!(zero_manifest.resolve_profile("release").is_err());
+    }
+
+    #[test]
+    fn slxb_roundtrip_preserves_recommended_rate_limit() {
+        let mut prog = BinaryProgram::new();
+        prog.package_name = "rate_pkg".to_string();
+        prog.set_recommended_rate_limit(Some(250_000));
+
+        let bytes = prog.try_to_bytes().expect("serialize");
+        let full = BinaryProgram::from_bytes(&bytes).expect("deserialize full");
+        assert_eq!(full.version_minor, 7);
+        assert_eq!(full.recommended_rate_limit(), Some(250_000));
+
+        let manifest_only =
+            BinaryProgram::from_bytes_manifest_only(&bytes).expect("deserialize manifest");
+        assert_eq!(manifest_only.recommended_rate_limit(), Some(250_000));
+
+        let mut none_prog = BinaryProgram::new();
+        none_prog.set_recommended_rate_limit(None);
+        let none_bytes = none_prog.try_to_bytes().expect("serialize none");
+        let none_decoded = BinaryProgram::from_bytes(&none_bytes).expect("deserialize none");
+        assert_eq!(none_decoded.recommended_rate_limit(), None);
+    }
+
+    #[test]
+    fn manifest_rate_limit_parses_alias_and_rejects_zero() {
+        let valid_yaml = r#"
+configuration:
+  name: rate_test
+profiles:
+  release:
+    rate_limit: 50000
+"#;
+        let manifest =
+            crate::project::ProjectManifest::from_yaml_str(valid_yaml).expect("valid manifest");
+        let resolved = manifest
+            .resolve_profile("release")
+            .expect("resolve release");
+        assert_eq!(resolved.rate_limit, Some(50_000));
+
+        let alias_yaml = r#"
+configuration:
+  name: rate_alias_test
+profiles:
+  release:
+    max_ops_per_second: 12000
+"#;
+        let alias_manifest =
+            crate::project::ProjectManifest::from_yaml_str(alias_yaml).expect("valid alias");
+        let alias_resolved = alias_manifest
+            .resolve_profile("release")
+            .expect("resolve alias release");
+        assert_eq!(alias_resolved.rate_limit, Some(12_000));
+
+        let zero_yaml = r#"
+configuration:
+  name: rate_zero_test
+profiles:
+  release:
+    rate_limit: 0
 "#;
         let zero_manifest =
             crate::project::ProjectManifest::from_yaml_str(zero_yaml).expect("parse zero yaml");

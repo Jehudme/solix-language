@@ -224,6 +224,10 @@ pub struct VirtualMachine {
     pub(crate) destructor_abort_polls: u32,
     /// Sticky flag indicating Stage 2 uncatchable abort (`ThreadAbortError`) is unwinding this thread.
     pub(crate) pending_abort: bool,
+    /// Countdown gas meter for unified opcode budget & rate limiting (`i64::MAX` when disabled).
+    pub(crate) gas_remaining: i64,
+    /// Optional unified opcode budget & rate-limiting state (`None` = zero overhead).
+    pub(crate) metering: Option<MeteringState>,
     /// Lazily initialized Cranelift JIT engine (only present on supported native JIT targets).
     #[cfg(all(
         feature = "jit",
@@ -245,6 +249,254 @@ pub struct VirtualMachine {
         not(target_family = "wasm")
     ))]
     pub(crate) jit_shared: Arc<crate::vm::jit::JitSharedTable>,
+}
+
+/// Execution budget and speed/rate-limiter state shared cleanly between interpreter and JIT.
+#[derive(Debug)]
+pub(crate) struct MeteringState {
+    /// Configured total instruction budget (if any).
+    pub instruction_budget: Option<u64>,
+    /// Remaining shared instruction budget across all threads/fibers (if any).
+    pub budget_remaining: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Total instructions executed by this VM thread/fiber (flushed on refill).
+    pub executed_instructions: u64,
+    /// Configured ops-per-second pacing limit (if any).
+    pub rate_limit_ops_per_sec: Option<u64>,
+    /// Start of the current pacing window.
+    pub window_start: std::time::Instant,
+    /// Operations executed within the current pacing window.
+    pub window_ops: u64,
+    /// Target slice size (ops executed between refill/pacing calls).
+    pub slice_size: u64,
+    /// Amount of budget currently reserved from `budget_remaining` for the active slice.
+    pub reserved_budget: u64,
+    /// Value of `gas_remaining` at the start of the current slice.
+    pub current_slice_ops: u64,
+}
+
+impl MeteringState {
+    /// Computes the smooth refill slice size for the given budget/rate configuration.
+    #[must_use]
+    pub(crate) fn compute_slice_size(rate_limit_ops_per_sec: Option<u64>) -> u64 {
+        match rate_limit_ops_per_sec {
+            Some(rate) if rate > 0 => (rate / 200).clamp(100, 50_000),
+            _ => 16_384,
+        }
+    }
+
+    /// Initializes `(initial_gas, Option<MeteringState>)` from resolved runtime options.
+    #[must_use]
+    pub(crate) fn from_options(
+        instruction_budget: Option<u64>,
+        rate_limit_ops_per_sec: Option<u64>,
+    ) -> (i64, Option<Self>) {
+        if instruction_budget.is_none() && rate_limit_ops_per_sec.is_none() {
+            return (i64::MAX, None);
+        }
+        let slice_size = Self::compute_slice_size(rate_limit_ops_per_sec);
+        let (budget_remaining, reserved_budget, current_slice_ops, initial_gas) =
+            match instruction_budget {
+                Some(budget) => {
+                    let initial_take = budget.min(slice_size);
+                    let remaining = budget.saturating_sub(initial_take);
+                    (
+                        Some(Arc::new(std::sync::atomic::AtomicU64::new(remaining))),
+                        initial_take,
+                        initial_take,
+                        i64::try_from(initial_take).unwrap_or(i64::MAX),
+                    )
+                }
+                None => (
+                    None,
+                    0,
+                    slice_size,
+                    i64::try_from(slice_size).unwrap_or(i64::MAX),
+                ),
+            };
+        (
+            initial_gas,
+            Some(Self {
+                instruction_budget,
+                budget_remaining,
+                executed_instructions: 0,
+                rate_limit_ops_per_sec,
+                window_start: std::time::Instant::now(),
+                window_ops: 0,
+                slice_size,
+                reserved_budget,
+                current_slice_ops,
+            }),
+        )
+    }
+
+    /// Forks a per-worker metering state sharing the parent's atomic budget pool.
+    #[must_use]
+    pub(crate) fn fork_for_worker(&self) -> Self {
+        Self {
+            instruction_budget: self.instruction_budget,
+            budget_remaining: self.budget_remaining.as_ref().map(Arc::clone),
+            executed_instructions: 0,
+            rate_limit_ops_per_sec: self.rate_limit_ops_per_sec,
+            window_start: std::time::Instant::now(),
+            window_ops: 0,
+            slice_size: self.slice_size,
+            reserved_budget: 0,
+            current_slice_ops: 0,
+        }
+    }
+}
+
+impl VirtualMachine {
+    /// Returns `true` when either an instruction budget or rate limit is active.
+    #[inline(always)]
+    #[must_use]
+    pub(crate) fn is_metering_enabled(&self) -> bool {
+        self.metering.is_some()
+    }
+
+    /// Returns the total number of executed instructions tracked by metering (or `instructions_dispatched` when metering is disabled).
+    #[must_use]
+    pub fn executed_instructions(&self) -> u64 {
+        if let Some(ref metering) = self.metering {
+            let pending =
+                (i128::from(metering.current_slice_ops) - i128::from(self.gas_remaining)).max(0);
+            let pending_u64 = u64::try_from(pending).unwrap_or(u64::MAX);
+            metering.executed_instructions.saturating_add(pending_u64)
+        } else {
+            self.instructions_dispatched
+        }
+    }
+
+    /// Returns the remaining shared instruction budget, if an instruction budget is configured.
+    #[must_use]
+    pub fn remaining_instruction_budget(&self) -> Option<u64> {
+        let metering = self.metering.as_ref()?;
+        let shared_rem = metering.budget_remaining.as_ref()?;
+        let unconsumed = u64::try_from(self.gas_remaining.max(0)).unwrap_or(0);
+        Some(
+            shared_rem
+                .load(std::sync::atomic::Ordering::Acquire)
+                .saturating_add(unconsumed.min(metering.reserved_budget)),
+        )
+    }
+
+    /// Cold refill / pacing / budget-exhaustion handler shared by both the interpreter and JIT.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn refill_or_trap_budget(&mut self) -> Result<(), crate::vm::fast::VmTrap> {
+        use std::sync::atomic::Ordering;
+
+        let Some(mut metering) = self.metering.take() else {
+            self.gas_remaining = i64::MAX;
+            return Ok(());
+        };
+
+        let current_gas = self.gas_remaining;
+        let consumed_i128 =
+            (i128::from(metering.current_slice_ops) - i128::from(current_gas)).max(0);
+        let consumed = u64::try_from(consumed_i128).unwrap_or(u64::MAX);
+
+        if consumed > 0 {
+            metering.executed_instructions =
+                metering.executed_instructions.saturating_add(consumed);
+            metering.window_ops = metering.window_ops.saturating_add(consumed);
+        }
+
+        // Reconcile any overshoot/unused budget against the shared atomic pool.
+        if let (Some(budget), Some(shared_rem)) =
+            (metering.instruction_budget, &metering.budget_remaining)
+        {
+            if consumed > metering.reserved_budget {
+                let overshoot = consumed - metering.reserved_budget;
+                let mut exceeded = false;
+                let _ = shared_rem.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    if cur < overshoot {
+                        exceeded = true;
+                        Some(0)
+                    } else {
+                        Some(cur - overshoot)
+                    }
+                });
+                metering.reserved_budget = 0;
+                if exceeded {
+                    metering.current_slice_ops = 0;
+                    self.gas_remaining = 0;
+                    self.pending_abort = true;
+                    let executed = metering.executed_instructions;
+                    self.metering = Some(metering);
+                    return Err(crate::vm::fast::VmTrap::from_error(
+                        RuntimeError::InstructionBudgetExceeded { budget, executed },
+                    ));
+                }
+            } else {
+                let unused = metering.reserved_budget - consumed;
+                if unused > 0 {
+                    shared_rem.fetch_add(unused, Ordering::Release);
+                }
+                metering.reserved_budget = 0;
+            }
+        }
+
+        // Apply rate-limit pacing when configured (yielding fiber when running inside a fiber).
+        if let Some(rate) = metering.rate_limit_ops_per_sec
+            && rate > 0
+            && metering.window_ops > 0
+        {
+            let expected_ns =
+                (u128::from(metering.window_ops) * 1_000_000_000u128) / u128::from(rate);
+            let expected =
+                std::time::Duration::from_nanos(u64::try_from(expected_ns).unwrap_or(u64::MAX));
+            let elapsed = metering.window_start.elapsed();
+            if expected > elapsed {
+                let sleep_dur = expected - elapsed;
+                if crate::vm::fiber::is_in_fiber() {
+                    let _ = crate::vm::fiber::suspend_current(
+                        crate::vm::fiber::FiberYieldReason::Sleep {
+                            deadline: std::time::Instant::now() + sleep_dur,
+                        },
+                    );
+                } else {
+                    std::thread::sleep(sleep_dur);
+                }
+            } else if elapsed >= std::time::Duration::from_secs(1) {
+                metering.window_start = std::time::Instant::now();
+                metering.window_ops = 0;
+            }
+        }
+
+        // Reserve the next execution slice.
+        if let (Some(budget), Some(shared_rem)) =
+            (metering.instruction_budget, &metering.budget_remaining)
+        {
+            let want = metering.slice_size;
+            let mut granted = 0u64;
+            let _ = shared_rem.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                let take = cur.min(want);
+                granted = take;
+                Some(cur - take)
+            });
+            if granted == 0 {
+                metering.reserved_budget = 0;
+                metering.current_slice_ops = 0;
+                self.gas_remaining = 0;
+                self.pending_abort = true;
+                let executed = metering.executed_instructions;
+                self.metering = Some(metering);
+                return Err(crate::vm::fast::VmTrap::from_error(
+                    RuntimeError::InstructionBudgetExceeded { budget, executed },
+                ));
+            }
+            metering.reserved_budget = granted;
+            metering.current_slice_ops = granted;
+            self.gas_remaining = i64::try_from(granted).unwrap_or(i64::MAX);
+        } else {
+            metering.current_slice_ops = metering.slice_size;
+            self.gas_remaining = i64::try_from(metering.slice_size).unwrap_or(i64::MAX);
+        }
+
+        self.metering = Some(metering);
+        Ok(())
+    }
 }
 
 /// Inline cache record for a quickened monomorphic call site.
@@ -395,6 +647,9 @@ impl VirtualMachine {
 
         let entry_thread_mode = context.options.entry_thread_mode;
         let guest_thread_mode = context.resolve_guest_thread_mode();
+        let resolved_rate_limit = context.resolve_rate_limit().filter(|&rate| rate > 0);
+        let (init_gas, init_metering) =
+            MeteringState::from_options(context.options.instruction_budget, resolved_rate_limit);
         Ok(Self {
             context: Arc::new(context),
             func_code: Arc::new(func_code),
@@ -454,6 +709,8 @@ impl VirtualMachine {
             abort_budget_remaining: 0,
             destructor_abort_polls: 0,
             pending_abort: false,
+            gas_remaining: init_gas,
+            metering: init_metering,
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -479,6 +736,10 @@ impl VirtualMachine {
     /// constant pool, native registry, JIT engine, and `ThreadManager`.
     #[must_use]
     pub fn clone_for_worker(&self, thread_handle: Arc<VmThreadHandle>) -> Self {
+        let (init_gas, init_metering) = match &self.metering {
+            Some(parent_metering) => (0i64, Some(parent_metering.fork_for_worker())),
+            None => (i64::MAX, None),
+        };
         Self {
             context: Arc::clone(&self.context),
             func_code: Arc::clone(&self.func_code),
@@ -538,6 +799,8 @@ impl VirtualMachine {
             abort_budget_remaining: 0,
             destructor_abort_polls: 0,
             pending_abort: false,
+            gas_remaining: init_gas,
+            metering: init_metering,
             #[cfg(all(
                 feature = "jit",
                 any(target_arch = "x86_64", target_arch = "aarch64"),
