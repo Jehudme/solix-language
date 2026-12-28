@@ -41,7 +41,7 @@ fn fiber_mode_pause_resume_and_stop_while_paused() {
     let src = r#"
 public int32 main() {
     int64 i = 0;
-    while (i < 50000000) {
+    while (true) {
         i = i + 1;
     }
     return 1;
@@ -62,8 +62,15 @@ public int32 main() {
     let ctrl = managed.controller();
     managed.start().expect("start");
 
-    // Wait briefly until execution enters the loop.
-    std::thread::sleep(Duration::from_millis(20));
+    // Wait until execution has actually entered the Running state and executed instructions.
+    let wait_start = Instant::now();
+    while (ctrl.state() != RuntimeLifecycleState::Running || ctrl.executed_instructions() == 0)
+        && wait_start.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(ctrl.state(), RuntimeLifecycleState::Running);
+
     let paused = ctrl
         .pause_timeout(Duration::from_secs(2))
         .expect("pause_timeout");
