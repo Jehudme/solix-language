@@ -1,7 +1,9 @@
 //! Pure-Rust offline HTML documentation portal generator for `--pkg` targets and transitive `public` dependencies.
+//! Reuses the exact `solix wiki` stylesheet, navigation tree script, TOC panel, alerts, syntax highlighting, and search UI.
 
 #![forbid(unsafe_code)]
 
+use crate::assets::resolve_wiki_docs_dir;
 use crate::commands::build::is_allowed_doc_asset;
 use anyhow::{Context, Result, bail};
 use solix_common::hash::Sha256Hasher;
@@ -37,14 +39,25 @@ struct RenderedDocPage {
     title: String,
     nav_title: String,
     rel_html_path: String,
+    section: String,
+    section_label: String,
+    headings: Vec<String>,
     excerpt: String,
     pkg_name: String,
     pkg_version: String,
-    is_dep: bool,
+}
+
+/// Heading entry collected while rendering Markdown for the right-hand TOC panel.
+#[derive(Debug, Clone)]
+struct TocEntry {
+    level: u8,
+    slug: String,
+    label: String,
 }
 
 /// Builds (or reuses from cache) a unified offline HTML portal for `--pkg <TARGET>`
-/// and its transitive `visibility: public` dependencies (or all dependencies when `include_private`).
+/// and its transitive `visibility: public` dependencies (or all dependencies when `include_private`),
+/// using the exact same UI theme and navigation tree as `solix wiki`.
 ///
 /// # Errors
 /// Returns an error if the target cannot be resolved, contains unsafe archive entries, or fails to write output.
@@ -75,7 +88,7 @@ pub fn build_package_wiki_portal(
         bail!("No package could be resolved for '--pkg {target}'.");
     }
 
-    let root_pkg = &packages[0];
+    let root_pkg = packages[0].clone();
     let graph_hash16 = compute_graph_hash16(&packages);
     let portal_dir = if let Some(explicit_dir) = export_dir {
         explicit_dir.to_path_buf()
@@ -90,23 +103,68 @@ pub fn build_package_wiki_portal(
 
     let assets_dir = portal_dir.join("assets");
     fs::create_dir_all(&assets_dir)?;
-    fs::write(assets_dir.join("style.css"), PORTAL_CSS)?;
-    fs::write(assets_dir.join("app.js"), PORTAL_JS)?;
+    install_portal_theme_assets(&assets_dir)?;
 
     let mut all_pages: Vec<RenderedDocPage> = Vec::new();
     for package in &packages {
-        let pkg_pages = render_single_package_docs(package, &portal_dir)?;
+        let pkg_pages = render_single_package_docs(package, &root_pkg, &portal_dir)?;
         all_pages.extend(pkg_pages);
+    }
+
+    let index_path = portal_dir.join("index.html");
+    let has_root_index = all_pages
+        .iter()
+        .any(|page| page.rel_html_path == "index.html");
+    if !has_root_index {
+        let index_html = build_portal_index_html(&root_pkg, &packages, &all_pages);
+        fs::write(&index_path, index_html)?;
+        all_pages.push(RenderedDocPage {
+            title: format!("{} v{}", root_pkg.name, root_pkg.version),
+            nav_title: "Documentation Home".to_string(),
+            rel_html_path: "index.html".to_string(),
+            section: "home".to_string(),
+            section_label: "Home".to_string(),
+            headings: Vec::new(),
+            excerpt: format!(
+                "Offline documentation portal for {} v{}",
+                root_pkg.name, root_pkg.version
+            ),
+            pkg_name: root_pkg.name.clone(),
+            pkg_version: root_pkg.version.clone(),
+        });
+    } else {
+        // Append dependency summary card to root index if there are transitive dependencies
+        if packages.len() > 1
+            && let Ok(existing_html) = fs::read_to_string(&index_path)
+        {
+            let dep_section = build_dependency_table_html(&packages);
+            let patched =
+                existing_html.replace("</article>", &format!("{dep_section}\n</article>"));
+            fs::write(&index_path, patched)?;
+        }
     }
 
     let search_index_js = build_search_index_js(&all_pages);
     fs::write(assets_dir.join("search_index.js"), search_index_js)?;
 
-    let index_html = build_portal_index_html(root_pkg, &packages, &all_pages);
-    let index_path = portal_dir.join("index.html");
-    fs::write(&index_path, index_html)?;
-
     Ok(index_path)
+}
+
+/// Copies the exact `style.css` and `app.js` from the bundled `solix wiki` assets so the UI matches identically.
+fn install_portal_theme_assets(dest_assets_dir: &Path) -> Result<()> {
+    if let Ok(wiki_dir) = resolve_wiki_docs_dir() {
+        let wiki_assets = wiki_dir.join("assets");
+        let css_src = wiki_assets.join("style.css");
+        let js_src = wiki_assets.join("app.js");
+        if css_src.is_file() && js_src.is_file() {
+            fs::copy(&css_src, dest_assets_dir.join("style.css"))?;
+            fs::copy(&js_src, dest_assets_dir.join("app.js"))?;
+            return Ok(());
+        }
+    }
+    fs::write(dest_assets_dir.join("style.css"), FALLBACK_CSS)?;
+    fs::write(dest_assets_dir.join("app.js"), FALLBACK_JS)?;
+    Ok(())
 }
 
 fn resolve_wiki_store_dir(pkg_dir_override: Option<&Path>) -> PathBuf {
@@ -138,8 +196,8 @@ fn collect_target_and_deps(
 ) -> Result<()> {
     let candidate_path = Path::new(target);
     if candidate_path.is_dir() {
-        let canonical_dir = fs::canonicalize(candidate_path)
-            .unwrap_or_else(|_| candidate_path.to_path_buf());
+        let canonical_dir =
+            fs::canonicalize(candidate_path).unwrap_or_else(|_| candidate_path.to_path_buf());
         let manifest_path = find_manifest_path(&canonical_dir).with_context(|| {
             format!(
                 "Directory '{}' does not contain a manifest.yaml / manifest.yml / manifest.toml.",
@@ -300,8 +358,7 @@ fn collect_manifest_deps(
     visited: &mut BTreeSet<String>,
     out_packages: &mut Vec<ResolvedDocPackage>,
 ) -> Result<()> {
-    let mut deps_by_name: BTreeMap<String, (Option<String>, String, Option<String>)> =
-        BTreeMap::new();
+    let mut deps_by_name: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
     for profile in manifest.profiles.values() {
         for (dep_name, dep_spec) in &profile.dependencies {
             let is_public = dep_spec.visibility == DependencyVisibility::Public;
@@ -318,15 +375,13 @@ fn collect_manifest_deps(
             } else {
                 format!("{dep_name}@{version}")
             };
-            deps_by_name.entry(dep_name.clone()).or_insert((
-                dep_spec.path.clone(),
-                spec,
-                dep_spec.github.clone(),
-            ));
+            deps_by_name
+                .entry(dep_name.clone())
+                .or_insert((dep_spec.path.clone(), spec));
         }
     }
 
-    for (dep_path, dep_spec, _github) in deps_by_name.values() {
+    for (dep_path, dep_spec) in deps_by_name.values() {
         if let Some(rel_path) = dep_path {
             let resolved_dir = base_dir.join(rel_path);
             if resolved_dir.is_dir() {
@@ -515,17 +570,49 @@ fn sanitize_segment(raw: &str) -> String {
     }
 }
 
+fn section_label_for(section_key: &str) -> String {
+    match section_key {
+        "guide" => "User Guides".to_string(),
+        "architecture" => "Architectures".to_string(),
+        "spec" => "Specifications".to_string(),
+        "api" => "API Reference".to_string(),
+        "guidelines" => "Guidelines".to_string(),
+        "home" => "Home".to_string(),
+        other => other
+            .replace('_', " ")
+            .split_whitespace()
+            .map(|word| {
+                let mut chars = word.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
 fn render_single_package_docs(
     package: &ResolvedDocPackage,
+    root_pkg: &ResolvedDocPackage,
     portal_dir: &Path,
 ) -> Result<Vec<RenderedDocPage>> {
-    let pkg_slug = format!(
-        "{}-{}",
-        sanitize_segment(&package.name),
-        sanitize_segment(&package.version)
-    );
-    let pkg_out_dir = portal_dir.join("pkgs").join(&pkg_slug);
-    fs::create_dir_all(&pkg_out_dir)?;
+    let dep_prefix = if package.is_root {
+        String::new()
+    } else {
+        format!(
+            "deps/{}-{}/",
+            sanitize_segment(&package.name),
+            sanitize_segment(&package.version)
+        )
+    };
+    let asset_copy_root = if package.is_root {
+        portal_dir.to_path_buf()
+    } else {
+        portal_dir.join(dep_prefix.trim_end_matches('/'))
+    };
+    fs::create_dir_all(&asset_copy_root)?;
 
     let mut md_files: Vec<(PathBuf, PathBuf)> = Vec::new();
     if package.docs_dir.is_dir() {
@@ -533,7 +620,7 @@ fn render_single_package_docs(
             &package.docs_dir,
             &package.docs_dir,
             &mut md_files,
-            &pkg_out_dir,
+            &asset_copy_root,
         )?;
     }
 
@@ -550,40 +637,107 @@ fn render_single_package_docs(
         let Ok(markdown_text) = fs::read_to_string(&abs_md) else {
             continue;
         };
-        let rel_html = rel_md.with_extension("html");
+        let is_readme = rel_md
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("README.md"));
+        let rel_html = if is_readme {
+            rel_md.with_file_name("index.html")
+        } else {
+            rel_md.with_extension("html")
+        };
         let rel_html_str = format!(
-            "pkgs/{}/{}",
-            pkg_slug,
+            "{}{}",
+            dep_prefix,
             rel_html.to_string_lossy().replace('\\', "/")
         );
         let depth = rel_html_str.matches('/').count();
         let root_prefix = "../".repeat(depth);
+
+        let top_seg = rel_html_str.split('/').next().unwrap_or("home").to_string();
+        let (section, section_label) = if package.is_root {
+            if rel_html_str == "index.html" {
+                ("home".to_string(), "Home".to_string())
+            } else {
+                (top_seg.clone(), section_label_for(&top_seg))
+            }
+        } else {
+            (
+                format!("dep-{}", sanitize_segment(&package.name)),
+                format!("{} v{}", package.name, package.version),
+            )
+        };
+
         let title = extract_markdown_title(&markdown_text, &rel_md);
         let nav_title = shorten_nav_title(&title);
-        let body_html = render_markdown_to_html(&markdown_text);
+        let (article_html, toc_entries) = render_markdown_to_html(&markdown_text);
+        let headings = toc_entries
+            .iter()
+            .map(|entry| entry.label.clone())
+            .collect::<Vec<_>>();
         let excerpt = extract_plain_excerpt(&markdown_text);
 
+        let toc_html = if toc_entries.is_empty() {
+            String::new()
+        } else {
+            let mut items = String::new();
+            for entry in &toc_entries {
+                let _ = write!(
+                    items,
+                    "<li class=\"toc-lvl-{}\"><a href=\"#{}\">{}</a></li>",
+                    entry.level,
+                    escape_html(&entry.slug),
+                    escape_html(&entry.label)
+                );
+            }
+            format!(
+                "<aside class=\"toc-panel\"><div class=\"toc-title\">On This Page</div><ul>{items}</ul></aside>"
+            )
+        };
+
+        let root_href = format!("{root_prefix}index.html");
+        let source_display = format!("{}/{}", package.name, rel_md.to_string_lossy());
         let page_html = format!(
-            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-<title>{esc_title} — {esc_pkg} v{esc_ver}</title>\n\
-<link rel=\"stylesheet\" href=\"{root_prefix}assets/style.css\">\n\
-</head>\n<body>\n\
-<header class=\"topbar\"><a class=\"brand\" href=\"{root_prefix}index.html\">\
-<span class=\"badge\">{esc_pkg}</span> v{esc_ver} Docs</a>\
-<input id=\"search\" type=\"search\" placeholder=\"Search docs...\"></header>\n\
-<div class=\"layout\"><nav id=\"sidebar\" class=\"sidebar\"></nav>\n\
-<main class=\"content\">{body_html}</main></div>\n\
-<script>window.SOLIX_ROOT_PREFIX=\"{root_prefix}\";window.SOLIX_CURRENT_PATH=\"{rel_html_str}\";</script>\n\
-<script src=\"{root_prefix}assets/search_index.js\"></script>\n\
-<script src=\"{root_prefix}assets/app.js\"></script>\n\
-</body>\n</html>\n",
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  \
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  \
+<title>{esc_title} — {esc_root_name} v{esc_root_ver} Docs</title>\n  \
+<link rel=\"stylesheet\" href=\"{root_prefix}assets/style.css\">\n</head>\n\
+<body data-root-prefix=\"{esc_prefix}\" data-current-path=\"{esc_path}\" data-current-section=\"{esc_section}\">\n  \
+<header class=\"topbar\">\n    <div class=\"topbar-left\">\n      \
+<button type=\"button\" class=\"menu-toggle\" onclick=\"toggleSidebar()\" aria-label=\"Toggle navigation\">&#9776;</button>\n      \
+<a class=\"brand\" href=\"{esc_root_href}\">\n        \
+<span class=\"brand-badge\">{esc_root_name}</span>\n        \
+<span class=\"brand-title\">Documentation</span>\n      </a>\n      \
+<span class=\"version-pill\">v{esc_root_ver}</span>\n    </div>\n    \
+<div class=\"search-wrap\">\n      \
+<input id=\"wiki-search-input\" type=\"search\" placeholder=\"Search docs, keywords, errors (press /)...\" autocomplete=\"off\" aria-label=\"Search documentation\">\n      \
+<div id=\"wiki-search-results\" class=\"search-results\" hidden></div>\n    </div>\n    \
+<div class=\"topbar-actions\">\n      \
+<button type=\"button\" id=\"theme-toggle\" class=\"theme-btn\" onclick=\"toggleTheme()\" title=\"Toggle theme\">Theme</button>\n    </div>\n  \
+</header>\n  <div class=\"layout\">\n    \
+<nav id=\"sidebar\" class=\"sidebar\" aria-label=\"Documentation Navigation\">\n      \
+<noscript><a class=\"nav-link\" href=\"{esc_root_href}\">Documentation Home</a></noscript>\n    </nav>\n    \
+<main class=\"main-content\">\n      <div class=\"breadcrumb\">\n        \
+<a href=\"{esc_root_href}\">{esc_root_name} v{esc_root_ver}</a>\n        <span>/</span>\n        \
+<span>{esc_section_label}</span>\n        <span>/</span>\n        <span>{esc_title}</span>\n      </div>\n      \
+<article class=\"doc-article\">\n{article_html}\n      </article>\n      \
+<footer class=\"doc-footer\">\n        \
+<span>Offline package docs rendered by <strong>solix wiki --pkg</strong></span>\n        \
+<span>Source: <code>{esc_source}</code></span>\n      </footer>\n    </main>\n    {toc_html}\n  </div>\n  \
+<script src=\"{root_prefix}assets/search_index.js\"></script>\n  \
+<script src=\"{root_prefix}assets/app.js\"></script>\n</body>\n</html>\n",
             esc_title = escape_html(&title),
-            esc_pkg = escape_html(&package.name),
-            esc_ver = escape_html(&package.version),
+            esc_root_name = escape_html(&root_pkg.name),
+            esc_root_ver = escape_html(&root_pkg.version),
             root_prefix = root_prefix,
-            body_html = body_html,
-            rel_html_str = escape_html(&rel_html_str),
+            esc_prefix = escape_html(&root_prefix),
+            esc_path = escape_html(&rel_html_str),
+            esc_section = escape_html(&section),
+            esc_section_label = escape_html(&section_label),
+            esc_root_href = escape_html(&root_href),
+            esc_source = escape_html(&source_display),
+            article_html = article_html,
+            toc_html = toc_html,
         );
 
         let out_file = portal_dir.join(&rel_html_str);
@@ -596,10 +750,12 @@ fn render_single_package_docs(
             title,
             nav_title,
             rel_html_path: rel_html_str,
+            section,
+            section_label,
+            headings,
             excerpt,
             pkg_name: package.name.clone(),
             pkg_version: package.version.clone(),
-            is_dep: !package.is_root,
         });
     }
 
@@ -610,7 +766,7 @@ fn collect_doc_files(
     root_dir: &Path,
     current_dir: &Path,
     out_markdown: &mut Vec<(PathBuf, PathBuf)>,
-    pkg_out_dir: &Path,
+    asset_copy_root: &Path,
 ) -> Result<()> {
     for entry_result in fs::read_dir(current_dir)? {
         let entry = entry_result?;
@@ -626,7 +782,7 @@ fn collect_doc_files(
             continue;
         }
         if meta.is_dir() {
-            collect_doc_files(root_dir, &path, out_markdown, pkg_out_dir)?;
+            collect_doc_files(root_dir, &path, out_markdown, asset_copy_root)?;
         } else if meta.is_file() {
             let Ok(rel) = path.strip_prefix(root_dir) else {
                 continue;
@@ -639,7 +795,7 @@ fn collect_doc_files(
             if ext == "md" {
                 out_markdown.push((rel.to_path_buf(), path));
             } else if is_allowed_doc_asset(&path) {
-                let asset_dst = pkg_out_dir.join(rel);
+                let asset_dst = asset_copy_root.join(rel);
                 if let Some(parent) = asset_dst.parent() {
                     fs::create_dir_all(parent)?;
                 }
@@ -675,19 +831,36 @@ fn shorten_nav_title(raw_title: &str) -> String {
     {
         cleaned = cleaned[..idx].trim().to_string();
     }
+    if let Some(stripped) = cleaned.strip_prefix("Solix ")
+        && stripped.len() > 4
+    {
+        cleaned = stripped.trim().to_string();
+    }
     for suffix in [
         " Specification",
         " Specifications",
         " Reference",
         " Workflow",
         " Architecture",
+        " Subcommand",
+        " Subscriber",
+        " Diagnostics",
+        " Verifiers",
+        " Verifier",
         " Modifier",
         " Primitive",
         " Guide",
         " Index",
     ] {
         if let Some(stripped) = cleaned.strip_suffix(suffix)
-            && stripped.trim().len() > 2
+            && stripped.trim().len() > 1
+        {
+            cleaned = stripped.trim().to_string();
+        }
+    }
+    for prefix in ["Modifier: ", "Primitive: ", "Primitive Type: "] {
+        if let Some(stripped) = cleaned.strip_prefix(prefix)
+            && stripped.trim().len() > 1
         {
             cleaned = stripped.trim().to_string();
         }
@@ -695,6 +868,22 @@ fn shorten_nav_title(raw_title: &str) -> String {
     cleaned
         .trim_end_matches([' ', ':', '-', '–', '—'])
         .to_string()
+}
+
+fn slugify_heading(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
 }
 
 fn extract_plain_excerpt(markdown: &str) -> String {
@@ -705,6 +894,7 @@ fn extract_plain_excerpt(markdown: &str) -> String {
             || trimmed.starts_with('#')
             || trimmed.starts_with("```")
             || trimmed.starts_with('|')
+            || trimmed.starts_with('>')
         {
             continue;
         }
@@ -723,20 +913,47 @@ fn extract_plain_excerpt(markdown: &str) -> String {
 fn build_search_index_js(pages: &[RenderedDocPage]) -> String {
     let mut out = String::from("window.SOLIX_DOCS_INDEX = [\n");
     for page in pages {
+        let headings_json = page
+            .headings
+            .iter()
+            .map(|heading| json_quote(heading))
+            .collect::<Vec<_>>()
+            .join(",");
         let _ = writeln!(
             out,
-            "  {{\"title\":{},\"navTitle\":{},\"path\":{},\"pkg\":{},\"version\":{},\"isDep\":{},\"excerpt\":{}}},",
+            "  {{\"title\":{},\"navTitle\":{},\"path\":{},\"section\":{},\"sectionLabel\":{},\"headings\":[{}],\"excerpt\":{}}},",
             json_quote(&page.title),
             json_quote(&page.nav_title),
             json_quote(&page.rel_html_path),
-            json_quote(&page.pkg_name),
-            json_quote(&page.pkg_version),
-            if page.is_dep { "true" } else { "false" },
+            json_quote(&page.section),
+            json_quote(&page.section_label),
+            headings_json,
             json_quote(&page.excerpt),
         );
     }
     out.push_str("];\n");
     out
+}
+
+fn build_dependency_table_html(packages: &[ResolvedDocPackage]) -> String {
+    let mut rows = String::new();
+    for pkg in packages {
+        let role = if pkg.is_root {
+            "Root Package"
+        } else {
+            "Public Dependency"
+        };
+        let _ = writeln!(
+            rows,
+            "<tr><td><strong>{}</strong></td><td>v{}</td><td>{}</td></tr>",
+            escape_html(&pkg.name),
+            escape_html(&pkg.version),
+            role
+        );
+    }
+    format!(
+        "<h2>Included Packages</h2><table><thead><tr><th>Package</th><th>Version</th><th>Role</th></tr></thead><tbody>{rows}</tbody></table>"
+    )
 }
 
 fn build_portal_index_html(
@@ -765,59 +982,110 @@ fn build_portal_index_html(
         );
     }
     format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-<title>{esc_name} v{esc_ver} — Solix Package Docs</title>\n\
-<link rel=\"stylesheet\" href=\"assets/style.css\">\n\
-</head>\n<body>\n\
-<header class=\"topbar\"><a class=\"brand\" href=\"index.html\">\
-<span class=\"badge\">{esc_name}</span> v{esc_ver} Docs</a>\
-<input id=\"search\" type=\"search\" placeholder=\"Search docs...\"></header>\n\
-<div class=\"layout\"><nav id=\"sidebar\" class=\"sidebar\"></nav>\n\
-<main class=\"content\"><h1>{esc_name} v{esc_ver}</h1>\
-<p>Offline documentation portal generated from bundled package Markdown docs and transitive <code>visibility: public</code> dependencies.</p>\
-<table><thead><tr><th>Package</th><th>Version</th><th>Role</th><th>Docs</th></tr></thead>\
-<tbody>{pkg_rows}</tbody></table></main></div>\n\
-<script>window.SOLIX_ROOT_PREFIX=\"\";window.SOLIX_CURRENT_PATH=\"index.html\";</script>\n\
-<script src=\"assets/search_index.js\"></script>\n\
-<script src=\"assets/app.js\"></script>\n\
-</body>\n</html>\n",
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  \
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  \
+<title>{esc_name} v{esc_ver} — Documentation</title>\n  \
+<link rel=\"stylesheet\" href=\"assets/style.css\">\n</head>\n\
+<body data-root-prefix=\"\" data-current-path=\"index.html\" data-current-section=\"home\">\n  \
+<header class=\"topbar\">\n    <div class=\"topbar-left\">\n      \
+<button type=\"button\" class=\"menu-toggle\" onclick=\"toggleSidebar()\" aria-label=\"Toggle navigation\">&#9776;</button>\n      \
+<a class=\"brand\" href=\"index.html\"><span class=\"brand-badge\">{esc_name}</span><span class=\"brand-title\">Documentation</span></a>\n      \
+<span class=\"version-pill\">v{esc_ver}</span>\n    </div>\n    \
+<div class=\"search-wrap\">\n      \
+<input id=\"wiki-search-input\" type=\"search\" placeholder=\"Search docs, keywords, errors (press /)...\" autocomplete=\"off\" aria-label=\"Search documentation\">\n      \
+<div id=\"wiki-search-results\" class=\"search-results\" hidden></div>\n    </div>\n    \
+<div class=\"topbar-actions\"><button type=\"button\" id=\"theme-toggle\" class=\"theme-btn\" onclick=\"toggleTheme()\" title=\"Toggle theme\">Theme</button></div>\n  \
+</header>\n  <div class=\"layout\">\n    \
+<nav id=\"sidebar\" class=\"sidebar\" aria-label=\"Documentation Navigation\"></nav>\n    \
+<main class=\"main-content\">\n      <article class=\"doc-article\">\n        \
+<h1>{esc_name} v{esc_ver}</h1>\n        \
+<p>Offline documentation portal generated from bundled package Markdown docs and transitive <code>visibility: public</code> dependencies.</p>\n        \
+<table><thead><tr><th>Package</th><th>Version</th><th>Role</th><th>Docs</th></tr></thead><tbody>{pkg_rows}</tbody></table>\n      \
+</article>\n      <footer class=\"doc-footer\"><span>Offline package docs rendered by <strong>solix wiki --pkg</strong></span></footer>\n    \
+</main>\n  </div>\n  <script src=\"assets/search_index.js\"></script>\n  <script src=\"assets/app.js\"></script>\n</body>\n</html>\n",
         esc_name = escape_html(&root_pkg.name),
         esc_ver = escape_html(&root_pkg.version),
         pkg_rows = pkg_rows,
     )
 }
 
-fn render_markdown_to_html(markdown: &str) -> String {
+fn render_markdown_to_html(markdown: &str) -> (String, Vec<TocEntry>) {
     let mut out = String::new();
+    let mut toc: Vec<TocEntry> = Vec::new();
+    let mut slug_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut in_code = false;
+    let mut code_lang = String::new();
+    let mut code_buf = String::new();
     let mut in_list = false;
-    let mut in_table = false;
+    let mut active_callout: Option<String> = None;
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+
+    let flush_table = |out_buf: &mut String, rows: &mut Vec<Vec<String>>| {
+        if rows.is_empty() {
+            return;
+        }
+        out_buf.push_str("<div class=\"table-wrap\"><table>\n<thead><tr>");
+        for cell in &rows[0] {
+            let _ = write!(out_buf, "<th>{}</th>", render_inline(cell));
+        }
+        out_buf.push_str("</tr></thead>\n<tbody>\n");
+        for row in rows.iter().skip(1) {
+            out_buf.push_str("<tr>");
+            for cell in row {
+                let _ = write!(out_buf, "<td>{}</td>", render_inline(cell));
+            }
+            out_buf.push_str("</tr>\n");
+        }
+        out_buf.push_str("</tbody></table></div>\n");
+        rows.clear();
+    };
 
     for raw_line in markdown.lines() {
         let trimmed = raw_line.trim();
         if let Some(fence) = trimmed.strip_prefix("```") {
             if in_code {
-                out.push_str("</code></pre>\n");
+                if code_lang == "mermaid" {
+                    let esc_src = escape_html(&code_buf);
+                    let _ = writeln!(
+                        out,
+                        "<div class=\"code-card mermaid-card\"><div class=\"code-header\"><span>mermaid diagram</span></div><pre class=\"mermaid\"><code>{esc_src}</code></pre></div>"
+                    );
+                } else {
+                    let label = if code_lang.is_empty() {
+                        "text"
+                    } else {
+                        code_lang.as_str()
+                    };
+                    let highlighted = highlight_code_simple(&code_buf, &code_lang);
+                    let _ = writeln!(
+                        out,
+                        "<div class=\"code-card\"><div class=\"code-header\"><span>{}</span><button type=\"button\" class=\"copy-btn\" onclick=\"copyCodeBlock(this)\">Copy</button></div><pre><code>{highlighted}</code></pre></div>",
+                        escape_html(label)
+                    );
+                }
+                code_buf.clear();
+                code_lang.clear();
                 in_code = false;
             } else {
                 if in_list {
                     out.push_str("</ul>\n");
                     in_list = false;
                 }
-                if in_table {
-                    out.push_str("</tbody></table>\n");
-                    in_table = false;
-                }
-                let code_lang = fence.trim();
-                let _ = writeln!(out, "<pre><code class=\"lang-{}\">", escape_html(code_lang));
+                flush_table(&mut out, &mut table_rows);
+                code_lang = fence
+                    .trim()
+                    .split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
                 in_code = true;
             }
             continue;
         }
         if in_code {
-            out.push_str(&escape_html(raw_line));
-            out.push('\n');
+            code_buf.push_str(raw_line);
+            code_buf.push('\n');
             continue;
         }
         if trimmed.is_empty() {
@@ -825,10 +1093,19 @@ fn render_markdown_to_html(markdown: &str) -> String {
                 out.push_str("</ul>\n");
                 in_list = false;
             }
-            if in_table {
-                out.push_str("</tbody></table>\n");
-                in_table = false;
+            if active_callout.take().is_some() {
+                out.push_str("</div>\n");
             }
+            flush_table(&mut out, &mut table_rows);
+            continue;
+        }
+        if trimmed.starts_with("---") && trimmed.chars().all(|ch| ch == '-' || ch == ' ') {
+            if in_list {
+                out.push_str("</ul>\n");
+                in_list = false;
+            }
+            flush_table(&mut out, &mut table_rows);
+            out.push_str("<hr>\n");
             continue;
         }
         if trimmed.starts_with('|') && trimmed.ends_with('|') {
@@ -838,26 +1115,16 @@ fn render_markdown_to_html(markdown: &str) -> String {
             {
                 continue;
             }
-            let cells: Vec<&str> = trimmed
+            let cells: Vec<String> = trimmed
                 .trim_matches('|')
                 .split('|')
-                .map(str::trim)
+                .map(|cell| cell.trim().to_string())
                 .collect();
-            if !in_table {
-                out.push_str("<table><tbody>\n");
-                in_table = true;
-            }
-            out.push_str("<tr>");
-            for cell in cells {
-                let _ = write!(out, "<td>{}</td>", render_inline(cell));
-            }
-            out.push_str("</tr>\n");
+            table_rows.push(cells);
             continue;
         }
-        if in_table {
-            out.push_str("</tbody></table>\n");
-            in_table = false;
-        }
+        flush_table(&mut out, &mut table_rows);
+
         if let Some(rest) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
@@ -873,29 +1140,284 @@ fn render_markdown_to_html(markdown: &str) -> String {
             out.push_str("</ul>\n");
             in_list = false;
         }
-        if let Some(heading) = trimmed.strip_prefix("### ") {
-            let _ = writeln!(out, "<h3>{}</h3>", render_inline(heading));
-        } else if let Some(heading) = trimmed.strip_prefix("## ") {
-            let _ = writeln!(out, "<h2>{}</h2>", render_inline(heading));
-        } else if let Some(heading) = trimmed.strip_prefix("# ") {
-            let _ = writeln!(out, "<h1>{}</h1>", render_inline(heading));
-        } else if let Some(quote) = trimmed.strip_prefix("> ") {
-            let _ = writeln!(out, "<blockquote>{}</blockquote>", render_inline(quote));
-        } else {
-            let _ = writeln!(out, "<p>{}</p>", render_inline(trimmed));
+
+        if let Some((level, heading_text)) = parse_heading_line(trimmed) {
+            let plain = heading_text.replace('`', "");
+            let base_slug = slugify_heading(&plain);
+            let count = slug_counts.entry(base_slug.clone()).or_insert(0);
+            let slug = if *count == 0 {
+                base_slug.clone()
+            } else {
+                format!("{base_slug}-{count}")
+            };
+            *count += 1;
+            if (2..=3).contains(&level) {
+                toc.push(TocEntry {
+                    level,
+                    slug: slug.clone(),
+                    label: plain,
+                });
+            }
+            let _ = writeln!(
+                out,
+                "<h{level} id=\"{}\">{}</h{level}>",
+                escape_html(&slug),
+                render_inline(heading_text)
+            );
+            continue;
         }
+
+        if let Some(quote) = trimmed.strip_prefix('>') {
+            let quote_body = quote.trim();
+            if let Some(alert_kind) = parse_alert_marker(quote_body) {
+                if active_callout.take().is_some() {
+                    out.push_str("</div>\n");
+                }
+                let _ = writeln!(
+                    out,
+                    "<div class=\"callout callout-{alert_kind}\"><div class=\"callout-title\">{}</div>",
+                    alert_kind.to_ascii_uppercase()
+                );
+                active_callout = Some(alert_kind.to_string());
+            } else if active_callout.is_some() {
+                if !quote_body.is_empty() {
+                    let _ = writeln!(out, "<p>{}</p>", render_inline(quote_body));
+                }
+            } else {
+                let _ = writeln!(
+                    out,
+                    "<blockquote>{}</blockquote>",
+                    render_inline(quote_body)
+                );
+            }
+            continue;
+        }
+        if active_callout.take().is_some() {
+            out.push_str("</div>\n");
+        }
+
+        let _ = writeln!(out, "<p>{}</p>", render_inline(trimmed));
     }
 
     if in_code {
-        out.push_str("</code></pre>\n");
+        let _ = writeln!(
+            out,
+            "<div class=\"code-card\"><pre><code>{}</code></pre></div>",
+            escape_html(&code_buf)
+        );
     }
     if in_list {
         out.push_str("</ul>\n");
     }
-    if in_table {
-        out.push_str("</tbody></table>\n");
+    if active_callout.take().is_some() {
+        out.push_str("</div>\n");
+    }
+    flush_table(&mut out, &mut table_rows);
+    (out, toc)
+}
+
+fn parse_heading_line(trimmed: &str) -> Option<(u8, &str)> {
+    let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+    if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+        return Some((hashes as u8, trimmed[hashes + 1..].trim()));
+    }
+    None
+}
+
+fn parse_alert_marker(text: &str) -> Option<&'static str> {
+    match text.trim() {
+        "[!NOTE]" => Some("note"),
+        "[!TIP]" => Some("tip"),
+        "[!IMPORTANT]" => Some("important"),
+        "[!WARNING]" => Some("warning"),
+        "[!CAUTION]" => Some("caution"),
+        _ => None,
+    }
+}
+
+fn highlight_code_simple(code: &str, lang: &str) -> String {
+    if !matches!(
+        lang,
+        "solix" | "rust" | "c" | "cpp" | "bash" | "sh" | "yaml" | "toml" | "json"
+    ) {
+        return escape_html(code);
+    }
+    let mut out = String::with_capacity(code.len());
+    for line in code.lines() {
+        let trimmed = line.trim_start();
+        if (matches!(lang, "solix" | "rust" | "c" | "cpp") && trimmed.starts_with("//"))
+            || (matches!(lang, "bash" | "sh" | "yaml" | "toml") && trimmed.starts_with('#'))
+        {
+            let _ = writeln!(out, "<span class=\"tok-com\">{}</span>", escape_html(line));
+            continue;
+        }
+        let mut cursor = 0usize;
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        while cursor < chars.len() {
+            let (byte_pos, ch) = chars[cursor];
+            if ch == '"' || ch == '\'' {
+                let mut end = cursor + 1;
+                while end < chars.len() {
+                    if chars[end].1 == '\\' {
+                        end += 2;
+                        continue;
+                    }
+                    if chars[end].1 == ch {
+                        end += 1;
+                        break;
+                    }
+                    end += 1;
+                }
+                let end_byte = if end < chars.len() {
+                    chars[end].0
+                } else {
+                    line.len()
+                };
+                let _ = write!(
+                    out,
+                    "<span class=\"tok-str\">{}</span>",
+                    escape_html(&line[byte_pos..end_byte])
+                );
+                cursor = end;
+                continue;
+            }
+            if ch.is_ascii_alphabetic() || ch == '_' {
+                let mut end = cursor + 1;
+                while end < chars.len()
+                    && (chars[end].1.is_ascii_alphanumeric() || chars[end].1 == '_')
+                {
+                    end += 1;
+                }
+                let end_byte = if end < chars.len() {
+                    chars[end].0
+                } else {
+                    line.len()
+                };
+                let word = &line[byte_pos..end_byte];
+                if is_keyword_token(word) {
+                    let _ = write!(out, "<span class=\"tok-kw\">{word}</span>");
+                } else if is_type_token(word) {
+                    let _ = write!(out, "<span class=\"tok-ty\">{word}</span>");
+                } else {
+                    out.push_str(word);
+                }
+                cursor = end;
+                continue;
+            }
+            if ch.is_ascii_digit() {
+                let mut end = cursor + 1;
+                while end < chars.len()
+                    && (chars[end].1.is_ascii_alphanumeric()
+                        || chars[end].1 == '.'
+                        || chars[end].1 == '_')
+                {
+                    end += 1;
+                }
+                let end_byte = if end < chars.len() {
+                    chars[end].0
+                } else {
+                    line.len()
+                };
+                let _ = write!(
+                    out,
+                    "<span class=\"tok-num\">{}</span>",
+                    &line[byte_pos..end_byte]
+                );
+                cursor = end;
+                continue;
+            }
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                _ => out.push(ch),
+            }
+            cursor += 1;
+        }
+        out.push('\n');
     }
     out
+}
+
+fn is_keyword_token(word: &str) -> bool {
+    matches!(
+        word,
+        "package"
+            | "import"
+            | "public"
+            | "private"
+            | "protected"
+            | "internal"
+            | "class"
+            | "interface"
+            | "enum"
+            | "extends"
+            | "implements"
+            | "static"
+            | "final"
+            | "abstract"
+            | "virtual"
+            | "override"
+            | "const"
+            | "weak"
+            | "native"
+            | "extern"
+            | "inline"
+            | "return"
+            | "if"
+            | "else"
+            | "switch"
+            | "case"
+            | "default"
+            | "for"
+            | "while"
+            | "do"
+            | "break"
+            | "continue"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "new"
+            | "this"
+            | "super"
+            | "true"
+            | "false"
+            | "null"
+            | "fn"
+            | "let"
+            | "mut"
+            | "pub"
+            | "struct"
+            | "use"
+    )
+}
+
+fn is_type_token(word: &str) -> bool {
+    matches!(
+        word,
+        "void"
+            | "bool"
+            | "char"
+            | "string"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "float32"
+            | "float64"
+            | "tuple"
+            | "i32"
+            | "i64"
+            | "u32"
+            | "u64"
+            | "f32"
+            | "f64"
+    )
 }
 
 fn render_inline(text: &str) -> String {
@@ -920,7 +1442,7 @@ fn render_inline(text: &str) -> String {
                 out,
                 "<a href=\"{}\">{}</a>",
                 escape_html(&rewritten),
-                escape_html(label)
+                render_inline(label)
             );
             rest = &after_open[mid_idx + 2 + end_idx + 1..];
             continue;
@@ -931,9 +1453,17 @@ fn render_inline(text: &str) -> String {
             let _ = write!(
                 out,
                 "<strong>{}</strong>",
-                escape_html(&after_star[..end_idx])
+                render_inline(&after_star[..end_idx])
             );
             rest = &after_star[end_idx + 2..];
+            continue;
+        }
+        if let Some(after_em) = rest.strip_prefix('*')
+            && let Some(end_idx) = after_em.find('*')
+            && end_idx > 0
+        {
+            let _ = write!(out, "<em>{}</em>", escape_html(&after_em[..end_idx]));
+            rest = &after_em[end_idx + 1..];
             continue;
         }
         if let Some(ch) = rest.chars().next() {
@@ -954,16 +1484,21 @@ fn rewrite_doc_href(href: &str) -> String {
     if href.starts_with("http://") || href.starts_with("https://") || href.starts_with('#') {
         return href.to_string();
     }
-    if let Some((path_part, frag)) = href.split_once('#') {
-        if let Some(stem) = path_part.strip_suffix(".md") {
-            return format!("{stem}.html#{frag}");
-        }
-        return href.to_string();
+    let (path_part, frag) = match href.split_once('#') {
+        Some((left, right)) => (left, Some(right)),
+        None => (href, None),
+    };
+    let mapped = if path_part.ends_with("README.md") {
+        path_part.replacen("README.md", "index.html", 1)
+    } else if let Some(stem) = path_part.strip_suffix(".md") {
+        format!("{stem}.html")
+    } else {
+        path_part.to_string()
+    };
+    match frag {
+        Some(anchor) => format!("{mapped}#{anchor}"),
+        None => mapped,
     }
-    if let Some(stem) = href.strip_suffix(".md") {
-        return format!("{stem}.html");
-    }
-    href.to_string()
 }
 
 fn escape_html(raw: &str) -> String {
@@ -993,56 +1528,17 @@ fn json_quote(raw: &str) -> String {
     out
 }
 
-const PORTAL_CSS: &str = r#":root{--bg:#0d1117;--surface:#161b22;--alt:#21262d;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--accent:#58a6ff}
+const FALLBACK_CSS: &str = r#":root{--bg:#0d1117;--surface:#161b22;--surface-alt:#21262d;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--accent-soft:rgba(88,166,255,.15)}
 *{box-sizing:border-box}body{margin:0;font-family:ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--text)}
-.topbar{display:flex;align-items:center;gap:16px;padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
-.brand{color:var(--text);text-decoration:none;font-weight:600;display:flex;align-items:center;gap:8px}
-.badge{background:var(--accent);color:#0d1117;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:700}
-#search{flex:1;max-width:420px;padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text)}
-.layout{display:grid;grid-template-columns:280px 1fr;min-height:calc(100vh - 53px)}
-.sidebar{background:var(--surface);border-right:1px solid var(--border);padding:14px 10px;overflow-y:auto;max-height:calc(100vh - 53px);position:sticky;top:53px}
-.sidebar h4{margin:14px 8px 6px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
-.nav-link{display:block;padding:4px 8px;border-radius:5px;color:var(--muted);text-decoration:none;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.nav-link:hover{background:var(--alt);color:var(--text)}.nav-link.active{background:rgba(88,166,255,.15);color:var(--accent);font-weight:600}
-.content{padding:28px 42px;max-width:920px;line-height:1.65}
-.content a{color:var(--accent)}.content pre{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;overflow-x:auto}
-.content code{font-family:ui-monospace,monospace;font-size:.9em}
-.content table{border-collapse:collapse;width:100%;margin:16px 0}.content th,.content td{border:1px solid var(--border);padding:8px 12px;text-align:left}
-.content blockquote{margin:14px 0;padding:8px 16px;border-left:3px solid var(--accent);background:var(--surface);color:var(--muted)}
+.topbar{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--border)}
+.brand-badge{background:var(--accent);color:#0d1117;padding:2px 8px;border-radius:6px;font-weight:700}
+.layout{display:grid;grid-template-columns:280px 1fr 220px;min-height:calc(100vh - 53px)}
+.sidebar{background:var(--surface);border-right:1px solid var(--border);padding:12px}
+.nav-link{display:block;padding:4px 8px;color:var(--muted);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.main-content{padding:28px 42px;max-width:920px;line-height:1.65}
 "#;
 
-const PORTAL_JS: &str = r#"(function(){
-var root=window.SOLIX_ROOT_PREFIX||"";
-var cur=window.SOLIX_CURRENT_PATH||"index.html";
-var items=window.SOLIX_DOCS_INDEX||[];
-var sidebar=document.getElementById("sidebar");
-var search=document.getElementById("search");
-function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
-function render(q){
-  if(!sidebar)return;
-  var query=(q||"").trim().toLowerCase();
-  var groups={};
-  items.forEach(function(it){
-    if(query&&(it.title+" "+it.excerpt+" "+it.pkg).toLowerCase().indexOf(query)===-1)return;
-    var key=(it.isDep?"dep:":"root:")+it.pkg+" v"+it.version;
-    if(!groups[key])groups[key]=[];
-    groups[key].push(it);
-  });
-  var html=['<a class="nav-link'+(cur==="index.html"?" active":"")+'" href="'+esc(root+"index.html")+'">Overview</a>'];
-  Object.keys(groups).forEach(function(k){
-    var label=k.replace(/^root:/,"").replace(/^dep:/,"Dep: ");
-    html.push("<h4>"+esc(label)+"</h4>");
-    groups[k].forEach(function(it){
-      var cls=it.path===cur?"nav-link active":"nav-link";
-      html.push('<a class="'+cls+'" title="'+esc(it.title)+'" href="'+esc(root+it.path)+'">'+esc(it.navTitle||it.title)+"</a>");
-    });
-  });
-  sidebar.innerHTML=html.join("");
-}
-render("");
-if(search){search.addEventListener("input",function(){render(search.value);});}
-})();
-"#;
+const FALLBACK_JS: &str = "(function(){})();\n";
 
 #[cfg(test)]
 mod tests {
