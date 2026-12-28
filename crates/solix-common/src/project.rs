@@ -673,14 +673,14 @@ pub fn parse_byte_size(size_str: &str) -> Result<u64, String> {
     }
 
     let upper = trimmed.to_uppercase();
-    let (num_str, multiplier) = if let Some(s) = upper.strip_suffix("GB") {
-        (s, 1024_u64 * 1024 * 1024)
-    } else if let Some(s) = upper.strip_suffix("MB") {
-        (s, 1024_u64 * 1024)
-    } else if let Some(s) = upper.strip_suffix("KB") {
-        (s, 1024_u64)
-    } else if let Some(s) = upper.strip_suffix('B') {
-        (s, 1_u64)
+    let (num_str, multiplier) = if let Some(prefix) = upper.strip_suffix("GB") {
+        (prefix, 1024_u64 * 1024 * 1024)
+    } else if let Some(prefix) = upper.strip_suffix("MB") {
+        (prefix, 1024_u64 * 1024)
+    } else if let Some(prefix) = upper.strip_suffix("KB") {
+        (prefix, 1024_u64)
+    } else if let Some(prefix) = upper.strip_suffix('B') {
+        (prefix, 1_u64)
     } else {
         (upper.as_str(), 1_u64)
     };

@@ -297,8 +297,8 @@ fn strip_conditional_in_class_members(
                 );
             }
             ClassMember::Interface(nested_iface) => {
-                nested_iface.methods.retain(|m| {
-                    should_keep_declaration(&m.attributes, cfg_flags, source_id, errors)
+                nested_iface.methods.retain(|method| {
+                    should_keep_declaration(&method.attributes, cfg_flags, source_id, errors)
                 });
             }
             _ => {}

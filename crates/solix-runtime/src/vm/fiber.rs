@@ -553,8 +553,8 @@ mod imp {
                     let flag_set = entry.wake_flag.load(Ordering::Acquire);
                     let finished = entry.target.get_state() == ThreadState::Terminated;
                     let stopped = entry.wake_on_stop
-                        && self.tasks.get(fiber_id).is_some_and(|t| {
-                            let flags = t.handle.safepoint_flags.load(Ordering::Acquire);
+                        && self.tasks.get(fiber_id).is_some_and(|task| {
+                            let flags = task.handle.safepoint_flags.load(Ordering::Acquire);
                             (flags & crate::vm::thread::BIT_STOP_ABORT) != 0
                                 || ((flags & crate::vm::thread::BIT_STOP_INTERRUPT) != 0
                                     && (flags & crate::vm::thread::BIT_INTERRUPT_DELIVERED) == 0)
@@ -580,8 +580,8 @@ mod imp {
                 for (fiber_id, entry) in &self.waiting_queues {
                     let expired = entry.deadline.is_some_and(|dl| current_time >= dl);
                     let flag_set = entry.wake_flag.load(Ordering::Acquire);
-                    let stopped = self.tasks.get(fiber_id).is_some_and(|t| {
-                        let flags = t.handle.safepoint_flags.load(Ordering::Acquire);
+                    let stopped = self.tasks.get(fiber_id).is_some_and(|task| {
+                        let flags = task.handle.safepoint_flags.load(Ordering::Acquire);
                         (flags & crate::vm::thread::BIT_STOP_ABORT) != 0
                             || ((flags & crate::vm::thread::BIT_STOP_INTERRUPT) != 0
                                 && (flags & crate::vm::thread::BIT_INTERRUPT_DELIVERED) == 0)

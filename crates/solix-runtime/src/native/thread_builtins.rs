@@ -958,8 +958,8 @@ fn native_join_timeout(vm: &mut VirtualMachine, args: &[Value]) -> Result<Value,
                 None
             };
             let wait_deadline = match (deadline, abort_deadline) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
+                (Some(lhs), Some(rhs)) => Some(lhs.min(rhs)),
+                (lhs, rhs) => lhs.or(rhs),
             };
             let _ =
                 crate::vm::fiber::suspend_current(crate::vm::fiber::FiberYieldReason::WaitThread {
