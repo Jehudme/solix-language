@@ -54,8 +54,9 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 | [`R0033`](#r0033--lockpoisoned) | `LockPoisoned` | `33` | Yes (`LockPoisonedException`) | `Mutex<T>` Poisoned by Aborted Writer (`ThreadAbortError`) |
 | [`R0034`](#r0034--lockstateerror) | `LockStateError` | `34` | Yes (`LockStateException`) | Invalid Lock State Operation (Unowned Unlock, Recursive Write, or Read-to-Write Upgrade) |
 | [`R0035`](#r0035--instructionbudgetexceeded) | `InstructionBudgetExceeded` | `35` | No (Uncatchable) | Bytecode Opcode Budget Exhausted (`--instruction-budget` / `with_instruction_budget`) |
+| [`R0036`](#r0036--controldisabled) | `ControlDisabled` | `36` | No (Host API) | Host-Side `RuntimeController` Operation Invoked While Control and Metering Are Disabled |
 
-## Execution & Termination Codes (`R0000`–`R0035`)
+## Execution & Termination Codes (`R0000`–`R0036`)
 
 ### `R0000` - `Success`
 
@@ -188,6 +189,10 @@ During bytecode execution, trappable conditions such as division by zero (`R0003
 ### `R0035` - `InstructionBudgetExceeded`
 
 `RuntimeError::InstructionBudgetExceeded { budget, executed }` (exit code `35`) triggers when VM execution exhausts the configured shared instruction / opcode budget (`RuntimeOptions::with_instruction_budget` or CLI `--instruction-budget`). Like `R0029` (`ThreadAborted`), it is uncatchable by guest `try`/`catch` handlers and unwinds all active frames cleanly along the fatal abort path.
+
+### `R0036` - `ControlDisabled`
+
+`RuntimeError::ControlDisabled { operation }` (exit code `36`) is returned to host embedders when a `RuntimeController` operation such as `pause()` or `pause_timeout()` is called on a VM created with `controllable == false` and no active `instruction_budget` or `rate_limit`. Enable control via `RuntimeOptions::with_controllable(true)` or CLI `--controllable`.
 
 ---
 

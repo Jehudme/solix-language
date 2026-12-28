@@ -30,6 +30,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         inline_threshold: 8,
         heap_size: None,
         instruction_budget: None,
+        controllable: false,
         rate_limit: None,
         max_stack: 1024,
         cycle_collector: "on".to_string(),
@@ -122,6 +123,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
 
         match arg_str {
             "--safe" => run_args.safe = true,
+            "--controllable" => run_args.controllable = true,
             "--jit-strict" => run_args.jit_strict = true,
             "--verbose" | "-v" | "--gc-stats" => run_args.verbose = true,
             "--metrics-json" => run_args.metrics_json = true,

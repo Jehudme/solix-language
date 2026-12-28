@@ -159,6 +159,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
         inline_threshold: 8,
         heap_size: args.heap_size,
         instruction_budget: args.instruction_budget,
+        controllable: args.controllable,
         rate_limit: args.rate_limit,
         max_stack: args.max_stack,
         cycle_collector: args.cycle_collector,
@@ -205,6 +206,7 @@ pub fn execute_run_source(args: RunSourceArgs) -> Result<i32> {
         inline_threshold: args.inline_threshold,
         heap_size: args.heap_size,
         instruction_budget: args.instruction_budget,
+        controllable: args.controllable,
         rate_limit: args.rate_limit,
         max_stack: args.max_stack,
         cycle_collector: args.cycle_collector,
@@ -264,6 +266,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             args: args.args,
             heap_size: args.heap_size,
             instruction_budget: args.instruction_budget,
+            controllable: args.controllable,
             rate_limit: args.rate_limit,
             max_stack: args.max_stack,
             cycle_collector: args.cycle_collector,
@@ -302,6 +305,7 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                 args: args.args,
                 heap_size: args.heap_size,
                 instruction_budget: args.instruction_budget,
+                controllable: args.controllable,
                 rate_limit: args.rate_limit,
                 max_stack: args.max_stack,
                 cycle_collector: args.cycle_collector,
@@ -382,6 +386,9 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
             anyhow::bail!("Invalid instruction budget '0': must be greater than 0");
         }
         runtime_options = runtime_options.with_instruction_budget(budget);
+    }
+    if args.controllable {
+        runtime_options = runtime_options.with_controllable(true);
     }
     if let Some(rate_limit) = args.rate_limit {
         if rate_limit == 0 {

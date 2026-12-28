@@ -758,7 +758,8 @@ impl JitEngine {
             unsupported_reasons: std::collections::HashMap::new(),
             rt_symbols,
             shared,
-            metering_enabled: context.options.instruction_budget.is_some()
+            metering_enabled: context.options.controllable
+                || context.options.instruction_budget.is_some()
                 || context.resolve_rate_limit().is_some_and(|rate| rate > 0),
         })
     }

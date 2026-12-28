@@ -49,6 +49,8 @@ typedef struct SolixVmOptions {
     uint32_t entry_thread_mode;  /* 0 = default (fiber), 1 = os, 2 = fiber */
     uint64_t instruction_budget; /* 0 = unlimited */
     uint64_t rate_limit;         /* ops/sec; 0 = binary hint or unlimited */
+    uint32_t controllable;       /* 0 = off, 1 = enable RuntimeController */
+    uint32_t _reserved;          /* reserved padding; set to 0 */
 } SolixVmOptions;
 
 static inline SolixVmOptions solix_vm_options_default(void) {
@@ -63,6 +65,8 @@ static inline SolixVmOptions solix_vm_options_default(void) {
     opts.entry_thread_mode = 0;
     opts.instruction_budget = 0;
     opts.rate_limit = 0;
+    opts.controllable = 0;
+    opts._reserved = 0;
     return opts;
 }
 
@@ -176,6 +180,120 @@ int32_t solix_vm_invoke(
 
 /** @brief Returns the last runtime/loader error message on `vm` (NUL-terminated), or `NULL`. */
 const char* solix_vm_last_error(const SolixVm* vm);
+
+/** @brief Opaque handle to a cloneable host-side `RuntimeController`. */
+typedef struct SolixController SolixController;
+
+/** @brief Opaque handle to a `ManagedRuntime` (`start`/`wait`/`stop`/`restart`). */
+typedef struct SolixManagedRuntime SolixManagedRuntime;
+
+/** @brief Lifecycle states returned by `solix_controller_state`. */
+typedef enum SolixLifecycleState {
+    SOLIX_LIFECYCLE_IDLE = 0,
+    SOLIX_LIFECYCLE_RUNNING = 1,
+    SOLIX_LIFECYCLE_PAUSING = 2,
+    SOLIX_LIFECYCLE_PAUSED = 3,
+    SOLIX_LIFECYCLE_STOPPING = 4,
+    SOLIX_LIFECYCLE_STOPPED = 5,
+    SOLIX_LIFECYCLE_FAULTED = 6
+} SolixLifecycleState;
+
+/** @brief Returns a new owned `SolixController` handle bound to `vm` (free with `solix_controller_free`). */
+SolixController* solix_vm_controller(const SolixVm* vm);
+
+/** @brief Releases a `SolixController` handle. Safe to call with `NULL`. */
+void solix_controller_free(SolixController* controller);
+
+/** @brief Returns `true` when host control / metering is enabled on `controller`. */
+bool solix_controller_is_enabled(const SolixController* controller);
+
+/** @brief Returns the current `SolixLifecycleState` ordinal. */
+uint32_t solix_controller_state(const SolixController* controller);
+
+/** @brief Requests pause and waits until all runnable threads/fibers park. */
+int32_t solix_controller_pause(SolixController* controller);
+
+/** @brief Requests pause and waits up to `timeout_ms` milliseconds. */
+int32_t solix_controller_pause_timeout_ms(
+    SolixController* controller,
+    uint64_t timeout_ms,
+    bool* out_paused
+);
+
+/** @brief Resumes all paused threads/fibers. */
+void solix_controller_resume(SolixController* controller);
+
+/** @brief Requests immediate uncatchable termination (wakes paused threads). */
+void solix_controller_stop(SolixController* controller);
+
+/** @brief Requests stop and waits up to `timeout_ms` milliseconds for terminal state. */
+int32_t solix_controller_stop_and_wait_ms(
+    SolixController* controller,
+    uint64_t timeout_ms,
+    bool* out_stopped
+);
+
+/** @brief Modifies the live rate limit (`ops_per_sec == 0` disables pacing). */
+void solix_controller_set_rate_limit(SolixController* controller, uint64_t ops_per_sec);
+
+/** @brief Returns the current live rate limit (`0` means unlimited). */
+uint64_t solix_controller_rate_limit(const SolixController* controller);
+
+/** @brief Replaces the live instruction budget (`enabled == false` disables budget enforcement). */
+void solix_controller_set_instruction_budget(
+    SolixController* controller,
+    uint64_t limit,
+    bool enabled
+);
+
+/** @brief Adds `extra_ops` instructions to the active shared budget pool. */
+void solix_controller_add_instruction_budget(SolixController* controller, uint64_t extra_ops);
+
+/** @brief Returns remaining budget instructions; sets `*out_has_budget` if non-NULL. */
+uint64_t solix_controller_remaining_budget(
+    const SolixController* controller,
+    bool* out_has_budget
+);
+
+/** @brief Returns total executed instructions flushed across all threads/fibers. */
+uint64_t solix_controller_executed_instructions(const SolixController* controller);
+
+/** @brief Creates a `SolixManagedRuntime` loaded from an in-memory `.slxb` buffer. */
+SolixManagedRuntime* solix_managed_new(
+    const SolixVmOptions* options,
+    const uint8_t* slxb_bytes,
+    size_t slxb_len,
+    char* err_buf,
+    size_t err_cap
+);
+
+/** @brief Destroys a `SolixManagedRuntime` handle (stops and joins if still running). */
+void solix_managed_free(SolixManagedRuntime* runtime);
+
+/** @brief Returns a new owned `SolixController` handle bound to `runtime`. */
+SolixController* solix_managed_controller(const SolixManagedRuntime* runtime);
+
+/** @brief Starts execution on a dedicated managed host thread. */
+int32_t solix_managed_start(SolixManagedRuntime* runtime);
+
+/** @brief Waits for the active managed run to finish and writes `out_result` if non-NULL. */
+int32_t solix_managed_wait(SolixManagedRuntime* runtime, SolixCValue* out_result);
+
+/** @brief Stops the active managed run and waits up to `timeout_ms` milliseconds. */
+int32_t solix_managed_stop_ms(
+    SolixManagedRuntime* runtime,
+    uint64_t timeout_ms,
+    bool* out_stopped
+);
+
+/** @brief Stops any active run, resets controller/budget/heap state, and starts a fresh VM. */
+int32_t solix_managed_restart_ms(SolixManagedRuntime* runtime, uint64_t timeout_ms);
+
+/** @brief Returns `true` if the managed execution thread is currently running. */
+bool solix_managed_is_running(const SolixManagedRuntime* runtime);
+
+/** @brief Returns the last error string on `runtime` (NUL-terminated), or `NULL`. */
+const char* solix_managed_last_error(const SolixManagedRuntime* runtime);
 
 /** @brief Returns the total bytecode instructions executed by `vm` when metering is active. */
 uint64_t solix_vm_executed_instructions(const SolixVm* vm);
