@@ -432,6 +432,15 @@ fn execute_declarative_build(
                 anyhow::anyhow!("Invalid thread mode '{thread_mode_arg}': expected 'os' or 'fiber'")
             })?;
     }
+    if let Some(ref heap_size_arg) = args.heap_size {
+        let parsed = solix_common::parse_byte_size(heap_size_arg).map_err(|reason| {
+            anyhow::anyhow!("Invalid heap size '{heap_size_arg}': {reason}")
+        })?;
+        if parsed == 0 {
+            anyhow::bail!("Invalid heap size '{heap_size_arg}': must be greater than 0 bytes");
+        }
+        resolved_profile.heap_size = Some(parsed);
+    }
     if args.disasm {
         resolved_profile.emit_disassembly = true;
     }
@@ -2394,6 +2403,7 @@ fn resolve_and_lock_project_dependencies(
                 docs: false,
                 no_docs: false,
                 thread_mode: None,
+            heap_size: None,
                 disasm: false,
                 log_level: None,
                 log_file: None,
@@ -2899,6 +2909,7 @@ fn compile_solix_project_sources(
             docs: false,
             no_docs: false,
             thread_mode: None,
+            heap_size: None,
             disasm: resolved_profile.emit_disassembly,
             log_level: None,
             log_file: None,
@@ -3345,6 +3356,7 @@ fn compute_build_fingerprint(
         "kind": args.kind,
         "jit": args.jit,
         "thread_mode": args.thread_mode,
+        "heap_size": args.heap_size,
         "embed_ast": args.embed_ast,
         "no_embed_ast": args.no_embed_ast,
         "strip_dead_code": args.strip_dead_code,

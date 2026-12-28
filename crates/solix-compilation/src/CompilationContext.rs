@@ -111,6 +111,8 @@ pub struct CompilationOptions {
     pub jit_mode: solix_common::JitMode,
     /// Preferred guest thread execution mode stamped into emitted `.slxb` binaries (`Os` or `Fiber`).
     pub thread_mode: solix_common::ThreadMode,
+    /// Optional recommended dynamic heap size hint (in bytes) stamped into emitted `.slxb` binaries.
+    pub heap_size: Option<u64>,
     /// Whether to generate and serialize exported API header AST bytes and per-source disassembly snapshots (default true; false for executables unless overridden).
     pub emit_export_metadata: bool,
     /// Explicit compilation target kind (`Executable` or `Library`). Defaults to `Library` in raw compiler options; CLI/manifest resolution defaults to `Executable`.
@@ -165,6 +167,7 @@ impl CompilationOptions {
             debug_symbols: true,
             jit_mode: solix_common::JitMode::Tiered,
             thread_mode: solix_common::ThreadMode::Os,
+            heap_size: None,
             emit_export_metadata: true,
             target_kind: solix_common::TargetKind::Library,
             strip_dead_code: false,
@@ -248,6 +251,13 @@ impl CompilationOptions {
     #[must_use]
     pub fn with_thread_mode(mut self, thread_mode: solix_common::ThreadMode) -> Self {
         self.thread_mode = thread_mode;
+        self
+    }
+
+    /// Sets the optional recommended dynamic heap size hint (in bytes) stamped into emitted `.slxb` binaries.
+    #[must_use]
+    pub fn with_heap_size(mut self, heap_size: Option<u64>) -> Self {
+        self.heap_size = heap_size;
         self
     }
 

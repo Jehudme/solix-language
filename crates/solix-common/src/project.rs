@@ -393,6 +393,11 @@ pub struct ProfileConfig {
     /// Preferred guest thread execution mode stamped into `.slxb` (`os` or `fiber`; defaults to `os`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_mode: Option<crate::bytecode::ThreadMode>,
+    /// Recommended dynamic heap size hint stamped into `.slxb` (e.g. `"32MB"`, `"64MB"`, `"1GB"`).
+    /// Overridable at runtime via `solix run --heap-size`. When multiple packages specify a size,
+    /// the largest value is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heap_size: Option<String>,
     /// Verify cryptographic checksums of dynamic dependencies (also embeds hashes when enabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_checksum: Option<bool>,
@@ -477,6 +482,8 @@ pub struct ResolvedProfile {
     pub jit_mode: crate::bytecode::JitMode,
     /// Preferred guest thread mode stamped into `.slxb` (`os` or `fiber`).
     pub thread_mode: crate::bytecode::ThreadMode,
+    /// Recommended dynamic heap size hint in bytes stamped into `.slxb` (`None` uses runtime default).
+    pub heap_size: Option<u64>,
     /// Whether bytecode peephole optimization passes are enabled (`opt_level >= 1`).
     pub bytecode_optimization: bool,
     /// Verify cryptographic checksums (and embed dependency hashes when `!is_static`).
@@ -564,6 +571,7 @@ impl ResolvedProfile {
             emit_disassembly: false,
             jit_mode: crate::bytecode::JitMode::Tiered,
             thread_mode: crate::bytecode::ThreadMode::Os,
+            heap_size: None,
             bytecode_optimization: true,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -602,6 +610,7 @@ impl ResolvedProfile {
             emit_disassembly: true,
             jit_mode: crate::bytecode::JitMode::Off,
             thread_mode: crate::bytecode::ThreadMode::Os,
+            heap_size: None,
             bytecode_optimization: false,
             verify_checksum: false,
             log_level: crate::logging::LogLevel::Warn,
@@ -651,6 +660,38 @@ impl ResolvedProfile {
 
 fn default_dependency_profile() -> String {
     "release".to_string()
+}
+
+/// Parses a human-readable memory size string (e.g., `"64MB"`, `"16KB"`, `"1GB"`, `"1048576"`) into bytes.
+///
+/// # Errors
+/// Returns a descriptive error string if the input is empty, invalid, or overflows `u64`.
+pub fn parse_byte_size(size_str: &str) -> Result<u64, String> {
+    let trimmed = size_str.trim();
+    if trimmed.is_empty() {
+        return Err("size string must not be empty".to_string());
+    }
+
+    let upper = trimmed.to_uppercase();
+    let (num_str, multiplier) = if let Some(s) = upper.strip_suffix("GB") {
+        (s, 1024_u64 * 1024 * 1024)
+    } else if let Some(s) = upper.strip_suffix("MB") {
+        (s, 1024_u64 * 1024)
+    } else if let Some(s) = upper.strip_suffix("KB") {
+        (s, 1024_u64)
+    } else if let Some(s) = upper.strip_suffix('B') {
+        (s, 1_u64)
+    } else {
+        (upper.as_str(), 1_u64)
+    };
+
+    let value: u64 = num_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid number in size '{size_str}'"))?;
+    value
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("byte size '{size_str}' overflows u64"))
 }
 
 fn default_dependency_version() -> String {
@@ -1390,6 +1431,21 @@ impl ProjectManifest {
             }
             if let Some(thread_mode) = user_config.thread_mode {
                 resolved.thread_mode = thread_mode;
+            }
+            if let Some(ref heap_size_str) = user_config.heap_size {
+                let parsed = parse_byte_size(heap_size_str).map_err(|reason| {
+                    EmissionError::ContainerSerializationFailed {
+                        reason: format!("Invalid heap_size '{heap_size_str}': {reason}"),
+                    }
+                })?;
+                if parsed == 0 {
+                    return Err(EmissionError::ContainerSerializationFailed {
+                        reason: format!(
+                            "Invalid heap_size '{heap_size_str}': must be greater than 0 bytes"
+                        ),
+                    });
+                }
+                resolved.heap_size = Some(parsed);
             }
             resolved.verify_checksum = user_config
                 .verify_checksum

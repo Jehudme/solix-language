@@ -77,9 +77,11 @@ See the [Modifiers Index](../spec/language/modifiers/README.md) for the complete
 
 ## 3. Canonical `manifest.yaml` & Build Profiles
 
-`manifest.yaml` uses strict validation (unknown root keys fail with `E0404`, and `profiles.release` is required or fails with `E0403`). Use top-level `vars:` with YAML anchors (`&`) and aliases (`*`) to share common lists across `debug`, `release`, and `test` profiles:
+`manifest.yaml` uses strict validation (unknown root keys fail with `E0404`, and `profiles.release` is required or fails with `E0403`). Use top-level `vars:` with YAML anchors (`&`) and aliases (`*`) to share common lists across `debug`, `release`, and `test` profiles. The example below shows every supported field:
 
 ```yaml
+manifest_version: 1
+
 vars:
   sources: &sources
     - src
@@ -87,32 +89,76 @@ vars:
     solix:
       version: "4.0.2"
       profile: release
-      github: "Jehudme/solix-standart"
+      visibility: private # private | public
+      github: "Jehudme/solix-standart" # mutually exclusive with path:
+    # local_helper:
+    #   version: "*"
+    #   path: "../local_helper"
+    #   profile: release
+    #   visibility: public
 
 configuration:
   name: my_app
   version: "0.1.0"
   description: "Sample Solix project"
   license: Apache-2.0
-  authors: []
+  authors:
+    - "Solix Contributor"
+  docs: "docs" # bool (true/false) or relative docs directory path
+  # entrypoint: my_app.Main::main # legacy; prefer profiles.<name>.entrypoint
 
 profiles:
   release:
     entrypoint: my_app.Main::main
-    kind: executable
-    optimization_level: 3
+    kind: executable # executable | library
+    embed_ast: false
+    strip_dead_code: true
+    docs: false
+    optimization_level: 3 # 0..=3 (alias: opt_level)
     inline_threshold: 16
     debug_symbols: false
-    strip_dead_code: true
+    static: true
+    emit_disassembly: false
+    jit_mode: tiered # off | tiered | eager
+    thread_mode: os # os | fiber (multi-package merge prefers fiber)
+    heap_size: "64MB" # e.g. 32MB, 64MB, 1GB (multi-package merge uses max; overridden by --heap-size)
+    verify_checksum: false
+    log_level: warn # off | error | warn | info | debug | trace
+    log_output: "build/release.log" # alias: log_file
+    log_format: text # text | json
+    deny_warnings: false
+    flags:
+      - RELEASE_FAST
     sources: *sources
     platforms:
       - universal
+    pre_compile: []
+    post_compile: []
+    dynamic_libraries: []
+    libraries: []
     dependencies: *dependencies
+    natives:
+      audio_bridge:
+        path: "natives/audio_bridge"
+        profile: release
+        platforms:
+          - linux
+          - macos
+          - windows
+        flags: []
+        strategy: docker # host | zigbuild | docker | container
+        docker: true
+        docker_image: "ghcr.io/example/solix-builder:latest"
 
   debug:
     entrypoint: my_app.Main::main
+    kind: executable
     optimization_level: 0
     debug_symbols: true
+    strip_dead_code: false
+    jit_mode: off
+    thread_mode: fiber
+    heap_size: "32MB"
     flags:
       - DEBUG
     log_level: debug
@@ -130,11 +176,22 @@ profiles:
     platforms:
       - host
     dependencies: *dependencies
+
+supported_platforms:
+  - linux
+  - macos
+  - windows
+dynamic_libraries: []
+native_library_checksums: {}
+x-custom:
+  owner: "platform-team"
 ```
 
-Other supported profile keys include `opt_level` (alias for `optimization_level`), `static`, `embed_ast`, `emit_disassembly`, `jit_mode`, `verify_checksum`, `log_file` (alias `log_output`), `log_format` (`text` or `json`), `deny_warnings`, `pre_compile`, `post_compile`, `natives` (`path`, `profile`, `platforms`, `flags`, `strategy`, `docker`, `docker_image`), `dynamic_libraries`, and `libraries`. Solix also automatically injects `__<PROFILE>_PROFILE` into each profile's active flags.
+When running multiple packages together:
+- **`heap_size`**: uses the **largest** non-zero hint across loaded `.slxb` binaries, unless overridden by `solix run --heap-size`.
+- **`thread_mode`**: uses **`fiber`** if any loaded `.slxb` binary prefers `fiber`, unless overridden by `solix run --thread-mode`.
 
-Each entry under `dependencies:` accepts `version`, `profile` (default `"release"`), `visibility` (`"private"` default or `"public"`), and either `github:` or `path:` (mutually exclusive). Top-level manifest keys also include `manifest_version` (defaults to `1`; invalid values raise `E0406`), `supported_platforms:`, `dynamic_libraries:`, `native_library_checksums:`, and custom `x-*` vendor keys. Solix searches `manifest.yaml`, `manifest.yml`, and legacy `manifest.toml` in priority order.
+Solix also automatically injects `__<PROFILE>_PROFILE` into each profile's active flags, and searches `manifest.yaml`, `manifest.yml`, and legacy `manifest.toml` in priority order.
 
 > [!IMPORTANT]
 > The deprecated `inherits:` key inside profiles is rejected with `E0402`; use YAML anchors (`&`) and aliases (`*`) under `vars:` instead. `configuration.entrypoint` is legacy - prefer `profiles.<name>.entrypoint`.

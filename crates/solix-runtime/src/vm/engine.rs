@@ -283,7 +283,7 @@ impl VirtualMachine {
     /// `RuntimeError::HeapMemoryCorruption` if writing string data or block headers fails.
     pub fn try_new(context: RuntimeContext) -> Result<Self, RuntimeError> {
         let total_static = context.total_static_space;
-        let heap_size = context.options.heap_size;
+        let heap_size = context.resolve_heap_size();
         let static_size = (total_static as usize).saturating_mul(8);
         let aligned_heap_size = heap_size
             .checked_add(7)

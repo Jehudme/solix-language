@@ -36,6 +36,10 @@ pub struct RuntimeOptions {
     pub native_library_owners: std::collections::HashMap<PathBuf, usize>,
     /// Dynamic heap memory capacity in bytes.
     pub heap_size: usize,
+    /// Whether `heap_size` was explicitly overridden by the caller (e.g. `solix run --heap-size`).
+    /// When `false`, `RuntimeContext::resolve_heap_size()` uses the largest `recommended_heap_size`
+    /// recorded in the loaded `.slxb` binaries (falling back to `heap_size`).
+    pub heap_size_explicit: bool,
     /// Maximum allowable call frame recursion depth before triggering a stack overflow.
     pub max_call_stack_depth: usize,
     /// Command line arguments forwarded into the guest VM program.
@@ -118,6 +122,7 @@ impl PartialEq for RuntimeOptions {
             && self.native_libraries == other.native_libraries
             && self.native_library_owners == other.native_library_owners
             && self.heap_size == other.heap_size
+            && self.heap_size_explicit == other.heap_size_explicit
             && self.max_call_stack_depth == other.max_call_stack_depth
             && self.args == other.args
             && self.safe_mode == other.safe_mode
@@ -149,6 +154,7 @@ impl Default for RuntimeOptions {
             native_libraries: Vec::new(),
             native_library_owners: std::collections::HashMap::new(),
             heap_size: DEFAULT_HEAP_SIZE,
+            heap_size_explicit: false,
             max_call_stack_depth: DEFAULT_MAX_CALL_STACK_DEPTH,
             args: Vec::new(),
             safe_mode: false,
@@ -315,10 +321,11 @@ impl RuntimeOptions {
         self
     }
 
-    /// Configures the dynamic heap memory capacity in bytes.
+    /// Configures the dynamic heap memory capacity in bytes, overriding any binary hint.
     #[must_use]
     pub fn with_heap_size(mut self, heap_size: usize) -> Self {
         self.heap_size = heap_size;
+        self.heap_size_explicit = true;
         self
     }
 

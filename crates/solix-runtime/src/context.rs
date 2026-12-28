@@ -37,6 +37,8 @@ pub struct LoadedBinary {
     pub is_debug_profile: bool,
     /// Preferred guest thread mode stamped into the binary header (`Os` or `Fiber`).
     pub thread_mode: crate::options::ThreadMode,
+    /// Optional recommended dynamic heap size hint (in bytes) stamped into the binary header.
+    pub recommended_heap_size: Option<u64>,
     /// Canonical source files registered with this binary.
     pub source_files: Vec<String>,
     /// Normalized root package name owning this binary (empty if unnamed).
@@ -523,6 +525,7 @@ impl RuntimeContext {
                 function_count: func_count,
                 is_debug_profile: binary.build_profile == "debug",
                 thread_mode: binary.thread_mode(),
+                recommended_heap_size: binary.recommended_heap_size(),
                 source_files: binary.source_files.clone(),
                 package_name: normalized_pkg.clone(),
                 sha256: full_sha256,
@@ -1748,6 +1751,24 @@ impl RuntimeContext {
             return crate::options::ThreadMode::Fiber;
         }
         crate::options::ThreadMode::Os
+    }
+
+    /// Resolves the effective dynamic heap size in bytes:
+    /// an explicit `RuntimeOptions::heap_size` override takes precedence; otherwise the largest
+    /// non-zero `recommended_heap_size` across all loaded `.slxb` binaries is selected, falling
+    /// back to `RuntimeOptions::heap_size` (`DEFAULT_HEAP_SIZE`).
+    #[must_use]
+    pub fn resolve_heap_size(&self) -> usize {
+        if self.options.heap_size_explicit {
+            return self.options.heap_size;
+        }
+        self.loaded_binaries
+            .iter()
+            .filter_map(|binary| binary.recommended_heap_size)
+            .filter_map(|bytes| usize::try_from(bytes).ok())
+            .filter(|&bytes| bytes > 0)
+            .max()
+            .unwrap_or(self.options.heap_size)
     }
 
     /// Resolves the global static memory slot for an exported static variable symbol.
@@ -2992,4 +3013,45 @@ fn needs_sentinel_return(func: &CompiledFunction) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod merge_policy_tests {
+    use super::*;
+
+    #[test]
+    fn multi_package_merges_max_heap_size_and_fiber_thread_mode() {
+        let mut bin_small_os = BinaryProgram::new();
+        bin_small_os.package_name = "pkg_a".to_string();
+        bin_small_os.set_recommended_heap_size(Some(64 * 1024 * 1024));
+        bin_small_os.set_thread_mode(solix_common::ThreadMode::Os);
+
+        let mut bin_large_fiber = BinaryProgram::new();
+        bin_large_fiber.package_name = "pkg_b".to_string();
+        bin_large_fiber.set_recommended_heap_size(Some(256 * 1024 * 1024));
+        bin_large_fiber.set_thread_mode(solix_common::ThreadMode::Fiber);
+
+        let ctx = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(bin_small_os.clone())
+                .with_binary(bin_large_fiber.clone()),
+        )
+        .expect("build context");
+        assert_eq!(ctx.resolve_heap_size(), 256 * 1024 * 1024);
+        assert_eq!(ctx.resolve_guest_thread_mode(), crate::options::ThreadMode::Fiber);
+
+        let ctx_override = RuntimeContext::new(
+            RuntimeOptions::new()
+                .with_binary(bin_small_os)
+                .with_binary(bin_large_fiber)
+                .with_heap_size(16 * 1024 * 1024)
+                .with_guest_thread_mode(crate::options::ThreadMode::Os),
+        )
+        .expect("build overridden context");
+        assert_eq!(ctx_override.resolve_heap_size(), 16 * 1024 * 1024);
+        assert_eq!(
+            ctx_override.resolve_guest_thread_mode(),
+            crate::options::ThreadMode::Os
+        );
+    }
 }

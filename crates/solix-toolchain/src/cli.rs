@@ -247,6 +247,10 @@ pub struct BuildArgs {
     #[arg(long, value_parser = ["os", "fiber"])]
     pub thread_mode: Option<String>,
 
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -436,6 +440,10 @@ pub struct CompileSourceArgs {
     #[arg(long, value_parser = ["os", "fiber"])]
     pub thread_mode: Option<String>,
 
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -543,6 +551,10 @@ pub struct CompilePackageArgs {
     /// Stamp preferred guest thread execution mode (`os`, `fiber`) into compiled `.slxb`
     #[arg(long, value_parser = ["os", "fiber"])]
     pub thread_mode: Option<String>,
+
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
 
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
@@ -709,6 +721,10 @@ pub struct CompileArgs {
     #[arg(long, value_parser = ["os", "fiber"])]
     pub thread_mode: Option<String>,
 
+    /// Stamp recommended dynamic heap size hint (e.g. "32MB", "64MB", "1GB") into compiled `.slxb`
+    #[arg(long)]
+    pub heap_size: Option<String>,
+
     /// Explicit compilation target kind ('executable' or 'library')
     #[arg(long, value_parser = ["executable", "library"])]
     pub kind: Option<String>,
@@ -819,9 +835,9 @@ pub struct RunPackageArgs {
     #[arg(long)]
     pub pkg_dir: Option<PathBuf>,
 
-    /// Virtual heap size limit (e.g., "32MB", "64MB") [default: 32MB]
-    #[arg(long, default_value = "32MB")]
-    pub heap_size: String,
+    /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
+    #[arg(long)]
+    pub heap_size: Option<String>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]
@@ -957,9 +973,9 @@ pub struct RunSourceArgs {
     #[arg(long)]
     pub pkg_dir: Option<PathBuf>,
 
-    /// Virtual heap size limit [default: 32MB]
-    #[arg(long, default_value = "32MB")]
-    pub heap_size: String,
+    /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
+    #[arg(long)]
+    pub heap_size: Option<String>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]
@@ -1092,9 +1108,9 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 8)]
     pub inline_threshold: usize,
 
-    /// Virtual heap size limit (e.g., "32MB", "64MB") [default: 32MB]
-    #[arg(long, default_value = "32MB")]
-    pub heap_size: String,
+    /// Override dynamic heap size limit (e.g., "32MB", "64MB"); defaults to largest `.slxb` hint or 32MB
+    #[arg(long)]
+    pub heap_size: Option<String>,
 
     /// Maximum call stack depth limit [default: 1024]
     #[arg(long, default_value_t = 1024)]

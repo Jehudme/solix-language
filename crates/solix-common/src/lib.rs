@@ -40,7 +40,8 @@ pub use project::{
     ProjectInfo, ProjectManifest, ResolvedDependency, ResolvedProfile, SlxarcArchive,
     SlxarcFileEntry, SlxarcInspection, SolixLockfile, canonicalize_host_path,
     matches_native_target_subdir, native_checksum_key_applies_to_host,
-    native_target_subdir_priority, resolve_expected_native_checksum, strip_windows_verbatim_prefix,
+    native_target_subdir_priority, parse_byte_size, resolve_expected_native_checksum,
+    strip_windows_verbatim_prefix,
 };
 pub use solver::{
     ClientModuleSolver, DependencyRequirement, DependencyVisibility, InMemoryModuleSolver,

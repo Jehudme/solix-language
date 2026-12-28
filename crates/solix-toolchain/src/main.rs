@@ -28,7 +28,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
         release: false,
         test: false,
         inline_threshold: 8,
-        heap_size: "32MB".to_string(),
+        heap_size: None,
         max_stack: 1024,
         cycle_collector: "on".to_string(),
         cycle_threshold: 1024,
@@ -82,7 +82,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
                 "--inline-threshold" => {
                     run_args.inline_threshold = flag_val.parse().ok()?;
                 }
-                "--heap-size" => run_args.heap_size = flag_val.to_string(),
+                "--heap-size" => run_args.heap_size = Some(flag_val.to_string()),
                 "--max-stack" => {
                     run_args.max_stack = flag_val.parse().ok()?;
                 }
@@ -165,7 +165,7 @@ fn try_parse_fast_run_args() -> Option<RunArgs> {
             }
             "--heap-size" => {
                 let next_val = os_args.next()?.into_string().ok()?;
-                run_args.heap_size = next_val;
+                run_args.heap_size = Some(next_val);
             }
             "--max-stack" => {
                 let next_val = os_args.next()?;

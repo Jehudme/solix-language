@@ -26,48 +26,12 @@ use std::sync::Arc;
 
 /// Parses a human-readable memory size string (e.g., `"64MB"`, `"16KB"`, `"1048576"`) into bytes.
 fn parse_byte_size(size_str: &str) -> Result<usize> {
-    let trimmed = size_str.trim();
-    if trimmed.is_empty() {
-        return Ok(32 * 1024 * 1024);
+    let bytes = solix_common::parse_byte_size(size_str)
+        .map_err(|reason| anyhow::anyhow!("Invalid heap size '{size_str}': {reason}"))?;
+    if bytes == 0 {
+        anyhow::bail!("Invalid heap size '{size_str}': must be greater than 0 bytes");
     }
-
-    let upper = trimmed.to_uppercase();
-    if let Some(num_str) = upper.strip_suffix("GB") {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        byte_value
-            .checked_mul(1024 * 1024 * 1024)
-            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
-    } else if let Some(num_str) = upper.strip_suffix("MB") {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        byte_value
-            .checked_mul(1024 * 1024)
-            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
-    } else if let Some(num_str) = upper.strip_suffix("KB") {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        byte_value
-            .checked_mul(1024)
-            .ok_or_else(|| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
-    } else if let Some(num_str) = upper.strip_suffix('B') {
-        let byte_value: usize = num_str
-            .trim()
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        Ok(byte_value)
-    } else {
-        let byte_value: usize = trimmed
-            .parse()
-            .with_context(|| format!("Invalid number in size '{size_str}'"))?;
-        Ok(byte_value)
-    }
+    usize::try_from(bytes).map_err(|_| anyhow::anyhow!("Byte size '{size_str}' overflows usize"))
 }
 
 /// Executes `solix run package <path>`.
@@ -144,6 +108,7 @@ pub fn execute_run_package(args: RunPackageArgs) -> Result<i32> {
                 target: None,
                 jit: args.jit.clone(),
                 thread_mode: args.thread_mode.clone(),
+                heap_size: args.heap_size.clone(),
                 kind: None,
                 embed_ast: false,
                 no_embed_ast: false,
@@ -352,7 +317,11 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         bail!("No binary container or source files provided to execute");
     }
 
-    let heap_size = parse_byte_size(&args.heap_size)?;
+    let heap_size_override = args
+        .heap_size
+        .as_deref()
+        .map(parse_byte_size)
+        .transpose()?;
 
     let store_directory = resolve_package_store_dir(args.pkg_dir.as_deref());
     let solver = Arc::new(ClientModuleSolver::with_store_dir(store_directory.clone()));
@@ -383,7 +352,6 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         .transpose()?;
 
     let mut runtime_options = RuntimeOptions::new()
-        .with_heap_size(heap_size)
         .with_max_call_stack_depth(args.max_stack)
         .with_cycle_collector(cycle_collector_enabled)
         .with_cycle_threshold(args.cycle_threshold)
@@ -401,6 +369,9 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
         runtime_options = runtime_options.with_cycle_budget_us(budget_us);
     }
 
+    if let Some(explicit_heap) = heap_size_override {
+        runtime_options = runtime_options.with_heap_size(explicit_heap);
+    }
     if let Some(ref guest_mode_str) = args.thread_mode {
         let parsed_guest =
             solix_common::ThreadMode::parse_str(guest_mode_str).ok_or_else(|| {
@@ -771,7 +742,8 @@ pub fn execute_run(args: RunArgs) -> Result<i32> {
                     .with_debug_symbols(resolved_profile.debug_symbols)
                     .with_bytecode_optimization(resolved_profile.bytecode_optimization)
                     .with_jit_mode(resolved_profile.jit_mode)
-                    .with_thread_mode(resolved_profile.thread_mode);
+                    .with_thread_mode(resolved_profile.thread_mode)
+                    .with_heap_size(resolved_profile.heap_size);
             }
             let (resolved_log_level, resolved_log_output, resolved_log_format) =
                 crate::logging::resolve_log_config(

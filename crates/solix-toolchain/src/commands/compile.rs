@@ -158,6 +158,7 @@ pub fn execute_compile(args: CompileArgs) -> Result<()> {
         no_verify: args.no_verify,
         jit: args.jit,
         thread_mode: args.thread_mode,
+        heap_size: args.heap_size,
         kind: args.kind,
         embed_ast: args.embed_ast,
         no_embed_ast: args.no_embed_ast,
@@ -319,7 +320,8 @@ pub(crate) fn execute_compile_source_with_resolved(
             .with_debug_symbols(resolved_prof.debug_symbols)
             .with_bytecode_optimization(resolved_prof.bytecode_optimization)
             .with_jit_mode(resolved_prof.jit_mode)
-            .with_thread_mode(resolved_prof.thread_mode);
+            .with_thread_mode(resolved_prof.thread_mode)
+            .with_heap_size(resolved_prof.heap_size);
     }
 
     let (resolved_log_level, resolved_log_output, resolved_log_format) =
@@ -451,6 +453,15 @@ pub(crate) fn execute_compile_source_with_resolved(
                 anyhow::anyhow!("Invalid thread mode '{thread_str}': expected 'os' or 'fiber'")
             })?;
         options = options.with_thread_mode(parsed_thread_mode);
+    }
+    if let Some(heap_size_str) = args.heap_size.as_deref() {
+        let parsed_heap_size = solix_common::parse_byte_size(heap_size_str).map_err(|reason| {
+            anyhow::anyhow!("Invalid heap size '{heap_size_str}': {reason}")
+        })?;
+        if parsed_heap_size == 0 {
+            anyhow::bail!("Invalid heap size '{heap_size_str}': must be greater than 0 bytes");
+        }
+        options = options.with_heap_size(Some(parsed_heap_size));
     }
 
     let emit_disassembly =
@@ -1105,6 +1116,7 @@ fn execute_compile_package_to_output_with_overrides(
             docs: false,
             no_docs: false,
             thread_mode: None,
+            heap_size: None,
             disasm: disasm_override,
             log_level: None,
             log_file: None,
@@ -1165,6 +1177,7 @@ mod tests {
             docs: false,
             no_docs: false,
             thread_mode: None,
+            heap_size: None,
             disasm: false,
             log_level: None,
             log_file: None,
